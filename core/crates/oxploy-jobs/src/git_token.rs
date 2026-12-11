@@ -1188,4 +1188,157 @@ mod tests {
         assert_eq!(again, "gl-b-access");
         assert_eq!(seen2.lock().unwrap().len(), 1, "stored token was refreshed again");
     }
+
+    /// P10.S29 (GIT-045): a code exchanged with an account whose instance
+    /// or OAuth application changed while the code was on its way is not
+    /// stored; a secret-only change keeps the exchanged tokens; a Gitea
+    /// account is kept the same way.
+    #[tokio::test]
+    async fn exchange_kept_with_instance() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::{gitea, gitlab};
+        use sea_orm::EntityTrait;
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        seed_provider(&db, "gp-s29").await;
+
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let (old_base, old_seen) =
+            start_fake_token_host(Some(Arc::clone(&hold)), "gl-ex-access", "gl-ex-refresh").await;
+        let (new_base, new_seen) = start_fake_token_host(None, "gl-other", "gl-other-r").await;
+        gitlab::ActiveModel {
+            gitlab_id: Set("gl-s29".to_owned()),
+            gitlab_url: Set(old_base.clone()),
+            gitlab_internal_url: Set(None),
+            application_id: Set(Some("app-s29".to_owned())),
+            redirect_uri: Set(None),
+            secret: Set(Some("app-secret-s29".to_owned())),
+            access_token: Set(None),
+            refresh_token: Set(None),
+            group_name: Set(None),
+            expires_at: Set(None),
+            git_provider_id: Set("gp-s29".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let db_task = db.clone();
+        let exchanging = tokio::spawn(async move {
+            exchange_code(
+                &db_task,
+                None,
+                TokenHost::Gitlab,
+                "gl-s29",
+                "code-s29",
+                "https://example.com/cb",
+            )
+            .await
+        });
+        wait_seen(&old_seen).await;
+        let row = gitlab::Entity::find_by_id("gl-s29").one(&db).await.unwrap().unwrap();
+        let mut active: gitlab::ActiveModel = row.into();
+        active.gitlab_url = Set(new_base.clone());
+        active.update(&db).await.unwrap();
+        hold.notify_one();
+
+        let result = exchanging.await.unwrap();
+        assert!(
+            matches!(result, Err(ExchangeError::NotStored(TokenError::NotConfigured { .. }))),
+            "exchange after instance change answered {result:?}"
+        );
+        let row = gitlab::Entity::find_by_id("gl-s29").one(&db).await.unwrap().unwrap();
+        assert_eq!(row.access_token, None, "exchanged token stored on the new instance");
+        assert!(new_seen.lock().unwrap().is_empty(), "new instance was asked");
+
+        // Secret-only change while the code is on its way: stored.
+        let hold2 = Arc::new(tokio::sync::Notify::new());
+        let (base2, seen2) =
+            start_fake_token_host(Some(Arc::clone(&hold2)), "gl-ex2-access", "gl-ex2-refresh")
+                .await;
+        gitlab::ActiveModel {
+            gitlab_id: Set("gl-s29b".to_owned()),
+            gitlab_url: Set(base2),
+            gitlab_internal_url: Set(None),
+            application_id: Set(Some("app-s29".to_owned())),
+            redirect_uri: Set(None),
+            secret: Set(Some("app-secret-s29".to_owned())),
+            access_token: Set(None),
+            refresh_token: Set(None),
+            group_name: Set(None),
+            expires_at: Set(None),
+            git_provider_id: Set("gp-s29".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let db_task = db.clone();
+        let exchanging = tokio::spawn(async move {
+            exchange_code(
+                &db_task,
+                None,
+                TokenHost::Gitlab,
+                "gl-s29b",
+                "code-s29b",
+                "https://example.com/cb",
+            )
+            .await
+        });
+        wait_seen(&seen2).await;
+        let row = gitlab::Entity::find_by_id("gl-s29b").one(&db).await.unwrap().unwrap();
+        let mut active: gitlab::ActiveModel = row.into();
+        active.secret = Set(Some("app-secret-rotated".to_owned()));
+        active.update(&db).await.unwrap();
+        hold2.notify_one();
+        exchanging.await.unwrap().unwrap();
+        let token = access_token(&db, None, TokenHost::Gitlab, "gl-s29b").await.unwrap();
+        assert_eq!(token, "gl-ex2-access");
+
+        // Gitea kept the same way.
+        let hold3 = Arc::new(tokio::sync::Notify::new());
+        let (gt_old, gt_seen) =
+            start_fake_token_host(Some(Arc::clone(&hold3)), "gt-ex-access", "gt-ex-refresh").await;
+        gitea::ActiveModel {
+            gitea_id: Set("gt-s29".to_owned()),
+            gitea_url: Set(gt_old),
+            gitea_internal_url: Set(None),
+            redirect_uri: Set(None),
+            client_id: Set(Some("cid-s29".to_owned())),
+            client_secret: Set(Some("gt-secret-s29".to_owned())),
+            git_provider_id: Set("gp-s29".to_owned()),
+            access_token: Set(None),
+            refresh_token: Set(None),
+            expires_at: Set(None),
+            scopes: Set(None),
+            last_authenticated_at: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let db_task = db.clone();
+        let exchanging = tokio::spawn(async move {
+            exchange_code(
+                &db_task,
+                None,
+                TokenHost::Gitea,
+                "gt-s29",
+                "code-gt29",
+                "https://example.com/cb",
+            )
+            .await
+        });
+        wait_seen(&gt_seen).await;
+        let row = gitea::Entity::find_by_id("gt-s29").one(&db).await.unwrap().unwrap();
+        let mut active: gitea::ActiveModel = row.into();
+        active.gitea_url = Set(new_base.clone());
+        active.update(&db).await.unwrap();
+        hold3.notify_one();
+        let result = exchanging.await.unwrap();
+        assert!(
+            matches!(result, Err(ExchangeError::NotStored(TokenError::NotConfigured { .. }))),
+            "gitea exchange after instance change answered {result:?}"
+        );
+    }
 }

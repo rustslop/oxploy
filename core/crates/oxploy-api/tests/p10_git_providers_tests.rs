@@ -969,3 +969,292 @@ async fn token_refresh_concurrent_one_refresh_and_broken() {
     );
     assert_eq!(refused.kind, oxploy_providers::Refusal::MissingScope);
 }
+
+// ---------------------------------------------------------------------------
+// Helpers for S04-S06: an application made through the API, raw webhook
+// sends, deployment counting.
+// ---------------------------------------------------------------------------
+
+async fn make_project_env_app(state: &AppState, app_name: &str) -> String {
+    let (status, body, _) = send(
+        state,
+        MAKER_TOKEN,
+        "POST",
+        "/projects",
+        Some(json!({"name": "P10 Project", "organization_id": ORG})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create project: {body}");
+    let project_id = body["id"].as_str().unwrap().to_owned();
+    let (status, body, _) = send(
+        state,
+        MAKER_TOKEN,
+        "POST",
+        &format!("/projects/{project_id}/environments"),
+        Some(json!({"name": "p10env", "project_id": project_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create env: {body}");
+    let (status, body, _) = send(
+        state,
+        MAKER_TOKEN,
+        "POST",
+        "/applications",
+        Some(json!({"name": app_name, "project_id": project_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create app: {body}");
+    body["id"].as_str().unwrap().to_owned()
+}
+
+async fn update_app(
+    state: &AppState,
+    app_id: &str,
+    f: impl Fn(&mut oxploy_infra::db::entities::application::ActiveModel),
+) {
+    use oxploy_infra::db::entities::application;
+    let model =
+        application::Entity::find_by_id(app_id.to_owned()).one(&state.db).await.unwrap().unwrap();
+    let mut active: application::ActiveModel = model.into();
+    f(&mut active);
+    active.update(&state.db).await.unwrap();
+}
+
+async fn deployments_of(state: &AppState, app_id: &str) -> usize {
+    use oxploy_infra::db::entities::deployment;
+    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+    deployment::Entity::find()
+        .filter(deployment::Column::ApplicationId.eq(app_id))
+        .count(&state.db)
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap()
+}
+
+async fn send_raw(
+    state: &AppState,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> (StatusCode, Value, String) {
+    let app = routers::build_api_v1_no_rate_limit(state).with_state(state.clone());
+    let mut builder = Request::builder().method(method).uri(uri);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    if !body.is_empty() {
+        builder = builder.header("content-type", "application/json");
+    }
+    let req = builder.body(Body::from(body.to_owned())).unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 10_000_000).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "_raw": text.clone() }));
+    (status, value, text)
+}
+
+fn sign(secret: &str, body: &str) -> String {
+    format!(
+        "sha256={}",
+        oxploy_providers::SignatureHash::Sha256.sign(secret, body.as_bytes()).unwrap()
+    )
+}
+
+fn sealed_with(key: &[u8], plain: &str) -> String {
+    format!("enc:{}", oxploy_auth::encrypt(key, plain).unwrap())
+}
+
+fn github_push_body() -> String {
+    json!({
+        "ref": "refs/heads/main",
+        "after": "abc123",
+        "repository": {"full_name": "acme/api", "html_url": "https://github.com/acme/api"},
+        "commits": [{"id": "abc123", "message": "feat: thing", "added": ["src/main.rs"], "modified": [], "removed": []}]
+    })
+    .to_string()
+}
+
+/// P10.S04 (GIT-014): a GitHub push signed with the manual secret of an
+/// application with no GitHub account queues its deploy; a bad signature
+/// and no signature get 401 with none queued.
+#[tokio::test]
+async fn webhook_manual_github_push_deploys_and_bad_signature_401() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    let app_id = make_project_env_app(&state, "p10-manual-app").await;
+    update_app(&state, &app_id, |a| {
+        use oxploy_infra::db::entities::enums::SourceType;
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "manual-gh-secret")));
+    })
+    .await;
+
+    let body = github_push_body();
+    let good = sign("manual-gh-secret", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &good)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["status"], "triggered", "{value}");
+    assert_eq!(value["count"], 1, "{value}");
+    assert_eq!(value["authenticated_by"], "manual_secret", "{value}");
+    assert_eq!(deployments_of(&state, &app_id).await, 1, "signed push queued no deploy");
+
+    let bad = sign("wrong-secret", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &bad)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{value}");
+    assert_eq!(deployments_of(&state, &app_id).await, 1, "bad signature queued a deploy");
+
+    let (status, value, _) =
+        send_raw(&state, "POST", "/github/webhook", &[("x-github-event", "push")], &body).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{value}");
+    assert_eq!(deployments_of(&state, &app_id).await, 1, "unsigned push queued a deploy");
+}
+
+/// P10.S04 (GIT-015, GIT-017, GIT-021): a registry push deploys only the
+/// docker application of the image and tag it names; a signed Soft Serve
+/// push deploys its git application; repository detection reads a public
+/// repository and its default branch through a connected provider when
+/// git ls-remote is refused.
+#[tokio::test]
+async fn webhook_manual_registry_softserve_and_detect() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+
+    // Registry push (GIT-017).
+    let reg_app = make_project_env_app(&state, "p10-registry-app").await;
+    update_app(&state, &reg_app, |a| {
+        use oxploy_infra::db::entities::enums::SourceType;
+        a.source_type = Set(SourceType::Docker);
+        a.docker_image = Set(Some("acme/api:v1".to_owned()));
+        a.refresh_token = Set(Some("reg-token-s04".to_owned()));
+    })
+    .await;
+    let push =
+        json!({"repository": {"repo_name": "acme/api"}, "push_data": {"tag": "v1"}}).to_string();
+    let (status, value, _) = send_raw(&state, "POST", "/deploy/reg-token-s04", &[], &push).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["deployed"], true, "{value}");
+    assert_eq!(deployments_of(&state, &reg_app).await, 1);
+    let push2 =
+        json!({"repository": {"repo_name": "acme/api"}, "push_data": {"tag": "v2"}}).to_string();
+    let (status, value, _) = send_raw(&state, "POST", "/deploy/reg-token-s04", &[], &push2).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["deployed"], false, "{value}");
+    assert!(value["reason"].as_str().unwrap().contains("not the image"), "{value}");
+    assert_eq!(deployments_of(&state, &reg_app).await, 1, "wrong tag deployed");
+
+    // Soft Serve push (GIT-021).
+    let ss_app = make_project_env_app(&state, "p10-softserve-app").await;
+    update_app(&state, &ss_app, |a| {
+        use oxploy_infra::db::entities::enums::SourceType;
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_soft_serve = Set(Some(sealed_with(&key_vec, "ss-secret")));
+    })
+    .await;
+    let ss_body = json!({
+        "ref": "refs/heads/main",
+        "after": "deadbeef",
+        "repository": {"name": "api"},
+        "commits": [{"id": "deadbeef", "message": "feat ss", "added": ["a.txt"], "modified": [], "removed": []}]
+    })
+    .to_string();
+    let ss_sig = sign("ss-secret", &ss_body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/soft-serve/webhook",
+        &[("x-softserve-event", "push"), ("x-softserve-signature", &ss_sig)],
+        &ss_body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["status"], "triggered", "{value}");
+    assert_eq!(deployments_of(&state, &ss_app).await, 1, "signed Soft Serve push queued no deploy");
+    let ss_bad = sign("wrong", &ss_body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/soft-serve/webhook",
+        &[("x-softserve-event", "push"), ("x-softserve-signature", &ss_bad)],
+        &ss_body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{value}");
+    assert_eq!(deployments_of(&state, &ss_app).await, 1);
+
+    // Detection through a provider (GIT-015).
+    let fake = FakeHttp::start(vec![route(
+        "GET",
+        "/api/v4/projects/group%2Fproject",
+        200,
+        r#"{"id":1,"path_with_namespace":"group/project","visibility":"public","default_branch":"trunk","description":"d","http_url_to_repo":"https://example.com/group/project.git","ssh_url_to_repo":"git@example.com:group/project.git"}"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-detect-s04", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-detect-s04".to_owned()),
+        gitlab_url: Set(fake.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(None),
+        redirect_uri: Set(None),
+        secret: Set(None),
+        access_token: Set(Some("gl-detect-token".to_owned())),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(Some(future_ts())),
+        git_provider_id: Set("gp-detect-s04".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let uri = format!(
+        "/repositories/detect?url={}/group/project.git&provider_id=gp-detect-s04",
+        fake.base_url()
+    );
+    let (status, value, _) = send(&state, MAKER_TOKEN, "GET", &uri, None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["public"], true, "{value}");
+    assert_eq!(value["default_branch"], "trunk", "{value}");
+    assert_eq!(value["source"], "provider", "{value}");
+
+    // Nothing could read it: public and default_branch absent, reason given.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "GET",
+        "/repositories/detect?url=http://127.0.0.1:1/acme/api.git",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(value.get("public").is_none(), "{value}");
+    assert!(value.get("default_branch").is_none(), "{value}");
+    assert!(value["reason"].is_string(), "{value}");
+}

@@ -12,6 +12,7 @@ pub mod app_git_railpack;
 pub mod app_image_deploy;
 pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
+pub mod app_rollback;
 pub mod app_stop_start_delete;
 pub mod app_zip_upload;
 pub mod backup_restore_postgres;
@@ -127,6 +128,11 @@ pub fn all() -> Vec<Scenario> {
             app_zip_upload::run,
         ),
         Scenario::runnable(
+            "app_rollback",
+            "Deploy v1, then v2, then roll back: v1 serves with no build, and cleanup keeps its image",
+            app_rollback::run,
+        ),
+        Scenario::runnable(
             "git_options",
             "A pinned commit deploys that commit; unpinning deploys the tip",
             git_options::run,
@@ -205,6 +211,7 @@ mod tests {
         expected.push("app_git_railpack");
         expected.push("db_lifecycle");
         expected.push("app_zip_upload");
+        expected.push("app_rollback");
         expected.push("git_options");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -261,6 +268,7 @@ mod tests {
                         | "db_lifecycle"
                         | "app_git_railpack"
                         | "app_zip_upload"
+                        | "app_rollback"
                         | "git_options"
                 )
             })

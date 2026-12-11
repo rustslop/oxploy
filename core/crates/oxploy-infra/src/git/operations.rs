@@ -663,6 +663,7 @@ fn make_callbacks(auth: &GitAuth, url: &str) -> Result<RemoteCallbacks<'static>,
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+#[allow(clippy::print_stderr, clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
     use std::path::PathBuf;

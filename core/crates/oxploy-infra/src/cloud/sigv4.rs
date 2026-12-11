@@ -100,7 +100,7 @@ impl SigV4<'_> {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
+#[allow(clippy::expect_used, clippy::similar_names)]
 mod tests {
     use super::*;
     use chrono::TimeZone as _;

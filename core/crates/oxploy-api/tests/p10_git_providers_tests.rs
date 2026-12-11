@@ -3003,3 +3003,102 @@ async fn repo_url_of_source() {
         .unwrap();
     assert_eq!(row.pull_request_url, "https://gitlab.example.com/ns/repo/-/merge_requests/7");
 }
+
+/// P10.S23 (GIT-039): branch of an application answer names the branch its
+/// clone reads: the column of its host where it holds something, else the
+/// shared branch; a PATCH answers the branch it wrote, and its repo_url
+/// lands in the column repository lands in.
+#[tokio::test]
+async fn application_branch_of_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let app_id = make_project_env_app(&state, "p10-branch-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.gitlab_branch = Set(Some("dev".to_owned()));
+        a.gitlab_path_namespace = Set(Some("acme".to_owned()));
+        a.gitlab_repository = Set(Some("api".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+    assert_eq!(value["repo_url"], "https://gitlab.com/acme/api", "{value}");
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app_id}"),
+        Some(json!({"branch": "release"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "release", "{value}");
+
+    // The list answers the same branch.
+    let (status, value, _) = send(&state, MAKER_TOKEN, "GET", "/applications", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let rows = value["data"].as_array().expect("applications data");
+    let row = rows.iter().find(|r| r["id"] == app_id).expect("app in list");
+    assert_eq!(row["branch"], "release", "{row}");
+
+    // Gitea and Bitbucket answer their host branch the same way.
+    for (name, source) in
+        [("p10-gt-branch-app", SourceType::Gitea), ("p10-bb-branch-app", SourceType::Bitbucket)]
+    {
+        let id = make_project_env_app(&state, name).await;
+        update_app(&state, &id, |a| {
+            a.source_type = Set(source);
+            match source {
+                SourceType::Gitea => a.gitea_branch = Set(Some("dev".to_owned())),
+                _ => a.bitbucket_branch = Set(Some("dev".to_owned())),
+            }
+        })
+        .await;
+        let (status, value, _) =
+            send(&state, MAKER_TOKEN, "GET", &format!("/applications/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["branch"], "dev", "{value}");
+    }
+
+    // A host column of blanks alone falls back to the shared branch.
+    let blank_id = make_project_env_app(&state, "p10-blank-branch-app").await;
+    update_app(&state, &blank_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.gitlab_branch = Set(Some("  ".to_owned()));
+        a.branch = Set(Some("shared".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{blank_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "shared", "{value}");
+
+    // repo_url of a PATCH lands where repository lands.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app_id}"),
+        Some(json!({"repo_url": "https://gitlab.com/acme/other.git"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://gitlab.com/acme/other.git", "{value}");
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(app_id.clone())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.gitlab_repository.as_deref(),
+        Some("https://gitlab.com/acme/other.git"),
+        "{row:?}"
+    );
+}

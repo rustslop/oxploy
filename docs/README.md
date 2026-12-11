@@ -32,7 +32,7 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 | Pier | 40 | 0 | 21 | 19 | 0% |
 | Temps | 81 | 0 | 23 | 58 | 0% |
 | Ployer | 8 | 0 | 8 | 0 | 0% |
-| Oxploy engineering (O) | 308 | 76 | 202 | 30 | 25% |
+| Oxploy engineering (O) | 308 | 77 | 201 | 30 | 25% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -42,7 +42,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 27 | 43 | 40 | 2 | 1 | 93% | 3 | — |
 | P01 | [Test harness](plans/01-test-harness.md) | 21 | 28 | 18 | 6 | 4 | 64% | 17 | P00 |
-| P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 6 | 27 | 0 | 18% | 33 | P00, P01 |
+| P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 7 | 26 | 0 | 21% | 32 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 2 | 18 | 0 | 10% | 35 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 39 | 8 | 31 | 0 | 21% | 51 | P00, P01, P02, P03 |
 | P05 | [Applications and builds](plans/05-applications.md) | 31 | 91 | 29 | 62 | 0 | 32% | 87 | P00, P01, P02, P03, P04, P10 |
@@ -68,7 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 0 | 0 | 9 | 0% | 27 | P18 |
 | P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 0 | 0 | 9 | 0% | 61 | P18, P23 |
 
-**Rough effort to 1.0: 868 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 867 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

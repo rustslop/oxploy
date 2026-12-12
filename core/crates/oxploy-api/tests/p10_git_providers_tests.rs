@@ -4387,3 +4387,79 @@ async fn preview_matches_clone_fallback() {
     assert_eq!(previews_of(&state, &app_id).await.len(), 2, "dev-base PR queued a preview");
     let _ = status;
 }
+
+/// P10.S44 (GIT-060): a hand-made preview of a git application with no
+/// custom_git_url carries the pull-request address built from the URL
+/// its shared repository holds; a custom_git_url wins alone, and a
+/// repository that is no URL of its own keeps the request's address.
+#[tokio::test]
+async fn manual_preview_url_clone_fallback() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let sha = "b".repeat(40);
+    let deploy_preview = |state: &AppState, app_id: String, sha: &str| {
+        let state = state.clone();
+        let sha = sha.to_owned();
+        async move {
+            let (status, value, _) = send(
+                &state,
+                MAKER_TOKEN,
+                "POST",
+                &format!("/applications/{app_id}/preview-deploy"),
+                Some(json!({"branch": "feat-x", "commit_sha": sha.clone(), "pull_request_number": 7})),
+            )
+            .await;
+            assert!(
+                matches!(status, StatusCode::OK | StatusCode::CREATED | StatusCode::ACCEPTED),
+                "{status} {value}"
+            );
+            let preview_id = value["preview_id"].as_str().unwrap().to_owned();
+            oxploy_infra::db::entities::preview_deployment::Entity::find_by_id(preview_id)
+                .one(&state.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .pull_request_url
+        }
+    };
+
+    let app_id = make_project_env_app(&state, "alphaurl-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.repository = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+    assert_eq!(
+        deploy_preview(&state, app_id.clone(), &sha).await,
+        "https://git.example.com/acme/api/pull/7"
+    );
+
+    let app2 = make_project_env_app(&state, "betaurl2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://custom.example.com/acme/api.git".to_owned()));
+        a.repository = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+    assert_eq!(
+        deploy_preview(&state, app2.clone(), &sha).await,
+        "https://custom.example.com/acme/api/pull/7"
+    );
+
+    // No URL of its own in either column: the request's address is empty
+    // (none was given), not a built one.
+    let app3 = make_project_env_app(&state, "gammaurl-app").await;
+    update_app(&state, &app3, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.repository = Set(Some("api".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+    assert_eq!(deploy_preview(&state, app3.clone(), &sha).await, "");
+}

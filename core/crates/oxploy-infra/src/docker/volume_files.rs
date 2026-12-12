@@ -370,3 +370,34 @@ pub async fn delete_file(
         .await
         .map(|_| ())
 }
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contained_paths_normalize_and_refuse_traversal() {
+        assert_eq!(contained_path("/").unwrap(), "/");
+        assert_eq!(contained_path("/a/b.txt").unwrap(), "/a/b.txt");
+        assert_eq!(contained_path("/a/./b").unwrap(), "/a/b");
+        assert_eq!(contained_path("/a//b").unwrap(), "/a/b");
+        for bad in ["", "relative", "/../etc/passwd", "/a/../../b", "/a\\b", "/a\0b", "/.."] {
+            assert!(
+                matches!(contained_path(bad), Err(VolumeFileError::InvalidInput(_))),
+                "{bad:?}"
+            );
+        }
+        let too_long = format!("/{}", "a".repeat(5000));
+        assert!(contained_path(&too_long).is_err());
+    }
+
+    #[test]
+    fn volume_names_follow_docker_rules() {
+        assert!(is_volume_name("vol-1"));
+        assert!(is_volume_name("vol.1_name"));
+        assert!(!is_volume_name(""));
+        assert!(!is_volume_name("a/b"));
+        assert!(!is_volume_name("a b"));
+        assert!(!is_volume_name(&"a".repeat(256)));
+    }
+}

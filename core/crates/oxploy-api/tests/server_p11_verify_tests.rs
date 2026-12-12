@@ -604,3 +604,39 @@ async fn cloud_init_scripts_and_cloud_delete_guard() {
     let (status, _body) = call(&state, "GET", "/servers/srv-cloud").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn docker_tools_traversal_and_lookup() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    // A traversal path is refused before any container is started.
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/docker/volumes/testvol/file?path=/../../etc/passwd",
+        json!({"content": "x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    // A well-formed path on a missing volume is a 404 from Docker itself.
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/docker/volumes/testvol/file?path=/ok.txt",
+        json!({"content": "x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    // The by-name container lookup answers from the local daemon: nothing
+    // matches a name that was never created.
+    let (status, body) = call(
+        &state,
+        "GET",
+        "/docker/containers/by-app-name?app_name=zzz-no-such-app-12345&server_id=local",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!([]), "{body}");
+}

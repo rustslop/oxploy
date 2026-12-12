@@ -950,6 +950,7 @@ mod tests {
         use std::path::Path;
 
         struct NoDockerHost;
+        #[allow(clippy::unused_async_trait_impl)]
         impl ProcessExecutor for NoDockerHost {
             async fn exec(&self, command: &str) -> Result<ProcessOutput, crate::error::InfraError> {
                 let out = |exit_code, stdout: &str, stderr: &str| {
@@ -1033,5 +1034,97 @@ mod tests {
             assert!(check.passed, "{name} should pass on this host: {}", check.detail);
         }
         assert!(!report.swarm_active);
+    }
+
+    /// The six distros of P11.S02's matrix, at the level the scripts can be
+    /// checked without a machine of each: every one maps to its package
+    /// manager, its prerequisites script installs through that manager and
+    /// changes nothing where all is there, and its Docker install follows
+    /// that manager's branch.
+    #[test]
+    fn six_distro_matrix_scripts() {
+        let matrix = [
+            ("ubuntu", "apt"),
+            ("debian", "apt"),
+            ("fedora", "dnf"),
+            ("almalinux", "yum"),
+            ("rocky", "yum"),
+            ("alpine", "apk"),
+        ];
+        for (id, manager) in matrix {
+            let distro = detect_distro(id);
+            assert_eq!(distro.id, id, "{id}");
+            assert_eq!(distro.package_manager, manager, "{id}");
+            let script = prerequisites_script(manager);
+            assert!(
+                script.contains(&install_command(manager)),
+                "{id}: prerequisites must install through {manager}"
+            );
+            for (_, package) in PREREQUISITES {
+                assert!(script.contains(package), "{id}: script must name {package}");
+            }
+            assert!(script.contains("command -v"), "{id}: looks before it installs");
+            assert!(
+                script.contains("Prerequisites already installed"),
+                "{id}: running it again changes nothing"
+            );
+            let install = docker_install_script(&distro);
+            match manager {
+                "apk" => assert!(install.contains("apk add docker"), "{id}: {install}"),
+                "yum" => {
+                    assert!(install.contains("get.docker.com"), "{id}: {install}");
+                    assert!(
+                        install.contains("download.docker.com/linux/centos"),
+                        "{id}: {install}"
+                    );
+                }
+                "dnf" => {
+                    assert!(install.contains("get.docker.com"), "{id}: {install}");
+                    assert!(
+                        install.contains("download.docker.com/linux/fedora"),
+                        "{id}: {install}"
+                    );
+                }
+                _ => assert!(install.contains("get.docker.com"), "{id}: {install}"),
+            }
+        }
+    }
+
+    #[test]
+    fn docker_script_guards_snap_and_is_idempotent() {
+        for id in ["ubuntu", "debian", "fedora", "almalinux", "rocky", "alpine"] {
+            let script = docker_script(&detect_distro(id));
+            assert!(script.contains("snap remove docker"), "{id}: snap Docker is removed");
+            assert!(script.contains("Docker already installed"), "{id}: looks first");
+            assert!(script.contains("is answering"), "{id}: waits for the daemon");
+        }
+    }
+
+    #[test]
+    fn swarm_network_and_directories_scripts_are_idempotent() {
+        assert!(SWARM_INIT_SCRIPT.contains("Node already in a Swarm"));
+        assert!(SWARM_INIT_SCRIPT.contains("exit 1"));
+        assert!(NETWORK_SCRIPT.contains("already exists"));
+        assert!(NETWORK_SCRIPT.contains("Swarm worker"));
+        let dirs = directories_script();
+        for dir in OXPLOY_DIRS {
+            assert!(dirs.contains(dir), "directories script must make {dir}");
+        }
+    }
+
+    #[test]
+    fn build_server_releases_cover_the_three_builders() {
+        let names: Vec<&str> = BUILDER_RELEASES.iter().map(|release| release.0).collect();
+        assert_eq!(names, ["nixpacks", "railpack", "pack"]);
+        assert!(BUILDER_INSTALL_HEAD.contains("git-lfs is not installed"));
+        assert!(BUILDER_INSTALL_HEAD.contains("sha256sum -c"));
+        assert!(BUILDER_INSTALL_HEAD.contains("already installed"));
+        for release in &BUILDER_RELEASES {
+            assert!(!release.3.is_empty() && !release.4.is_empty(), "{}", release.0);
+            for sha in [release.5, release.6] {
+                assert_eq!(sha.len(), 64, "{}: sha256 of {}", release.0, release.3);
+                assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()), "{}: sha256", release.0);
+            }
+        }
     }
 }

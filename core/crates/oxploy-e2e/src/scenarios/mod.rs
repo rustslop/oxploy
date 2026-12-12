@@ -19,6 +19,7 @@ pub mod db_lifecycle;
 pub mod db_postgres_persistence;
 pub mod doctor;
 pub mod notification_on_deploy;
+pub mod provision_matrix;
 pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
@@ -109,6 +110,11 @@ pub fn all() -> Vec<Scenario> {
             "The two-node topology: a remote node on the test network, registered over the API, and which node holds a service",
             two_node_smoke::run,
         ),
+        Scenario::two_nodes(
+            "provision_matrix",
+            "A remote node is provisioned through the API, validates, and a second provisioning changes nothing",
+            provision_matrix::run,
+        ),
         Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
@@ -186,6 +192,7 @@ mod tests {
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
         expected.push("two_node_smoke");
+        expected.push("provision_matrix");
         expected.push("db_lifecycle");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -234,7 +241,10 @@ mod tests {
         let core: Vec<Scenario> = all()
             .into_iter()
             .filter(|scenario| {
-                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle")
+                !matches!(
+                    scenario.name,
+                    "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle" | "provision_matrix"
+                )
             })
             .collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");

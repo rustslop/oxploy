@@ -17,6 +17,7 @@ test("an application's page opens with its sections", async ({ page }) => {
 		"Security",
 		"Resources",
 		"Health Check",
+		"Health Monitor",
 		"Swarm",
 		"Hooks",
 		"Deployments",

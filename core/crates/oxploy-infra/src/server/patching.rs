@@ -652,3 +652,75 @@ pub const REBOOT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The time between two probes of a server that reboots.
 pub const REBOOT_PROBE_INTERVAL: Duration = Duration::from_secs(3);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_manager_follows_the_distro() {
+        for id in ["ubuntu", "debian", "linuxmint", "pop", "kali", "raspbian"] {
+            assert_eq!(PackageManager::from_distro(id), Some(PackageManager::Apt), "{id}");
+        }
+        for id in ["fedora", "almalinux", "rocky", "centos", "rhel", "ol", "amzn"] {
+            assert_eq!(PackageManager::from_distro(id), Some(PackageManager::Dnf), "{id}");
+        }
+        for id in ["sles", "opensuse-leap", "opensuse-tumbleweed"] {
+            assert_eq!(PackageManager::from_distro(id), Some(PackageManager::Zypper), "{id}");
+        }
+        for id in ["arch", "manjaro", "manjaro-arm", "endeavouros"] {
+            assert_eq!(PackageManager::from_distro(id), Some(PackageManager::Pacman), "{id}");
+        }
+        assert_eq!(PackageManager::from_distro("alpine"), Some(PackageManager::Apk));
+        assert_eq!(PackageManager::from_distro("nixos"), None);
+        assert_eq!(PackageManager::from_distro(""), None);
+        assert_eq!(PackageManager::Apt.as_str(), "apt");
+        assert_eq!(PackageManager::Dnf.as_str(), "dnf");
+        assert_eq!(PackageManager::Zypper.as_str(), "zypper");
+        assert_eq!(PackageManager::Pacman.as_str(), "pacman");
+        assert_eq!(PackageManager::Apk.as_str(), "apk");
+        assert!(!PackageManager::Pacman.updates_one_package());
+        assert!(PackageManager::Apt.updates_one_package());
+        assert!(PackageManager::Apt.has_automatic_security_updates());
+        assert!(PackageManager::Dnf.has_automatic_security_updates());
+        assert!(!PackageManager::Apk.has_automatic_security_updates());
+        assert!(!PackageManager::Zypper.has_automatic_security_updates());
+        assert!(!PackageManager::Pacman.has_automatic_security_updates());
+        for marker in ["PM=apt", "PM=dnf", "PM=zypper", "PM=pacman", "PM=apk"] {
+            assert!(READ_MANAGER.contains(marker), "READ_MANAGER must set {marker}");
+        }
+    }
+
+    #[test]
+    fn update_script_branches_per_manager() {
+        let apt_all = update_script(PackageManager::Apt, None);
+        assert!(apt_all.contains("apt-get"), "{apt_all}");
+        assert!(apt_all.contains("--force-confdef"), "{apt_all}");
+        let apt_one = update_script(PackageManager::Apt, Some("curl"));
+        assert!(apt_one.contains("install --only-upgrade 'curl'"), "{apt_one}");
+        assert!(update_script(PackageManager::Dnf, None).contains("dnf upgrade -y"));
+        assert!(update_script(PackageManager::Dnf, Some("curl")).contains("dnf upgrade -y 'curl'"));
+        assert!(
+            update_script(PackageManager::Zypper, None).contains("zypper --non-interactive update")
+        );
+        assert!(update_script(PackageManager::Pacman, None).contains("pacman -Syu --noconfirm"));
+        assert_eq!(update_script(PackageManager::Pacman, Some("curl")), "");
+        assert!(update_script(PackageManager::Apk, None).contains("apk upgrade"));
+        assert!(update_script(PackageManager::Apk, Some("curl")).contains("apk upgrade 'curl'"));
+    }
+
+    #[test]
+    fn validators() {
+        assert!(is_time_of_day("00:00"));
+        assert!(is_time_of_day("23:59"));
+        assert!(!is_time_of_day("24:00"));
+        assert!(!is_time_of_day("12:60"));
+        assert!(!is_time_of_day("1:00"));
+        assert!(!is_time_of_day("noon"));
+        assert!(is_package_name("curl"));
+        assert!(is_package_name("libfoo++1.2-3"));
+        assert!(!is_package_name(""));
+        assert!(!is_package_name("curl;rm -rf /"));
+        assert!(!is_package_name("curl && id"));
+        assert!(!is_package_name("$(id)"));
+    }
+}

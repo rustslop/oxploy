@@ -45,8 +45,11 @@ const S3_PORT: u16 = 8333;
 /// How many tries the throwaway containers get to answer, two seconds apart.
 const STARTUP_TRIES: usize = 90;
 
-/// How long the server gets to leave before it is killed.
-const SHUTDOWN: Duration = Duration::from_secs(20);
+/// How long the server gets to leave before it is killed. A server asked to
+/// stop while a job runs lets that job go only when its grace period (30 s)
+/// ends, and the pool then gets ten seconds more (P02.S06), so the wait must
+/// cover both.
+const SHUTDOWN: Duration = Duration::from_secs(60);
 
 /// How many lines of the server log a failed run prints.
 const LOG_LINES: usize = 80;
@@ -93,6 +96,9 @@ pub struct Options {
     /// of a privileged Docker host: the README says what that asks of the
     /// network it is on.
     pub bind: Option<SocketAddr>,
+    /// Whether the product under test deploys to the standalone Docker
+    /// runtime instead of Swarm (OXPLOY_E2E_RUNTIME=standalone, P04.S04).
+    pub standalone: bool,
 }
 
 impl Options {
@@ -131,6 +137,7 @@ impl Options {
             keep_work_dir: std::env::var_os("OXPLOY_E2E_KEEP_WORK_DIR").is_some(),
             admin_dir: std::env::var_os("OXPLOY_E2E_ADMIN_DIR").map(PathBuf::from),
             bind: bind(std::env::var("OXPLOY_E2E_BIND").ok().as_deref())?,
+            standalone: standalone_runtime(std::env::var("OXPLOY_E2E_RUNTIME").ok().as_deref())?,
         })
     }
 
@@ -149,7 +156,21 @@ impl Options {
             keep_work_dir: false,
             admin_dir: None,
             bind: None,
+            standalone: false,
         }
+    }
+}
+
+/// OXPLOY_E2E_RUNTIME: nothing or swarm is the default Swarm runtime,
+/// standalone selects the plain Docker runtime (P04.S04). Anything else
+/// is an error rather than a silent default.
+pub(crate) fn standalone_runtime(value: Option<&str>) -> Result<bool, E2eError> {
+    match value.map(str::trim) {
+        None | Some("" | "swarm") => Ok(false),
+        Some("standalone") => Ok(true),
+        Some(other) => Err(E2eError::Other(format!(
+            "OXPLOY_E2E_RUNTIME '{other}' is not a runtime (expected 'swarm' or 'standalone')"
+        ))),
     }
 }
 
@@ -546,6 +567,7 @@ impl Env {
 
     /// Where the server under test clones the repository `name` from.
     #[must_use]
+    /// Where the server under test clones the repository `name` from.
     pub fn git_url_of(&self, name: &str) -> String {
         self.git.as_ref().map_or_else(String::new, |git| git.url(name))
     }
@@ -772,6 +794,126 @@ impl Env {
     /// When the throwaway Docker host cannot be asked.
     pub async fn container_exit(&self, name: &str) -> Result<ContainerExit, Failure> {
         Ok(crate::docker::container_exit(self.dd()?, name).await?)
+    }
+
+    /// Inspect the first running container whose name contains the name
+    /// asked for, on node A.
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway Docker host cannot be asked.
+    pub async fn container_details(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::docker::ContainerDetails>, Failure> {
+        Ok(crate::docker::container_details(self.dd()?, name).await?)
+    }
+
+    /// Inspect the first container whose name contains the name asked for
+    /// on the given node, stopped ones included when `all`.
+    ///
+    /// # Errors
+    ///
+    /// When a daemon cannot be asked.
+    pub async fn container_details_on(
+        &self,
+        node: Node,
+        name: &str,
+        all: bool,
+    ) -> Result<Option<crate::docker::ContainerDetails>, Failure> {
+        let docker = self.node(node)?;
+        let found = if all {
+            crate::docker::container_details_all(docker, name).await?
+        } else {
+            crate::docker::container_details(docker, name).await?
+        };
+        Ok(found)
+    }
+
+    /// Kill the first running container whose name contains the name asked
+    /// for, on node A.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such container, or a daemon cannot be asked.
+    pub async fn kill_container_named(&self, name: &str) -> Result<(), Failure> {
+        let id = self
+            .container(name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no running container named {name}")))?;
+        Ok(crate::docker::kill_container(self.dd()?, &id).await?)
+    }
+
+    /// Kill the first running container whose name contains the name asked
+    /// for, on the given node.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such container, or a daemon cannot be asked.
+    pub async fn kill_container_on(&self, node: Node, name: &str) -> Result<(), Failure> {
+        let docker = self.node(node)?;
+        let id = crate::docker::container_id(docker, name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no running container named {name}")))?;
+        Ok(crate::docker::kill_container(docker, &id).await?)
+    }
+
+    /// The last lines of a container's log, by the name it is found under,
+    /// on node A.
+    ///
+    /// # Errors
+    ///
+    /// When a daemon cannot be asked.
+    pub async fn container_logs(&self, name: &str, lines: usize) -> Result<String, Failure> {
+        let id = self
+            .container(name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no container named {name} is running")))?;
+        Ok(crate::docker::logs(self.dd()?, &id, lines).await?)
+    }
+
+    /// The last lines of a container's log on the given node, by the name
+    /// it is found under there (stopped containers included).
+    ///
+    /// # Errors
+    ///
+    /// When a daemon cannot be asked.
+    pub async fn container_logs_on(
+        &self,
+        node: Node,
+        name: &str,
+        lines: usize,
+    ) -> Result<String, Failure> {
+        let docker = self.node(node)?;
+        let id = crate::docker::container_id(docker, name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no container named {name} is running")))?;
+        Ok(crate::docker::logs(docker, &id, lines).await?)
+    }
+
+    /// Whether a service or a running container named by `needle` exists on
+    /// the given node, asked from that node's daemon.
+    ///
+    /// # Errors
+    ///
+    /// When a daemon cannot be asked.
+    pub async fn exists_on(&self, node: Node, needle: &str) -> Result<bool, Failure> {
+        let inventory = crate::docker::inventory(self.node(node)?).await?;
+        Ok(!inventory.named(needle).is_empty())
+    }
+
+    /// The service details of a service on the given node; None when there
+    /// is no such service there.
+    ///
+    /// # Errors
+    ///
+    /// When a daemon cannot be asked.
+    pub async fn service_on(
+        &self,
+        node: Node,
+        name: &str,
+    ) -> Result<Option<crate::docker::ServiceDetails>, Failure> {
+        Ok(crate::docker::service(self.node(node)?, name).await?)
     }
 
     /// `docker exec` in the first running container whose name contains `name`.
@@ -1412,6 +1554,29 @@ impl Env {
                     &[(crate::git::PAGE, crate::git::FIRST_PAGE)],
                 )?),
             ),
+            (
+                crate::git::ENVFLAGS_REPO,
+                Arc::new(GitRepo::write(
+                    &self.work_dir.join(crate::git::ENVFLAGS_REPO),
+                    &[
+                        (crate::git::PAGE, crate::git::FIRST_PAGE),
+                        ("Dockerfile", crate::git::ENVFLAGS_DOCKERFILE),
+                        (".env.example", "# an example\nPREFILL_ME=from-example\n"),
+                    ],
+                )?),
+            ),
+            (
+                crate::git::PY_REPO,
+                Arc::new(GitRepo::write(
+                    &self.work_dir.join(crate::git::PY_REPO),
+                    &[
+                        (crate::git::PAGE, crate::git::FIRST_PAGE),
+                        ("server.py", crate::git::PY_SERVER),
+                        ("requirements.txt", "# no dependencies\n"),
+                        ("Procfile", crate::git::PY_PROCFILE),
+                    ],
+                )?),
+            ),
         ])
     }
 
@@ -1427,13 +1592,24 @@ impl Env {
     fn product_env(&self) -> Vec<(String, String)> {
         let docker_host =
             self.dind.map_or_else(|| "127.0.0.1:9".to_owned(), |addr| format!("tcp://{addr}"));
-        vec![
+        let mut env = vec![
             ("DOCKER_HOST".to_owned(), docker_host),
             ("DATABASE_URL".to_owned(), self.postgres_url()),
             ("OXPLOY_DATA_KEY".to_owned(), self.data_key.clone()),
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
-        ]
+        ];
+        if self.options.standalone {
+            env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));
+        }
+        env
+    }
+
+    /// Whether this run deploys to the standalone Docker runtime rather
+    /// than Swarm (OXPLOY_E2E_RUNTIME=standalone).
+    #[must_use]
+    pub fn is_standalone(&self) -> bool {
+        self.options.standalone
     }
 
     async fn oxploy(&self, args: &[&str]) -> Result<std::process::Output, E2eError> {
@@ -1484,9 +1660,20 @@ impl Env {
         )
         .await?;
         let state = self.swarm_state().await?;
-        self.checks.eq("setup started Swarm", state.as_str(), "active");
-        let networks = self.network_count("oxploy-network").await?;
-        self.checks.eq("setup created the shared network", &networks, &1);
+        if self.options.standalone {
+            // A standalone target needs no Swarm: setup may still start
+            // one for the proxy, but deploys must not depend on it.
+            self.checks.is(
+                "setup left a usable daemon for the standalone runtime",
+                !state.is_empty(),
+                || format!("swarm state read {state:?}"),
+            );
+            self.out.line("== Standalone runtime: deploys go to plain Docker containers");
+        } else {
+            self.checks.eq("setup started Swarm", state.as_str(), "active");
+            let networks = self.network_count("oxploy-network").await?;
+            self.checks.eq("setup created the shared network", &networks, &1);
+        }
         self.start_server().await
     }
 
@@ -1566,6 +1753,84 @@ impl Env {
             return false;
         };
         server.kill().await.is_ok()
+    }
+
+    /// Ask the server under test to stop gracefully, as `SIGTERM` does: it
+    /// stops claiming, lets the jobs it runs finish within its grace
+    /// period, and leaves the rest queued. Waits up to [`SHUTDOWN`] for it
+    /// to leave, then kills what is left. Returns whether it left on its
+    /// own.
+    pub async fn terminate_server(&mut self) -> bool {
+        let Some(mut server) = self.server.take() else {
+            return false;
+        };
+        if let Some(pid) = server.id() {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        if timeout(SHUTDOWN, server.wait()).await.is_ok() {
+            return true;
+        }
+        let _ = server.kill().await;
+        let _ = server.wait().await;
+        false
+    }
+
+    /// Whether a process on this host currently has `needle` in its command
+    /// line (`ps -eo args`). The server under test runs on this host, so a
+    /// secret handed to a host process would show here.
+    #[must_use]
+    pub fn host_ps_contains(&self, needle: &str) -> bool {
+        let Ok(output) = std::process::Command::new("ps").args(["-eo", "args"]).output() else {
+            return false;
+        };
+        String::from_utf8_lossy(&output.stdout).contains(needle)
+    }
+
+    /// A path under the temp directory of this host, where the server under
+    /// test (a child of the runner) leaves what a deploy made.
+    #[must_use]
+    pub fn temp_artifact(&self, prefix: &str, deployment_id: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("{prefix}{deployment_id}"))
+    }
+
+    /// Start a plain Docker registry on the host daemon, publishing a fixed
+    /// loopback port in the forwarded block, and return that port: where
+    /// the host reaches it, and so where the server under test logs into it
+    /// from this host.
+    ///
+    /// # Errors
+    ///
+    /// When no port in the block could be bound, or the daemon cannot be
+    /// asked. The container is labelled with the run, so teardown removes it.
+    pub async fn start_registry(&mut self) -> Result<u16, Failure> {
+        let host = self.host()?.clone();
+        // A port from the run id, so two runs rarely want the same one; a
+        // taken port (a crashed run's registry) is passed over.
+        let seed = self
+            .run_id
+            .bytes()
+            .fold(0_usize, |acc, byte| acc.wrapping_mul(31).wrapping_add(usize::from(byte)));
+        for offset in 0..16_usize {
+            let port = 20_000_u16 + u16::try_from((seed + offset) % 128).unwrap_or(0);
+            if crate::docker::start_fixed_port(
+                &host,
+                &self.run_id,
+                "registry",
+                "registry:2",
+                port,
+                5000,
+            )
+            .await
+            .is_ok()
+            {
+                return Ok(port);
+            }
+        }
+        Err(Failure::new("no port in the forwarded block could be bound for a registry"))
     }
 
     /// Start the server again after [`Env::kill_server`], on the same port,
@@ -1824,6 +2089,15 @@ mod tests {
             }
         });
         (addr, asked)
+    }
+
+    #[test]
+    fn runtime_selection_defaults_to_swarm_and_rejects_unknown_runtimes() {
+        assert!(!standalone_runtime(None).unwrap());
+        assert!(!standalone_runtime(Some("")).unwrap());
+        assert!(!standalone_runtime(Some("swarm")).unwrap());
+        assert!(standalone_runtime(Some("standalone")).unwrap());
+        assert!(standalone_runtime(Some("kubernetes")).is_err());
     }
 
     #[tokio::test]

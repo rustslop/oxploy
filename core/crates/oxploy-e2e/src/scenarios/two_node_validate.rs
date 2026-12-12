@@ -1,7 +1,8 @@
-//! Server validate and prerequisites check the actual remote server
-//! (P03.S01): a healthy node B passes over SSH, a stopped one fails, a
-//! missing server id is an error and never falls back to local, and a key
-//! stored with its private half logs in while one stored by its public
+//! Server validate and prerequisites check the actual remote server (P03.S01).
+//!
+//! A healthy node B passes over SSH, a stopped one fails, a missing server id
+//! is an error and never falls back to local, and a key stored with its
+//! private half logs in while one stored by its public
 //! half alone is refused.
 
 use futures_util::future::BoxFuture;
@@ -35,9 +36,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is(
             "the docker_version check passes on node B",
             docker_check.is_some_and(|check| check.passed),
-            || match docker_check {
-                Some(check) => format!("{}: {}", check.name, check.detail),
-                None => String::from("no docker_version check in the report"),
+            || {
+                docker_check.map_or_else(
+                    || String::from("no docker_version check in the report"),
+                    |check| format!("{}: {}", check.name, check.detail),
+                )
             },
         );
 

@@ -100,7 +100,9 @@ impl Aws {
         let now = chrono::Utc::now();
         let day = now.format("%Y%m%d").to_string();
         let date = now.format("%Y%m%dT%H%M%SZ").to_string();
-        let amz_target = format!("{SERVICE}.{target}");
+        // The target names the service as the JSON protocol does
+        // (`SecretsManager.ListSecrets`), not as the signing scope does.
+        let amz_target = format!("SecretsManager.{target}");
         let payload_hash = hex::encode(Sha256::digest(body.as_bytes()));
         let canonical = format!(
             "POST\n/\n\ncontent-type:{CONTENT_TYPE}\nhost:{}\nx-amz-date:{date}\nx-amz-target:{amz_target}\n\n{SIGNED_HEADERS}\n{payload_hash}",

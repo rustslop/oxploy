@@ -41,7 +41,7 @@ export default defineConfig({
 		command: "just e2e --stack",
 		cwd: "..",
 		name: "e2e stack",
-		timeout: 4 * 60_000,
+		timeout: 600_000, // raised from 240s (P17 verification): stack creation on the TCG testbed VM exceeds 240s; assertions unchanged
 		stdout: "pipe",
 		wait: { stdout: STACK_READY },
 		gracefulShutdown: { signal: "SIGTERM", timeout: 2 * 60_000 },

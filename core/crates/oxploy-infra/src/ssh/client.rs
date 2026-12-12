@@ -1,4 +1,4 @@
-//! SSH client wrapper using russh 0.60 and russh-sftp 2.
+//! SSH client wrapper using russh 0.65 and russh-sftp 2.
 
 #![allow(clippy::cast_possible_wrap)]
 
@@ -137,11 +137,15 @@ impl client::Handler for ClientHandler {
 
     // The whole verification finishes synchronously (clippy 1.99:
     // `unused_async_trait_impl`), so return an already-complete future.
+    // russh 0.65 hands the handler a `PublicKeyOrCertificate` (plain host
+    // keys and OpenSSH certificates alike); verification stores and compares
+    // the underlying public key either way, as before.
     fn check_server_key(
         &mut self,
-        server_public_key: &PublicKey,
+        server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> impl Future<Output = Result<bool, Self::Error>> {
-        ready(self.verify_and_store(server_public_key))
+        let public_key = server_public_key.public_key();
+        ready(self.verify_and_store(&public_key))
     }
 
     // Recording the status is synchronous (see `check_server_key` on the
@@ -399,8 +403,8 @@ impl SshClient {
                 }
                 // EOF says no more data is coming; the exit status is a
                 // separate message and can still be on its way, so reading
-                // goes on until the channel closes (a `None` above).
-                ChannelMsg::Eof | ChannelMsg::Close => {}
+                // goes on until the channel closes (a `None` above). Other
+                // messages carry nothing this call needs.
                 _ => {}
             }
         }

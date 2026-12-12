@@ -3787,3 +3787,96 @@ async fn preview_matches_clone_source() {
         "git app on github.com got no preview: {value}"
     );
 }
+
+/// P10.S35 (GIT-051): a git application is deployed by a push to the
+/// repository and branch its clone falls back on: custom_git_url with no
+/// custom branch deploys on the shared branch only, and one with an empty
+/// custom_git_url whose shared repository is its clone URL deploys too.
+#[tokio::test]
+async fn push_matches_clone_fallback() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let app_id = make_project_env_app(&state, "p10-fallback-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s35-secret")));
+    })
+    .await;
+
+    let push = |branch: &str| {
+        json!({
+            "ref": format!("refs/heads/{branch}"),
+            "after": "abc123",
+            "repository": {"full_name": "acme/api", "html_url": "https://git.example.com/acme/api"},
+            "commits": [{"id": "abc123", "message": "feat", "added": ["f.txt"], "modified": [], "removed": []}]
+        })
+        .to_string()
+    };
+
+    let body_main = push("main");
+    let sig_main = sign("gh-s35-secret", &body_main);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig_main)],
+        &body_main,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &app_id).await,
+        1,
+        "push to shared fallback branch did not deploy"
+    );
+
+    let body_dev = push("dev");
+    let sig_dev = sign("gh-s35-secret", &body_dev);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig_dev)],
+        &body_dev,
+    )
+    .await;
+    assert_ne!(value["status"], "triggered", "{value}");
+    assert_eq!(
+        deployments_of(&state, &app_id).await,
+        1,
+        "push to dev deployed a main-fallback app"
+    );
+    let _ = status;
+
+    // Empty custom_git_url: the shared repository URL is the fallback.
+    let app2 = make_project_env_app(&state, "p10-fallback2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.repository = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s35b-secret")));
+    })
+    .await;
+    let sig_b = sign("gh-s35b-secret", &body_main);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig_b)],
+        &body_main,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &app2).await,
+        1,
+        "repository-URL fallback app not deployed: {value}"
+    );
+}

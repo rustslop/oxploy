@@ -8244,4 +8244,87 @@ mod tests {
         let err = build_git_url(&job).unwrap_err().to_string();
         assert!(err.contains("this application has no Git URL: set custom_git_url"), "{err}");
     }
+
+    /// P10.S42 (GIT-058): the job build_application_deploy_job builds for a
+    /// git application carries the shared build_path, as the API job does;
+    /// apply_custom_git leaves it there where the custom build path is
+    /// empty and puts the custom one over it where set.
+    #[tokio::test]
+    async fn cascade_job_of_git_build_path() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        let db = oxploy_test_support::db::create_test_db().await;
+        {
+            use oxploy_infra::db::entities::user;
+            use sea_orm::{ActiveModelTrait, Set};
+            let now = chrono::Utc::now().naive_utc();
+            user::ActiveModel {
+                id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+                first_name: Set("Test".to_owned()),
+                last_name: Set("Cascade".to_owned()),
+                is_registered: Set(true),
+                expiration_date: Set("2099-12-31".to_owned()),
+                created_at_text: Set(now.to_string()),
+                created_at_ts: Set(now),
+                two_factor_enabled: Set(None),
+                email: Set("cascade@jobs.test".to_owned()),
+                email_verified: Set(true),
+                image: Set(None),
+                banned: Set(None),
+                ban_expires: Set(None),
+                ban_reason: Set(None),
+                updated_at: Set(now),
+                role: Set("admin".to_owned()),
+                enable_paid_features: Set(false),
+                allow_impersonation: Set(false),
+                enable_enterprise_features: Set(false),
+                license_key: Set(None),
+                is_valid_enterprise_license: Set(false),
+                stripe_customer_id: Set(None),
+                stripe_subscription_id: Set(None),
+                servers_quantity: Set(0),
+                send_invoice_notifications: Set(false),
+                is_enterprise_cloud: Set(false),
+                bookmarked_templates: Set(None),
+                onboarding_completed_at: Set(None),
+                force_password_reset: Set(false),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        let app = seed_git_application(&db).await;
+
+        let job = crate::transfer::build_application_deploy_job(
+            &db,
+            &app,
+            "dep-s42".into(),
+            "log".into(),
+            None,
+            "/data".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            job.build_path.as_deref(),
+            Some("app"),
+            "cascade job lost the shared build_path"
+        );
+        let job = apply_custom_git(job, None, None, None);
+        assert_eq!(job.build_path.as_deref(), Some("app"));
+
+        let job = crate::transfer::build_application_deploy_job(
+            &db,
+            &app,
+            "dep-s42".into(),
+            "log".into(),
+            None,
+            "/data".into(),
+        )
+        .await
+        .unwrap();
+        let job = apply_custom_git(job, None, None, Some("svc"));
+        assert_eq!(job.build_path.as_deref(), Some("svc"));
+    }
 }

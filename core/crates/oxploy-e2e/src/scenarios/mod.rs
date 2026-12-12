@@ -38,6 +38,7 @@ pub mod global_variables;
 pub mod network_isolation;
 pub mod notification_on_deploy;
 pub mod patch_workflow;
+pub mod provision_matrix;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
@@ -280,6 +281,11 @@ pub fn all() -> Vec<Scenario> {
             "The agent on node B pushes host and container metrics to the panel, loses none while the panel is down for five minutes, and a revoked token gets 401",
             two_node_agent_metrics::run,
         ),
+        Scenario::two_nodes(
+            "provision_matrix",
+            "A remote node is provisioned through the API, validates, and a second provisioning changes nothing",
+            provision_matrix::run,
+        ),
     ]
 }
 
@@ -377,6 +383,7 @@ mod tests {
         expected.push("app_git_heroku");
         expected.push("app_git_paketo");
         expected.push("two_node_agent_metrics");
+        expected.push("provision_matrix");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -455,6 +462,7 @@ mod tests {
                         | "app_git_heroku"
                         | "app_git_paketo"
                         | "two_node_agent_metrics"
+                        | "provision_matrix"
                         | "env_flags"
                         | "global_variables"
                         | "vault_secret_deploy"

@@ -285,3 +285,97 @@ async fn remote_servers_only_refuses_a_local_deploy() {
     let detail = body["detail"].as_str().unwrap_or_default();
     assert!(detail.contains("remote servers only"), "the refusal must say why: {detail}");
 }
+
+#[tokio::test]
+async fn security_tools_answer_on_the_local_host() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    insert_server(&state, "local", "127.0.0.1", 22, &org).await;
+    let (status, body) = call(&state, "GET", "/servers/local/security/fail2ban").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["installed"].is_boolean(), "{body}");
+    if body["installed"] == json!(false) {
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(!message.is_empty(), "a host without fail2ban must say so: {body}");
+    }
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/servers/local/security/fail2ban/ban",
+        json!({"ip": "not-an-ip"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = call(&state, "GET", "/servers/local/security/exposed-ports").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["ports"].is_array(), "{body}");
+    for port in body["ports"].as_array().unwrap() {
+        for address in port["addresses"].as_array().unwrap() {
+            let address = address.as_str().unwrap_or_default();
+            assert!(!address.starts_with("127."), "loopback must be left out: {port}");
+            assert_ne!(address, "::1", "loopback must be left out: {port}");
+        }
+    }
+    let (status, body) = call(&state, "GET", "/servers/local/security/activity").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["active_sessions"].is_array(), "{body}");
+    assert!(body["failed_logins_window"].is_string(), "{body}");
+}
+
+#[tokio::test]
+async fn patching_routes_validate_and_queue() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    insert_server(&state, "local", "127.0.0.1", 22, &org).await;
+    // A reboot needs confirm:true, and the local host is refused outright.
+    let (status, body) =
+        call_json(&state, "POST", "/servers/local/security/reboot", json!({"confirm": false}))
+            .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) =
+        call_json(&state, "POST", "/servers/local/security/reboot", json!({"confirm": true})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    // A package name carrying shell syntax is refused before anything runs.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/servers/local/security/updates/package",
+        json!({"package": "curl; rm -rf /"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // A well-formed update is queued as a job (202 + job_id), and its log
+    // route answers for that job.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/servers/local/security/updates/package",
+        json!({"package": "curl"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let job_id = body["job_id"].as_str().unwrap().to_owned();
+    assert!(!job_id.is_empty(), "{body}");
+    let (status, body) =
+        call(&state, "GET", &format!("/servers/local/security/jobs/{job_id}/logs")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["logs"].is_string(), "{body}");
+    // Automatic updates: a bad time of day is refused; the read answers.
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/servers/local/security/updates/automatic",
+        json!({"enabled": true, "time": "25:99"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = call(&state, "GET", "/servers/local/security/updates/automatic").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["supported"].is_boolean(), "{body}");
+}

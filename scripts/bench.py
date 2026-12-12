@@ -82,13 +82,9 @@ def main():
     })
     subprocess.run([BIN, "migrate", "--database-url", DB], env=env, check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    # The job engine talks to the Docker daemon; `setup --proxy none` turns
-    # Swarm on and starts no proxy container. Without a daemon the setup
-    # fails and the serve below says why in the log.
-    setup = subprocess.run(
-        [BIN, "setup", "--proxy", "none", "--data-dir", work, "--database-url", DB],
-        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
+    # No `setup`: the service's Postgres is the database and the runner's
+    # Docker daemon is already there. `--no-setup` keeps the serve from
+    # provisioning another one.
     log_path = os.path.join(work, "panel.log")
     log = open(log_path, "w")
     process = subprocess.Popen(

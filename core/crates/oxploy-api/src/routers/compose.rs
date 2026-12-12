@@ -4544,6 +4544,7 @@ fn apply_variables(
 
 /// The values a template deploy would generate (P17.S17, UI-033), so the
 /// catalog form can show them, and the values it holds, before the deploy.
+///
 /// A value the request already holds is kept as it is, as the deploy keeps
 /// a stored one; sending the shown values back as the deploy's variables
 /// makes the edited ones the ones the containers get.

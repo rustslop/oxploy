@@ -474,7 +474,7 @@ impl Head {
         };
         let room = ANSWER_BYTES.saturating_sub(head.len());
         self.truncated |= more.len() > room;
-        head.extend_from_slice(&more[..room]);
+        head.extend_from_slice(&more[..room.min(more.len())]);
     }
 
     /// Both streams as text, and whether more was written than they hold.
@@ -705,4 +705,55 @@ pub async fn execute(
         ));
     }
     Ok(Json(ExecuteResponse { exit_code, stdout, stderr, duration_ms, timed_out, truncated }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn head_keeps_only_the_first_64_kib_of_each_stream() {
+        // Small output passes through whole, untruncated.
+        let mut head = Head::default();
+        head.keep(Written::Stdout(b"hello\n".to_vec()));
+        head.keep(Written::Stderr(b"oops\n".to_vec()));
+        let (stdout, stderr, truncated) = head.into_texts();
+        assert_eq!(stdout, "hello\n");
+        assert_eq!(stderr, "oops\n");
+        assert!(!truncated);
+
+        // A stream written in many chunks keeps the first 64 KiB only:
+        // what arrives after the room is gone is let go, not held.
+        let mut head = Head::default();
+        for _ in 0..70 {
+            head.keep(Written::Stdout(vec![b'a'; 1024]));
+        }
+        assert_eq!(head.stdout.len(), ANSWER_BYTES);
+        assert!(head.truncated);
+        let (stdout, stderr, truncated) = head.into_texts();
+        assert_eq!(stdout, "a".repeat(ANSWER_BYTES));
+        assert_eq!(stderr, "");
+        assert!(truncated);
+
+        // The streams are bounded independently.
+        let mut head = Head::default();
+        head.keep(Written::Stdout(b"short".to_vec()));
+        head.keep(Written::Stderr(vec![b'e'; ANSWER_BYTES + 10]));
+        let (stdout, stderr, truncated) = head.into_texts();
+        assert_eq!(stdout, "short");
+        assert_eq!(stderr.len(), ANSWER_BYTES);
+        assert!(truncated);
+    }
+
+    #[test]
+    fn head_cuts_on_a_character_boundary() {
+        // Two-byte characters: 40000 of them are 80000 bytes.
+        let mut head = Head::default();
+        head.keep(Written::Stdout("é".repeat(40_000).into_bytes()));
+        let (stdout, _, truncated) = head.into_texts();
+        assert!(truncated);
+        assert_eq!(stdout.chars().count(), ANSWER_BYTES / 2);
+        assert!(stdout.chars().all(|c| c == 'é'));
+    }
 }

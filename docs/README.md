@@ -25,11 +25,11 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 603 | 292 | 222 | 89 | 48% |
-| Dokploy | 308 | 230 | 75 | 3 | 75% |
-| Coolify | 342 | 190 | 144 | 8 | 56% |
+| **All reference features** | 603 | 290 | 224 | 89 | 48% |
+| Dokploy | 308 | 228 | 77 | 3 | 74% |
+| Coolify | 342 | 189 | 145 | 8 | 55% |
 | Komodo | 79 | 35 | 31 | 13 | 44% |
-| Pier | 108 | 66 | 23 | 19 | 61% |
+| Pier | 108 | 65 | 24 | 19 | 60% |
 | Temps | 129 | 46 | 23 | 60 | 36% |
 | Ployer | 38 | 24 | 14 | 0 | 63% |
 | Oxploy engineering (O) | 309 | 148 | 148 | 13 | 48% |
@@ -52,7 +52,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 31 | 71 | 18 | 53 | 0 | 25% | 77 | P00, P01, P02, P03, P04, P11, P13 |
 | P10 | [Git providers and webhooks](plans/10-git-providers.md) | 60 | 76 | 76 | 0 | 0 | 100% | 0 | P00, P01 |
 | P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 17 | 59 | 24 | 35 | 0 | 41% | 70 | P00, P01, P02, P03, P13 |
-| P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 26 | 42 | 12 | 30 | 0 | 29% | 47 | P00, P01, P02, P03, P13 |
+| P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 26 | 42 | 10 | 32 | 0 | 24% | 47 | P00, P01, P02, P03, P13 |
 | P13 | [Notifications](plans/13-notifications.md) | 5 | 32 | 32 | 0 | 0 | 100% | 0 | P00, P01, P02 |
 | P14 | [Identity and access](plans/14-identity-access.md) | 12 | 40 | 18 | 22 | 0 | 45% | 43 | P00, P01, P13 |
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 9 | 24 | 24 | 0 | 0 | 100% | 0 | P00, P01, P02, P03 |

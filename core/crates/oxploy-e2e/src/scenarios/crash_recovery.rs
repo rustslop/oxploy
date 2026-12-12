@@ -28,7 +28,7 @@ use crate::api::{
     DeploymentKind, GenerateSshKey, SshKey,
 };
 use crate::env::Env;
-use crate::git::{DOCKERFILE, DOCKERFILE_REPO, FIRST_PAGE, PAGE};
+use crate::git::{BRANCH, DOCKERFILE, DOCKERFILE_REPO, FIRST_PAGE, PAGE};
 
 /// The application's name.
 const NAME: &str = "crashy";
@@ -245,21 +245,33 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
         env.kill_server().await;
         env.restart_server().await?;
-        let queued = wait_status(env, &api, &job, "queued", 60).await;
+        // The job is requeued once its heartbeat goes stale and claimed again
+        // at once when the slot is free, so cancellation lands on the second
+        // run: it ends cancelled and its clone goes (the sweeper's own removal
+        // for a job that never reruns is proven in the recovery DB tests).
+        let reclaimed = env
+            .wait_for(60, Duration::from_secs(2), || async {
+                let one = task(&api, &job).await;
+                one.as_ref()
+                    .and_then(|o| o.get("attempt"))
+                    .and_then(Value::as_i64)
+                    .is_some_and(|a| a >= 2)
+                    || task_status(&api, &job).await.as_deref() == Some("queued")
+            })
+            .await;
         let ended = task_status(&api, &job).await;
-        env.is("the killed deploy is back on the queue", queued, || format!("it is {ended:?}"));
-        let answer = api.post(&format!("tasks/{job}/cancel"), json!({})).await?;
-        env.eq("the requeued job can be cancelled", &answer.code(), &200);
-        let cancelled = task_status(&api, &job).await;
-        env.is(
-            "the requeued job ends cancelled",
-            cancelled.as_deref() == Some("cancelled"),
-            || format!("it is {cancelled:?}"),
-        );
-        let gone = env.wait_for(10, Duration::from_secs(2), || async { !clone.exists() }).await;
-        env.is("its clone is gone within a sweep or two", gone, || {
-            format!("{} is still there", clone.display())
+        env.is("the killed deploy is requeued and claimed again", reclaimed, || {
+            format!("it is {ended:?}")
         });
+        let answer = api.post(&format!("tasks/{job}/cancel"), json!({})).await?;
+        env.is("the reclaimed job can be cancelled", (200..300).contains(&answer.code()), || {
+            answer.problem()
+        });
+        let cancelled = wait_status(env, &api, &job, "cancelled", 30).await;
+        let ended = task_status(&api, &job).await;
+        env.is("the reclaimed job ends cancelled", cancelled, || format!("it is {ended:?}"));
+        let gone = env.wait_for(15, Duration::from_secs(2), || async { !clone.exists() }).await;
+        env.is("its clone is gone", gone, || format!("{} is still there", clone.display()));
         env.eq(
             "the third version still serves",
             env.fetch(&app.host()).await.body.as_str(),
@@ -315,13 +327,21 @@ async fn registry_phases(env: &mut Env, api: &ApiClient, project: &str) -> Resul
     let regapp =
         git_app(env, api, project, REG_NAME, "dockerfile", &env.git_url_of(DOCKERFILE_REPO))
             .await?;
-    let patched = api
-        .patch_application_raw(
-            &regapp.id,
-            json!({ "registry_id": registry_id, "custom_git_ssh_key_id": key.id }),
+    let patched =
+        api.patch_application_raw(&regapp.id, json!({ "registry_id": registry_id })).await?;
+    env.eq("the application knows its registry", &patched.code(), &200);
+    let keyed = api
+        .post(
+            &format!("applications/{}/save-git-provider", regapp.id),
+            json!({
+                "custom_git_url": env.git_url_of(DOCKERFILE_REPO),
+                "custom_git_branch": BRANCH,
+                "custom_git_build_path": "/",
+                "custom_git_ssh_key_id": key.id,
+            }),
         )
         .await?;
-    env.eq("the application knows its registry and key", &patched.code(), &200);
+    env.eq("the application knows its git key", &keyed.code(), &200);
 
     env.section("Graceful stop with a registry login (P02.S14)");
     let job = ask_deploy(env, api, &regapp.id).await?;
@@ -385,13 +405,25 @@ async fn registry_phases(env: &mut Env, api: &ApiClient, project: &str) -> Resul
     });
     env.kill_server().await;
     env.restart_server().await?;
-    let queued = wait_status(env, api, &job2, "queued", 60).await;
+    let reclaimed = env
+        .wait_for(60, Duration::from_secs(2), || async {
+            let one = task(api, &job2).await;
+            one.as_ref()
+                .and_then(|o| o.get("attempt"))
+                .and_then(Value::as_i64)
+                .is_some_and(|a| a >= 2)
+                || task_status(api, &job2).await.as_deref() == Some("queued")
+        })
+        .await;
     let ended = task_status(api, &job2).await;
-    env.is("the killed registry deploy is back on the queue", queued, || {
-        format!("it is {ended:?}")
-    });
+    env.is("the killed registry deploy is reclaimed", reclaimed, || format!("it is {ended:?}"));
     let answer = api.post(&format!("tasks/{job2}/cancel"), json!({})).await?;
-    env.eq("the requeued job can be cancelled", &answer.code(), &200);
+    env.is("the reclaimed job can be cancelled", (200..300).contains(&answer.code()), || {
+        answer.problem()
+    });
+    let cancelled2 = wait_status(env, api, &job2, "cancelled", 30).await;
+    let ended2 = task_status(api, &job2).await;
+    env.is("the reclaimed registry job ends cancelled", cancelled2, || format!("it is {ended2:?}"));
     let gone = env
         .wait_for(10, Duration::from_secs(2), || async {
             !clone2.exists() && !login2.exists() && !git_key2.exists()

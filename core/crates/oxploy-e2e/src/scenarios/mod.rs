@@ -25,6 +25,7 @@ pub mod notification_on_deploy;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
+pub mod registry_cleanup;
 pub mod smoke;
 pub mod steps;
 pub mod task_history;
@@ -149,6 +150,11 @@ pub fn all() -> Vec<Scenario> {
             "MySQL, MariaDB and MongoDB dump and restore by hand and by schedule with quoted passwords, and no password on a host command line",
             backup_engines::run,
         ),
+        Scenario::runnable(
+            "registry_cleanup",
+            "A deploy with a registry login and an SSH key leaves neither behind, by graceful stop or by kill and cancel",
+            registry_cleanup::run,
+        ),
     ]
 }
 
@@ -227,6 +233,7 @@ mod tests {
         expected.push("cron_catchup");
         expected.push("task_history");
         expected.push("backup_engines");
+        expected.push("registry_cleanup");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -286,6 +293,7 @@ mod tests {
                         | "cron_catchup"
                         | "task_history"
                         | "backup_engines"
+                        | "registry_cleanup"
                 )
             })
             .collect();

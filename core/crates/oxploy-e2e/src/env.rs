@@ -774,6 +774,16 @@ impl Env {
         Ok(crate::docker::container_exit(self.dd()?, name).await?)
     }
 
+    /// The Docker health of the container named `name`, as the daemon reports it, or `None`
+    /// where there is no such container or it carries no health check.
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway Docker host cannot be asked.
+    pub async fn container_health(&self, name: &str) -> Result<Option<String>, Failure> {
+        Ok(crate::docker::container_health(self.dd()?, name).await?)
+    }
+
     /// `docker exec` in the first running container whose name contains `name`.
     ///
     /// # Errors

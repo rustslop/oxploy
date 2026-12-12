@@ -42,6 +42,23 @@ use crate::error::InfraError;
 /// The common name of the CA of every server.
 pub const CA_COMMON_NAME: &str = "Oxploy CA Certificate";
 
+/// The `server_id` the CA of the local host is kept under (P07.S03).
+///
+/// The local host has no row in `server`, but its databases speak TLS like a remote server's
+/// do, so their certificates are issued by a CA of their own, kept under this id in
+/// `server_certificate`, which no remote server row takes.
+pub const LOCAL_SERVER_ID: &str = "local";
+
+/// The `server_id` a service's CA is looked up under: the local host's own id where the
+/// service is on no remote server, and its server's id where it is.
+#[must_use]
+pub fn ca_server_id(server_id: Option<&str>) -> String {
+    match server_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) if id != LOCAL_SERVER_ID => id.to_owned(),
+        _ => LOCAL_SERVER_ID.to_owned(),
+    }
+}
+
 /// How many days the CA of a server is valid.
 const CA_VALID_DAYS: i64 = 10 * 365;
 

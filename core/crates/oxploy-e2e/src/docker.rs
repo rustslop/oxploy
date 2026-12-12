@@ -832,6 +832,25 @@ pub async fn container_exit(docker: &Docker, name: &str) -> Result<ContainerExit
     Ok(ContainerExit::Stopped(code, last.trim().to_owned()))
 }
 
+/// The Docker health of the container named `name`, as the daemon reports it (`healthy`,
+/// `unhealthy`, `starting`), or `None` where there is no such container or it carries no
+/// health check.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn container_health(docker: &Docker, name: &str) -> Result<Option<String>, E2eError> {
+    let Some(id) = container_id(docker, name).await? else {
+        return Ok(None);
+    };
+    let inspect = docker.inspect_container(&id, None::<InspectContainerOptions>).await?;
+    Ok(inspect
+        .state
+        .and_then(|state| state.health)
+        .and_then(|health| health.status)
+        .map(|status| format!("{status:?}").to_lowercase()))
+}
+
 /// The names of the containers of a run that are still on the daemon. The
 /// daemon lists names with a leading slash; it is taken off here.
 ///

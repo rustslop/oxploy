@@ -91,6 +91,22 @@ pub enum DatabaseKind {
     Mongo,
     /// LibSQL.
     Libsql,
+    /// KeyDB.
+    Keydb,
+    /// Dragonfly.
+    Dragonfly,
+    /// ClickHouse.
+    Clickhouse,
+    /// SQLite.
+    Sqlite,
+    /// Valkey.
+    Valkey,
+    /// PostGIS.
+    Postgis,
+    /// TimescaleDB.
+    Timescaledb,
+    /// RustFS.
+    Rustfs,
 }
 
 impl DatabaseKind {
@@ -104,6 +120,14 @@ impl DatabaseKind {
             Self::Mariadb => "mariadb",
             Self::Mongo => "mongo",
             Self::Libsql => "libsql",
+            Self::Keydb => "keydb",
+            Self::Dragonfly => "dragonfly",
+            Self::Clickhouse => "clickhouse",
+            Self::Sqlite => "sqlite",
+            Self::Valkey => "valkey",
+            Self::Postgis => "postgis",
+            Self::Timescaledb => "timescaledb",
+            Self::Rustfs => "rustfs",
         }
     }
 }
@@ -224,6 +248,22 @@ pub struct CreateDatabase {
     /// LibSQL: the host port of the admin API, which listens on 5000 in the container.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_admin_port: Option<i32>,
+    /// Whether the server speaks TLS (P07.S03).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_ssl: Option<bool>,
+    /// What a client is told to ask of the connection: `require`, `verify-ca` or
+    /// `verify-full` (P07.S03).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssl_mode: Option<String>,
+    /// The engine's own configuration file (P07.S04).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<String>,
+    /// `[{ "filename": ..., "content": ... }]` (P07.S04).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub init_scripts: Option<Value>,
+    /// The server to deploy on, when it is not the local one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
 }
 
 /// `POST /destinations`.
@@ -1025,6 +1065,279 @@ impl ApiClient {
         .await
     }
 
+    /// `POST /{kind}/{id}/save-environment` with an extra environment text.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn save_database_environment(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        env: &str,
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/save-environment", kind.as_str()),
+            json!({ "env": env }),
+        )
+        .await
+    }
+
+    /// `POST /{kind}/{id}/update` with a JSON body a scenario builds itself.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn update_database(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        body: Value,
+    ) -> Result<Response, E2eError> {
+        self.change(Method::POST, &format!("{}/{id}/update", kind.as_str()), body).await
+    }
+
+    /// `POST /{kind}/{id}/flush`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn flush_database(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        confirm_flush: bool,
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/flush", kind.as_str()),
+            json!({ "confirm_flush": confirm_flush }),
+        )
+        .await
+    }
+
+    /// `POST /{kind}/{id}/save-connection`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn save_database_connection(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        external_port: i32,
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/save-connection", kind.as_str()),
+            json!({ "external_port": external_port }),
+        )
+        .await
+    }
+
+    /// `GET /{kind}/{id}/connection`, as JSON.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time, or does not answer JSON.
+    pub async fn database_connection(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+    ) -> Result<Value, E2eError> {
+        self.get_decoded(&format!("{}/{id}/connection", kind.as_str())).await
+    }
+
+    /// `GET /{kind}/{id}/ca`: the CA certificate, as the PEM text it is.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn database_ca(&self, kind: DatabaseKind, id: &str) -> Result<Response, E2eError> {
+        self.get(&format!("{}/{id}/ca", kind.as_str())).await
+    }
+
+    /// `POST /{kind}/{id}/import`: a dump uploaded as `multipart/form-data`.
+    ///
+    /// The dump travels in a field named `file`, and `overwrite` says whether it may replace
+    /// what the database holds (P07.S05).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn import_database(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        dump: &[u8],
+        overwrite: bool,
+    ) -> Result<Response, E2eError> {
+        self.import_at(&format!("{}/{id}/import", kind.as_str()), dump, overwrite).await
+    }
+
+    /// `POST /{kind}/{id}/databases/{database}/import`: a dump into one logical database
+    /// (P07.S07), as [`Self::import_database`] does into the database of the row.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn import_database_logical(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        database: &str,
+        dump: &[u8],
+        overwrite: bool,
+    ) -> Result<Response, E2eError> {
+        self.import_at(
+            &format!("{}/{id}/databases/{database}/import", kind.as_str()),
+            dump,
+            overwrite,
+        )
+        .await
+    }
+
+    /// One multipart import POST to `path`.
+    async fn import_at(
+        &self,
+        path: &str,
+        dump: &[u8],
+        overwrite: bool,
+    ) -> Result<Response, E2eError> {
+        let boundary = "----OxployE2eBoundary7MA4YWxkTrZu0gW";
+        let mut body: Vec<u8> = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; \
+                 filename=\"dump\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(dump);
+        body.extend_from_slice(
+            format!(
+                "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\n{}\r\n--{boundary}--\r\n",
+                if overwrite { "true" } else { "false" }
+            )
+            .as_bytes(),
+        );
+        let url =
+            self.base.join(path).map_err(|error| E2eError::Other(format!("{path}: {error}")))?;
+        let mut request = self
+            .http
+            .post(url)
+            .timeout(DEFAULT_TIMEOUT)
+            .header(CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+            .body(body);
+        if let Some(cookie) = &self.cookie {
+            request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        let set_cookie = response
+            .headers()
+            .get("set-cookie")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = response.text().await?;
+        Ok(Response { status, body, set_cookie })
+    }
+
+    /// `GET /tasks/{id}`: the status of one queued job (`queued`, `done`, ...).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time, or its answer has no `status`.
+    pub async fn task_status(&self, id: &str) -> Result<String, E2eError> {
+        let answer: Value = self.get_decoded(&format!("tasks/{id}")).await?;
+        answer
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| E2eError::Other("the task answer has no status".to_owned()))
+    }
+
+    /// `POST /tasks/{id}/cancel`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn cancel_task(&self, id: &str) -> Result<Response, E2eError> {
+        self.change(Method::POST, &format!("tasks/{id}/cancel"), json!({})).await
+    }
+
+    /// `POST /{kind}/{id}/databases`: make one logical database (P07.S07).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn create_logical_database(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        name: &str,
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/databases", kind.as_str()),
+            json!({ "name": name }),
+        )
+        .await
+    }
+
+    /// `GET /{kind}/{id}/databases`: the logical databases of the server.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn list_logical_databases(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+    ) -> Result<Response, E2eError> {
+        self.get(&format!("{}/{id}/databases", kind.as_str())).await
+    }
+
+    /// `POST /{kind}/{id}/users`: make a user, let into `database` when it is named (P07.S07).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn create_database_user(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        username: &str,
+        password: &str,
+        database: Option<&str>,
+        privileges: &[&str],
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/users", kind.as_str()),
+            json!({
+                "username": username,
+                "password": password,
+                "database": database,
+                "privileges": privileges,
+            }),
+        )
+        .await
+    }
+
+    /// `GET /{kind}/{id}/query-stats` (P07.S07).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn database_query_stats(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+    ) -> Result<Response, E2eError> {
+        self.get(&format!("{}/{id}/query-stats", kind.as_str())).await
+    }
     /// `POST /destinations`.
     ///
     /// # Errors

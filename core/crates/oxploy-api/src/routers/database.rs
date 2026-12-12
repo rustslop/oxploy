@@ -2378,22 +2378,29 @@ pub async fn update<S: EngineStore>(
 }
 
 /// The CA of the server the database is on, or why there is none to give (P07.S03).
+///
+/// A database on the local host takes the CA kept under [`ca::LOCAL_SERVER_ID`], which its
+/// first TLS deploy makes: the local host has no `server` row to hang one on, but needs one
+/// all the same on a single-server install.
 async fn database_ca(
     state: &AppState,
     item: &DatabaseRecord,
 ) -> Result<server_certificate::Model, ApiError> {
-    let Some(server_id) = item.server_id.as_deref().filter(|id| !id.is_empty()) else {
-        return Err(ApiError::BadRequest(format!(
-            "{} is on no remote server, so it has no CA: the local host has none",
-            item.app_name
-        )));
-    };
-    ca::find_ca(&state.db, server_id).await?.ok_or_else(|| {
-        ApiError::NotFound(format!(
-            "the server of {} has no CA certificate; POST /servers/{server_id}/ca/generate makes \
-             one",
-            item.app_name
-        ))
+    let server_id = ca::ca_server_id(item.server_id.as_deref());
+    ca::find_ca(&state.db, &server_id).await?.ok_or_else(|| {
+        if server_id == ca::LOCAL_SERVER_ID {
+            ApiError::NotFound(format!(
+                "{} has no CA certificate yet: deploying it with TLS on makes one for the \
+                 local host",
+                item.app_name
+            ))
+        } else {
+            ApiError::NotFound(format!(
+                "the server of {} has no CA certificate; \
+                 POST /servers/{server_id}/ca/generate makes one",
+                item.app_name
+            ))
+        }
     })
 }
 
@@ -2519,10 +2526,13 @@ pub async fn connection<S: EngineStore>(
         Err(e) if tls.is_none() && matches!(e, ApiError::NotFound(_)) => None,
         Err(e) => return Err(e),
     };
-    let certificate = match item.server_id.as_deref() {
-        Some(server_id) => ca::find_issued(&state.db, server_id, "database", &item.id).await?,
-        None => None,
-    };
+    let certificate = ca::find_issued(
+        &state.db,
+        &ca::ca_server_id(item.server_id.as_deref()),
+        "database",
+        &item.id,
+    )
+    .await?;
     let certificate =
         certificate.map(super::server_ca::IssuedCertificate::of).transpose()?.map(|issued| {
             serde_json::json!({

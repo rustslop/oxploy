@@ -15,10 +15,17 @@ pub mod app_stop_start_delete;
 pub mod backup_restore_postgres;
 pub mod compose_raw_with_domain;
 pub mod crash_recovery;
+pub mod db_admin;
+pub mod db_config;
+pub mod db_engines_extra;
+pub mod db_import;
 pub mod db_lifecycle;
+pub mod db_new_engines_everywhere;
 pub mod db_postgres_persistence;
+pub mod db_tls;
 pub mod doctor;
 pub mod notification_on_deploy;
+pub mod password_health;
 pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
@@ -114,6 +121,41 @@ pub fn all() -> Vec<Scenario> {
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
         ),
+        Scenario::runnable(
+            "db_config",
+            "A stored argument and config reach the running server, an init script runs once, a flush needs its confirm, a refused config ends the deploy in error",
+            db_config::run,
+        ),
+        Scenario::runnable(
+            "db_tls",
+            "verify-full connects with the CA of the database, require fails with TLS off, and Dragonfly, ClickHouse, RustFS and LibSQL speak TLS with their probes healthy",
+            db_tls::run,
+        ),
+        Scenario::runnable(
+            "db_import",
+            "A dump imports into a new database with its row counts, overwrite replaces, a cancelled import leaves nothing staged, and a stale staged dump goes at the sweep",
+            db_import::run,
+        ),
+        Scenario::runnable(
+            "db_admin",
+            "A made user reaches only its own database, a per-database import lands there alone, and pg_stat_statements lists a test query once on",
+            db_admin::run,
+        ),
+        Scenario::runnable(
+            "db_engines_extra",
+            "Valkey, PostGIS, TimescaleDB and RustFS start with credentials enforced and keep their data across a rebuild; a PostGIS dump imports back",
+            db_engines_extra::run,
+        ),
+        Scenario::runnable(
+            "db_new_engines_everywhere",
+            "A ClickHouse and a Valkey database clone with their volume data, a ClickHouse deploy mounts its file, and a dependent application follows its Valkey",
+            db_new_engines_everywhere::run,
+        ),
+        Scenario::runnable(
+            "password_health",
+            "A ClickHouse my_user and a backslash password change, a MySQL first password with a backslash and a quote, and Redis healthy through a change",
+            password_health::run,
+        ),
     ]
 }
 
@@ -186,7 +228,16 @@ mod tests {
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
         expected.push("two_node_smoke");
-        expected.push("db_lifecycle");
+        expected.extend([
+            "db_lifecycle",
+            "db_config",
+            "db_tls",
+            "db_import",
+            "db_admin",
+            "db_engines_extra",
+            "db_new_engines_everywhere",
+            "password_health",
+        ]);
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -234,7 +285,20 @@ mod tests {
         let core: Vec<Scenario> = all()
             .into_iter()
             .filter(|scenario| {
-                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle")
+                !matches!(
+                    scenario.name,
+                    "doctor"
+                        | "smoke"
+                        | "two_node_smoke"
+                        | "db_lifecycle"
+                        | "db_config"
+                        | "db_tls"
+                        | "db_import"
+                        | "db_admin"
+                        | "db_engines_extra"
+                        | "db_new_engines_everywhere"
+                        | "password_health"
+                )
             })
             .collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");

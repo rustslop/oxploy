@@ -182,6 +182,9 @@ pub struct CreateCompose {
     pub project_id: String,
     /// `raw` for compose text kept by Oxploy, `git` for a repository.
     pub compose_source_type: Option<String>,
+    /// The server to deploy on, when it is not the local one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
 }
 
 /// `PATCH /compose/{id}`.

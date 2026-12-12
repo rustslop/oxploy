@@ -3,9 +3,8 @@
 //! What the runner sets up is checked in every two-node scenario: node B up
 //! on the test network, registered as a remote server through the API, and
 //! the server asked to reach it over SSH. This scenario shows that the two
-//! nodes can be told apart, with a service on each, and says what the product
-//! cannot do with a remote server today. Those are reported on purpose: each
-//! line names the plan step that fixes it.
+//! nodes can be told apart, with a service on each, and that an application
+//! assigned to the remote server deploys there and not on the local host.
 
 use std::time::Duration;
 
@@ -15,12 +14,10 @@ use serde_json::{Value, json};
 use super::steps::{self, WHOAMI};
 use crate::Failure;
 use crate::api::{CreateApplication, CreateServer, Id, Page, Source, SshKey};
-use crate::checks::Bug;
 use crate::env::Env;
 use crate::nodes::{Node, SSH_PORT, SSH_USER};
 
-/// The service the harness puts on node B itself. Nothing the product
-/// deploys lands there today.
+/// The service the harness puts on node B itself, through node B's own daemon.
 const SEED: &str = "oxploy-seed";
 
 /// How long a service's task gets to start, two seconds apart: the daemon
@@ -110,28 +107,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 })
             })
             .await;
-        let placed = env.where_is(&remote.service()).await?;
-        let landed = placed.describe();
-        match placed.only_on(&remote.service(), Node::B) {
-            Ok(()) => env.known_bug(
-                || String::from("an application assigned to a remote server deploys to the local host"),
-                "P03.S02",
-                Bug::Gone,
-                "remote server routing",
-            ),
-            Err(why) if !placed.on(Node::A).is_empty() => env.known_bug(
-                || {
-                    format!("an application assigned to a remote server deploys to the local host: {why}")
-                },
-                "P03.S02",
-                Bug::Present,
-                "remote server routing",
-            ),
-            Err(why) => env.fail(
-                "an application assigned to a remote server is on neither node",
-                format!("its deploy ended as {status}: {why}; {landed}"),
-            ),
-        }
+        let tail = steps::log_tail(env, &remote.id);
+        env.is("the remote application's deploy ends done", status == "done", || {
+            format!("ended {status}: {tail}")
+        });
+        env.assert_only_on(&remote.service(), Node::B).await?;
 
         env.section("What the server answers about the remote server");
         let tested = api.test_server(&server.id).await?;

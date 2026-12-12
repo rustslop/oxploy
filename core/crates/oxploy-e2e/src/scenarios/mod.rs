@@ -22,6 +22,8 @@ pub mod notification_on_deploy;
 pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
+pub mod two_node_app_deploy;
+pub mod two_node_compose_deploy;
 pub mod two_node_smoke;
 pub mod two_node_validate;
 
@@ -120,6 +122,16 @@ pub fn all() -> Vec<Scenario> {
             "Server validate and prerequisites check the actual remote server over SSH: a healthy node passes, a stopped one fails, a missing server id is an error, and a key stored with its private half logs in",
             two_node_validate::run,
         ),
+        Scenario::two_nodes(
+            "two_node_app_deploy",
+            "An application assigned to node B deploys on B and not on A, a deploy to an unreachable server fails creating nothing, and cancelling a remote build stops it",
+            two_node_app_deploy::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_compose_deploy",
+            "A compose stack assigned to node B deploys on B and not on A, and a stack on an unreachable server fails creating nothing",
+            two_node_compose_deploy::run,
+        ),
     ]
 }
 
@@ -194,6 +206,8 @@ mod tests {
         expected.push("two_node_smoke");
         expected.push("db_lifecycle");
         expected.push("two_node_validate");
+        expected.push("two_node_app_deploy");
+        expected.push("two_node_compose_deploy");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -243,7 +257,13 @@ mod tests {
             .filter(|scenario| {
                 !matches!(
                     scenario.name,
-                    "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle" | "two_node_validate"
+                    "doctor"
+                        | "smoke"
+                        | "two_node_smoke"
+                        | "db_lifecycle"
+                        | "two_node_validate"
+                        | "two_node_app_deploy"
+                        | "two_node_compose_deploy"
                 )
             })
             .collect();

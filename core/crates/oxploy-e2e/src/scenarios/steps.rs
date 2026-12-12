@@ -684,6 +684,16 @@ pub async fn authorize_key_on_b(env: &Env, public: &str) -> Result<(), Failure> 
         )))
     }
 }
+/// The last lines of a deployment's log, for a check's failure detail: what
+/// the deploy said before it ended, without the whole file.
+#[must_use]
+pub fn log_tail(env: &Env, key: &str) -> String {
+    let log = env.deployment_log(key);
+    let tail: Vec<&str> = log.lines().rev().take(6).collect();
+    let mut text = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
+    text.truncate(400);
+    if text.is_empty() { String::from("<no deployment log>") } else { text }
+}
 /// Whether the S3 server answers yet.
 pub async fn s3_answers(http: &reqwest::Client, s3: &str) -> bool {
     http.get(format!("{s3}/")).timeout(Duration::from_secs(2)).send().await.is_ok()

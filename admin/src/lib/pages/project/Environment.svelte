@@ -61,19 +61,13 @@
 		composeApi,
 		projectsApi,
 		serversApi,
-		postgresApi,
-		mysqlApi,
-		mariadbApi,
-		mongoApi,
-		redisApi,
-		libsqlApi,
-		databaseApis,
+		databaseApi,
+		enginesApi,
 		type Application,
 		type Compose,
 		type Project,
 		type Environment as EnvironmentType,
 		type DatabaseService,
-		type DatabaseServiceType,
 	} from "$lib/api/client";
 
 	let { params }: { params: { projectId: string; envId: string } } = $props();
@@ -100,7 +94,7 @@
 	let newComposeName = $state("");
 	let newComposeDesc = $state("");
 	let newComposeContent = $state("");
-	let newDbType = $state<DatabaseServiceType>("postgres");
+	let newDbType = $state<string>("postgres");
 	let newDbName = $state("");
 	let newDbDesc = $state("");
 	let newDbDbName = $state("");
@@ -115,12 +109,17 @@
 	const appsQuery = useQuery(() => applicationsApi.listByEnv(envId));
 	const composeQuery = useQuery(() => composeApi.listByEnv(envId));
 	const serversQuery = useQuery(() => serversApi.list());
-	const postgresQuery = useQuery(() => postgresApi.listByEnv(envId));
-	const mysqlQuery = useQuery(() => mysqlApi.listByEnv(envId));
-	const mariadbQuery = useQuery(() => mariadbApi.listByEnv(envId));
-	const mongoQuery = useQuery(() => mongoApi.listByEnv(envId));
-	const redisQuery = useQuery(() => redisApi.listByEnv(envId));
-	const libsqlQuery = useQuery(() => libsqlApi.listByEnv(envId));
+	// Every engine's databases of this environment, read from
+	// GET /database-engines (P17.S18): a new engine needs no page code.
+	const databasesQuery = useQuery(async () => {
+		const engines = await enginesApi.list();
+		const entries = await Promise.all(
+			engines.map(async (engine) => ({ engine, rows: await databaseApi(engine.slug).listByEnv(envId) })),
+		);
+		return entries;
+	});
+	const engines = $derived((databasesQuery.data ?? []).map((entry) => entry.engine));
+	const selectedEngine = $derived(engines.find((engine) => engine.slug === newDbType));
 
 	const project = $derived(projectQuery.data as Project | null);
 	const env = $derived(
@@ -129,7 +128,8 @@
 	const envs = $derived((envQuery.data as EnvironmentType[] | null) || []);
 
 	// ── Service type system ────────────────────────────────────────────
-	type ServiceType = "application" | "compose" | "postgres" | "mysql" | "mariadb" | "mongo" | "redis" | "libsql";
+	// An application, a compose, or an engine slug from GET /database-engines.
+	type ServiceType = string;
 
 	interface Service {
 		id: string;
@@ -143,25 +143,15 @@
 		createdAt: string;
 	}
 
-	const SERVICE_TYPE_LABELS: Record<ServiceType, string> = {
+	const SERVICE_TYPE_LABELS = $derived<Record<string, string>>({
 		application: "Application",
 		compose: "Compose",
-		postgres: "PostgreSQL",
-		mysql: "MySQL",
-		mariadb: "MariaDB",
-		mongo: "MongoDB",
-		redis: "Redis",
-		libsql: "LibSQL",
-	};
+		...Object.fromEntries(engines.map((engine) => [engine.slug, engine.label])),
+	});
 
-	const DB_TYPES: { type: DatabaseServiceType; label: string; icon: string }[] = [
-		{ type: "postgres", label: "PostgreSQL", icon: "🐘" },
-		{ type: "mysql", label: "MySQL", icon: "🐬" },
-		{ type: "mariadb", label: "MariaDB", icon: "🦭" },
-		{ type: "mongo", label: "MongoDB", icon: "🍃" },
-		{ type: "redis", label: "Redis", icon: "🔴" },
-		{ type: "libsql", label: "LibSQL", icon: "📄" },
-	];
+	const DB_TYPES = $derived(
+		engines.map((engine) => ({ type: engine.slug, label: engine.label, icon: dbIcon(engine.slug) })),
+	);
 
 	function dbIcon(type: ServiceType): string {
 		switch (type) {
@@ -171,7 +161,9 @@
 			case "mongo": return "🍃";
 			case "redis": return "🔴";
 			case "libsql": return "📄";
-			default: return "";
+			case "application":
+			case "compose": return "";
+			default: return "🗄️";
 		}
 	}
 
@@ -212,15 +204,9 @@
 			});
 		}
 
-		for (const [dbType, query] of [
-			["postgres", postgresQuery],
-			["mysql", mysqlQuery],
-			["mariadb", mariadbQuery],
-			["mongo", mongoQuery],
-			["redis", redisQuery],
-			["libsql", libsqlQuery],
-		] as [ServiceType, { data: unknown }][] ) {
-			for (const d of ((query.data as DatabaseService[] | null) || [])) {
+		for (const entry of databasesQuery.data ?? []) {
+			const dbType = entry.engine.slug;
+			for (const d of entry.rows) {
 				result.push({
 					id: d.id,
 					name: d.name,
@@ -320,19 +306,13 @@
 		async (t: { id: string; type: ServiceType }) => {
 			if (t.type === "application") return applicationsApi.delete(t.id);
 			if (t.type === "compose") return composeApi.delete(t.id);
-			if (t.type in databaseApis) return databaseApis[t.type as DatabaseServiceType].delete(t.id);
-			throw new Error(`Unknown service type: ${t.type}`);
+			return databaseApi(t.type).delete(t.id);
 		},
 		{
 			onSuccess: () => {
 				appsQuery.refetch();
 				composeQuery.refetch();
-				postgresQuery.refetch();
-				mysqlQuery.refetch();
-				mariadbQuery.refetch();
-				mongoQuery.refetch();
-				redisQuery.refetch();
-				libsqlQuery.refetch();
+				databasesQuery.refetch();
 				activeDialog = null;
 				deleteTarget = null;
 				deleteConfirmInput = "";
@@ -379,19 +359,18 @@
 
 	const createDbMut = useMutation(
 		(_v: void) =>
-			databaseApis[newDbType].create({
+			databaseApi(newDbType).create({
 				name: newDbName,
 				environment_id: envId,
 				description: newDbDesc || undefined,
-				database_name: ["postgres", "mysql", "mariadb"].includes(newDbType) ? newDbDbName : undefined,
-				database_user: ["postgres", "mysql", "mariadb", "mongo", "libsql"].includes(newDbType) ? newDbUser : undefined,
+				database_name: selectedEngine?.has_database_name ? newDbDbName : undefined,
+				database_user: selectedEngine?.has_database_user ? newDbUser : undefined,
 				database_password: newDbPassword || undefined,
-				database_root_password: ["mysql", "mariadb"].includes(newDbType) ? newDbRootPassword : undefined,
+				database_root_password: selectedEngine?.has_root_password ? newDbRootPassword : undefined,
 			}),
 		{
 			onSuccess: () => {
-				const q = { postgres: postgresQuery, mysql: mysqlQuery, mariadb: mariadbQuery, mongo: mongoQuery, redis: redisQuery, libsql: libsqlQuery }[newDbType];
-				q?.refetch();
+				databasesQuery.refetch();
 				activeDialog = null;
 				newDbName = "";
 				newDbDesc = "";
@@ -427,21 +406,13 @@
 			if (serviceType === "compose") {
 				return composeApi[action](serviceId);
 			}
-			if (serviceType in databaseApis) {
-				return databaseApis[serviceType as DatabaseServiceType][action](serviceId);
-			}
-			throw new Error(`Unknown type: ${serviceType}`);
+			return databaseApi(serviceType)[action](serviceId);
 		},
 		{
 			onSuccess: () => {
 				appsQuery.refetch();
 				composeQuery.refetch();
-				postgresQuery.refetch();
-				mysqlQuery.refetch();
-				mariadbQuery.refetch();
-				mongoQuery.refetch();
-				redisQuery.refetch();
-				libsqlQuery.refetch();
+				databasesQuery.refetch();
 			},
 		},
 	);
@@ -517,7 +488,7 @@
 		}
 	}
 
-	let isLoading = $derived(appsQuery.isLoading && composeQuery.isLoading && postgresQuery.isLoading);
+	let isLoading = $derived(appsQuery.isLoading && composeQuery.isLoading && databasesQuery.isLoading);
 </script>
 
 <div class="flex flex-col gap-6">
@@ -972,13 +943,13 @@
 				<Label for="db-desc">Description</Label>
 				<Input id="db-desc" placeholder="Optional description" bind:value={newDbDesc} />
 			</div>
-			{#if ["postgres", "mysql", "mariadb"].includes(newDbType)}
+			{#if selectedEngine?.has_database_name}
 				<div class="flex flex-col gap-2">
 					<Label for="db-dbname">Database Name</Label>
 					<Input id="db-dbname" placeholder="mydb" bind:value={newDbDbName} />
 				</div>
 			{/if}
-			{#if ["postgres", "mysql", "mariadb", "mongo", "libsql"].includes(newDbType)}
+			{#if selectedEngine?.has_database_user}
 				<div class="flex flex-col gap-2">
 					<Label for="db-user">Username</Label>
 					<Input id="db-user" placeholder={newDbType === "postgres" ? "postgres" : "admin"} bind:value={newDbUser} />
@@ -988,7 +959,7 @@
 				<Label for="db-pass">Password</Label>
 				<Input id="db-pass" type="password" placeholder="Secure password" bind:value={newDbPassword} />
 			</div>
-			{#if ["mysql", "mariadb"].includes(newDbType)}
+			{#if selectedEngine?.has_root_password}
 				<div class="flex flex-col gap-2">
 					<Label for="db-root-pass">Root Password</Label>
 					<Input id="db-root-pass" type="password" placeholder="Root password" bind:value={newDbRootPassword} />

@@ -99,10 +99,10 @@ e2e *scenarios:
         export OXPLOY_E2E_ADMIN_DIR="$PWD/admin/dist"
     fi
     if [ -z "${OXPLOY_BIN:-}" ]; then
-        (cd core && {{cargo}} build -p oxploy-cli -p oxploy-e2e)
+        (cd core && {{cargo}} build -p oxploy-cli -p oxploy-e2e -p oxploy-agent)
         build_cli=1
     else
-        (cd core && {{cargo}} build -p oxploy-e2e)
+        (cd core && {{cargo}} build -p oxploy-e2e -p oxploy-agent)
         build_cli=0
     fi
     target="$(cd core && {{cargo}} metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
@@ -125,7 +125,10 @@ e2e *scenarios:
             fi
         done
         # Both binaries go to the same path over there, through a pipe: any ssh command prefix works, and no scp or rsync is needed.
-        for bin in "$OXPLOY_BIN" "$runner"; do
+        agent_bin="$(dirname "$OXPLOY_BIN")/oxploy-agent"
+        bins=("$OXPLOY_BIN" "$runner")
+        if [ -f "$agent_bin" ]; then bins+=("$agent_bin"); fi
+        for bin in "${bins[@]}"; do
             dir="$(dirname "$bin")"
             $OXPLOY_E2E_SSH "mkdir -p '$dir' && cat > '$bin.new' && chmod +x '$bin.new' && mv -f '$bin.new' '$bin'" < "$bin"
         done

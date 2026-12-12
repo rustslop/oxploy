@@ -543,3 +543,55 @@ fn write_temp_key(content: &str) -> Result<PathBuf, InfraError> {
     }
     Ok(path)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SRC-002 (P05.S05): a deploy key given as content reaches the git
+    /// CLI as `GIT_SSH_COMMAND`'s `-i` key, from the private temp file
+    /// the clone writes it to; a key path is used as it stands.
+    #[test]
+    fn git_options_cli_clone_uses_the_deploy_key() {
+        let key_file = write_temp_key(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----\n",
+        )
+        .expect("key file");
+        let auth = GitAuth {
+            ssh_key_path: None,
+            ssh_key_content: Some("inline".to_owned()),
+            username: None,
+            password: None,
+        };
+        let setup =
+            CliSetup::prepare(&auth, "ssh://git@git.example.com/acme/api.git", Some(&key_file))
+                .expect("setup");
+        let expected = format!("-i '{}'", key_file.display());
+        assert!(
+            setup.ssh_command.contains(&expected),
+            "ssh command names the deploy key: {}",
+            setup.ssh_command
+        );
+        assert!(setup.ssh_command.contains("IdentitiesOnly=yes"));
+        let _ = std::fs::remove_file(&key_file);
+
+        let auth = GitAuth {
+            ssh_key_path: Some("/keys/deploy".to_owned()),
+            ssh_key_content: None,
+            username: None,
+            password: None,
+        };
+        let setup = CliSetup::prepare(&auth, "ssh://git@git.example.com/acme/api.git", None)
+            .expect("setup");
+        assert!(setup.ssh_command.contains("-i '/keys/deploy'"), "{}", setup.ssh_command);
+
+        // A passphrase-protected key cannot be handed to the CLI: refuse.
+        let auth = GitAuth {
+            ssh_key_path: Some("/keys/deploy".to_owned()),
+            ssh_key_content: None,
+            username: None,
+            password: Some("secret".to_owned()),
+        };
+        assert!(CliSetup::prepare(&auth, "ssh://git@git.example.com/acme/api.git", None).is_err());
+    }
+}

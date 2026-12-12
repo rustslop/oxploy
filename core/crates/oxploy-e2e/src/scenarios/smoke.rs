@@ -29,7 +29,7 @@ use crate::api::{ApiClient, DeploymentKind::Application as ApplicationDeployment
 use crate::api::{
     ApplicationAction, CreateApplication, CreateBackup, CreateCompose, CreateDatabase,
     CreateDestination, CreateDomain, CreateServer, DatabaseKind, DeploymentKind, OrEmpty, Response,
-    SaveGitProvider, Source, UpdateCompose,
+    SaveGitProvider, Source, UpdateApplication, UpdateCompose,
 };
 use crate::checks::Bug;
 use crate::docker::ServiceDetails;
@@ -172,13 +172,49 @@ fn restored(env: &mut Env, answer: &Result<Response, E2eError>, stopped: bool, c
 
 async fn settings(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), Failure> {
     env.section("Settings that must reach the container");
-    let service = env.service("oxploy-whoami").await?;
-    env.known_bug(
-        || String::from("CPU and memory limits are never applied"),
-        "P04.S01",
-        limits_verdict(service.as_ref()),
-        "resource limits",
+    // P04.S01: save limits on the whoami app, redeploy it, and read the
+    // limits back off the running task (Swarm) or container (standalone).
+    // This was the smoke's BUG line for P04.S01; it is a real check now.
+    let saved_limits = api
+        .patch_application(
+            &state.app,
+            &UpdateApplication {
+                cpu_limit: Some("0.5".to_owned()),
+                memory_limit: Some("256".to_owned()),
+            },
+        )
+        .await?;
+    env.is(
+        "CPU and memory limits are saved on the application",
+        saved_limits.cpu_limit.as_deref() == Some("0.5")
+            && saved_limits.memory_limit.as_deref() == Some("256"),
+        || {
+            format!(
+                "saved as {:?} CPU and {:?} megabytes",
+                saved_limits.cpu_limit, saved_limits.memory_limit
+            )
+        },
     );
+    let _ = api.application(&state.app, ApplicationAction::Deploy).await;
+    let limits_deploy = env.wait_deploy(ApplicationDeployments, &state.app, 30).await?;
+    env.eq("the application redeploys with limits", limits_deploy.as_str(), "done");
+    let _ = env.wait_service("oxploy-whoami", "1/1", 15).await?;
+    let limits_applied = env
+        .wait_for(10, Duration::from_secs(2), || async {
+            limits_on_running(&env.service("oxploy-whoami").await.ok().flatten())
+                || env
+                    .container_details("oxploy-whoami")
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|c| c.nano_cpus == 500_000_000 && c.memory == 268_435_456)
+        })
+        .await;
+    env.is("CPU and memory limits appear on the running task", limits_applied, || {
+        String::from(
+            "the running task or container does not carry 500000000 NanoCPUs and 268435456 bytes",
+        )
+    });
     let _ = api
         .save_environment(&state.app, BTreeMap::from([("FOO".to_owned(), "bar".to_owned())]))
         .await;
@@ -216,12 +252,14 @@ async fn failing_containers(env: &mut Env, api: &ApiClient, state: &State) -> Re
     let deploy = deploy_watched(env, api, &crashes, 20).await?;
     tokio::time::sleep(Duration::from_secs(10)).await;
     let replicas = env.service_replicas("oxploy-crashes").await?;
-    env.known_bug(
-        || crash_loop_bug(&replicas),
-        "P04.S03",
-        crash_loop_verdict(&deploy),
-        "failed deploy detection",
-    );
+    // P04.S03: this was the smoke's BUG line for a crash-looping
+    // container reporting done; it is a real check now.
+    match crash_loop_verdict(&deploy) {
+        Bug::Gone => env.pass("a crash-looping container reports error, never done"),
+        Bug::Present => env
+            .fail("a crash-looping container reports error, never done", crash_loop_bug(&replicas)),
+        Bug::Inconclusive(why) => env.fail("failed deploy detection", why),
+    }
     let _ = api.delete_application(&crashes).await;
     Ok(())
 }
@@ -247,16 +285,15 @@ fn crash_loop_verdict(deploy: &WatchedDeploy) -> Bug {
     }
 }
 
-/// Whether CPU and memory limits are on the service (P04.S01). With no
-/// service there was nothing to read limits from.
-fn limits_verdict(service: Option<&ServiceDetails>) -> Bug {
-    match service {
-        Some(service) if service.has_limits() => Bug::Gone,
-        Some(_) => Bug::Present,
-        None => {
-            Bug::Inconclusive(String::from("there is no service oxploy-whoami to read limits from"))
-        }
-    }
+/// Whether the saved whoami limits (0.5 cores, 256 MiB: P04.S01) are on
+/// every running task of the service.
+fn limits_on_running(service: &Option<ServiceDetails>) -> bool {
+    let expected = bollard::models::Limit {
+        nano_cpus: Some(500_000_000),
+        memory_bytes: Some(268_435_456),
+        pids: None,
+    };
+    service.as_ref().is_some_and(|s| s.running_tasks_have_limits(&expected).is_ok())
 }
 
 /// Whether a member with no access to a project can read one of its
@@ -938,21 +975,28 @@ mod tests {
     }
 
     #[test]
-    fn limits_are_judged_from_a_service_that_is_there() {
-        let with =
-            |limits: Option<Limit>| Some(ServiceDetails { limits, ..ServiceDetails::default() });
-        // The product's empty `Limit`: the columns are stored and never read.
+    fn limits_are_judged_from_the_running_tasks() {
+        let with_task = |limits: Option<Limit>| {
+            Some(ServiceDetails {
+                running: 1,
+                active: 1,
+                tasks: vec![crate::docker::TaskLine {
+                    name: "oxploy-whoami.1.abc".to_owned(),
+                    desired: "running".to_owned(),
+                    state: "running".to_owned(),
+                    error: String::new(),
+                    limits,
+                }],
+                ..ServiceDetails::default()
+            })
+        };
+        let saved =
+            Limit { nano_cpus: Some(500_000_000), memory_bytes: Some(268_435_456), pids: None };
+        assert!(limits_on_running(&with_task(Some(saved))));
         let empty = Limit { nano_cpus: None, memory_bytes: None, pids: None };
-        assert_eq!(limits_verdict(with(Some(empty)).as_ref()), Bug::Present);
-        assert_eq!(limits_verdict(with(None).as_ref()), Bug::Present);
-        let half = Limit { nano_cpus: Some(500_000_000), memory_bytes: None, pids: None };
-        assert_eq!(limits_verdict(with(Some(half)).as_ref()), Bug::Gone);
-        assert_eq!(
-            limits_verdict(None),
-            Bug::Inconclusive(String::from(
-                "there is no service oxploy-whoami to read limits from"
-            ))
-        );
+        assert!(!limits_on_running(&with_task(Some(empty))));
+        assert!(!limits_on_running(&with_task(None)));
+        assert!(!limits_on_running(&None));
     }
 
     #[tokio::test]

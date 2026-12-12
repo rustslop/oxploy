@@ -30,6 +30,10 @@ tokio = { workspace = true, features = ["sync"] }
 chrono = { workspace = true }
 
 [dev-dependencies]
+# `p10_github_app_tests` installs a process rustls provider (ring) before
+# building an App client: this crate's own graph enables neither rustls
+# provider feature, and octocrab's client build panics without one.
+rustls = { workspace = true }
 wiremock = { workspace = true }
 tokio = { workspace = true }
 

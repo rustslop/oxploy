@@ -630,6 +630,25 @@ async fn gitea_webhook_received(
         branch,
         instance: instance.as_deref(),
     };
+    // A push signed with the secret of the account an application names
+    // deploys that application (GIT-076); one naming an account
+    // application and signed with none of its secrets is refused below,
+    // after the manual secrets had their chance.
+    let account_refused = match super::manual_webhook::deliver_account(
+        state,
+        super::manual_webhook::ManualWebhookHost::Gitea,
+        headers,
+        body,
+        push,
+        &commit_message,
+        &changed_files,
+    )
+    .await
+    {
+        Ok(super::manual_webhook::Delivered::Answer(answer)) => return answer,
+        Ok(super::manual_webhook::Delivered::Unsigned) => None,
+        Err(error) => Some(error),
+    };
     let delivered = super::manual_webhook::deliver(
         state,
         super::manual_webhook::ManualWebhookHost::Gitea,
@@ -642,6 +661,9 @@ async fn gitea_webhook_received(
     .await?;
     if let super::manual_webhook::Delivered::Answer(answer) = delivered {
         return answer;
+    }
+    if let Some(error) = account_refused {
+        return Err(error);
     }
     // Fail-closed stopgap: no manual secret is set for this repository.
     if !super::git_provider::webhook_unsigned_allowed() {

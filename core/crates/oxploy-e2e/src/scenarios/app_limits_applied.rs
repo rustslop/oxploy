@@ -1,17 +1,15 @@
 //! CPU and memory limits saved on an application are on the task that runs
-//! it, not only in the database.
-//!
-//! It waits for P04.S01: the deploy builds an empty `Limit` today, so the
-//! columns are stored and never read.
+//! it, not only in the database (P04.S01): on Swarm that is the running
+//! task, on a standalone server the container itself.
 
 use std::time::Duration;
 
 use bollard::models::Limit;
 use futures_util::future::BoxFuture;
 
-use super::steps::{WHOAMI, deploy, image_app, project};
+use super::steps::{DATABASE_DEPLOY, WHOAMI, deploy, image_app, project};
 use crate::Failure;
-use crate::api::UpdateApplication;
+use crate::api::{CreateDatabase, DatabaseKind, UpdateApplication};
 use crate::env::Env;
 
 /// The application's name.
@@ -79,24 +77,108 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("the application deploys with limits", status.as_str(), "done");
         let _ = env.wait_service(&app.service(), "1/1", 15).await?;
         // A task takes a few seconds to start, and one from before the update a moment to go.
+        // On Swarm the limits are on the task; on a standalone server they
+        // are on the container itself (HostConfig). Either is the running
+        // thing the saved limits had to reach.
         let expected = expected_limits();
+        let (want_cpus, want_memory) =
+            (expected.nano_cpus.unwrap_or(0), expected.memory_bytes.unwrap_or(0));
         let applied = env
             .wait_for(10, Duration::from_secs(2), || async {
-                env.service(&app.service())
+                let on_service =
+                    env.service(&app.service()).await.ok().flatten().is_some_and(|service| {
+                        service.running_tasks_have_limits(&expected).is_ok()
+                    });
+                on_service
+                    || env
+                        .container_details(&app.service())
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|c| c.nano_cpus == want_cpus && c.memory == want_memory)
+            })
+            .await;
+        let verdict = match env.service(&app.service()).await.ok().flatten() {
+            Some(service) => service
+                .running_tasks_have_limits(&expected)
+                .err()
+                .unwrap_or_else(|| String::from("the service tasks carry the limits")),
+            None => match env.container_details(&app.service()).await.ok().flatten() {
+                Some(c) => format!(
+                    "container {} has {} NanoCPUs and {} bytes of memory (want {want_cpus} and {want_memory})",
+                    c.name, c.nano_cpus, c.memory
+                ),
+                None => String::from("there is no such service or container"),
+            },
+        };
+        env.is("CPU and memory limits appear on the running task", applied, || verdict);
+
+        env.section("Database container limits");
+        // The same saved limits on a managed database reach its container
+        // (HostConfig), through the database deploy path.
+        let environment = env.need_id(
+            "environment id",
+            async {
+                Ok::<_, crate::E2eError>(
+                    api.environments(&project)
+                        .await?
+                        .data
+                        .into_iter()
+                        .next()
+                        .map_or_default(|e| e.id),
+                )
+            }
+            .await,
+        )?;
+        let db = env.need_id(
+            "postgres id",
+            api.create_database(
+                DatabaseKind::Postgres,
+                &CreateDatabase {
+                    name: "pglimits".to_owned(),
+                    app_name: "pglimits".to_owned(),
+                    database_name: Some("app".to_owned()),
+                    database_user: Some("app".to_owned()),
+                    database_password: "S3cretPw1".to_owned(),
+                    environment_id: environment,
+                    ..CreateDatabase::default()
+                },
+            )
+            .await
+            .map(|a| a.id),
+        )?;
+        let saved_db = api
+            .post(
+                &format!("postgres/{db}/update"),
+                serde_json::json!({ "cpu_limit": CPU, "memory_limit": MEMORY }),
+            )
+            .await?;
+        env.eq("database limits are saved", &saved_db.code(), &200);
+        let deployed_db = api.deploy_database(DatabaseKind::Postgres, &db, DATABASE_DEPLOY).await?;
+        env.is("the database deploy is accepted", matches!(deployed_db.code(), 200 | 202), || {
+            deployed_db.problem()
+        });
+        let db_applied = env
+            .wait_for(60, Duration::from_secs(3), || async {
+                env.container_details("pglimits")
                     .await
                     .ok()
                     .flatten()
-                    .is_some_and(|service| service.running_tasks_have_limits(&expected).is_ok())
+                    .is_some_and(|c| c.nano_cpus == want_cpus && c.memory == want_memory)
             })
             .await;
-        let verdict = env
-            .service(&app.service())
-            .await
-            .ok()
-            .flatten()
-            .and_then(|service| service.running_tasks_have_limits(&expected).err())
-            .unwrap_or_else(|| String::from("there is no such service"));
-        env.is("CPU and memory limits appear on the running task", applied, || verdict);
+        let db_seen = env.container_details("pglimits").await.ok().flatten();
+        env.is("database limits appear on its container", db_applied, || {
+            db_seen.as_ref().map_or_else(
+                || String::from("no pglimits container appeared"),
+                |c| {
+                    format!(
+                        "container {} has {} NanoCPUs and {} bytes (want {want_cpus} and {want_memory})",
+                        c.name, c.nano_cpus, c.memory
+                    )
+                },
+            )
+        });
         Ok(())
     })
 }

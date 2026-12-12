@@ -173,3 +173,28 @@ These still need attention outside this repo:
 
 - `~/ps/oxploy` holds 2 stashes that exist nowhere else (P00.S07). Do not delete that folder until they are pushed.
 - The old checkout shows ` D dokploy`, because Dokploy moved to `ref/dokploy` as you asked.
+
+## CI, 2026-12-12
+
+The fork `hmziqagent/oxploy` runs `.github/workflows/ci.yml` on every push to
+`master` and on every pull request. The first fully green run is
+[48997799089](https://github.com/hmziqagent/oxploy/actions/runs/48997799089)
+at `3ddb029a`, all eight jobs:
+
+| Job | What it ran |
+|---|---|
+| `fmt + clippy` | `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, the unused-dependency script and the router-spawn guard |
+| `test` | `cargo test --workspace --lib --tests` on the default testcontainers Postgres 16; the doctests run in a plain local `cargo test` (their link crashed the CI runner's linker) |
+| `billing feature` | fmt, clippy and `cargo test --workspace --features billing --lib --tests` |
+| `end to end (just e2e)` | the eight runnable core scenarios of P01.S03 on GitHub's native Docker, each in its own DinD host |
+| `browser tests (playwright)` | `bunx playwright test` against the E2E stack, 21 specs in 1.1m, the stack held and removed |
+| `admin check + test + build` | 0 errors, 204 tests, the production build and its contract check |
+| `deny + audit` | `cargo deny check`, `cargo audit`, `bun audit` with the written ignores |
+| `plan check` | `python3 scripts/check_plan.py` |
+
+The same workflow takes `workflow_dispatch` with a `scenarios` input (a named
+scenario or several) and a `proxy` input (traefik, caddy or none), so a
+scenario can be proven on native Docker in parallel with the test bed. The
+`proxy_none` dispatch run
+[48985569134](https://github.com/hmziqagent/oxploy/actions/runs/48985569134)
+passed 16/16 in 32s.

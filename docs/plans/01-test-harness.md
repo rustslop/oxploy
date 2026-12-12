@@ -101,7 +101,7 @@
 - **Acceptance:** The specs run in CI in under 5 minutes.
 - **Verify:** `cd admin && bunx playwright test`
 - **Size:** S
-- **Blocked:** push: the CI run needs write access to the origin repo (REP-022); that half of the acceptance is P01.S10
+- **Done, 2026-12-12:** the browser job is green in CI (run [48967973558](https://github.com/hmziqagent/oxploy/actions/runs/48967973558): 21 passed in 1.1m, stack held and removed); P01.S10 has the details.; that half of the acceptance is P01.S10
 
 ### P01.S06 — Prove the testcontainers default path and the CI Postgres run
 - **Features:** TST-004, TST-011
@@ -138,7 +138,7 @@
 - **Acceptance:** A CI run of `just e2e` on a pull request is green: the eight runnable scenarios of P01.S03 pass, and the four that wait are printed as IGNORED, each with the step it waits for.
 - **Verify:** The log of the `e2e` job on a pull request
 - **Size:** S
-- **Blocked:** push: the CI run needs write access to the origin repo (REP-022)
+- **Done, 2026-12-12:** the `e2e` job ran the eight core scenarios on GitHub's runner and passed (run [48972527411](https://github.com/hmziqagent/oxploy/actions/runs/48972527411)); it runs on every pull request, and the P17 PR run [48984348076](https://github.com/hmziqagent/oxploy/actions/runs/48984348076) exercises it there. TST-006/TST-014 have the details.
 
 ### P01.S10 — Prove the browser suite on the E2E stack and in CI
 - **Features:** TST-010, TST-015, UI-024
@@ -147,7 +147,7 @@
 - **Acceptance:** `cd admin && bunx playwright test` is green against the E2E stack, and leaves nothing on the daemon. A CI run of the `browser` job is green in under 5 minutes.
 - **Verify:** `cd admin && bunx playwright test`, and the log of the `browser` job on a pull request
 - **Size:** S
-- **Blocked:** push: the CI run needs write access to the origin repo (REP-022)
+- **Done, 2026-12-12:** `bunx playwright test` against the E2E stack is green in CI (run [48967973558](https://github.com/hmziqagent/oxploy/actions/runs/48967973558): 21 passed in 1.1m, `stack: PASS, held for 48s`); TST-010/TST-015/UI-024 have the details.
 
 ### P01.S11 — Make the database checks hold on a loaded host
 - **Features:** TST-016

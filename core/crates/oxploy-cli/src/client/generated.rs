@@ -176,7 +176,7 @@ pub mod schemas {
         pub organization_id: String,
     }
 
-    #[doc = "`POST /compose/ai/suggest` — suggest deployment variants for a prompt. Matches the prompt against the one catalog that `GET /compose/templates` lists: the templates bundled with the binary, the local catalog and the remote registry's list, fresh or cached. A prompt therefore names a bundled template with no network. Each suggestion carries its `format`, which `/compose/ai/deploy` takes back, so the template that was suggested is the one deployed. A registry that cannot be reached is not an error here, as it is not in the listing: the bundled templates are still matched, and `remote` says what became of the rest. (Upstream routes this through a configured AI provider; the catalog matcher is the deterministic fallback when no provider is configured — declared deviation.)"]
+    #[doc = "`POST /compose/ai/suggest` — suggest deployment variants for a prompt. Matches the prompt against the one catalog that `GET /compose/templates` lists: the templates bundled with the binary, the local catalog and the remote registry's list, fresh or cached. A prompt therefore names a bundled template with no network. Each suggestion carries its `format`, which `/compose/ai/deploy` takes back, so the template that was suggested is the one deployed. A registry that cannot be reached is not an error here: the bundled templates are still matched, and `remote` says what became of the rest. (Upstream routes this through a configured AI provider; the catalog matcher is the deterministic fallback when no provider is configured — declared deviation.)"]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AiSuggestRequest {
         pub prompt: String,

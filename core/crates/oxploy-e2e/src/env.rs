@@ -1423,6 +1423,22 @@ impl Env {
             .await?)
     }
 
+    /// A command running the `oxploy` binary under test, with the environment's variables plus `envs`. A scenario that drives the CLI against the panel it brought up (`cli_everyday`) uses this; `envs` carries its `HOME`, so a saved login lands in the scenario's work dir.
+    pub(crate) fn product_command(&self, args: &[&str], envs: &[(&str, &str)]) -> Command {
+        let mut command = Command::new(&self.options.oxploy_bin);
+        command.args(args).envs(self.product_env()).envs(envs.iter().copied());
+        command
+    }
+
+    /// Run the `oxploy` binary under test to completion and collect its output.
+    pub(crate) async fn product_output(
+        &self,
+        args: &[&str],
+        envs: &[(&str, &str)],
+    ) -> Result<std::process::Output, Failure> {
+        Ok(self.product_command(args, envs).output().await?)
+    }
+
     /// `text` with the database's password out of it: a command's error may
     /// repeat the URL it was given.
     fn redacted(&self, text: &str) -> String {

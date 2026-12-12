@@ -1004,3 +1004,66 @@ async fn run_migrations(
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_parses_the_default_and_over_midnight() {
+        let day = parse_window("04:00-05:00").expect("default window parses");
+        assert!(day.contains(4 * 60));
+        assert!(day.contains(4 * 60 + 59));
+        assert!(!day.contains(5 * 60));
+        let night = parse_window("23:30-00:30").expect("over-midnight window parses");
+        assert!(night.contains(23 * 60 + 45));
+        assert!(night.contains(15));
+        assert!(!night.contains(12 * 60));
+        assert_eq!(Window::saved(None).display(), "04:00-05:00");
+        assert_eq!(Window::saved(Some("garbage")).display(), "04:00-05:00");
+        assert!(parse_window("soon").is_none());
+        assert!(parse_window("24:00-25:00").is_none());
+        assert!(parse_window("4:00-05:00").is_none());
+    }
+
+    #[test]
+    fn versions_compare_by_their_numbers() {
+        assert_eq!(version_of("v0.2.0"), "0.2.0");
+        assert!(is_newer("v0.3.0", "0.2.9"));
+        assert!(is_newer("1.0.0", "v0.99.99"));
+        assert!(!is_newer("v0.2.0", "0.2.0"));
+        assert!(!is_newer("0.1.0", "0.2.0"));
+    }
+
+    #[test]
+    fn the_image_of_a_tag_is_pinned_to_that_tag() {
+        assert_eq!(image_for("v1.2.3"), "ghcr.io/hmziqrs/oxploy:v1.2.3");
+        assert_eq!(image_for("  v1.2.3 "), "ghcr.io/hmziqrs/oxploy:v1.2.3");
+    }
+
+    #[test]
+    fn status_round_trips_through_the_data_dir() {
+        let dir = std::env::temp_dir().join(format!("oxploy-update-unit-{}", ulid::Ulid::new()));
+        let data_dir = dir.to_string_lossy().into_owned();
+        let status = UpdateStatus {
+            id: "u1".to_string(),
+            started_at: 10,
+            finished_at: Some(20),
+            from_image: "a:v1".to_string(),
+            to_image: "a:v2".to_string(),
+            to_image_pinned: None,
+            stage: Stage::HealthCheck,
+            outcome: Some(Outcome::RolledBack),
+            error: Some("no answer".to_string()),
+            backup: Some("b.dump".to_string()),
+            automatic: true,
+        };
+        write_status(&data_dir, &status).expect("status writes");
+        let read = read_status(&data_dir).expect("status reads back");
+        assert_eq!(read.id, "u1");
+        assert_eq!(read.stage, Stage::HealthCheck);
+        assert_eq!(read.outcome, Some(Outcome::RolledBack));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

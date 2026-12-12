@@ -393,3 +393,68 @@ pub async fn send(
 ) -> result::Result<(), ClientError> {
     socket.send(message).await.map_err(|error| ClientError::Socket(error.to_string()))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use generated::operations::{GetApplications, GetApplicationsQuery};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn get_applications_query_encodes_filters_in_the_query_string() {
+        let query = GetApplicationsQuery {
+            project_id: Some("proj_1".to_string()),
+            environment_id: None,
+            page: None,
+            per_page: None,
+        };
+        let encoded = encode_query(&query).expect("query encodes");
+        assert_eq!(encoded, "project_id=proj_1", "{encoded}");
+        assert_eq!(render_path("/applications", &()).expect("path renders"), "/applications");
+    }
+
+    #[tokio::test]
+    async fn get_applications_sends_project_id_in_the_query_string() {
+        use std::sync::{Arc, Mutex};
+        let seen: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let recorded = seen.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut buf = vec![0u8; 8192];
+            let n = stream.read(&mut buf).await.expect("read");
+            *recorded.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = r#"{"data":[],"page":1,"per_page":25,"total":0,"total_pages":0}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.expect("write");
+        });
+        let client = Client::anonymous(&format!("http://127.0.0.1:{port}")).expect("client");
+        let query =
+            GetApplicationsQuery { project_id: Some("proj_42".to_string()), ..Default::default() };
+        let answer: generated::schemas::PaginatedResponse_ApplicationResponse =
+            client.call(GetApplications, (), query, ()).await.expect("call succeeds");
+        assert_eq!(answer.total, 0);
+        server.await.expect("server task");
+        let request = seen.lock().unwrap().clone();
+        assert!(
+            request.starts_with("GET /api/v1/applications?project_id=proj_42"),
+            "request line: {request}"
+        );
+    }
+
+    #[test]
+    fn a_path_parameter_the_path_does_not_name_refuses_the_call() {
+        #[derive(Serialize)]
+        struct WrongParams {
+            project_id: String,
+        }
+        let err = render_path("/applications", &WrongParams { project_id: "p1".to_string() })
+            .expect_err("must refuse");
+        assert!(err.to_string().contains("project_id"), "{err}");
+    }
+}

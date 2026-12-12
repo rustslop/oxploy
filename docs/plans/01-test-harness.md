@@ -83,7 +83,7 @@
 | `backup_restore_postgres` | Backup to MinIO, drop data, restore, data is back |
 | `notification_on_deploy` | A deploy reaches the webhook sink |
 | `crash_recovery` | Killing the server mid-deploy leaves no stuck state and the queue resumes |
-| `rbac_denied` | A restricted member gets 403 on another project |
+| `rbac_denied` | A restricted member gets 404 on another project |
 
 ### P01.S04 — Two-node topology
 - **Features:** TST-007

@@ -3850,6 +3850,14 @@ pub async fn deploy(
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+    auth.require_env_and_service_access(
+        &state.db,
+        &app.environment_id,
+        &app.application_id,
+        Action::Execute,
+        &format!("application {id}"),
+    )
+    .await?;
 
     let enqueued =
         enqueue_application_deploy(&state, &app, crate::routers::actor_of(&auth)).await?;
@@ -4515,6 +4523,14 @@ pub async fn stop(
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+    auth.require_env_and_service_access(
+        &state.db,
+        &existing.environment_id,
+        &existing.application_id,
+        Action::Execute,
+        &format!("application {id}"),
+    )
+    .await?;
 
     let scoped = scoped_targets(&state, &existing, scope.server_id.as_deref()).await?;
     let results = lifecycle_on_targets(&state, &existing, &scoped.targets, Lifecycle::Stop).await;
@@ -4556,6 +4572,14 @@ pub async fn start(
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+    auth.require_env_and_service_access(
+        &state.db,
+        &existing.environment_id,
+        &existing.application_id,
+        Action::Execute,
+        &format!("application {id}"),
+    )
+    .await?;
 
     let scoped = scoped_targets(&state, &existing, scope.server_id.as_deref()).await?;
     let results = lifecycle_on_targets(&state, &existing, &scoped.targets, Lifecycle::Start).await;
@@ -4598,6 +4622,14 @@ pub async fn pause(
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+    auth.require_env_and_service_access(
+        &state.db,
+        &existing.environment_id,
+        &existing.application_id,
+        Action::Execute,
+        &format!("application {id}"),
+    )
+    .await?;
 
     let scoped = scoped_targets(&state, &existing, scope.server_id.as_deref()).await?;
     let results = lifecycle_on_targets(&state, &existing, &scoped.targets, Lifecycle::Pause).await;
@@ -4638,6 +4670,14 @@ pub async fn unpause(
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+    auth.require_env_and_service_access(
+        &state.db,
+        &existing.environment_id,
+        &existing.application_id,
+        Action::Execute,
+        &format!("application {id}"),
+    )
+    .await?;
 
     let scoped = scoped_targets(&state, &existing, scope.server_id.as_deref()).await?;
     let results =
@@ -4700,6 +4740,14 @@ pub async fn reload(
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+    auth.require_env_and_service_access(
+        &state.db,
+        &app.environment_id,
+        &app.application_id,
+        Action::Execute,
+        &format!("application {id}"),
+    )
+    .await?;
 
     let scoped = scoped_targets(&state, &app, scope.server_id.as_deref()).await?;
     let results = lifecycle_on_targets(&state, &app, &scoped.targets, Lifecycle::Reload).await;

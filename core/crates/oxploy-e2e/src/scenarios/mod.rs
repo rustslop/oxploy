@@ -98,10 +98,9 @@ pub fn all() -> Vec<Scenario> {
             "P02.S06",
             crash_recovery::run,
         ),
-        Scenario::waiting(
+        Scenario::runnable(
             "rbac_denied",
-            "A restricted member gets 403 on another project",
-            "P14.S01",
+            "A restricted member gets 404 on another project",
             rbac_denied::run,
         ),
         Scenario::two_nodes(
@@ -140,11 +139,10 @@ mod tests {
     ];
 
     /// The step each scenario waits for. Every other one must pass today.
-    const WAITS_FOR: [(&str, &str); 4] = [
+    const WAITS_FOR: [(&str, &str); 3] = [
         ("app_limits_applied", "P04.S01"),
         ("app_git_nixpacks", "P05.S01"),
         ("crash_recovery", "P02.S06"),
-        ("rbac_denied", "P14.S01"),
     ];
 
     fn repo_root() -> PathBuf {
@@ -234,7 +232,13 @@ mod tests {
         let core: Vec<Scenario> = all()
             .into_iter()
             .filter(|scenario| {
-                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle")
+                !matches!(
+                    scenario.name,
+                    "doctor"
+                        | "smoke"
+                        | "two_node_smoke"
+                        | "db_lifecycle"
+                )
             })
             .collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");

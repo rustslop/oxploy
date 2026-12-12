@@ -351,11 +351,11 @@ mod tests {
         expected.push("git_options");
         expected.push("patch_workflow");
         expected.push("service_dependencies");
-        expected.push("status_reconcile");
-        expected.push("restart_loop");
         expected.push("env_flags");
         expected.push("global_variables");
         expected.push("vault_secret_deploy");
+        expected.push("status_reconcile");
+        expected.push("restart_loop");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

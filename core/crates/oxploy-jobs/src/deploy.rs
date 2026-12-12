@@ -8373,4 +8373,26 @@ mod tests {
             "https://gitea.example.com/acme/api.git"
         );
     }
+    /// P10.S55 (GIT-071, worker half): a gitlab compose whose repository
+    /// is a URL of its own is cloned from it as written; a plain name
+    /// builds on gitlab.com where no account replaces the address.
+    #[test]
+    fn compose_git_url_own_repository() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Gitlab;
+        compose.gitlab_repository = Some("https://git.example.com/group/project.git".to_owned());
+        compose.gitlab_path_namespace = Some("group".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://git.example.com/group/project.git"
+        );
+
+        compose.gitlab_repository = Some("project".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://gitlab.com/group/project.git"
+        );
+    }
 }

@@ -7630,11 +7630,11 @@ mod tests {
     /// token, and no token ever rides in the clone URL.
     #[tokio::test]
     async fn deploy_clone_token_gitlab_refreshes_once_and_clones_on_instance() {
+        use sea_orm::{ActiveModelTrait, Set};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         if oxploy_test_support::skip_without_database().await {
             return;
         }
-        use sea_orm::{ActiveModelTrait, Set};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         // A recording fake token host: GitLab at /oauth/token, Gitea at
         // /login/oauth/access_token.
@@ -8070,5 +8070,157 @@ mod tests {
 
         compose.custom_git_branch = Some("dev".to_owned());
         assert_eq!(compose_clone_branch(&compose).as_deref(), Some("dev"));
+    }
+    async fn seed_git_application(
+        db: &DatabaseConnection,
+    ) -> oxploy_infra::db::entities::application::Model {
+        use oxploy_infra::db::entities::{
+            enums::{ApplicationStatus, BuildType, CertificateType, SourceType},
+            environment, organization, project,
+        };
+        use sea_orm::{ActiveModelTrait, Set};
+        let now = chrono::Utc::now();
+        let stamp = now.format("%Y-%m-%dT%H:%M:%S%.fZ").to_string();
+        organization::ActiveModel {
+            id: Set("org-cascade".to_owned()),
+            name: Set("Cascade Org".to_owned()),
+            slug: Set(None),
+            logo: Set(None),
+            created_at: Set(now.naive_utc()),
+            metadata: Set(None),
+            owner_id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            default_role: Set(None),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        project::ActiveModel {
+            project_id: Set("prj-cascade".to_owned()),
+            name: Set("Cascade Project".to_owned()),
+            description: Set(None),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp.clone()),
+            organization_id: Set("org-cascade".to_owned()),
+            env: Set(String::new()),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        environment::ActiveModel {
+            environment_id: Set("env-cascade".to_owned()),
+            name: Set("production".to_owned()),
+            description: Set(None),
+            created_at: Set(stamp.clone()),
+            env: Set(String::new()),
+            project_id: Set("prj-cascade".to_owned()),
+            is_default: Set(true),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::application::ActiveModel {
+            application_id: Set("app-cascade".to_owned()),
+            name: Set("cascade-app".to_owned()),
+            app_name: Set("cascade-app".to_owned()),
+            source_type: Set(SourceType::Git),
+            build_type: Set(BuildType::Nixpacks),
+            application_status: Set(ApplicationStatus::Idle),
+            preview_certificate_type: Set(CertificateType::None),
+            replicas: Set(1),
+            enable_submodules: Set(false),
+            create_env_file: Set(false),
+            needs_redeploy: Set(false),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp),
+            environment_id: Set("env-cascade".to_owned()),
+            repository: Set(Some("https://git.example.com/group/project.git".to_owned())),
+            branch: Set(Some("main".to_owned())),
+            build_path: Set(Some("app".to_owned())),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap()
+    }
+
+    /// P10.S33 (GIT-049): the job build_application_deploy_job builds for a
+    /// git application carries the shared branch and repository, as the
+    /// API job does; apply_custom_git leaves the shared branch where the
+    /// custom one is empty and puts the custom one over it where set.
+    #[tokio::test]
+    async fn cascade_job_of_git_source() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        let db = oxploy_test_support::db::create_test_db().await;
+        // The user Cascade Org points at, for the FK chain.
+        {
+            use oxploy_infra::db::entities::user;
+            use sea_orm::{ActiveModelTrait, Set};
+            let now = chrono::Utc::now().naive_utc();
+            user::ActiveModel {
+                id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+                first_name: Set("Test".to_owned()),
+                last_name: Set("Cascade".to_owned()),
+                is_registered: Set(true),
+                expiration_date: Set("2099-12-31".to_owned()),
+                created_at_text: Set(now.to_string()),
+                created_at_ts: Set(now),
+                two_factor_enabled: Set(None),
+                email: Set("cascade@jobs.test".to_owned()),
+                email_verified: Set(true),
+                image: Set(None),
+                banned: Set(None),
+                ban_expires: Set(None),
+                ban_reason: Set(None),
+                updated_at: Set(now),
+                role: Set("admin".to_owned()),
+                enable_paid_features: Set(false),
+                allow_impersonation: Set(false),
+                enable_enterprise_features: Set(false),
+                license_key: Set(None),
+                is_valid_enterprise_license: Set(false),
+                stripe_customer_id: Set(None),
+                stripe_subscription_id: Set(None),
+                servers_quantity: Set(0),
+                send_invoice_notifications: Set(false),
+                is_enterprise_cloud: Set(false),
+                bookmarked_templates: Set(None),
+                onboarding_completed_at: Set(None),
+                force_password_reset: Set(false),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        let app = seed_git_application(&db).await;
+
+        let job = crate::transfer::build_application_deploy_job(
+            &db,
+            &app,
+            "dep-s33".into(),
+            "log".into(),
+            None,
+            "/data".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(job.branch.as_deref(), Some("main"), "cascade job lost the shared branch");
+        let job = apply_custom_git(job, None, None, None);
+        assert_eq!(job.branch.as_deref(), Some("main"));
+        assert_eq!(build_git_url(&job).unwrap(), "https://git.example.com/group/project.git");
+
+        let job = crate::transfer::build_application_deploy_job(
+            &db,
+            &app,
+            "dep-s33".into(),
+            "log".into(),
+            None,
+            "/data".into(),
+        )
+        .await
+        .unwrap();
+        let job = apply_custom_git(job, None, Some("dev"), None);
+        assert_eq!(job.branch.as_deref(), Some("dev"));
     }
 }

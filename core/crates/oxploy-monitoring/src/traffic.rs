@@ -179,8 +179,11 @@ impl TrustedProxy {
     pub fn contains(&self, ip: IpAddr) -> bool {
         match (self.network, ip.to_canonical()) {
             (IpAddr::V4(network), IpAddr::V4(ip)) => {
-                let mask = leading_mask(self.prefix);
-                u128::from(u32::from(network)) & mask == u128::from(u32::from(ip)) & mask
+                // The mask is in the 32 bits of the address: widened to
+                // 128 bits first, every IPv4 address would sit in every
+                // network.
+                let mask = if self.prefix == 0 { 0 } else { u32::MAX << (32 - self.prefix) };
+                u32::from(network) & mask == u32::from(ip) & mask
             }
             (IpAddr::V6(network), IpAddr::V6(ip)) => {
                 let mask = leading_mask(self.prefix);
@@ -477,11 +480,11 @@ fn whole(value: f64) -> Option<i64> {
 
 /// The instant `seconds` after the epoch.
 fn epoch_of(seconds: f64) -> Option<DateTime<Utc>> {
-    let nanos = whole(seconds * 1_000_000_000.0)?;
-    DateTime::<Utc>::from_timestamp(
-        nanos.div_euclid(1_000_000_000),
-        u32::try_from(nanos.rem_euclid(1_000_000_000)).ok()?,
-    )
+    // Whole seconds and the fraction apart: the nanoseconds of a current
+    // timestamp alone are past what `whole` takes as a count.
+    let secs = whole(seconds.floor())?;
+    let nanos = whole((seconds - seconds.floor()) * 1_000_000_000.0)?;
+    DateTime::<Utc>::from_timestamp(secs, u32::try_from(nanos).ok()?)
 }
 
 /// A duration Caddy writes in seconds, in milliseconds; missing where it is
@@ -955,4 +958,170 @@ fn top_entries(group: BTreeMap<String, Counters>, limit: usize) -> Vec<Entry> {
     ordered.sort_by(|a, b| b.requests.cmp(&a.requests).then_with(|| a.value.cmp(&b.value)));
     ordered.truncate(limit);
     ordered
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use std::net::IpAddr;
+
+    fn at(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text).unwrap().with_timezone(&Utc)
+    }
+
+    fn traefik_line(at: &str, status: u64, path: &str, ip: &str) -> String {
+        serde_json::json!({
+            "StartUTC": at,
+            "ClientHost": ip,
+            "RequestHost": "app.example.test",
+            "RequestPath": path,
+            "DownstreamStatus": status,
+            "RequestContentSize": 10,
+            "DownstreamContentSize": 100,
+            "Duration": 2_000_000,
+        })
+        .to_string()
+    }
+
+    fn row<'a>(
+        rows: &'a [RollupRow],
+        bucket: DateTime<Utc>,
+        dimension: Dimension,
+        value: &str,
+    ) -> &'a RollupRow {
+        rows.iter()
+            .find(|row| row.bucket == bucket && row.dimension == dimension && row.value == value)
+            .unwrap_or_else(|| panic!("no {dimension:?} row {value:?} at {bucket} in {rows:?}"))
+    }
+
+    #[test]
+    fn traffic_traefik_lines_roll_up_per_hour_and_hash_the_visitor() {
+        let mut rollup = Rollup::new();
+        let pepper = b"test-pepper";
+        for line in [
+            traefik_line("2026-12-01T10:15:00Z", 200, "/a?token=secret", "203.0.113.7"),
+            traefik_line("2026-12-01T10:45:00Z", 200, "/a", "203.0.113.7"),
+            traefik_line("2026-12-01T11:05:00Z", 404, "/b", "203.0.113.7"),
+        ] {
+            let event = TrafficEvent::from_traefik_line(&line, &[]).expect("a traefik line");
+            rollup.add(&event, IpMode::Hashed, Some(pepper), None);
+        }
+        let rows = rollup.take_rows();
+        let hour = at("2026-12-01T10:00:00Z");
+        let next = at("2026-12-01T11:00:00Z");
+        let total = row(&rows, hour, Dimension::Total, "");
+        assert_eq!(total.counters.requests, 2);
+        assert_eq!(total.counters.s2xx, 2);
+        assert_eq!(row(&rows, next, Dimension::Total, "").counters.s4xx, 1);
+        assert_eq!(row(&rows, hour, Dimension::Path, "/a").counters.requests, 2);
+        assert_eq!(row(&rows, hour, Dimension::Host, "app.example.test").counters.requests, 2);
+        // The default mode stores no address: the visitor row is the keyed
+        // hash, and no row of any dimension names the address or the query.
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let key = visitor_key(ip, IpMode::Hashed, Some(pepper)).unwrap();
+        assert_ne!(key, "203.0.113.7");
+        assert_eq!(row(&rows, hour, Dimension::Visitor, &key).counters.requests, 2);
+        assert!(rows.iter().all(|one| !one.value.contains("203.0.113")));
+        assert!(rows.iter().all(|one| !one.value.contains("secret")));
+    }
+
+    #[test]
+    fn traffic_daily_folding_sums_the_hours_of_a_day() {
+        let mut rollup = Rollup::new();
+        for line in [
+            traefik_line("2026-12-01T10:15:00Z", 200, "/a", "203.0.113.7"),
+            traefik_line("2026-12-01T11:05:00Z", 500, "/a", "198.51.100.9"),
+        ] {
+            let event = TrafficEvent::from_traefik_line(&line, &[]).expect("a traefik line");
+            rollup.add(&event, IpMode::Full, None, None);
+        }
+        let hourly = rollup.take_rows();
+        let daily = to_daily(hourly);
+        let day = at("2026-12-01T00:00:00Z");
+        let total = row(&daily, day, Dimension::Total, "");
+        assert_eq!(total.counters.requests, 2);
+        assert_eq!(total.counters.s2xx, 1);
+        assert_eq!(total.counters.s5xx, 1);
+        // In full mode the address itself is the visitor, one row each.
+        assert_eq!(row(&daily, day, Dimension::Visitor, "203.0.113.7").counters.requests, 1);
+        assert_eq!(row(&daily, day, Dimension::Visitor, "198.51.100.9").counters.requests, 1);
+    }
+
+    #[test]
+    fn traffic_retention_keeps_thirty_hourly_and_365_daily_days() {
+        let now = at("2026-12-11T10:30:00Z");
+        assert_eq!(Grain::Hourly.retained_from(now), at("2026-11-11T10:00:00Z"));
+        assert_eq!(Grain::Daily.retained_from(now), at("2025-12-11T00:00:00Z"));
+    }
+    #[test]
+    fn traffic_trusted_proxies_take_the_client_from_behind_the_last_trusted_hop() {
+        let trusted: Vec<TrustedProxy> = ["10.0.0.1", "10.0.0.0/8"]
+            .iter()
+            .filter_map(|text| TrustedProxy::parse(text))
+            .collect();
+        assert_eq!(trusted.len(), 2);
+        let line = serde_json::json!({
+            "StartUTC": "2026-12-01T10:15:00Z",
+            "ClientHost": "10.0.0.1",
+            "Request_X-Forwarded-For": "9.9.9.9, 203.0.113.7, 10.0.0.2",
+            "RequestHost": "app.example.test",
+            "RequestPath": "/a",
+            "DownstreamStatus": 200,
+        })
+        .to_string();
+        let event = TrafficEvent::from_traefik_line(&line, &trusted).expect("a traefik line");
+        // From the end of the header: 10.0.0.2 is trusted, the client is
+        // next, and the forged first address is never read on its own.
+        assert_eq!(event.client_ip, Some("203.0.113.7".parse().unwrap()));
+    }
+
+    #[test]
+    fn traffic_untrusted_peer_ignores_the_forwarded_header() {
+        let trusted: Vec<TrustedProxy> =
+            std::iter::once("10.0.0.0/8").filter_map(TrustedProxy::parse).collect();
+        let line = serde_json::json!({
+            "StartUTC": "2026-12-01T10:15:00Z",
+            "ClientHost": "198.51.100.4",
+            "Request_X-Forwarded-For": "9.9.9.9, 203.0.113.7",
+            "RequestHost": "app.example.test",
+            "RequestPath": "/a",
+            "DownstreamStatus": 200,
+        })
+        .to_string();
+        let event = TrafficEvent::from_traefik_line(&line, &trusted).expect("a traefik line");
+        assert_eq!(event.client_ip, Some("198.51.100.4".parse().unwrap()));
+        // No header at all: the trusted peer itself is the visitor.
+        assert_eq!(
+            client_of(Some("10.0.0.1".parse().unwrap()), None, &trusted),
+            Some("10.0.0.1".parse().unwrap())
+        );
+    }
+    #[test]
+    fn traffic_caddy_lines_read_the_requests_caddy_writes() {
+        let line = serde_json::json!({
+            "level": "info",
+            "ts": 1_765_000_000.0,
+            "request": {
+                "remote_ip": "198.51.100.4",
+                "client_ip": "203.0.113.7",
+                "host": "App.Example.Test",
+                "uri": "/a?token=secret",
+                "method": "GET",
+            },
+            "status": 201,
+            "size": 1234,
+            "duration": 0.25,
+            "bytes_read": 55,
+        })
+        .to_string();
+        let event = TrafficEvent::from_caddy_line(&line).expect("a caddy line");
+        assert_eq!(event.host, "app.example.test");
+        assert_eq!(event.path, "/a");
+        assert_eq!(event.status, 201);
+        assert_eq!(event.bytes_out, 1234);
+        assert_eq!(event.bytes_in, 55);
+        assert_eq!(event.duration_ms, 250);
+        assert_eq!(event.client_ip, Some("203.0.113.7".parse().unwrap()));
+    }
 }

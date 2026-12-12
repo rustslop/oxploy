@@ -2191,3 +2191,120 @@ impl TrafficCollector {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use oxploy_test_support::skip_without_database;
+    use sea_orm::ActiveModelTrait;
+
+    fn at(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text).unwrap().with_timezone(&Utc)
+    }
+
+    fn total_row(bucket: DateTime<Utc>, requests: i64) -> RollupRow {
+        RollupRow {
+            bucket,
+            dimension: Dimension::Total,
+            value: String::new(),
+            counters: Counters { requests, s2xx: requests, ..Counters::default() },
+        }
+    }
+
+    async fn stored(
+        db: &DatabaseConnection,
+    ) -> Vec<oxploy_infra::db::entities::traffic_rollup::Model> {
+        traffic_rollup::Entity::find().all(db).await.expect("the rollup rows")
+    }
+
+    #[tokio::test]
+    async fn traffic_db_upsert_adds_a_second_read_of_one_hour_to_the_first() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = oxploy_test_support::db::create_test_db_core().await;
+        let target = Target::application("traffic-it-app");
+        let bucket = at("2026-12-01T10:00:00Z");
+        add_rows(&db, LOCAL_SERVER, &[(target.clone(), total_row(bucket, 2))])
+            .await
+            .expect("the first read");
+        add_rows(&db, LOCAL_SERVER, &[(target, total_row(bucket, 3))])
+            .await
+            .expect("the second read");
+        let rows = stored(&db).await;
+        assert_eq!(rows.len(), 1, "one row for the hour: {rows:?}");
+        assert_eq!(rows[0].requests, 5);
+        assert_eq!(rows[0].s2xx, 5);
+    }
+
+    #[tokio::test]
+    async fn traffic_db_a_day_folds_once_and_prune_drops_what_is_past_retention() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = oxploy_test_support::db::create_test_db_core().await;
+        let target = Target::application("traffic-it-app");
+        add_rows(
+            &db,
+            LOCAL_SERVER,
+            &[
+                (target.clone(), total_row(at("2026-12-01T10:00:00Z"), 2)),
+                (target.clone(), total_row(at("2026-12-01T11:00:00Z"), 3)),
+            ],
+        )
+        .await
+        .expect("the hours of the day");
+
+        let folded =
+            fold_closed_days(&db, at("2026-12-02T00:00:00Z")).await.expect("the closed day folds");
+        assert_eq!(folded, 1);
+        let daily: Vec<_> = stored(&db)
+            .await
+            .into_iter()
+            .filter(|row| row.grain == "daily" && row.dimension == "total")
+            .collect();
+        assert_eq!(daily.len(), 1, "one daily total: {daily:?}");
+        assert_eq!(daily[0].requests, 5);
+
+        let folded_again =
+            fold_closed_days(&db, at("2026-12-02T00:00:00Z")).await.expect("the day folds again");
+        assert_eq!(folded_again, 0, "a folded day is not folded twice");
+        let daily_again: Vec<_> =
+            stored(&db).await.into_iter().filter(|row| row.grain == "daily").collect();
+        assert_eq!(daily_again.len(), 1);
+        assert_eq!(daily_again[0].requests, 5);
+
+        add_rows(&db, LOCAL_SERVER, &[(target.clone(), total_row(at("2026-01-01T10:00:00Z"), 7))])
+            .await
+            .expect("the old hour");
+        let old_daily = traffic_rollup::ActiveModel {
+            server_id: Set(LOCAL_SERVER.to_owned()),
+            resource_type: Set(target.resource_type.clone()),
+            resource_id: Set(target.resource_id.clone()),
+            grain: Set(Grain::Daily.as_str().to_owned()),
+            bucket: Set(time_of(at("2025-01-01T00:00:00Z"))),
+            dimension: Set(Dimension::Total.as_str().to_owned()),
+            value: Set(String::new()),
+            requests: Set(9),
+            bytes_in: Set(0),
+            bytes_out: Set(0),
+            s2xx: Set(9),
+            s3xx: Set(0),
+            s4xx: Set(0),
+            s5xx: Set(0),
+            duration_ms_sum: Set(0),
+            folded: Set(true),
+            updated_at: Set(time::OffsetDateTime::now_utc()),
+        };
+        old_daily.insert(&db).await.expect("the old day");
+
+        prune(&db, at("2026-12-11T12:00:00Z")).await.expect("the prune");
+        let kept = stored(&db).await;
+        assert!(
+            kept.iter().all(|row| row.requests != 7 && row.requests != 9),
+            "what is past retention is gone: {kept:?}"
+        );
+        assert!(kept.iter().any(|row| row.grain == "daily" && row.requests == 5));
+    }
+}

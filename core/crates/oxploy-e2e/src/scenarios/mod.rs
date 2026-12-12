@@ -36,19 +36,23 @@ pub mod doctor;
 pub mod env_flags;
 pub mod git_options;
 pub mod global_variables;
+pub mod log_drains;
 pub mod network_isolation;
 pub mod notification_on_deploy;
+pub mod panel_metrics;
 pub mod patch_workflow;
 pub mod provision_matrix;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
 pub mod restart_loop;
+pub mod schedule_history;
 pub mod service_dependencies;
 pub mod smoke;
 pub mod status_reconcile;
 pub mod steps;
 pub mod task_history;
+pub mod telemetry_provider;
 pub mod two_node_agent_metrics;
 pub mod two_node_smoke;
 pub mod two_node_validate;
@@ -172,6 +176,16 @@ pub fn all() -> Vec<Scenario> {
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
         ),
+        Scenario::runnable(
+            "panel_metrics",
+            "GET /metrics needs a token and reports the queue depth rising under a deploy, and the three overview views answer",
+            panel_metrics::run,
+        ),
+        Scenario::runnable(
+            "schedule_history",
+            "A schedule fired by its cron leaves a row with its output at GET /schedules/{id}/executions",
+            schedule_history::run,
+        ),
         Scenario::two_nodes(
             "two_node_validate",
             "Server validate and prerequisites check the actual remote server over SSH: a healthy node passes, a stopped one fails, a missing server id is an error, and a key stored with its private half logs in",
@@ -292,6 +306,16 @@ pub fn all() -> Vec<Scenario> {
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
             container_metrics_history::run,
         ),
+        Scenario::two_nodes(
+            "log_drains",
+            "A drain started on a server forwards what opted-in containers write to a fake HTTP sink for each kind, and none removes it",
+            log_drains::run,
+        ),
+        Scenario::two_nodes(
+            "telemetry_provider",
+            "A collector deployed on a server forwards metrics to a fake OTLP endpoint",
+            telemetry_provider::run,
+        ),
     ]
 }
 
@@ -367,6 +391,8 @@ mod tests {
         expected.push("app_container_options");
         expected.push("app_git_railpack");
         expected.push("db_lifecycle");
+        expected.push("panel_metrics");
+        expected.push("schedule_history");
         expected.push("two_node_validate");
         expected.push("queue_concurrency");
         expected.push("queue_api");
@@ -391,6 +417,8 @@ mod tests {
         expected.push("two_node_agent_metrics");
         expected.push("provision_matrix");
         expected.push("container_metrics_history");
+        expected.push("log_drains");
+        expected.push("telemetry_provider");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -468,9 +496,13 @@ mod tests {
                         | "restart_loop"
                         | "app_git_heroku"
                         | "app_git_paketo"
+                        | "panel_metrics"
+                        | "schedule_history"
                         | "two_node_agent_metrics"
                         | "provision_matrix"
                         | "container_metrics_history"
+                        | "log_drains"
+                        | "telemetry_provider"
                         | "env_flags"
                         | "global_variables"
                         | "vault_secret_deploy"

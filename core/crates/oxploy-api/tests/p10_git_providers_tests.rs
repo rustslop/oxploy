@@ -5485,3 +5485,215 @@ async fn github_repo_url_of_own_repository() {
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["repo_url"], "https://github.com/acme/api.git", "{value}");
 }
+
+/// P10.S60 (GIT-076): a signed GitLab or Gitea push for an application
+/// whose source names an account is accepted and deploys (verified
+/// against the account's own secret and its access token), an unsigned
+/// or wrongly signed one is refused with no deploy, and the manual
+/// secret path for a no-account application still works.
+#[tokio::test]
+async fn gitlab_gitea_account_webhook() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    // --- GitLab account application ---
+    insert_provider(&state.db, "gp-acctwh-gl", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-acctwh".to_owned()),
+        gitlab_url: Set("https://gitlab.example.com".to_owned()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-acctwh".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(Some(sealed_with(&key_vec, "gl-acct-webhook-secret"))),
+        access_token: Set(Some("gl-acct-token".to_owned())),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(Some(future_ts())),
+        git_provider_id: Set("gp-acctwh-gl".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let gl_app = make_project_env_app(&state, "acctwh-gl-app").await;
+    update_app(&state, &gl_app, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.gitlab_id = Set(Some("gl-acctwh".to_owned()));
+    })
+    .await;
+
+    let gl_push = json!({
+        "object_kind": "push",
+        "ref": "refs/heads/main",
+        "after": "abc123",
+        "project": {"path_with_namespace": "acme/api", "web_url": "https://gitlab.example.com/acme/api"},
+        "commits": [{"id": "abc123", "message": "feat", "added": ["f.txt"], "modified": [], "removed": []}]
+    })
+    .to_string();
+
+    // Signed with the account's OAuth secret as the webhook token.
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "gl-acct-webhook-secret")],
+        &gl_push,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &gl_app).await,
+        1,
+        "account-signed GitLab push did not deploy: {value}"
+    );
+
+    // Signed with the account's access token.
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "gl-acct-token")],
+        &gl_push,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &gl_app).await,
+        2,
+        "token-signed GitLab push did not deploy: {value}"
+    );
+
+    // Unsigned and wrongly signed: refused, nothing queued.
+    let (status, value, _) =
+        send_raw(&state, "POST", "/gitlab/webhook", &[("x-gitlab-event", "Push Hook")], &gl_push)
+            .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{value}");
+    assert_eq!(deployments_of(&state, &gl_app).await, 2);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "wrong-secret")],
+        &gl_push,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{value}");
+    assert_eq!(deployments_of(&state, &gl_app).await, 2);
+
+    // --- Gitea account application ---
+    insert_provider(&state.db, "gp-acctwh-gt", GitProviderType::Gitea, MAKER, false).await;
+    oxploy_infra::db::entities::gitea::ActiveModel {
+        gitea_id: Set("gt-acctwh".to_owned()),
+        gitea_url: Set("https://gitea.example.com".to_owned()),
+        gitea_internal_url: Set(None),
+        redirect_uri: Set(None),
+        client_id: Set(Some("cid-acctwh".to_owned())),
+        client_secret: Set(Some(sealed_with(&key_vec, "gt-acct-webhook-secret"))),
+        git_provider_id: Set("gp-acctwh-gt".to_owned()),
+        access_token: Set(Some("gt-acct-token".to_owned())),
+        refresh_token: Set(None),
+        expires_at: Set(Some(future_ts())),
+        scopes: Set(None),
+        last_authenticated_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let gt_app = make_project_env_app(&state, "acctwh-gt-app").await;
+    update_app(&state, &gt_app, |a| {
+        a.source_type = Set(SourceType::Gitea);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.gitea_id = Set(Some("gt-acctwh".to_owned()));
+    })
+    .await;
+
+    let gt_push = json!({
+        "ref": "refs/heads/main",
+        "after": "abc123",
+        "repository": {"full_name": "acme/api", "html_url": "https://gitea.example.com/acme/api"},
+        "commits": [{"id": "abc123", "message": "feat", "added": ["f.txt"], "modified": [], "removed": []}]
+    })
+    .to_string();
+    let gt_sig = oxploy_providers::SignatureHash::Sha256
+        .sign("gt-acct-webhook-secret", gt_push.as_bytes())
+        .unwrap();
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitea/webhook",
+        &[("x-gitea-event", "push"), ("x-gitea-signature", &gt_sig)],
+        &gt_push,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &gt_app).await,
+        1,
+        "account-signed Gitea push did not deploy: {value}"
+    );
+
+    let gt_sig_token =
+        oxploy_providers::SignatureHash::Sha256.sign("gt-acct-token", gt_push.as_bytes()).unwrap();
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitea/webhook",
+        &[("x-gitea-event", "push"), ("x-gitea-signature", &gt_sig_token)],
+        &gt_push,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &gt_app).await,
+        2,
+        "token-signed Gitea push did not deploy: {value}"
+    );
+
+    let (status, value, _) =
+        send_raw(&state, "POST", "/gitea/webhook", &[("x-gitea-event", "push")], &gt_push).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{value}");
+    assert_eq!(deployments_of(&state, &gt_app).await, 2);
+
+    // --- The manual-secret path still works for a no-account app ---
+    let manual_app = make_project_env_app(&state, "acctwh-manual-app").await;
+    update_app(&state, &manual_app, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_gitlab = Set(Some(sealed_with(&key_vec, "gl-manual-s60")));
+    })
+    .await;
+    let manual_push = json!({
+        "object_kind": "push",
+        "ref": "refs/heads/main",
+        "after": "abc123",
+        "project": {"path_with_namespace": "acme/api", "web_url": "https://gitlab.com/acme/api"},
+        "commits": [{"id": "abc123", "message": "feat", "added": ["f.txt"], "modified": [], "removed": []}]
+    })
+    .to_string();
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "gl-manual-s60")],
+        &manual_push,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &manual_app).await,
+        1,
+        "manual-secret push no longer deploys: {value}"
+    );
+}

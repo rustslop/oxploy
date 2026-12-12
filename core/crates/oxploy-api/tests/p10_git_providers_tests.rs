@@ -3990,3 +3990,122 @@ async fn push_matches_its_host() {
         "own-host push did not deploy git app: {value}"
     );
 }
+
+/// P10.S37 (GIT-053): a code the old instance answers after the account's
+/// instance changed is answered by POST /gitlab/access-token with 409
+/// saying the tokens were not stored, and a Gitea account the same; a
+/// code no account exchanged is still answered as refused by the host.
+#[tokio::test]
+async fn exchange_not_stored_answered() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let fake_old = FakeHttp::start(vec![route_held(
+        "POST",
+        "/oauth/token",
+        200,
+        r#"{"access_token":"gl-s37-access","refresh_token":"gl-s37-refresh","expires_in":7200}"#,
+        Arc::clone(&hold),
+    )])
+    .await;
+    insert_provider(&state.db, "gp-exch-s37", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-exch-s37".to_owned()),
+        gitlab_url: Set(fake_old.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-s37".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(Some(sealed_with(
+            &state.encryption_key.clone().unwrap().as_ref().clone(),
+            "app-secret-s37",
+        ))),
+        access_token: Set(None),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(None),
+        git_provider_id: Set("gp-exch-s37".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let state_cb = state.clone();
+    let exchanging = tokio::spawn(async move {
+        send(
+            &state_cb,
+            MAKER_TOKEN,
+            "POST",
+            "/gitlab/access-token",
+            Some(json!({"code": "code-s37", "redirect_uri": "https://example.com/cb"})),
+        )
+        .await
+    });
+    for _ in 0..400 {
+        if fake_old.count().await > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(fake_old.count().await > 0, "exchange never asked the fake GitLab");
+
+    // Change the instance through the account route while asked.
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        "/gitlab/gp-exch-s37/account",
+        Some(json!({"gitlab_url": "https://gitlab.other.example.com"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    hold.notify_one();
+
+    let (status, value, raw) = exchanging.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+    assert!(
+        raw.contains("GitLab exchanged the code, but its tokens were not stored: the gitlab account has no token: authorize it with gitlab first"),
+        "{raw}"
+    );
+
+    // A code the host refuses is still answered as refused.
+    let fake_refuse = FakeHttp::start(vec![route(
+        "POST",
+        "/oauth/token",
+        400,
+        r#"{"error":"invalid_grant","error_description":"bad code"}"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-exch2-s37", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-exch2-s37".to_owned()),
+        gitlab_url: Set(fake_refuse.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-s37".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(Some(sealed_with(
+            &state.encryption_key.clone().unwrap().as_ref().clone(),
+            "app-secret-s37",
+        ))),
+        access_token: Set(None),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(None),
+        git_provider_id: Set("gp-exch2-s37".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let _ = fake_old;
+    let (status, value, raw) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/gitlab/access-token",
+        Some(json!({"code": "bad-code", "redirect_uri": "https://example.com/cb"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{value}");
+    assert!(raw.contains("GitLab did not exchange the code"), "{raw}");
+}

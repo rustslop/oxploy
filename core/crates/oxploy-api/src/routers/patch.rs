@@ -2734,4 +2734,120 @@ mod tests {
         let spec = resolve_app_clone_spec(&db3, None, &app).await.unwrap();
         assert_eq!(spec.options.branch.as_deref(), Some("main "));
     }
+    /// P10.S52 (GIT-068): the clone spec refuses a file:// base in the
+    /// custom_git_url of a gitea application or compose naming no
+    /// account, hands an https:// base through as the address base, and
+    /// clones from the account's Gitea where one is named whatever the
+    /// custom_git_url holds.
+    #[tokio::test]
+    async fn clone_spec_refuses_file_gitea_base() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::enums::{ComposeType, SourceType, SourceTypeCompose};
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db).await;
+        let app = seed_patch_git(
+            &db,
+            SourceType::Gitea,
+            Some("file:///srv/git"),
+            Some("api"),
+            None,
+            Some("main"),
+            None,
+        )
+        .await;
+        let err = resolve_app_clone_spec(&db, None, &app)
+            .await
+            .err()
+            .expect("file:// gitea base accepted");
+        assert!(matches!(err, ApiError::BadRequest(_)), "{err:?}");
+
+        // https base handed through (app mutated, no DB write needed).
+        let mut app = app.clone();
+        app.custom_git_url = Some("https://gitea.example.com".to_owned());
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(spec.repo_url, "https://gitea.example.com/acme/api.git");
+
+        // Empty base: the same default address as before.
+        app.custom_git_url = None;
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(spec.repo_url, "https://gitea.example.com/acme/api.git");
+
+        // Naming an account: cloned from that Gitea whatever the base holds.
+        let future: i32 = (chrono::Utc::now().timestamp() + 3600).try_into().unwrap();
+        oxploy_infra::db::entities::git_provider::ActiveModel {
+            git_provider_id: Set("gp-patch47".to_owned()),
+            name: Set("gp-patch47".to_owned()),
+            provider_type: Set(oxploy_infra::db::entities::enums::GitProviderType::Gitea),
+            created_at: Set(chrono::Utc::now().to_rfc3339()),
+            organization_id: Set("org-patch47".to_owned()),
+            user_id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            shared_with_organization: Set(false),
+            broken_reason: Set(None),
+            broken_at: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::gitea::ActiveModel {
+            gitea_id: Set("gt-s52".to_owned()),
+            gitea_url: Set("https://gitea.example.com".to_owned()),
+            gitea_internal_url: Set(None),
+            redirect_uri: Set(None),
+            client_id: Set(None),
+            client_secret: Set(None),
+            git_provider_id: Set("gp-patch47".to_owned()),
+            access_token: Set(Some("gt-s52-token".to_owned())),
+            refresh_token: Set(None),
+            expires_at: Set(Some(future)),
+            scopes: Set(None),
+            last_authenticated_at: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        app.custom_git_url = Some("file:///srv/git".to_owned());
+        app.gitea_id = Some("gt-s52".to_owned());
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(spec.repo_url, "https://gitea.example.com/acme/api.git");
+
+        // A gitea compose naming no account is refused the same way.
+        let stamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.fZ").to_string();
+        oxploy_infra::db::entities::compose::ActiveModel {
+            compose_id: Set("cmp-s52".to_owned()),
+            name: Set("s52-compose".to_owned()),
+            app_name: Set("s52-compose".to_owned()),
+            compose_file: Set(String::new()),
+            source_type: Set(SourceTypeCompose::Gitea),
+            compose_type: Set(ComposeType::DockerCompose),
+            compose_status: Set(oxploy_infra::db::entities::enums::ApplicationStatus::Idle),
+            environment_id: Set("env-patch47".to_owned()),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp),
+            command: Set(String::new()),
+            compose_path: Set(String::new()),
+            suffix: Set(String::new()),
+            custom_git_url: Set(Some("file:///srv/git".to_owned())),
+            owner: Set(Some("acme".to_owned())),
+            repository: Set(Some("api".to_owned())),
+            branch: Set(Some("main".to_owned())),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let compose = oxploy_infra::db::entities::compose::Entity::find_by_id("cmp-s52")
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let err = resolve_compose_clone_spec(&db, None, &compose)
+            .await
+            .err()
+            .expect("file:// gitea compose base accepted");
+        assert!(matches!(err, ApiError::BadRequest(_)), "{err:?}");
+    }
 }

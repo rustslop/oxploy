@@ -36,6 +36,9 @@ const DIND_PORT: u16 = 2375;
 /// The port the proxy answers on inside the throwaway Docker host.
 const WEB_PORT: u16 = 80;
 
+/// The port the proxy answers TLS on inside the throwaway Docker host.
+const WEBSECURE_PORT: u16 = 443;
+
 /// The port Postgres listens on.
 const POSTGRES_PORT: u16 = 5432;
 
@@ -93,6 +96,9 @@ pub struct Options {
     /// of a privileged Docker host: the README says what that asks of the
     /// network it is on.
     pub bind: Option<SocketAddr>,
+    /// The proxy `oxploy setup` installs: `traefik` (the default), `caddy`
+    /// or `none`, from `OXPLOY_E2E_PROXY`.
+    pub proxy: String,
 }
 
 impl Options {
@@ -131,6 +137,7 @@ impl Options {
             keep_work_dir: std::env::var_os("OXPLOY_E2E_KEEP_WORK_DIR").is_some(),
             admin_dir: std::env::var_os("OXPLOY_E2E_ADMIN_DIR").map(PathBuf::from),
             bind: bind(std::env::var("OXPLOY_E2E_BIND").ok().as_deref())?,
+            proxy: proxy_from_env()?,
         })
     }
 
@@ -149,7 +156,18 @@ impl Options {
             keep_work_dir: false,
             admin_dir: None,
             bind: None,
+            proxy: "traefik".to_owned(),
         }
+    }
+}
+
+/// `OXPLOY_E2E_PROXY`: the proxy the environment is set up with.
+fn proxy_from_env() -> Result<String, E2eError> {
+    let proxy = env_or("OXPLOY_E2E_PROXY", "traefik");
+    if ["traefik", "caddy", "none"].contains(&proxy.as_str()) {
+        Ok(proxy)
+    } else {
+        Err(E2eError::Other(format!("OXPLOY_E2E_PROXY '{proxy}' is not traefik, caddy or none")))
     }
 }
 
@@ -369,6 +387,19 @@ impl Env {
     #[must_use]
     pub fn work_dir(&self) -> &Path {
         &self.work_dir
+    }
+
+    /// Where the server under test keeps its files: the proxy's config,
+    /// certificates and logs live under it.
+    #[must_use]
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// The proxy this environment was set up with.
+    #[must_use]
+    pub fn proxy(&self) -> &str {
+        &self.options.proxy
     }
 
     /// The number of checks that passed, failed and so on, in words.
@@ -958,7 +989,7 @@ impl Env {
                 cmd: Vec::new(),
                 privileged: true,
                 binds: vec![format!("{data}:{data}")],
-                ports: vec![DIND_PORT, WEB_PORT],
+                ports: vec![DIND_PORT, WEB_PORT, WEBSECURE_PORT],
                 network: None,
             },
         )
@@ -1412,6 +1443,7 @@ impl Env {
             ("OXPLOY_DATA_KEY".to_owned(), self.data_key.clone()),
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
+            ("OXPLOY_PROXY".to_owned(), self.options.proxy.clone()),
         ]
     }
 
@@ -1457,9 +1489,10 @@ impl Env {
         self.product_check("migrations apply to an empty Postgres", &["migrate"]).await?;
         let data = self.data_dir.display().to_string();
         let url = self.postgres_url();
+        let proxy = self.options.proxy.clone();
         self.product_check(
             "setup works on a fresh host",
-            &["setup", "--proxy", "traefik", "--data-dir", &data, "--database-url", &url],
+            &["setup", "--proxy", &proxy, "--data-dir", &data, "--database-url", &url],
         )
         .await?;
         let state = self.swarm_state().await?;

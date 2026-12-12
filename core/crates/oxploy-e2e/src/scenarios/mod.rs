@@ -18,7 +18,9 @@ pub mod crash_recovery;
 pub mod db_lifecycle;
 pub mod db_postgres_persistence;
 pub mod doctor;
+pub mod domain_basic;
 pub mod notification_on_deploy;
+pub mod proxy_none;
 pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
@@ -110,6 +112,16 @@ pub fn all() -> Vec<Scenario> {
             two_node_smoke::run,
         ),
         Scenario::runnable(
+            "proxy_none",
+            "Setup with no proxy starts no proxy container, stores domains, and warns",
+            proxy_none::run,
+        ),
+        Scenario::runnable(
+            "domain_basic",
+            "An app routes through the chosen proxy, with a redirect and basic auth, and unsupported options are refused",
+            domain_basic::run,
+        ),
+        Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
@@ -186,6 +198,8 @@ mod tests {
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
         expected.push("two_node_smoke");
+        expected.push("proxy_none");
+        expected.push("domain_basic");
         expected.push("db_lifecycle");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -234,7 +248,15 @@ mod tests {
         let core: Vec<Scenario> = all()
             .into_iter()
             .filter(|scenario| {
-                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle")
+                !matches!(
+                    scenario.name,
+                    "doctor"
+                        | "smoke"
+                        | "two_node_smoke"
+                        | "proxy_none"
+                        | "domain_basic"
+                        | "db_lifecycle"
+                )
             })
             .collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");

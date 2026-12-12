@@ -3670,3 +3670,120 @@ async fn patch_branch_of_git_source() {
     assert_eq!(row.custom_git_branch.as_deref(), Some("dev"));
     assert_eq!(row.branch.as_deref(), Some("prod"), "shared branch was overwritten");
 }
+
+/// P10.S34 (GIT-050): a docker application keeping owner/repository/branch
+/// from an earlier github source gets no preview from a pull_request
+/// webhook and a closed one takes none of its previews down; a github
+/// application and a git one on github.com are still matched.
+#[tokio::test]
+async fn preview_matches_clone_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let docker_id = make_project_env_app(&state, "p10-prev-docker").await;
+    update_app(&state, &docker_id, |a| {
+        a.source_type = Set(SourceType::Docker);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s34-secret")));
+        a.docker_image = Set(Some("acme/api:v1".to_owned()));
+    })
+    .await;
+
+    let pr_payload = |action: &str| {
+        json!({
+            "action": action,
+            "number": 11,
+            "pull_request": {
+                "number": 11,
+                "title": "Feat",
+                "html_url": "https://github.com/acme/api/pull/11",
+                "base": {"ref": "main", "repo": {"full_name": "acme/api"}},
+                "head": {"ref": "feat-x", "sha": "abc123", "repo": {"full_name": "acme/api", "fork": false}},
+                "user": {"login": "dev"}
+            },
+            "repository": {"full_name": "acme/api", "html_url": "https://github.com/acme/api"}
+        })
+        .to_string()
+    };
+
+    let opened = pr_payload("opened");
+    let sig = sign("gh-s34-secret", &opened);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig)],
+        &opened,
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{value}");
+    assert!(previews_of(&state, &docker_id).await.is_empty(), "docker app got a preview");
+
+    // Seed a preview row directly; a closed PR must not take it down.
+    oxploy_infra::db::entities::preview_deployment::ActiveModel {
+        preview_deployment_id: Set("prv-s34-docker".to_owned()),
+        branch: Set("main".to_owned()),
+        pull_request_id: Set("11".to_owned()),
+        pull_request_number: Set("11".to_owned()),
+        pull_request_url: Set("https://github.com/acme/api/pull/11".to_owned()),
+        pull_request_title: Set("Feat".to_owned()),
+        pull_request_comment_id: Set(String::new()),
+        preview_status: Set(oxploy_infra::db::entities::enums::ApplicationStatus::Idle),
+        app_name: Set("pr-11-s34docker".to_owned()),
+        application_id: Set(docker_id.clone()),
+        domain_id: Set(None),
+        created_at: Set("2026-12-11T00:00:00Z".to_owned()),
+        expires_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let closed = pr_payload("closed");
+    let sig_closed = sign("gh-s34-secret", &closed);
+    let _ = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_closed)],
+        &closed,
+    )
+    .await;
+    assert_eq!(
+        previews_of(&state, &docker_id).await.len(),
+        1,
+        "closed PR took a docker preview down"
+    );
+
+    // A git application cloned from github.com still gets its preview.
+    let git_id = make_project_env_app(&state, "p10-prev-git").await;
+    update_app(&state, &git_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://github.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s34g-secret")));
+    })
+    .await;
+    let sig_git = sign("gh-s34g-secret", &opened);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_git)],
+        &opened,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        previews_of(&state, &git_id).await.len(),
+        1,
+        "git app on github.com got no preview: {value}"
+    );
+}

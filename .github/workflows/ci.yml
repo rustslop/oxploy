@@ -5,9 +5,17 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+  # Verification can ask for named scenarios on GitHub's native Docker, in
+  # parallel with the serialized test bed: `gh workflow run ci.yml -f scenarios=db_lifecycle`.
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: "Space-separated E2E scenarios to run; empty runs every one"
+        required: false
+        default: ""
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
@@ -142,7 +150,7 @@ jobs:
             ${{ runner.os }}-cargo-target-
 
       - name: Run the end-to-end scenarios
-        run: just e2e
+        run: just e2e ${{ inputs.scenarios }}
 
   # P01.S05: the browser suite on every pull request. `bunx playwright test`
   # starts the E2E stack itself, through `just e2e --stack`: the same

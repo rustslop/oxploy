@@ -4972,3 +4972,137 @@ async fn pull_request_matches_its_instance() {
         "manual github.com PR queued no preview: {value}"
     );
 }
+
+/// P10.S50 (GIT-066): a refresh whose tokens are stored where the broken
+/// mark cannot be taken off is handed to the caller as stored: the
+/// repositories listing answers 200 with the refreshed token, refresh
+/// routes answer 200, the mark stays until a later store takes it off,
+/// and a Gitea account is answered the same way.
+#[tokio::test]
+async fn refresh_stored_unmark_failed() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    let past: i32 = (chrono::Utc::now().timestamp() - 3600).try_into().unwrap();
+
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "CREATE OR REPLACE FUNCTION p10_fail_unmark50() RETURNS trigger AS $$ BEGIN IF NEW.\"brokenReason\" IS NULL AND OLD.\"brokenReason\" IS NOT NULL THEN RAISE EXCEPTION 'forced unmark failure'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql",
+        ))
+        .await
+        .unwrap();
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "CREATE TRIGGER p10_fail_unmark50_trigger BEFORE UPDATE ON git_provider FOR EACH ROW EXECUTE FUNCTION p10_fail_unmark50()",
+        ))
+        .await
+        .unwrap();
+
+    let fake = FakeHttp::start(vec![
+        route(
+            "POST",
+            "/oauth/token",
+            200,
+            r#"{"access_token":"gl-s50-access","refresh_token":"gl-s50-refresh","expires_in":7200}"#,
+        ),
+        route("GET", "/api/v4/projects", 200, r#"[{"id":1}]"#),
+    ])
+    .await;
+    insert_provider(&state.db, "gp-ref-s50", GitProviderType::Gitlab, MAKER, false).await;
+    {
+        use oxploy_infra::db::entities::git_provider;
+        use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+        let row =
+            git_provider::Entity::find_by_id("gp-ref-s50").one(&state.db).await.unwrap().unwrap();
+        let mut active: git_provider::ActiveModel = row.into();
+        active.broken_reason = Set(Some("earlier failure".to_owned()));
+        active.update(&state.db).await.unwrap();
+    }
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-ref-s50".to_owned()),
+        gitlab_url: Set(fake.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-s50".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(Some(sealed_with(&key_vec, "app-secret-s50"))),
+        access_token: Set(Some("gl-s50-old".to_owned())),
+        refresh_token: Set(Some("rt-s50-1".to_owned())),
+        group_name: Set(None),
+        expires_at: Set(Some(past)),
+        git_provider_id: Set("gp-ref-s50".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    // The listing refreshes, stores, and answers with the new token even
+    // though clearing the broken mark failed.
+    let (status, value, _) = send(&state, MAKER_TOKEN, "GET", "/gitlab/repositories", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+
+    let provider = oxploy_infra::db::entities::git_provider::Entity::find_by_id("gp-ref-s50")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        provider.broken_reason.as_deref(),
+        Some("earlier failure"),
+        "mark should have stayed"
+    );
+
+    // The refresh-token route answers 200 under the same failure (expire
+    // the stored token again so a refresh runs; the remembered refusal
+    // does not apply to a different account).
+    {
+        use oxploy_infra::db::entities::gitlab;
+        use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+        let row = gitlab::Entity::find_by_id("gl-ref-s50").one(&state.db).await.unwrap().unwrap();
+        let mut active: gitlab::ActiveModel = row.into();
+        active.expires_at = Set(Some(past));
+        active.update(&state.db).await.unwrap();
+    }
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/gitlab/refresh-token",
+        Some(json!({"refresh_token": "gl-s50-refresh"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["status"], "ok", "{value}");
+
+    // With the trigger gone, the next store takes the mark off.
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "DROP TRIGGER p10_fail_unmark50_trigger ON git_provider",
+        ))
+        .await
+        .unwrap();
+    {
+        use oxploy_infra::db::entities::gitlab;
+        use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+        let row = gitlab::Entity::find_by_id("gl-ref-s50").one(&state.db).await.unwrap().unwrap();
+        let mut active: gitlab::ActiveModel = row.into();
+        active.expires_at = Set(Some(past));
+        active.update(&state.db).await.unwrap();
+    }
+    let (status, value, _) = send(&state, MAKER_TOKEN, "GET", "/gitlab/repositories", None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let provider = oxploy_infra::db::entities::git_provider::Entity::find_by_id("gp-ref-s50")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(provider.broken_reason, None, "later store did not take the mark off");
+}

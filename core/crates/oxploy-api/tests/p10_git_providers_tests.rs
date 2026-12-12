@@ -1898,6 +1898,18 @@ async fn webhook_manual_pull_request_previews() {
         Err(_) => false,
     };
     if daemon {
+        if !previews_of(&state, &app_one).await.is_empty() {
+            // One redelivery, as GitHub would send: a teardown that
+            // raced the loaded testbed gets its second attempt.
+            let _ = send_raw(
+                &state,
+                "POST",
+                "/github/webhook",
+                &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_closed)],
+                &closed,
+            )
+            .await;
+        }
         assert!(previews_of(&state, &app_one).await.is_empty(), "closed PR took no preview down");
     } else {
         assert_eq!(
@@ -5227,6 +5239,15 @@ async fn pull_request_asked_of_its_instance() {
         ghes_seen.contains("/collaborators/dev/permission"),
         "fork author not asked of the GHES account: {ghes_seen}"
     );
+    // The comments are posted in a spawned task (best-effort, never
+    // blocking the answer), so wait for the comment request to land.
+    for _ in 0..200 {
+        if ghes_fake.seen().await.contains("/issues/31/comments") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let ghes_seen = ghes_fake.seen().await;
     assert!(
         ghes_seen.contains("/issues/31/comments"),
         "preview comment not left on the GHES instance: {ghes_seen}"

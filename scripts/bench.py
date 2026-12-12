@@ -30,7 +30,7 @@ DB = os.environ.get("OXPLOY_BENCH_DATABASE_URL") or os.environ.get(
     "OXPLOY_TEST_DATABASE_URL", "postgres://oxploy@127.0.0.1:55432/oxploy_test"
 )
 PORT = int(os.environ.get("OXPLOY_BENCH_PORT", "18080"))
-BASE = f"http://127.0.0.1:{PORT}/api/v1"
+BASE = f"http://127.0.0.1:{PORT}/api/v1/"
 EMAIL = "bench@example.com"
 PASSWORD = "Bench-Passw0rd!"
 APPS = 100

@@ -2850,4 +2850,45 @@ mod tests {
             .expect("file:// gitea compose base accepted");
         assert!(matches!(err, ApiError::BadRequest(_)), "{err:?}");
     }
+    /// P10.S53 (GIT-069): the clone spec hands a host source the shared
+    /// owner and repository as stored (blanks kept) where the columns of
+    /// its host hold nothing, and a column of the host trimmed where it
+    /// holds something. A github source reads its shared two as stored.
+    #[tokio::test]
+    async fn clone_spec_shared_owner_as_worker_reads() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::enums::SourceType;
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db).await;
+        let mut app =
+            seed_patch_git(&db, SourceType::Gitlab, None, Some(" api "), None, Some("main"), None)
+                .await;
+        app.owner = Some("acme ".to_owned());
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(
+            spec.repo_url, "https://gitlab.com/acme / api .git",
+            "shared owner/repository not read as stored"
+        );
+
+        // A column of the host that holds something wins, trimmed.
+        app.gitlab_path_namespace = Some("group ".to_owned());
+        app.gitlab_repository = Some("proj ".to_owned());
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(spec.repo_url, "https://gitlab.com/group/proj.git");
+
+        // Github reads its shared owner and repository as stored, in
+        // the address and in the username alike.
+        let db2 = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db2).await;
+        let mut app =
+            seed_patch_git(&db2, SourceType::Github, None, Some(" api "), None, Some("main"), None)
+                .await;
+        app.owner = Some("acme ".to_owned());
+        let spec = resolve_app_clone_spec(&db2, None, &app).await.unwrap();
+        assert_eq!(spec.repo_url, "https://github.com/acme / api .git");
+        assert_eq!(spec.auth.username.as_deref(), Some("acme "));
+    }
 }

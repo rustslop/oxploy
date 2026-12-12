@@ -4823,3 +4823,152 @@ async fn exchange_stored_unmark_failed() {
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["status"], "ok", "{value}");
 }
+
+/// P10.S49 (GIT-065): a pull_request on github.com queues no preview of a
+/// github application whose account is on GitHub Enterprise Server and a
+/// closed one takes none of its previews down; one on that server queues
+/// it and no github.com application; a github application naming no
+/// account is still matched by github.com through its manual secret.
+#[tokio::test]
+async fn pull_request_matches_its_instance() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    insert_provider(&state.db, "gp-ghes-s49", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-ghes-s49".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(4949)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("49".to_owned())),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(Some("app-whsec-s49".to_owned())),
+        git_provider_id: Set("gp-ghes-s49".to_owned()),
+        github_url: Set("https://ghe.example.com/api/v3".to_owned()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let ghes_app = make_project_env_app(&state, "alphainst-app").await;
+    update_app(&state, &ghes_app, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.github_id = Set(Some("gh-ghes-s49".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+    let plain_app = make_project_env_app(&state, "betainst-app").await;
+    update_app(&state, &plain_app, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s49-secret")));
+    })
+    .await;
+
+    let pr_payload = |action: &str, number: u64, html_url: &str| {
+        json!({
+            "action": action,
+            "number": number,
+            "pull_request": {
+                "number": number,
+                "title": "Feat",
+                "html_url": format!("{html_url}/pull/{number}"),
+                "base": {"ref": "main", "repo": {"full_name": "acme/api"}},
+                "head": {"ref": "feat-x", "sha": "abc123", "repo": {"full_name": "acme/api", "fork": false}},
+                "user": {"login": "dev"}
+            },
+            "repository": {"full_name": "acme/api", "html_url": html_url}
+        })
+        .to_string()
+    };
+
+    // github.com PR signed by the GHES App secret: signature verifies,
+    // but the GHES application is not on this instance.
+    let opened_gh = pr_payload("opened", 21, "https://github.com/acme/api");
+    let sig_gh = sign("app-whsec-s49", &opened_gh);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_gh)],
+        &opened_gh,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(previews_of(&state, &ghes_app).await.is_empty(), "github.com PR queued a GHES preview");
+    // The no-account github application on github.com does get this one.
+    assert_eq!(
+        previews_of(&state, &plain_app).await.len(),
+        1,
+        "github.com PR queued no plain preview: {value}"
+    );
+
+    // The same PR on the GHES host queues it and no github.com app.
+    let opened_ghes = pr_payload("opened", 22, "https://ghe.example.com/acme/api");
+    let sig_ghes = sign("app-whsec-s49", &opened_ghes);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_ghes)],
+        &opened_ghes,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(previews_of(&state, &ghes_app).await.len(), 1, "GHES PR queued no preview: {value}");
+    assert!(
+        previews_of(&state, &plain_app).await.iter().all(|p| p.pull_request_number != "22"),
+        "GHES PR queued a github.com preview"
+    );
+
+    // Closed on github.com takes none of the GHES previews down.
+    let closed_gh = pr_payload("closed", 22, "https://github.com/acme/api");
+    let sig_closed = sign("app-whsec-s49", &closed_gh);
+    let _ = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_closed)],
+        &closed_gh,
+    )
+    .await;
+    assert_eq!(
+        previews_of(&state, &ghes_app).await.len(),
+        1,
+        "github.com closed PR took a GHES preview down"
+    );
+
+    // A github application naming no account is matched by github.com
+    // through its manual secret.
+    let opened_plain = pr_payload("opened", 23, "https://github.com/acme/api");
+    let sig_plain = sign("gh-s49-secret", &opened_plain);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_plain)],
+        &opened_plain,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(
+        previews_of(&state, &plain_app).await.iter().any(|p| p.pull_request_number == "23"),
+        "manual github.com PR queued no preview: {value}"
+    );
+}

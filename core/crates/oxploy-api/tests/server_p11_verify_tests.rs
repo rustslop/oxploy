@@ -640,3 +640,98 @@ async fn docker_tools_traversal_and_lookup() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, json!([]), "{body}");
 }
+
+#[tokio::test]
+async fn host_views_and_bulk_confirm() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    insert_server(&state, "local", "127.0.0.1", 22, &org).await;
+    // A destructive bulk action needs the server name typed as confirm.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/servers/local/containers/actions",
+        json!({"action": "stop_all", "confirm": "wrong-name"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // Pausing everything is refused on a Swarm target (the local default).
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/servers/local/containers/actions",
+        json!({"action": "pause_all", "confirm": "server local"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // A journal unit off the allow-list (or none) is a 422 on unit.
+    let (status, body) = call(&state, "GET", "/servers/local/logs?unit=auth").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = call(&state, "GET", "/servers/local/logs").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    // The process list reads the local host's /proc for real.
+    let (status, body) = call(&state, "GET", "/servers/local/processes?limit=5").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let processes = body["processes"].as_array().unwrap();
+    assert!(!processes.is_empty(), "{body}");
+    assert!(processes.len() <= 5, "{body}");
+    assert!(body["total"].as_u64().is_some(), "{body}");
+}
+
+#[tokio::test]
+async fn terminal_sessions_local_and_validation() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let (status, body) = call(&state, "GET", "/terminals").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!([]), "{body}");
+    // No server and no container named: refused on the target.
+    let (status, body) = call_json(&state, "POST", "/terminals", json!({"name": "s1"})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // A bad session name and a zero size are field errors.
+    let (status, body) =
+        call_json(&state, "POST", "/terminals", json!({"name": "bad name!", "server_id": "local"}))
+            .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/terminals",
+        json!({"name": "s1", "server_id": "local", "cols": 0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // A shell on the local host is not built from here: 501.
+    let (status, body) =
+        call_json(&state, "POST", "/terminals", json!({"name": "s1", "server_id": "local"})).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    // The run-command API refuses the local host the same way, and an
+    // empty command before that.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/terminals/execute",
+        json!({"server_id": "local", "command": "echo hi"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/terminals/execute",
+        json!({"server_id": "local", "command": "   "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) =
+        call_json(&state, "POST", "/terminals/execute", json!({"command": "echo hi"})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) =
+        call_json(&state, "DELETE", "/terminals/nope", json!({"confirm": true})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}

@@ -2991,4 +2991,34 @@ mod tests {
         assert_eq!(spec.repo_url, "https://gitlab.example.com/group/project.git");
         assert_eq!(spec.auth.password.as_deref(), Some("gl-s55-token"));
     }
+    /// P10.S56 (GIT-072, API half): the clone spec of a github
+    /// application whose repository is a URL of its own hands that
+    /// address; a plain name builds on github.com.
+    #[tokio::test]
+    async fn github_clone_spec_own_repository() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::enums::SourceType;
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db).await;
+        let mut app = seed_patch_git(
+            &db,
+            SourceType::Github,
+            None,
+            Some("https://github.com/acme/api.git"),
+            None,
+            Some("main"),
+            None,
+        )
+        .await;
+        app.owner = Some("acme".to_owned());
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(spec.repo_url, "https://github.com/acme/api.git");
+
+        app.repository = Some("api".to_owned());
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(spec.repo_url, "https://github.com/acme/api.git");
+    }
 }

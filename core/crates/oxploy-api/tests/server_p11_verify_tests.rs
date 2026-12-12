@@ -640,3 +640,43 @@ async fn docker_tools_traversal_and_lookup() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, json!([]), "{body}");
 }
+
+#[tokio::test]
+async fn host_views_and_bulk_confirm() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    insert_server(&state, "local", "127.0.0.1", 22, &org).await;
+    // A destructive bulk action needs the server name typed as confirm.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/servers/local/containers/actions",
+        json!({"action": "stop_all", "confirm": "wrong-name"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // Pausing everything is refused on a Swarm target (the local default).
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/servers/local/containers/actions",
+        json!({"action": "pause_all", "confirm": "server local"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // A journal unit off the allow-list (or none) is a 422 on unit.
+    let (status, body) = call(&state, "GET", "/servers/local/logs?unit=auth").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = call(&state, "GET", "/servers/local/logs").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    // The process list reads the local host's /proc for real.
+    let (status, body) = call(&state, "GET", "/servers/local/processes?limit=5").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let processes = body["processes"].as_array().unwrap();
+    assert!(!processes.is_empty(), "{body}");
+    assert!(processes.len() <= 5, "{body}");
+    assert!(body["total"].as_u64().is_some(), "{body}");
+}

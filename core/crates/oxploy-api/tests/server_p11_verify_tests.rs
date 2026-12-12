@@ -735,3 +735,40 @@ async fn terminal_sessions_local_and_validation() {
         call_json(&state, "DELETE", "/terminals/nope", json!({"confirm": true})).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
+
+#[tokio::test]
+async fn swarm_and_image_routes_reach_the_daemon() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    // Buildx prune needs confirm:true, and a negative reservation is refused.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/docker/buildx/prune?server_id=local",
+        json!({"confirm": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/docker/buildx/prune?server_id=local",
+        json!({"confirm": true, "reserved_space_bytes": -5}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // Image history for an image the daemon does not have is a 404 from it.
+    let (status, body) = call(
+        &state,
+        "GET",
+        "/docker/image-history?image_ref=zzz-nonexistent-image-98765&server_id=local",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    // Listing Swarm secrets on a daemon that is no Swarm manager is an
+    // error from the daemon itself, not a fabricated empty list.
+    let (status, body) = call(&state, "GET", "/swarm/secrets?server_id=local").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+}

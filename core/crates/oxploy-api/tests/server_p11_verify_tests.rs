@@ -680,3 +680,58 @@ async fn host_views_and_bulk_confirm() {
     assert!(processes.len() <= 5, "{body}");
     assert!(body["total"].as_u64().is_some(), "{body}");
 }
+
+#[tokio::test]
+async fn terminal_sessions_local_and_validation() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let (status, body) = call(&state, "GET", "/terminals").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!([]), "{body}");
+    // No server and no container named: refused on the target.
+    let (status, body) = call_json(&state, "POST", "/terminals", json!({"name": "s1"})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // A bad session name and a zero size are field errors.
+    let (status, body) =
+        call_json(&state, "POST", "/terminals", json!({"name": "bad name!", "server_id": "local"}))
+            .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/terminals",
+        json!({"name": "s1", "server_id": "local", "cols": 0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // A shell on the local host is not built from here: 501.
+    let (status, body) =
+        call_json(&state, "POST", "/terminals", json!({"name": "s1", "server_id": "local"})).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    // The run-command API refuses the local host the same way, and an
+    // empty command before that.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/terminals/execute",
+        json!({"server_id": "local", "command": "echo hi"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/terminals/execute",
+        json!({"server_id": "local", "command": "   "}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) =
+        call_json(&state, "POST", "/terminals/execute", json!({"command": "echo hi"})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) =
+        call_json(&state, "DELETE", "/terminals/nope", json!({"confirm": true})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}

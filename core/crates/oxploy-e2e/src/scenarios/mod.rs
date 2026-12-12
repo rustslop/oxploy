@@ -47,6 +47,7 @@ pub mod smoke;
 pub mod status_reconcile;
 pub mod steps;
 pub mod task_history;
+pub mod two_node_agent_metrics;
 pub mod two_node_smoke;
 pub mod two_node_validate;
 pub mod vault_secret_deploy;
@@ -274,6 +275,11 @@ pub fn all() -> Vec<Scenario> {
             "A small Python program built with the Paketo buildpacks serves its page",
             app_git_paketo::run,
         ),
+        Scenario::two_nodes(
+            "two_node_agent_metrics",
+            "The agent on node B pushes host and container metrics to the panel, loses none while the panel is down for five minutes, and a revoked token gets 401",
+            two_node_agent_metrics::run,
+        ),
     ]
 }
 
@@ -370,6 +376,7 @@ mod tests {
         expected.push("restart_loop");
         expected.push("app_git_heroku");
         expected.push("app_git_paketo");
+        expected.push("two_node_agent_metrics");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -447,6 +454,7 @@ mod tests {
                         | "restart_loop"
                         | "app_git_heroku"
                         | "app_git_paketo"
+                        | "two_node_agent_metrics"
                         | "env_flags"
                         | "global_variables"
                         | "vault_secret_deploy"

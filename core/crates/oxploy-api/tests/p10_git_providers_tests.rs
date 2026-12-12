@@ -5401,3 +5401,66 @@ async fn repo_url_of_own_repository() {
     assert_eq!(status, StatusCode::OK, "{value}");
     assert_eq!(value["repo_url"], "https://git.example.com/group/project.git", "{value}");
 }
+
+/// P10.S59 (GIT-075): repo_url of a github application and compose whose
+/// repository is a URL of its own answers that address as written, also
+/// where the account is gone or no owner is named; a plain name answers
+/// the link on its GitHub as before.
+#[tokio::test]
+async fn github_repo_url_of_own_repository() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::{SourceType, SourceTypeCompose};
+
+    let app_id = make_project_env_app(&state, "ownrepo-gh-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("https://github.com/acme/api.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://github.com/acme/api.git", "{value}");
+
+    // Account gone, no owner named: still the written address.
+    let app2 = make_project_env_app(&state, "ownrepo-gh2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.repository = Set(Some("https://github.com/acme/api.git".to_owned()));
+        a.github_id = Set(Some("gh-gone-s59".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app2}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://github.com/acme/api.git", "{value}");
+
+    // A plain name answers the link on github.com as before.
+    let app3 = make_project_env_app(&state, "ownrepo-gh3-app").await;
+    update_app(&state, &app3, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app3}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://github.com/acme/api", "{value}");
+
+    let compose_id = make_compose_via_api(&state, "ownrepo-gh-compose").await;
+    update_compose(&state, &compose_id, |a| {
+        a.source_type = Set(SourceTypeCompose::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("https://github.com/acme/api.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/compose/{compose_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://github.com/acme/api.git", "{value}");
+}

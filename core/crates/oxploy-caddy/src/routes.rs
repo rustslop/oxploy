@@ -589,8 +589,12 @@ mod tests {
             forward_auth: None,
             access_log: false,
         };
-        let rendered = render_app_routes(&routes).expect("routes render");
-        let text = String::from_utf8(rendered[0].content.clone()).expect("utf8");
+        let rendered = render_app_routes(&routes);
+        assert!(rendered.is_ok(), "routes render: {rendered:?}");
+        let rendered = rendered.unwrap_or_default();
+        let text = String::from_utf8(rendered[0].content.clone());
+        assert!(text.is_ok(), "utf8");
+        let text = text.unwrap_or_default();
         assert!(text.contains("path_regexp"), "{text}");
         assert!(!text.contains(" regexp "), "{text}");
         assert!(text.contains("{re.oxploy_redirect_0.1}/new"), "{text}");

@@ -14,7 +14,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let api = env.api()?;
         env.section("No proxy");
         let proxy = env.proxy().to_owned();
-        env.eq("the environment was set up with no proxy", proxy.as_str(), &"none");
+        env.eq("the environment was set up with no proxy", proxy.as_str(), "none");
         let status = api.get("servers/local/proxy").await?;
         env.is(
             "the proxy status answers none with a warning",

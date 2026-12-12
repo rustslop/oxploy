@@ -640,6 +640,235 @@ pub async fn s3_answers(http: &reqwest::Client, s3: &str) -> bool {
     http.get(format!("{s3}/")).timeout(Duration::from_secs(2)).send().await.is_ok()
 }
 
+/// The webhook secret every fake-GitHub account of the scenarios is made with.
+pub const GITHUB_WEBHOOK_SECRET: &str = "fake-github-webhook-secret";
+
+/// Make a GitHub App account on the fake GitHub and return its `github_id`.
+///
+/// A git provider row, then its account naming the fake as the App's
+/// GitHub, with a fresh RSA key the runner generated (the server signs
+/// installation-token requests with it; the fake accepts any JWT and
+/// mints by installation id).
+pub async fn github_account(
+    env: &Env,
+    api: &ApiClient,
+    name: &str,
+    installation: &str,
+) -> Result<String, Failure> {
+    let organizations = api.organizations().await.map_err(Failure::from)?;
+    let organization = organizations.data.first().map_or_else(String::new, |org| org.id.clone());
+    let members = api.members(&organization).await.map_err(Failure::from)?;
+    let user_id = members.first().map_or_else(String::new, |member| member.user_id.clone());
+    let provider = api
+        .post(
+            "git-providers",
+            serde_json::json!({ "name": name, "provider_type": "github", "organization_id": organization, "user_id": user_id }),
+        )
+        .await.map_err(Failure::from)?;
+    accepted("create the git provider", &provider)?;
+    let provider: serde_json::Value = provider.decode().map_err(Failure::from)?;
+    let provider_id =
+        provider.get("id").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+    let key_path = std::env::temp_dir().join(format!(
+        "oxploy-fake-gh-{}-{}",
+        std::process::id(),
+        ulid::Ulid::new()
+    ));
+    let generated = std::process::Command::new("ssh-keygen")
+        .args(["-t", "rsa", "-b", "2048", "-m", "PEM", "-f"])
+        .arg(&key_path)
+        .args(["-N", "", "-q"])
+        .status();
+    let pem = std::fs::read_to_string(&key_path).map_err(Failure::from);
+    let _ = std::fs::remove_file(&key_path);
+    let _ = std::fs::remove_file(key_path.with_extension("pub"));
+    let _ = generated;
+    let pem = pem?;
+    let account = api
+        .post(
+            &format!("github/{provider_id}/account"),
+            serde_json::json!({
+                "github_app_id": 424242,
+                "github_installation_id": installation,
+                "github_url": env.fake_github_url(),
+                "github_private_key": pem,
+                "github_webhook_secret": GITHUB_WEBHOOK_SECRET,
+            }),
+        )
+        .await
+        .map_err(Failure::from)?;
+    accepted("create the GitHub account", &account)?;
+    let account: serde_json::Value = account.decode().map_err(Failure::from)?;
+    account
+        .get("github_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Failure::new(format!("the account answer names no github_id: {account}")))
+}
+
+/// A `pull_request` webhook payload for `owner/repo`, as GitHub writes it.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn pull_request_event(
+    repo_base: &str,
+    action: &str,
+    number: u64,
+    title: &str,
+    head_ref: &str,
+    head_sha: &str,
+    head_full_name: &str,
+    base_ref: &str,
+    author: &str,
+    owner: &str,
+    repo: &str,
+) -> serde_json::Value {
+    let full_name = format!("{owner}/{repo}");
+    let from_fork = !head_full_name.eq_ignore_ascii_case(&full_name);
+    serde_json::json!({
+        "action": action,
+        "number": number,
+        "repository": { "full_name": full_name, "id": 111, "html_url": format!("{repo_base}/{full_name}"), "owner": { "login": owner } },
+        "pull_request": {
+            "number": number,
+            "title": title,
+            "html_url": format!("http://127.0.0.1/{full_name}/pull/{number}"),
+            "head": { "ref": head_ref, "sha": head_sha, "repo": { "full_name": head_full_name, "id": if from_fork { 222 } else { 111 }, "fork": from_fork } },
+            "base": { "ref": base_ref, "repo": { "full_name": full_name, "id": 111, "fork": false } },
+            "user": { "login": author },
+        },
+    })
+}
+
+/// Sign and deliver a GitHub webhook to the server under test, as the App would.
+pub async fn github_webhook(
+    env: &Env,
+    event: &str,
+    payload: &serde_json::Value,
+) -> Result<(u16, String), Failure> {
+    github_webhook_signed(env, GITHUB_WEBHOOK_SECRET, event, payload).await
+}
+
+/// Sign and deliver a GitHub webhook with an explicit secret (an application's
+/// manual webhook secret, for the manual-secret path).
+pub async fn github_webhook_signed(
+    env: &Env,
+    secret: &str,
+    event: &str,
+    payload: &serde_json::Value,
+) -> Result<(u16, String), Failure> {
+    use hmac::{Hmac, Mac as _};
+    use sha2::Sha256;
+    let body = payload.to_string();
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
+        .map_err(|e| Failure::new(format!("the webhook signature cannot be made: {e}")))?;
+    mac.update(body.as_bytes());
+    let signature = hex::encode(mac.finalize().into_bytes());
+    let response = env
+        .http()
+        .post(format!("{}github/webhook", env.api_base()))
+        .header("X-GitHub-Event", event)
+        .header("X-Hub-Signature-256", format!("sha256={signature}"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| Failure::from(E2eError::Http(e)))?;
+    let status = response.status().as_u16();
+    let text = response.text().await.map_err(|e| Failure::from(E2eError::Http(e)))?;
+    Ok((status, text))
+}
+
+/// Create a GitHub-source application naming `github_id` (when it names
+/// one) for `owner/repo` on the given builder, from the fake GitHub.
+pub async fn github_app(
+    api: &ApiClient,
+    project: &str,
+    name: &str,
+    build_type: &str,
+    owner: &str,
+    repo: &str,
+    github_id: Option<&str>,
+) -> Result<App, Failure> {
+    let created = api
+        .post(
+            "applications",
+            serde_json::json!({ "name": name, "project_id": project, "build_type": build_type, "source_type": "github" }),
+        )
+        .await.map_err(Failure::from)?;
+    accepted("create GitHub application", &created)?;
+    let created: serde_json::Value = created.decode().map_err(Failure::from)?;
+    let id = created.get("id").and_then(serde_json::Value::as_str).map(str::to_owned);
+    let Some(id) = id else {
+        return Err(Failure::new(format!("create application answered without an id: {created}")));
+    };
+    let app = App { id, name: name.to_owned() };
+    let mut body = serde_json::json!({ "owner": owner, "repository": repo, "branch": "main", "build_path": "/" });
+    if let Some(github_id) = github_id {
+        body["github_id"] = serde_json::Value::String(github_id.to_owned());
+    }
+    let saved = api
+        .post(&format!("applications/{}/save-github-provider", app.id), body)
+        .await
+        .map_err(Failure::from)?;
+    accepted("save the GitHub source", &saved)?;
+    Ok(app)
+}
+
+/// Turn preview deployments on for an application.
+pub async fn enable_previews(api: &ApiClient, app_id: &str) -> Result<(), Failure> {
+    let patched = api
+        .patch(
+            &format!("applications/{app_id}"),
+            serde_json::json!({ "is_preview_deployments_active": true }),
+        )
+        .await
+        .map_err(Failure::from)?;
+    accepted("enable previews", &patched)
+}
+
+/// The preview deployments of an application, as the API lists them.
+pub async fn previews_of(api: &ApiClient, app_id: &str) -> Vec<serde_json::Value> {
+    let Ok(response) = api.get("preview-deployments?page=1&limit=100").await else {
+        return Vec::new();
+    };
+    let Ok(body) = response.decode::<serde_json::Value>() else { return Vec::new() };
+    body.get("data").and_then(serde_json::Value::as_array).map_or_else(Vec::new, |rows| {
+        rows.iter()
+            .filter(|row| {
+                row.get("application_id").and_then(serde_json::Value::as_str) == Some(app_id)
+            })
+            .cloned()
+            .collect()
+    })
+}
+
+/// Wait until a preview of `app_id` for pull request `number` stands, and
+/// return its row, or an empty object when the rounds ran out.
+pub async fn wait_preview(
+    env: &Env,
+    api: &ApiClient,
+    app_id: &str,
+    number: u64,
+) -> serde_json::Value {
+    for _ in 0..100 {
+        if let Some(row) = previews_of(api, app_id).await.into_iter().find(|row| {
+            row.get("pull_request_number").and_then(serde_json::Value::as_u64) == Some(number)
+        }) {
+            return row;
+        }
+        sleep(std::time::Duration::from_secs(3)).await;
+    }
+    let _ = env;
+    serde_json::Value::Null
+}
+
+/// The host a preview of pull request `number` answers on, over the
+/// application's domain (the default `{{pr_id}}.{{domain}}` template).
+#[must_use]
+pub fn preview_host(domain: &str, number: u64) -> String {
+    format!("{number}.{domain}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

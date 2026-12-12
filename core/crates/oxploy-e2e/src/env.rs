@@ -23,6 +23,7 @@ use crate::api::{
 };
 use crate::checks::{Bug, Checks};
 use crate::docker::{ContainerExit, ExecResult, ServiceDetails, Throwaway};
+use crate::fake_github::FakeGitHub;
 use crate::git::{GitRepo, GitServer};
 use crate::nodes::{Node, Placement, RemoteNode, RemoteServer, Topology};
 use crate::nodes::{REMOTE_ROLE, SSH_PORT, SSH_USER, SSHD_LOG};
@@ -303,6 +304,7 @@ pub struct Env {
     postgres_port: Option<u16>,
     sink: Option<Sink>,
     git: Option<GitServer>,
+    github_fake: Option<FakeGitHub>,
     repos: HashMap<String, Arc<GitRepo>>,
     server: Option<Child>,
     admin: Option<ApiClient>,
@@ -348,6 +350,7 @@ impl Env {
             postgres_port: None,
             sink: None,
             git: None,
+            github_fake: None,
             repos: HashMap::new(),
             server: None,
             admin: None,
@@ -546,6 +549,17 @@ impl Env {
 
     /// Where the server under test clones the repository `name` from.
     #[must_use]
+    /// The fake GitHub of this run, when it started.
+    pub fn fake_github(&self) -> Option<&FakeGitHub> {
+        self.github_fake.as_ref()
+    }
+
+    /// Where an App account names the fake GitHub as its API.
+    #[must_use]
+    pub fn fake_github_url(&self) -> String {
+        self.github_fake.as_ref().map_or_else(String::new, FakeGitHub::url)
+    }
+
     /// Where the server under test clones the repository `name` from.
     pub fn git_url_of(&self, name: &str) -> String {
         self.git.as_ref().map_or_else(String::new, |git| git.url(name))
@@ -1393,6 +1407,16 @@ impl Env {
                 )?),
             ),
             (
+                crate::git::COMMIT_REPO,
+                Arc::new(GitRepo::write(
+                    &self.work_dir.join(crate::git::COMMIT_REPO),
+                    &[
+                        (crate::git::PAGE, crate::git::FIRST_PAGE),
+                        ("Dockerfile", crate::git::COMMIT_DOCKERFILE),
+                    ],
+                )?),
+            ),
+            (
                 crate::git::PY_REPO,
                 Arc::new(GitRepo::write(
                     &self.work_dir.join(crate::git::PY_REPO),
@@ -1411,6 +1435,7 @@ impl Env {
         let repos = self.sample_repos()?;
         self.repos = repos.iter().map(|(name, repo)| ((*name).to_owned(), repo.clone())).collect();
         self.git = Some(GitServer::start(&repos).await?);
+        self.github_fake = Some(FakeGitHub::start().await?);
         self.sink = Some(Sink::start().await?);
         Ok(())
     }
@@ -1697,6 +1722,9 @@ impl Env {
         }
         if let Some(git) = self.git.take() {
             git.stop().await;
+        }
+        if let Some(fake) = self.github_fake.take() {
+            fake.stop().await;
         }
         if let Some(sink) = self.sink.take() {
             sink.stop().await;

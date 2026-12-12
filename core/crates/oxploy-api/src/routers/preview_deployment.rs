@@ -1420,4 +1420,22 @@ mod tests {
         assert_eq!(json["subdomain"], "pr-42-myapp");
         assert_eq!(json["status"], "created");
     }
+    #[test]
+    fn github_url_repository_reads_the_host_with_no_case() {
+        // PRV-028: a git URL written with the host in another case names
+        // its repository on github.com as the lower-case one does.
+        for url in [
+            "git@GitHub.com:org/api.git",
+            "git@github.com:org/api.git",
+            "https://GitHub.com/org/api.git",
+            "https://github.com/Org/Api.git",
+        ] {
+            let (owner, repo) =
+                github_url_repository(url).unwrap_or_else(|| panic!("{url} names org/api"));
+            assert!(owner.eq_ignore_ascii_case("org"), "{url}: {owner}");
+            assert!(repo.eq_ignore_ascii_case("api"), "{url}: {repo}");
+        }
+        assert!(github_url_repository("git@GitLab.com:org/api.git").is_none());
+        assert!(github_url_repository("https://github.com/org/api/extra").is_none());
+    }
 }

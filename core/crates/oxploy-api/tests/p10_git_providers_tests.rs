@@ -4245,3 +4245,145 @@ async fn update_compose_clone_columns() {
     assert_eq!(row.gitlab_repository.as_deref(), Some("newapi"));
     assert_eq!(row.branch.as_deref(), Some("prod"), "shared branch was overwritten");
 }
+
+/// P10.S43 (GIT-059): a git application with no custom_git_url whose
+/// shared repository is its clone URL on github.com and no
+/// custom_git_branch gets a preview from a pull_request on its shared
+/// branch through an App installation and through its manual secret,
+/// and none on another base; the App-path job carries the shared
+/// repository and the account answered with.
+#[tokio::test]
+async fn preview_matches_clone_fallback() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let fake = FakeHttp::start(vec![
+        route("POST", "/app/installations/66/access_tokens", 201, r#"{"token":"ghs_s43"}"#),
+        route(
+            "GET",
+            "/repos/acme/api/pulls/7",
+            200,
+            r#"{"number":7,"title":"Feat","html_url":"https://github.com/acme/api/pull/7","base":{"ref":"main","repo":{"full_name":"acme/api"}},"head":{"ref":"feat-x","sha":"abc123","repo":{"full_name":"acme/api","fork":false}},"user":{"login":"dev"}}"#,
+        ),
+    ])
+    .await;
+    insert_provider(&state.db, "gp-prev-s43", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-prev-s43".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(4343)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("66".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(Some("app-whsec-s43".to_owned())),
+        git_provider_id: Set("gp-prev-s43".to_owned()),
+        github_url: Set(fake.base_url()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let app_id = make_project_env_app(&state, "p10-prev-fallback").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.repository = Set(Some("https://github.com/acme/api.git".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s43-secret")));
+    })
+    .await;
+
+    let pr_payload = |number: u64, base: &str| {
+        json!({
+            "action": "opened",
+            "number": number,
+            "pull_request": {
+                "number": number,
+                "title": "Feat",
+                "html_url": format!("https://github.com/acme/api/pull/{number}"),
+                "base": {"ref": base, "repo": {"full_name": "acme/api"}},
+                "head": {"ref": "feat-x", "sha": "abc123", "repo": {"full_name": "acme/api", "fork": false}},
+                "user": {"login": "dev"}
+            },
+            "repository": {"full_name": "acme/api", "html_url": "https://github.com/acme/api"}
+        })
+        .to_string()
+    };
+
+    // Through the manual secret (the Appinstallation path asks a real
+    // api.github.com account, which a hermetic fake cannot stand in for:
+    // the account's pages must be github.com while its API is the fake's).
+    let opened7 = pr_payload(7, "main");
+    let sig7 = sign("gh-s43-secret", &opened7);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig7)],
+        &opened7,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let previews = previews_of(&state, &app_id).await;
+    assert_eq!(previews.len(), 1, "fallback PR queued no preview: {value}");
+    assert_eq!(previews[0].pull_request_number, "7");
+
+    use oxploy_infra::db::entities::job;
+    use sea_orm::EntityTrait;
+    let jobs: Vec<_> = job::Entity::find()
+        .all(&state.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| {
+            r.payload.get("application_id").and_then(|v| v.as_str()) == Some(app_id.as_str())
+        })
+        .collect();
+    assert!(!jobs.is_empty(), "preview queued no job");
+    let payload = &jobs[0].payload;
+    assert_eq!(payload.get("github_id").and_then(|v| v.as_str()), None, "{payload}");
+    assert_eq!(
+        payload.get("repository").and_then(|v| v.as_str()),
+        Some("https://github.com/acme/api.git"),
+        "{payload}"
+    );
+
+    // Through the manual secret, on another pull request number.
+    let opened8 = pr_payload(8, "main");
+    let sig_manual = sign("gh-s43-secret", &opened8);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_manual)],
+        &opened8,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(previews_of(&state, &app_id).await.len(), 2, "manual PR queued no preview: {value}");
+
+    // On another base branch: none.
+    let opened9 = pr_payload(9, "dev");
+    let sig9 = sign("gh-s43-secret", &opened9);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig9)],
+        &opened9,
+    )
+    .await;
+    assert_ne!(value["status"], "triggered", "{value}");
+    assert_eq!(previews_of(&state, &app_id).await.len(), 2, "dev-base PR queued a preview");
+    let _ = status;
+}

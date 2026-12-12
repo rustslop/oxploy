@@ -617,3 +617,421 @@ pub struct CreateServer<'a> {
     /// The labels the server carries, so that it can be found again.
     pub labels: &'a [(&'a str, &'a str)],
 }
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    type Route = (&'static str, &'static str, u16, Value);
+
+    fn serve(routes: Vec<Route>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_thread = Arc::clone(&seen);
+        let routes = Arc::new(routes);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let routes = Arc::clone(&routes);
+                let seen = Arc::clone(&seen_thread);
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut request_line = String::new();
+                    if reader.read_line(&mut request_line).is_err() {
+                        return;
+                    }
+                    let mut content_length: usize = 0;
+                    loop {
+                        let mut line = String::new();
+                        match reader.read_line(&mut line) {
+                            Ok(0) | Err(_) => break,
+                            Ok(_) => {
+                                if line == "\r\n" {
+                                    break;
+                                }
+                                if let Some(value) =
+                                    line.to_ascii_lowercase().strip_prefix("content-length:")
+                                {
+                                    content_length = value.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                    let mut body = vec![0u8; content_length];
+                    let _ = reader.read_exact(&mut body);
+                    seen.lock().unwrap().push(request_line.trim().to_owned());
+                    let mut parts = request_line.split_whitespace();
+                    let method = parts.next().unwrap_or_default().to_owned();
+                    let raw_path = parts.next().unwrap_or_default().to_owned();
+                    let path = raw_path.split('?').next().unwrap_or_default().to_owned();
+                    let found = routes
+                        .iter()
+                        .find(|(m, prefix, _, _)| *m == method && path.starts_with(prefix));
+                    let (status, payload) = match found {
+                        Some((_, _, s, v)) => (*s, v.clone()),
+                        None => {
+                            (404, json!({"error": {"code": "not_found", "message": "no route"}}))
+                        }
+                    };
+                    let text = if status == 204 { String::new() } else { payload.to_string() };
+                    let response = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                        text.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                });
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), seen)
+    }
+
+    fn client_at(provider: CloudProvider, base: &str) -> CloudClient {
+        let http = http::Http::at_base(provider, base).unwrap();
+        CloudClient { provider, token: "test-token".to_owned(), http }
+    }
+
+    fn create_request<'a>(
+        region: &'a str,
+        size: &'a str,
+        image: &'a str,
+        keys: &'a [&'a str],
+        script: Option<&'a str>,
+    ) -> CreateServer<'a> {
+        CreateServer {
+            name: "vp-test",
+            region,
+            size,
+            image,
+            ssh_key_ids: keys,
+            cloud_init: script,
+            labels: &[("oxploy-server-id", "srv_1")],
+        }
+    }
+
+    #[test]
+    fn provider_parse_and_marked() {
+        assert_eq!(CloudProvider::parse("hetzner"), Some(CloudProvider::Hetzner));
+        assert_eq!(CloudProvider::parse("vultr"), Some(CloudProvider::Vultr));
+        assert_eq!(CloudProvider::parse("digitalocean"), Some(CloudProvider::DigitalOcean));
+        assert_eq!(CloudProvider::parse("hostinger"), Some(CloudProvider::Hostinger));
+        assert_eq!(CloudProvider::parse("linode"), None);
+        assert_eq!(CloudProvider::ALL.len(), 4);
+        assert!(CloudProvider::Hetzner.marked("srv_1").contains("srv_1"));
+        assert!(CloudProvider::Hostinger.delete_note().is_some());
+        assert!(CloudProvider::Hetzner.delete_note().is_none());
+        assert!(!CloudProvider::Hostinger.takes_cloud_config());
+        assert!(CloudProvider::Vultr.takes_cloud_config());
+    }
+
+    #[tokio::test]
+    async fn hetzner_fake_api_full_flow() {
+        let server_json = json!({
+            "id": 42, "name": "vp-test", "status": "running",
+            "public_net": {"ipv4": {"ip": "1.2.3.4"}},
+            "datacenter": {"location": {"name": "fsn1"}},
+            "server_type": {"name": "cx22"}, "image": {"name": "ubuntu-24.04"},
+            "created": "2026-01-01T00:00:00+00:00"
+        });
+        let (base, seen) = serve(vec![
+            (
+                "GET",
+                "/locations",
+                200,
+                json!({"locations": [{"name": "fsn1", "city": "Falkenstein", "country": "DE"}]}),
+            ),
+            (
+                "GET",
+                "/server_types",
+                200,
+                json!({"server_types": [{"name": "cx22", "cores": 2, "memory": 4, "disk": 40, "architecture": {"x86": true}, "locations": [{"location": "fsn1", "available": true, "deprecation": null}]}]}),
+            ),
+            (
+                "GET",
+                "/images",
+                200,
+                json!({"images": [{"name": "ubuntu-24.04", "os_flavor": "ubuntu", "os_version": "24.04"}]}),
+            ),
+            ("GET", "/ssh_keys", 200, json!({"ssh_keys": []})),
+            (
+                "POST",
+                "/ssh_keys",
+                201,
+                json!({"ssh_key": {"id": 7, "name": "oxploy", "public_key": "ssh-ed25519 AAAAC3test"}}),
+            ),
+            ("POST", "/servers", 201, json!({"server": server_json.clone()})),
+            ("GET", "/servers/42", 200, json!({"server": server_json.clone()})),
+            ("DELETE", "/servers/42", 204, json!(null)),
+            ("GET", "/servers", 200, json!({"servers": [server_json]})),
+        ]);
+        let client = client_at(CloudProvider::Hetzner, &base);
+        client.validate().await.unwrap();
+        let regions = client.regions().await.unwrap();
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].name, "fsn1");
+        let sizes = client.sizes(Some("fsn1")).await.unwrap();
+        assert_eq!(sizes.len(), 1);
+        assert_eq!(sizes[0].name, "cx22");
+        assert_eq!(sizes[0].memory_mb, 4096);
+        let images = client.images().await.unwrap();
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].name, "ubuntu-24.04");
+        let key = client.ensure_ssh_key("oxploy", "ssh-ed25519 AAAAC3test").await.unwrap();
+        assert_eq!(key.id, "7");
+        let request =
+            create_request("fsn1", "cx22", "ubuntu-24.04", &["7"], Some("#!/bin/sh\necho hi"));
+        let created = client.create_server(&request).await.unwrap();
+        assert_eq!(created.id, "42");
+        assert_eq!(created.ipv4.as_deref(), Some("1.2.3.4"));
+        assert_eq!(created.status, CloudServerStatus::Running);
+        let found = client.find_servers("oxploy-server-id", "srv_1").await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "42");
+        let read = client.server("42").await.unwrap();
+        assert_eq!(read.region, "fsn1");
+        client.delete_server("42").await.unwrap();
+        let logged = seen.lock().unwrap().join("\n");
+        assert!(logged.contains("POST /servers "), "{logged}");
+        assert!(logged.contains("DELETE /servers/42"), "{logged}");
+    }
+
+    #[tokio::test]
+    async fn hetzner_create_refused_is_definitive() {
+        let (base, _seen) = serve(vec![(
+            "POST",
+            "/servers",
+            422,
+            json!({"error": {"code": "invalid_input", "message": "invalid server type"}}),
+        )]);
+        let client = client_at(CloudProvider::Hetzner, &base);
+        let request = create_request("fsn1", "nope", "ubuntu-24.04", &[], None);
+        let error = client.create_server(&request).await.unwrap_err();
+        assert!(error.is_definitive(), "{error}");
+        assert!(matches!(error, CloudError::Refused { .. }), "{error}");
+    }
+
+    #[tokio::test]
+    async fn vultr_fake_api_full_flow() {
+        let instance = json!({
+            "id": "inst-1", "label": "vp-test", "main_ip": "2.3.4.5",
+            "region": "ewr", "plan": "vhf-1c-1gb", "os_id": 2287,
+            "status": "active", "server_status": "ok", "power_status": "running",
+            "date_created": "2026-01-01T00:00:00+00:00",
+            "tags": ["oxploy-server-id:srv_1"]
+        });
+        let (base, seen) = serve(vec![
+            ("GET", "/account", 200, json!({"account": {"email": "a@b.c"}})),
+            (
+                "GET",
+                "/regions",
+                200,
+                json!({"regions": [{"id": "ewr", "city": "New Jersey", "country": "US"}]}),
+            ),
+            (
+                "GET",
+                "/plans",
+                200,
+                json!({"plans": [{"id": "vhf-1c-1gb", "cpu": 1, "ram": 1024, "disk": 25, "locations": ["ewr"]}]}),
+            ),
+            (
+                "GET",
+                "/os",
+                200,
+                json!({"os": [{"id": 2287, "name": "Ubuntu 24.04 LTS", "family": "ubuntu", "arch": "x64", "windows": false}]}),
+            ),
+            ("GET", "/ssh-keys", 200, json!({"ssh_keys": []})),
+            (
+                "POST",
+                "/ssh-keys",
+                201,
+                json!({"ssh_key": {"id": "key-1", "name": "oxploy", "ssh_key": "ssh-ed25519 AAAAC3test"}}),
+            ),
+            ("POST", "/instances", 202, json!({"instance": instance.clone()})),
+            ("GET", "/instances/inst-1", 200, json!({"instance": instance.clone()})),
+            ("DELETE", "/instances/inst-1", 204, json!(null)),
+            ("GET", "/instances", 200, json!({"instances": [instance]})),
+        ]);
+        let client = client_at(CloudProvider::Vultr, &base);
+        client.validate().await.unwrap();
+        assert_eq!(client.regions().await.unwrap()[0].name, "ewr");
+        let sizes = client.sizes(Some("ewr")).await.unwrap();
+        assert_eq!(sizes[0].name, "vhf-1c-1gb");
+        assert_eq!(sizes[0].memory_mb, 1024);
+        let images = client.images().await.unwrap();
+        assert_eq!(images[0].name, "2287");
+        let key = client.ensure_ssh_key("oxploy", "ssh-ed25519 AAAAC3test").await.unwrap();
+        assert_eq!(key.id, "key-1");
+        let request =
+            create_request("ewr", "vhf-1c-1gb", "2287", &["key-1"], Some("#!/bin/sh\necho hi"));
+        let created = client.create_server(&request).await.unwrap();
+        assert_eq!(created.id, "inst-1");
+        assert_eq!(created.ipv4.as_deref(), Some("2.3.4.5"));
+        assert_eq!(created.status, CloudServerStatus::Running);
+        let found = client.find_servers("oxploy-server-id", "srv_1").await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, "inst-1");
+        client.delete_server("inst-1").await.unwrap();
+        let logged = seen.lock().unwrap().join("\n");
+        assert!(logged.contains("POST /instances "), "{logged}");
+    }
+
+    #[tokio::test]
+    async fn digitalocean_fake_api_full_flow() {
+        let droplet = json!({
+            "id": 99, "name": "vp-test", "status": "active",
+            "networks": {"v4": [{"type": "public", "ip_address": "5.6.7.8"}]},
+            "region": {"slug": "nyc1"}, "size_slug": "s-1vcpu-1gb",
+            "image": {"slug": "ubuntu-24-04-x64"}, "created_at": "2026-01-01T00:00:00Z"
+        });
+        let (base, seen) = serve(vec![
+            ("GET", "/account", 200, json!({"account": {"email": "a@b.c"}})),
+            (
+                "GET",
+                "/regions",
+                200,
+                json!({"regions": [{"slug": "nyc1", "name": "New York 1", "available": true}]}),
+            ),
+            (
+                "GET",
+                "/sizes",
+                200,
+                json!({"sizes": [{"slug": "s-1vcpu-1gb", "vcpus": 1, "memory": 1024, "disk": 25, "regions": ["nyc1"], "available": true}]}),
+            ),
+            (
+                "GET",
+                "/images",
+                200,
+                json!({"images": [{"slug": "ubuntu-24-04-x64", "distribution": "Ubuntu", "public": true}]}),
+            ),
+            ("GET", "/account/keys", 200, json!({"ssh_keys": []})),
+            (
+                "POST",
+                "/account/keys",
+                201,
+                json!({"ssh_key": {"id": 123, "name": "oxploy", "public_key": "ssh-ed25519 AAAAC3test"}}),
+            ),
+            ("POST", "/droplets", 202, json!({"droplet": droplet.clone()})),
+            ("GET", "/droplets/99", 200, json!({"droplet": droplet.clone()})),
+            ("DELETE", "/droplets/99", 204, json!(null)),
+            ("GET", "/droplets", 200, json!({"droplets": [droplet]})),
+        ]);
+        let client = client_at(CloudProvider::DigitalOcean, &base);
+        client.validate().await.unwrap();
+        assert_eq!(client.regions().await.unwrap()[0].name, "nyc1");
+        let sizes = client.sizes(Some("nyc1")).await.unwrap();
+        assert_eq!(sizes[0].name, "s-1vcpu-1gb");
+        let images = client.images().await.unwrap();
+        assert_eq!(images[0].name, "ubuntu-24-04-x64");
+        let key = client.ensure_ssh_key("oxploy", "ssh-ed25519 AAAAC3test").await.unwrap();
+        assert_eq!(key.id, "123");
+        let request = create_request(
+            "nyc1",
+            "s-1vcpu-1gb",
+            "ubuntu-24-04-x64",
+            &["123"],
+            Some("#!/bin/sh\necho hi"),
+        );
+        let created = client.create_server(&request).await.unwrap();
+        assert_eq!(created.id, "99");
+        assert_eq!(created.ipv4.as_deref(), Some("5.6.7.8"));
+        assert_eq!(created.status, CloudServerStatus::Running);
+        let found = client.find_servers("oxploy-server-id", "srv_1").await.unwrap();
+        assert_eq!(found.len(), 1);
+        client.delete_server("99").await.unwrap();
+        let logged = seen.lock().unwrap().join("\n");
+        assert!(logged.contains("POST /droplets "), "{logged}");
+    }
+
+    #[tokio::test]
+    async fn hostinger_fake_api_full_flow() {
+        let machine = json!({
+            "id": 77, "hostname": "vp-test", "state": "running",
+            "ipv4": [{"address": "9.9.9.9"}], "data_center_id": 1,
+            "plan": "kvm2", "template": {"id": 5},
+            "created_at": "2026-01-01T00:00:00Z", "subscription_id": "sub-1"
+        });
+        let (base, seen) = serve(vec![
+            (
+                "GET",
+                "/api/vps/v1/data-centers",
+                200,
+                json!([{"id": 1, "city": "Vilnius", "location": "LT"}]),
+            ),
+            (
+                "GET",
+                "/api/billing/v1/catalog",
+                200,
+                json!([{"id": "hostingercom-vps-kvm2", "metadata": {"cpus": 2, "memory": 2048, "disk": 40960}, "prices": [{"id": "price-item-1"}]}]),
+            ),
+            ("GET", "/api/vps/v1/templates", 200, json!([{"id": 5, "name": "Ubuntu 24.04"}])),
+            (
+                "GET",
+                "/api/vps/v1/public-keys",
+                200,
+                json!({"data": [{"id": 3, "name": "oxploy", "key": "ssh-ed25519 AAAAC3test"}]}),
+            ),
+            (
+                "POST",
+                "/api/vps/v1/virtual-machines",
+                201,
+                json!({"virtual_machine": machine.clone()}),
+            ),
+            ("GET", "/api/vps/v1/virtual-machines/77", 200, machine.clone()),
+            (
+                "DELETE",
+                "/api/billing/v1/subscriptions/sub-1/auto-renewal/disable",
+                204,
+                json!(null),
+            ),
+            ("GET", "/api/vps/v1/virtual-machines", 200, json!([{"id": 1}])),
+        ]);
+        let client = client_at(CloudProvider::Hostinger, &base);
+        client.validate().await.unwrap();
+        assert_eq!(client.regions().await.unwrap()[0].name, "1");
+        let sizes = client.sizes(None).await.unwrap();
+        assert_eq!(sizes.len(), 1);
+        assert_eq!(sizes[0].name, "price-item-1");
+        assert_eq!(sizes[0].memory_mb, 2048);
+        let images = client.images().await.unwrap();
+        assert_eq!(images[0].name, "5");
+        let keys = client.ssh_keys().await.unwrap();
+        assert_eq!(keys[0].public_key, "ssh-ed25519 AAAAC3test");
+        let request = create_request("1", "price-item-1", "5", &["ssh-ed25519 AAAAC3test"], None);
+        let created = client.create_server(&request).await.unwrap();
+        assert_eq!(created.id, "77");
+        assert_eq!(created.ipv4.as_deref(), Some("9.9.9.9"));
+        assert_eq!(created.status, CloudServerStatus::Running);
+        let read = client.server("77").await.unwrap();
+        assert_eq!(read.region, "1");
+        assert!(matches!(
+            client.find_servers("oxploy-server-id", "srv_1").await,
+            Err(CloudError::NoLabels { .. })
+        ));
+        client.delete_server("77").await.unwrap();
+        let logged = seen.lock().unwrap().join("\n");
+        assert!(logged.contains("POST /api/vps/v1/virtual-machines "), "{logged}");
+        assert!(logged.contains("auto-renewal/disable"), "{logged}");
+    }
+
+    #[tokio::test]
+    async fn hostinger_payment_initiated_is_accepted() {
+        let (base, _seen) = serve(vec![
+            (
+                "POST",
+                "/api/vps/v1/virtual-machines",
+                202,
+                json!({"id": "order-9", "status": "payment_initiated"}),
+            ),
+            ("GET", "/api/vps/v1/virtual-machines", 200, json!([])),
+        ]);
+        let client = client_at(CloudProvider::Hostinger, &base);
+        let request = create_request("1", "price-item-1", "5", &[], None);
+        let error = client.create_server(&request).await.unwrap_err();
+        assert!(error.is_accepted(), "{error}");
+        assert!(!error.is_definitive(), "{error}");
+    }
+}

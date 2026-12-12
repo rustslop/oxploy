@@ -3880,3 +3880,113 @@ async fn push_matches_clone_fallback() {
         "repository-URL fallback app not deployed: {value}"
     );
 }
+
+/// P10.S36 (GIT-052): a GitHub push deploys a github application of the
+/// repository and neither a gitlab application of it nor a git
+/// application at a gitlab.com URL; a git application at github.com and
+/// one on a self-hosted GitLab are still deployed by their own host.
+#[tokio::test]
+async fn push_matches_its_host() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    // A GitHub App account whose webhook secret signs the push.
+    insert_provider(&state.db, "gp-host-s36", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-host-s36".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(3636)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("36".to_owned())),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(Some("app-whsec-s36".to_owned())),
+        git_provider_id: Set("gp-host-s36".to_owned()),
+        github_url: Set(String::new()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let gh_id = make_project_env_app(&state, "p10-host-gh-app").await;
+    update_app(&state, &gh_id, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.github_id = Set(Some("gh-host-s36".to_owned()));
+    })
+    .await;
+    let gl_id = make_project_env_app(&state, "p10-host-gl-app").await;
+    update_app(&state, &gl_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+    })
+    .await;
+    let git_gl_id = make_project_env_app(&state, "p10-host-gitgl-app").await;
+    update_app(&state, &git_gl_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://gitlab.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s36-secret")));
+    })
+    .await;
+
+    let body = github_push_body();
+    let sig = sign("app-whsec-s36", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &gh_id).await,
+        1,
+        "github app not deployed by App-signed push"
+    );
+    assert_eq!(deployments_of(&state, &gl_id).await, 0, "gitlab app deployed by github push");
+    assert_eq!(
+        deployments_of(&state, &git_gl_id).await,
+        0,
+        "gitlab.com git app deployed by github push"
+    );
+
+    // The gitlab.com git application is deployed by a push of its own host.
+    let gl_body = json!({
+        "ref": "refs/heads/main",
+        "after": "abc123",
+        "repository": {"full_name": "acme/api", "html_url": "https://gitlab.com/acme/api"},
+        "commits": [{"id": "abc123", "message": "feat", "added": ["f.txt"], "modified": [], "removed": []}]
+    })
+    .to_string();
+    let gl_sig = sign("gh-s36-secret", &gl_body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &gl_sig)],
+        &gl_body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &git_gl_id).await,
+        1,
+        "own-host push did not deploy git app: {value}"
+    );
+}

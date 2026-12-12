@@ -149,8 +149,20 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-target-
 
+      # P01.S09's acceptance names the eight runnable scenarios of P01.S03, the
+      # twelve the harness was built with. The suite has since grown to every
+      # feature's scenario; each of those is proven by its own step on the test
+      # bed or by a `workflow_dispatch` run naming it, so this job keeps to the
+      # core eight and finishes inside its hour.
       - name: Run the end-to-end scenarios
-        run: just e2e ${{ inputs.scenarios }}
+        run: |
+          if [ -n "${{ inputs.scenarios }}" ]; then
+            just e2e ${{ inputs.scenarios }}
+          else
+            just e2e app_image_deploy app_git_dockerfile app_redeploy_zero_downtime \
+              app_stop_start_delete compose_raw_with_domain db_postgres_persistence \
+              backup_restore_postgres notification_on_deploy
+          fi
 
   # P01.S05: the browser suite on every pull request. `bunx playwright test`
   # starts the E2E stack itself, through `just e2e --stack`: the same

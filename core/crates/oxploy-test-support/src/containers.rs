@@ -112,25 +112,29 @@ fn skip_due(required: bool, verdict: &Verdict) -> Option<&str> {
 
 /// End a test that needs Postgres when this machine has none: `true` means return at once.
 /// The harness lists such a test as passed without it having run; stderr says why.
-/// Whether a test that needs a Docker daemon must go unrun, saying why once
-/// per test on stderr. The database probe above answers from the daemon too;
-/// this one is for tests that call Docker routes and need no database.
-pub async fn skip_without_docker() -> bool {
-    match daemon_answers().await {
-        Ok(()) => false,
-        Err(why) => {
-            eprintln!("skipping a test that needs a Docker daemon: {why}");
-            true
-        }
-    }
-}
-
 pub async fn skip_without_database() -> bool {
     let Some(why) = skip_due(database_required(), shared().await) else {
         return false;
     };
     announce(why);
     true
+}
+
+/// End a test that needs a Docker daemon when this machine has none: `true`
+/// means return at once. The harness lists such a test as passed without it
+/// having run; stderr says why, through the same inherited handle as above.
+pub async fn skip_without_docker() -> bool {
+    match daemon_answers().await {
+        Ok(()) => false,
+        Err(why) => {
+            let thread = std::thread::current();
+            say(&format!(
+                "SKIP {}: no Docker daemon on this machine ({why}), so it did not run",
+                thread.name().unwrap_or("<unnamed>")
+            ));
+            true
+        }
+    }
 }
 
 static SHARED: OnceCell<Verdict> = OnceCell::const_new();

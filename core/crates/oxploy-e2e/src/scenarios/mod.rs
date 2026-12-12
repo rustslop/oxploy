@@ -22,6 +22,7 @@ pub mod notification_on_deploy;
 pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
+pub mod two_node_agent_metrics;
 pub mod two_node_smoke;
 
 use crate::runner::Scenario;
@@ -114,6 +115,11 @@ pub fn all() -> Vec<Scenario> {
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
         ),
+        Scenario::two_nodes(
+            "two_node_agent_metrics",
+            "The agent on node B pushes host and container metrics to the panel, loses none while the panel is down for five minutes, and a revoked token gets 401",
+            two_node_agent_metrics::run,
+        ),
     ]
 }
 
@@ -187,6 +193,7 @@ mod tests {
         expected.extend(CORE);
         expected.push("two_node_smoke");
         expected.push("db_lifecycle");
+        expected.push("two_node_agent_metrics");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -231,12 +238,8 @@ mod tests {
             .collect();
         assert_eq!(rows.iter().map(|(name, _)| *name).collect::<Vec<_>>(), CORE);
 
-        let core: Vec<Scenario> = all()
-            .into_iter()
-            .filter(|scenario| {
-                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle")
-            })
-            .collect();
+        let core: Vec<Scenario> =
+            all().into_iter().filter(|scenario| CORE.contains(&scenario.name)).collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");
         for (scenario, (name, proves)) in core.iter().zip(rows) {
             assert_eq!(scenario.name, name);

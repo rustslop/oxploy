@@ -50,10 +50,10 @@ def request(path, method="GET", body=None, opener=None):
         return error.code, error.read().decode(), error.headers
 
 
-def wait_ready(process):
-    for _ in range(120):
+def wait_ready(process, log_path):
+    for _ in range(240):
         if process.poll() is not None:
-            raise SystemExit(f"the panel exited with {process.returncode}")
+            break
         try:
             status, _, _ = request("settings")
             if status in (200, 401):
@@ -61,7 +61,12 @@ def wait_ready(process):
         except Exception:
             pass
         time.sleep(0.5)
-    raise SystemExit("the panel did not answer in 60s")
+    try:
+        with open(log_path) as handle:
+            tail = "".join(handle.readlines()[-30:])
+    except OSError:
+        tail = "(no log)"
+    raise SystemExit(f"the panel did not answer in 120s; its log:\n{tail}")
 
 
 def main():
@@ -77,13 +82,22 @@ def main():
     })
     subprocess.run([BIN, "migrate", "--database-url", DB], env=env, check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # The job engine talks to the Docker daemon; `setup --proxy none` turns
+    # Swarm on and starts no proxy container. Without a daemon the setup
+    # fails and the serve below says why in the log.
+    setup = subprocess.run(
+        [BIN, "setup", "--proxy", "none", "--data-dir", work, "--database-url", DB],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    log_path = os.path.join(work, "panel.log")
+    log = open(log_path, "w")
     process = subprocess.Popen(
         [BIN, "serve", "--no-setup", "--bind", f"127.0.0.1:{PORT}", "--data-dir", work,
          "--database-url", DB, "--secret", "a" * 64],
-        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env=env, stdout=log, stderr=subprocess.STDOUT,
     )
     try:
-        wait_ready(process)
+        wait_ready(process, log_path)
         subprocess.run(
             [BIN, "setup-admin", "--email", EMAIL, "--password", PASSWORD,
              "--database-url", DB],

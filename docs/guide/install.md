@@ -15,7 +15,8 @@
 
 The panel is served by the `oxploy` binary; the admin SPA is built into the
 release image. From a source checkout, build it with `just build` (or
-`cd admin && bun run build`, then point `OXPLOY_ADMIN_DIR` at `admin/dist`).
+`cd admin && bun run build`), and point `OXPLOY_ADMIN_DIR` at the directory the
+build writes.
 
 ## 1. Provision the host
 

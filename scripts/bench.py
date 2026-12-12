@@ -22,7 +22,6 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-import http.cookiejar
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.environ.get("OXPLOY_BIN", os.path.join(ROOT, "core/target/debug/oxploy"))
@@ -35,14 +34,15 @@ EMAIL = "bench@example.com"
 PASSWORD = "Bench-Passw0rd!"
 APPS = 100
 ROUNDS = 50
+COOKIE = None
 
 
 def request(path, method="GET", body=None, opener=None):
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(
-        BASE + path, data=data, method=method,
-        headers={"content-type": "application/json"} if data else {},
-    )
+    headers = {"content-type": "application/json"} if data else {}
+    if COOKIE:
+        headers["cookie"] = COOKIE
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers=headers)
     try:
         with (opener or urllib.request.build_opener()).open(req, timeout=30) as answer:
             return answer.status, answer.read().decode(), answer.headers
@@ -99,14 +99,14 @@ def main():
              "--database-url", DB],
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
         )
-        jar = http.cookiejar.CookieJar()
-        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-        status, body, _ = request("auth/login", "POST", {"email": EMAIL, "password": PASSWORD}, opener)
+        global COOKIE
+        status, body, headers = request("auth/login", "POST", {"email": EMAIL, "password": PASSWORD})
         if status != 200:
             raise SystemExit(f"login answered {status}: {body[:200]}")
-        status, body, _ = request("projects", "POST", {"name": "bench"}, opener)
+        COOKIE = headers.get("Set-Cookie", "").split(";")[0]
+        status, body, _ = request("projects", "POST", {"name": "bench"})
         if status not in (200, 201):
-            status, body, _ = request("projects", opener=opener)
+            status, body, _ = request("projects")
             found = re.search(r'"id":"([^"]+)"', body)
             if status != 200 or not found:
                 raise SystemExit(f"no bench project: {status} {body[:200]}")
@@ -118,7 +118,7 @@ def main():
             status, body, _ = request("applications", "POST", {
                 "name": name, "project_id": project,
                 "source_type": "docker", "docker_image": "nginx:1.29",
-            }, opener)
+            })
             if status not in (200, 201):
                 raise SystemExit(f"{name} answered {status}: {body[:200]}")
         time.sleep(3)
@@ -136,7 +136,7 @@ def main():
         latencies = []
         for _ in range(ROUNDS):
             at = time.perf_counter()
-            status, body, _ = request("applications?per_page=100", opener=opener)
+            status, body, _ = request("applications?per_page=100")
             latencies.append((time.perf_counter() - at) * 1000)
             if status != 200:
                 raise SystemExit(f"the listing answered {status}: {body[:200]}")

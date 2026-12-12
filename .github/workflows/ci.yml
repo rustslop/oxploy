@@ -337,6 +337,71 @@ jobs:
         working-directory: core
         run: cargo test --workspace --features billing --lib --tests
 
+  # P18.S03: the performance budget. The panel runs against a Postgres
+  # service; the 100-application listing is timed and the idle cost read from
+  # /proc. A metric 20% worse than docs/status/performance.json fails.
+  bench:
+    name: performance budget
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: oxploy
+          POSTGRES_PASSWORD: oxploy
+          POSTGRES_DB: oxploy_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U oxploy"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+
+      - name: Build the panel
+        working-directory: core
+        run: cargo build -p oxploy-cli
+
+      - name: Measure
+        env:
+          OXPLOY_BIN: core/target/debug/oxploy
+          OXPLOY_BENCH_DATABASE_URL: postgres://oxploy:oxploy@127.0.0.1:5432/oxploy_test
+          OXPLOY_BENCH_OUT: /tmp/bench.json
+          OXPLOY_BENCH_MD: /tmp/bench.md
+        run: python3 scripts/bench.py
+
+      - name: Check the budget
+        env:
+          OXPLOY_BENCH_FRESH: /tmp/bench.json
+        run: python3 scripts/check_bench.py
+
   # The TypeScript types of the admin and the Rust client of the CLI come from the OpenAPI
   # document the panel builds (P16.S02, P16.S07): `just gen-api` prints them from the code,
   # and the committed files have to be what it prints. That needs the panel built, so this

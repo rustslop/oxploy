@@ -59,6 +59,16 @@ test-core:
 test-admin:
     cd admin && bun run test
 
+# Measure the panel's idle cost and the 100-application listing (P18.S03).
+# Needs a Postgres the bench may write to; OXPLOY_BENCH_DATABASE_URL names it.
+bench:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd core && {{cargo}} build -p oxploy-cli)
+    target="$(cd core && {{cargo}} metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
+    if [ -z "$target" ]; then echo "bench: cannot find cargo's target directory" >&2; exit 2; fi
+    OXPLOY_BIN="$target/debug/oxploy" python3 scripts/bench.py
+
 # The clients of the OpenAPI document the panel builds from its handlers: the
 # TypeScript types of the admin (P16.S02) and the Rust client of the CLI
 # (P16.S07). CI runs this and fails when either file changes, so commit what

@@ -26,6 +26,7 @@ pub mod app_zip_upload;
 pub mod backup_engines;
 pub mod backup_restore_postgres;
 pub mod compose_raw_with_domain;
+pub mod container_metrics_history;
 pub mod crash_recovery;
 pub mod cron_catchup;
 pub mod db_lifecycle;
@@ -286,6 +287,11 @@ pub fn all() -> Vec<Scenario> {
             "A remote node is provisioned through the API, validates, and a second provisioning changes nothing",
             provision_matrix::run,
         ),
+        Scenario::two_nodes(
+            "container_metrics_history",
+            "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
+            container_metrics_history::run,
+        ),
     ]
 }
 
@@ -384,6 +390,7 @@ mod tests {
         expected.push("app_git_paketo");
         expected.push("two_node_agent_metrics");
         expected.push("provision_matrix");
+        expected.push("container_metrics_history");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -463,6 +470,7 @@ mod tests {
                         | "app_git_paketo"
                         | "two_node_agent_metrics"
                         | "provision_matrix"
+                        | "container_metrics_history"
                         | "env_flags"
                         | "global_variables"
                         | "vault_secret_deploy"

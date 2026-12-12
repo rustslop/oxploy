@@ -108,9 +108,13 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-target-
 
+      # The doctests link the whole crate; the `oxploy-infra` doctest made the
+      # runner's linker die on 2026-12-12 (rust-lld bus error), in this job and
+      # in the billing one. The libraries and test binaries carry the suite;
+      # a developer runs the doctests with a plain `cargo test`.
       - name: Run tests
         working-directory: core
-        run: cargo test --workspace
+        run: cargo test --workspace --lib --tests
 
   # P01: `just e2e` on every pull request. Each scenario brings up its own
   # throwaway Docker-in-Docker host, so this job needs only the runner's

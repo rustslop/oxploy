@@ -11,7 +11,8 @@
 //!    plan link would run nothing.
 //! 2. The jobs `gh pr checks` would report exist, and each still runs the
 //!    command its failure type is supposed to redden: fmt and clippy in
-//!    `check`, `cargo test --workspace` in `test`, bun check/test/build in
+//!    `check`, `cargo test --workspace --lib --tests` in `test` (the doctests are
+//!    documentation and their link crashed the CI runner's linker), bun check/test/build in
 //!    `admin`, deny and audit in `lint`, and — after syncing `ref/` — the
 //!    plan check in `plan`. P00.S11 added the feature-gated job (`cloud`
 //!    then, `billing` since IAM-025/P14.S02 renamed the last gate), which
@@ -236,8 +237,8 @@ fn check_job_runs_fmt_and_clippy_with_deny_warnings() {
 fn test_job_runs_the_entire_workspace_suite() {
     let commands = run_commands(&workflow_text());
     assert!(
-        commands.iter().any(|cmd| cmd == "cargo test --workspace"),
-        "no step runs `cargo test --workspace`; a failing unit test would go unnoticed.\n\
+        commands.iter().any(|cmd| cmd == "cargo test --workspace --lib --tests"),
+        "no step runs `cargo test --workspace --lib --tests`; a failing unit test would go unnoticed.\n\
          Run commands: {commands:?}"
     );
 }

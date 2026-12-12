@@ -285,3 +285,42 @@ async fn remote_servers_only_refuses_a_local_deploy() {
     let detail = body["detail"].as_str().unwrap_or_default();
     assert!(detail.contains("remote servers only"), "the refusal must say why: {detail}");
 }
+
+#[tokio::test]
+async fn security_tools_answer_on_the_local_host() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    insert_server(&state, "local", "127.0.0.1", 22, &org).await;
+    let (status, body) = call(&state, "GET", "/servers/local/security/fail2ban").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["installed"].is_boolean(), "{body}");
+    if body["installed"] == json!(false) {
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(!message.is_empty(), "a host without fail2ban must say so: {body}");
+    }
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/servers/local/security/fail2ban/ban",
+        json!({"ip": "not-an-ip"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = call(&state, "GET", "/servers/local/security/exposed-ports").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["ports"].is_array(), "{body}");
+    for port in body["ports"].as_array().unwrap() {
+        for address in port["addresses"].as_array().unwrap() {
+            let address = address.as_str().unwrap_or_default();
+            assert!(!address.starts_with("127."), "loopback must be left out: {port}");
+            assert_ne!(address, "::1", "loopback must be left out: {port}");
+        }
+    }
+    let (status, body) = call(&state, "GET", "/servers/local/security/activity").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["active_sessions"].is_array(), "{body}");
+    assert!(body["failed_logins_window"].is_string(), "{body}");
+}

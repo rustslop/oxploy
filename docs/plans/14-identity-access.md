@@ -26,7 +26,7 @@
 | IAM-012 | API token scopes | C | ✅ | `token_scopes_read_deploy_masking_and_owner_ceiling` in `core/crates/oxploy-api/tests/identity_s04_tests.rs`: read token 403 on writes, deploy token deploys (202) but env reads 403, env values masked without `read:sensitive` and unmasked with it, member root token still refused admin/project-create (owner ceiling), legacy key shows scopes `[root]` + warning. Real Postgres, 2026-12-12. | — |
 | IAM-013 | Token expiry warning | C | ✅ | `token_scopes_expiry_warning_fires_once`: `POST /api-keys/check-expiry` warns a 30-day token expiring in 3 days once (atomic `expiration_warning_sent_at` claim) and the second sweep warns 0. Real Postgres, 2026-12-12. | — |
 | IAM-014 | OAuth: GitHub and Google | DC | ✅ | `core/crates/oxploy-api/src/routers/auth.rs:863` | — |
-| IAM-015 | OAuth: Azure, Authentik, Clerk, Zitadel, GitLab, Bitbucket, Discord, Infomaniak | C | 🟡 | Implemented in the commit of P14.S05 on 2026-12-08: added table-driven 10-provider registry (`oxploy-domain::oauth::OAUTH_PROVIDERS`), forward migration `m20261208_000015_create_oauth_provider_settings.rs` storing AES-256-GCM encrypted per-provider configs (`enc:...`) rotated by `oxploy migrate-secret`, admin/public OAuth settings endpoints (`/settings/oauth`, `/settings/oauth/{provider}`, `/auth/oauth/providers`), and strict provider-verified email linking in `routers/auth.rs` with issuer-scoped account identities. Not yet verified: that is the final pass (D-21). | P14.S05 |
+| IAM-015 | OAuth: Azure, Authentik, Clerk, Zitadel, GitLab, Bitbucket, Discord, Infomaniak | C | ✅ | `oauth_all_ten_providers_sign_in_against_fake` in `core/crates/oxploy-api/tests/identity_s05_tests.rs`: all ten providers (incl. GitHub/Google from IAM-014) complete authorize->callback->session against a local fake provider; DB row stores `enc:` ciphertext with no plaintext secret; public provider list shows enabled ones. `oauth_unverified_email_does_not_link_to_existing_account`: unverified Google/GitHub emails answer 403 and link nothing. Real Postgres + fake HTTP, 2026-12-12. | — |
 | IAM-016 | Generic OIDC SSO | DC | ✅ | `core/crates/oxploy-api/src/routers/sso.rs:244`; secrets encrypted | — |
 | IAM-017 | SAML SSO | D | 🟡 | Implemented in the commit of P14.S06 on 2026-12-08: after reviewing `samael` (native xmlsec1/libxml2 FFI), `saml` (alpha), and `saml-rs` 0.8.0 (`bergshamra` `aws-lc`), built SP-initiated SAML 2.0 in `oxploy-auth::saml`, `oxploy-domain::sso`, `oxploy-api::routers::sso` (`GET /sso/{provider_id}/metadata`, `GET /sso/{provider_id}/login`, `POST /sso/{provider_id}/acs`, encrypted SP keys rotated by `oxploy migrate-secret`), and forward migration `m20261208_000016_create_saml_state_tables.rs` for atomic single-use pending requests and durable replay protection. Not yet verified: that is the final pass (D-21). | P14.S06 |
 | IAM-018 | Enforce SSO | D | ✅ | `core/crates/oxploy-api/src/routers/sso.rs:577` | — |
@@ -96,11 +96,11 @@
 - **Features:** IAM-015
 - **Depends on:** P14.S01
 - **Refs:** `ref/coolify/app/Models/OauthSetting.php`, `ref/coolify/bootstrap/helpers/socialite.php`
-- **Do:** Make the OAuth code table-driven and add the eight providers, storing per-provider settings encrypted. Link accounts only by verified email, to stop takeover through an unverified address.
+- **Do:** Make the OAuth code table-driven and add the eight providers, storing per-provider settings encrypted. Link accounts only by verified email, to stop takeover through an unverified address. Done, 2026-12-12: `cargo test -p oxploy-api oauth_` green (2 tests) on real Postgres against a local fake OAuth provider for all ten providers, with encrypted-at-rest settings asserted and unverified-email linking refused.
 - **Acceptance:** Each provider signs in against a fake endpoint. An unverified email from a provider does not link to an existing account.
 - **Verify:** `cargo test -p oxploy-api oauth_`
 - **Size:** M
-- **Implemented:** 2026-12-08. Verification is deferred to the final pass (D-21). Check first by writing and running `oauth_` wire tests against real Postgres and a local fake OAuth HTTP endpoint for all 10 providers (GitHub, Google, Azure, Authentik, Clerk, Zitadel, GitLab, Bitbucket, Discord, Infomaniak), confirming encrypted DB storage (`enc:` without plaintext secret), refusing unverified emails from linking to existing accounts (403), and checking migration append-only ledger validation.
+
 
 ### P14.S06 — SAML
 - **Features:** IAM-017

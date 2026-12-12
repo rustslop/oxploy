@@ -2683,4 +2683,55 @@ mod tests {
             .expect("clone spec should refuse the file:// URL");
         assert!(matches!(err, ApiError::BadRequest(_)), "{err:?}");
     }
+
+    /// P10.S48 (GIT-064): the clone spec hands the shared branch of a
+    /// host source as stored ("dev" followed by a blank) where the
+    /// column of its host holds nothing, a host branch trimmed where it
+    /// holds something, and a github source reads its branch as stored.
+    #[tokio::test]
+    async fn clone_spec_shared_branch_as_worker_reads() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::enums::SourceType;
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db).await;
+        let app = seed_patch_git(
+            &db,
+            SourceType::Gitlab,
+            None,
+            Some("api"),
+            None,
+            Some("dev "),
+            Some(""),
+        )
+        .await;
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(spec.options.branch.as_deref(), Some("dev "));
+
+        let db2 = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db2).await;
+        let app = seed_patch_git(
+            &db2,
+            SourceType::Gitlab,
+            None,
+            Some("api"),
+            None,
+            Some("main"),
+            Some("devx "),
+        )
+        .await;
+        let spec = resolve_app_clone_spec(&db2, None, &app).await.unwrap();
+        assert_eq!(spec.options.branch.as_deref(), Some("devx"));
+
+        let db3 = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db3).await;
+        let mut app =
+            seed_patch_git(&db3, SourceType::Github, None, Some("api"), None, Some("main "), None)
+                .await;
+        app.owner = Some("acme".to_owned());
+        let spec = resolve_app_clone_spec(&db3, None, &app).await.unwrap();
+        assert_eq!(spec.options.branch.as_deref(), Some("main "));
+    }
 }

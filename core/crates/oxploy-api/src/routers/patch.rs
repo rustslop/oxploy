@@ -2336,4 +2336,151 @@ mod tests {
         assert_eq!(json["patch_type"], r#""delete""#);
         assert_eq!(json["message"], "patch applied successfully to compose");
     }
+    /// P10.S39 (GIT-055): the clone spec of the API hands a git source the
+    /// branch as the worker reads it: custom_git_branch as stored
+    /// ("main" followed by a blank) before the shared branch.
+    #[tokio::test]
+    async fn clone_spec_branch_as_worker_reads() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        let now = chrono::Utc::now().naive_utc();
+        let stamp = now.format("%Y-%m-%dT%H:%M:%S%.fZ").to_string();
+        oxploy_infra::db::entities::user::ActiveModel {
+            id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            first_name: Set("Test".to_owned()),
+            last_name: Set("Patch".to_owned()),
+            is_registered: Set(true),
+            expiration_date: Set("2099-12-31".to_owned()),
+            created_at_text: Set(now.to_string()),
+            created_at_ts: Set(now),
+            two_factor_enabled: Set(None),
+            email: Set("patch@api.test".to_owned()),
+            email_verified: Set(true),
+            image: Set(None),
+            banned: Set(None),
+            ban_expires: Set(None),
+            ban_reason: Set(None),
+            updated_at: Set(now),
+            role: Set("admin".to_owned()),
+            enable_paid_features: Set(false),
+            allow_impersonation: Set(false),
+            enable_enterprise_features: Set(false),
+            license_key: Set(None),
+            is_valid_enterprise_license: Set(false),
+            stripe_customer_id: Set(None),
+            stripe_subscription_id: Set(None),
+            servers_quantity: Set(0),
+            send_invoice_notifications: Set(false),
+            is_enterprise_cloud: Set(false),
+            bookmarked_templates: Set(None),
+            onboarding_completed_at: Set(None),
+            force_password_reset: Set(false),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::organization::ActiveModel {
+            id: Set("org-patch39".to_owned()),
+            name: Set("Patch Org".to_owned()),
+            slug: Set(None),
+            logo: Set(None),
+            created_at: Set(now),
+            metadata: Set(None),
+            owner_id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            default_role: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::project::ActiveModel {
+            project_id: Set("prj-patch39".to_owned()),
+            name: Set("Patch Project".to_owned()),
+            description: Set(None),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp.clone()),
+            organization_id: Set("org-patch39".to_owned()),
+            env: Set(String::new()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::environment::ActiveModel {
+            environment_id: Set("env-patch39".to_owned()),
+            name: Set("production".to_owned()),
+            description: Set(None),
+            created_at: Set(stamp.clone()),
+            env: Set(String::new()),
+            project_id: Set("prj-patch39".to_owned()),
+            is_default: Set(true),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        use oxploy_infra::db::entities::enums::{
+            ApplicationStatus, BuildType, CertificateType, ComposeType, SourceType,
+            SourceTypeCompose,
+        };
+        oxploy_infra::db::entities::application::ActiveModel {
+            application_id: Set("app-patch39".to_owned()),
+            name: Set("patch39-app".to_owned()),
+            app_name: Set("patch39-app".to_owned()),
+            source_type: Set(SourceType::Git),
+            build_type: Set(BuildType::Nixpacks),
+            application_status: Set(ApplicationStatus::Idle),
+            preview_certificate_type: Set(CertificateType::None),
+            replicas: Set(1),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp.clone()),
+            environment_id: Set("env-patch39".to_owned()),
+            custom_git_url: Set(Some("https://git.example.com/acme/api.git".to_owned())),
+            custom_git_branch: Set(Some("main ".to_owned())),
+            branch: Set(Some("dev".to_owned())),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let app = oxploy_infra::db::entities::application::Entity::find_by_id("app-patch39")
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(spec.options.branch.as_deref(), Some("main "));
+
+        oxploy_infra::db::entities::compose::ActiveModel {
+            compose_id: Set("cmp-patch39".to_owned()),
+            name: Set("patch39-compose".to_owned()),
+            app_name: Set("patch39-compose".to_owned()),
+            compose_file: Set(String::new()),
+            source_type: Set(SourceTypeCompose::Git),
+            compose_type: Set(ComposeType::DockerCompose),
+            compose_status: Set(ApplicationStatus::Idle),
+            environment_id: Set("env-patch39".to_owned()),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp),
+            command: Set(String::new()),
+            compose_path: Set(String::new()),
+            suffix: Set(String::new()),
+            custom_git_url: Set(Some("https://git.example.com/acme/api.git".to_owned())),
+            custom_git_branch: Set(Some("main ".to_owned())),
+            branch: Set(Some("dev".to_owned())),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let compose = oxploy_infra::db::entities::compose::Entity::find_by_id("cmp-patch39")
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let spec = resolve_compose_clone_spec(&db, None, &compose).await.unwrap();
+        assert_eq!(spec.options.branch.as_deref(), Some("main "));
+    }
 }

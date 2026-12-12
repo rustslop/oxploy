@@ -8327,4 +8327,30 @@ mod tests {
         let job = apply_custom_git(job, None, None, Some("svc"));
         assert_eq!(job.build_path.as_deref(), Some("svc"));
     }
+    /// P10.S51 (GIT-067): a git compose whose custom_git_url is a file://
+    /// address, or whose shared repository holds one, is refused by its
+    /// deploy with the no-custom-git-URL error; an ssh:// address is
+    /// still cloned from.
+    #[test]
+    fn compose_git_url_refuses_file_url() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Git;
+        compose.custom_git_url = Some("file:///srv/git/project.git".to_owned());
+        compose.repository = None;
+        let err = build_compose_git_url(&compose, None).unwrap_err().to_string();
+        assert!(err.contains("git-sourced compose has no custom git URL"), "{err}");
+
+        compose.custom_git_url = Some(String::new());
+        compose.repository = Some("file:///srv/git/project.git".to_owned());
+        let err = build_compose_git_url(&compose, None).unwrap_err().to_string();
+        assert!(err.contains("git-sourced compose has no custom git URL"), "{err}");
+
+        compose.custom_git_url = Some("ssh://git@git.example.com/group/project.git".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "ssh://git@git.example.com/group/project.git"
+        );
+    }
 }

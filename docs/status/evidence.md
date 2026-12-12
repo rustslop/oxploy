@@ -179,7 +179,9 @@ These still need attention outside this repo:
 The fork `hmziqagent/oxploy` runs `.github/workflows/ci.yml` on every push to
 `master` and on every pull request. The first fully green run is
 [48997799089](https://github.com/hmziqagent/oxploy/actions/runs/48997799089)
-at `3ddb029a`, all eight jobs:
+at `3ddb029a`; the first with the performance job is
+[49008880808](https://github.com/hmziqagent/oxploy/actions/runs/49008880808)
+at `635e2d7e`, all nine jobs. The first fully green run was at `3ddb029a`, all eight jobs:
 
 | Job | What it ran |
 |---|---|
@@ -190,6 +192,7 @@ at `3ddb029a`, all eight jobs:
 | `browser tests (playwright)` | `bunx playwright test` against the E2E stack, 21 specs in 1.1m, the stack held and removed |
 | `admin check + test + build` | 0 errors, 204 tests, the production build and its contract check |
 | `deny + audit` | `cargo deny check`, `cargo audit`, `bun audit` with the written ignores |
+| `performance budget` | `just bench` and `scripts/check_bench.py`: idle RSS/CPU and the 100-app listing against the committed baseline (145.6 MiB, 3.2%, 27.8 ms p95), failing on a 20% regression or over budget |
 | `plan check` | `python3 scripts/check_plan.py` |
 
 The same workflow takes `workflow_dispatch` with a `scenarios` input (a named

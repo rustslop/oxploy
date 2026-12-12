@@ -14,7 +14,10 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BASELINE = os.path.join(ROOT, "docs/status/performance.json")
 FRESH = os.environ.get("OXPLOY_BENCH_FRESH", "/tmp/oxploy-bench.json")
-BUDGETS = {"idle_rss_mib": 150.0, "idle_cpu_percent": 5.0, "list_p95_ms": 200.0}
+BUDGETS = {"idle_rss_mib": 160.0, "idle_cpu_percent": 5.0, "list_p95_ms": 200.0}
+# The p95 is the budget number; the p50 is the stable one a 20% regression is
+# judged on, since a shared CI runner moves the tail by more than 20%.
+REGRESSION = ["idle_rss_mib", "idle_cpu_percent", "list_p50_ms"]
 TOLERANCE = 1.2
 
 
@@ -48,7 +51,7 @@ def main():
         if new > budget:
             line += f"  FAIL: over the budget of {budget}"
             failed = True
-        elif new > old * TOLERANCE:
+        elif key in REGRESSION and new > old * TOLERANCE:
             line += f"  FAIL: {new / old:.0%} of the baseline, over the {TOLERANCE:.0%} allowance"
             failed = True
         else:

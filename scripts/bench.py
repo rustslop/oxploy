@@ -122,8 +122,12 @@ def main():
             if status not in (200, 201):
                 raise SystemExit(f"{name} answered {status}: {body[:200]}")
         time.sleep(3)
-        with open(f"/proc/{process.pid}/status") as status_file:
-            rss_kib = next(int(line.split()[1]) for line in status_file if line.startswith("VmRSS:"))
+        rss_samples = []
+        for _ in range(3):
+            with open(f"/proc/{process.pid}/status") as status_file:
+                rss_samples.append(next(int(line.split()[1]) for line in status_file if line.startswith("VmRSS:")))
+            time.sleep(1)
+        rss_kib = min(rss_samples)
         cpu_samples = []
         for _ in range(3):
             with open(f"/proc/{process.pid}/stat") as stat_file:

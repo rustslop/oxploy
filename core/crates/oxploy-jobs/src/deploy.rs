@@ -7795,9 +7795,9 @@ mod tests {
         }
     }
 
-    fn spec_test_ctx<'a>(
-        env_vars: &'a std::collections::HashMap<String, String>,
-    ) -> ServiceSpecContext<'a> {
+    fn spec_test_ctx(
+        env_vars: &std::collections::HashMap<String, String>,
+    ) -> ServiceSpecContext<'_> {
         ServiceSpecContext {
             service_name: "oxploy-test-app",
             app_name: "test-app",

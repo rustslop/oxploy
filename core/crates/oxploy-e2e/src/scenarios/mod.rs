@@ -39,8 +39,10 @@ pub mod patch_workflow;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
+pub mod restart_loop;
 pub mod service_dependencies;
 pub mod smoke;
+pub mod status_reconcile;
 pub mod steps;
 pub mod task_history;
 pub mod two_node_smoke;
@@ -250,6 +252,16 @@ pub fn all() -> Vec<Scenario> {
             "A secret of a fake Vault reaches an application and a compose; a missing one fails the deploy (P15.S05)",
             vault_secret_deploy::run,
         ),
+        Scenario::runnable(
+            "status_reconcile",
+            "Killing a container flips the recorded application status within a poll",
+            status_reconcile::run,
+        ),
+        Scenario::runnable(
+            "restart_loop",
+            "A crash-looping app is stopped at max_restart_count and notifies once",
+            restart_loop::run,
+        ),
     ]
 }
 
@@ -339,6 +351,8 @@ mod tests {
         expected.push("git_options");
         expected.push("patch_workflow");
         expected.push("service_dependencies");
+        expected.push("status_reconcile");
+        expected.push("restart_loop");
         expected.push("env_flags");
         expected.push("global_variables");
         expected.push("vault_secret_deploy");
@@ -415,6 +429,8 @@ mod tests {
                         | "git_options"
                         | "patch_workflow"
                         | "service_dependencies"
+                        | "status_reconcile"
+                        | "restart_loop"
                         | "env_flags"
                         | "global_variables"
                         | "vault_secret_deploy"

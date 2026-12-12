@@ -9,5 +9,6 @@ test("the Servers page opens and this host shows validation and traffic analytic
 	await expect(page.getByRole("heading", { name: "Servers", exact: true })).toBeVisible();
 	await page.locator("#server-detail-server").selectOption("local");
 	await expect(page.getByRole("heading", { name: "Validation" })).toBeVisible({ timeout: 30_000 });
-	await expect(page.getByRole("heading", { name: "Traffic analytics" })).toBeVisible();
+	await expect(page.locator("#server-traffic")).toHaveText("Traffic analytics");
+	await expect(page.locator("#server-traffic")).toBeVisible();
 });

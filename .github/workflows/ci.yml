@@ -13,6 +13,10 @@ on:
         description: "Space-separated E2E scenarios to run; empty runs every one"
         required: false
         default: ""
+      proxy:
+        description: "OXPLOY_E2E_PROXY for the e2e job: traefik, caddy or none"
+        required: false
+        default: "traefik"
 
 concurrency:
   group: ci-${{ github.ref }}-${{ github.event_name }}
@@ -150,6 +154,8 @@ jobs:
             ${{ runner.os }}-cargo-target-
 
       - name: Run the end-to-end scenarios
+        env:
+          OXPLOY_E2E_PROXY: ${{ inputs.proxy || 'traefik' }}
         run: just e2e ${{ inputs.scenarios }}
 
   # P01.S05: the browser suite on every pull request. `bunx playwright test`

@@ -379,3 +379,50 @@ async fn patching_routes_validate_and_queue() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["supported"].is_boolean(), "{body}");
 }
+
+#[tokio::test]
+async fn health_checks_record_unreachable_and_alert_once() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    insert_server(&state, "srv-health-dead", "127.0.0.1", 1, &org).await;
+    let (status, body) = call(&state, "GET", "/servers/srv-health-dead/health").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["unreachable_count"], json!(0), "{body}");
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/servers/srv-health-dead/health",
+        json!({"unreachable_threshold": 2}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["unreachable_threshold"], json!(2), "{body}");
+    // First failed check: counted, no alert yet.
+    let (status, body) = call(&state, "POST", "/servers/srv-health-dead/health/check").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["health"]["unreachable_count"], json!(1), "{body}");
+    assert!(
+        matches!(body["reachability_alert_sent"], Value::Null | Value::Bool(false)),
+        "no alert before the threshold: {body}"
+    );
+    // Second: the threshold is reached and the alert fires once.
+    let (status, body) = call(&state, "POST", "/servers/srv-health-dead/health/check").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["health"]["unreachable_count"], json!(2), "{body}");
+    assert_eq!(body["reachability_alert_sent"], json!("unreachable"), "{body}");
+    // Third: still down, but no second alert for the same outage.
+    let (status, body) = call(&state, "POST", "/servers/srv-health-dead/health/check").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        matches!(body["reachability_alert_sent"], Value::Null | Value::Bool(false)),
+        "no second alert for the same outage: {body}"
+    );
+    assert_eq!(body["health"]["unreachable_alert_sent"], json!(true), "{body}");
+    // No cleanup has run on this server.
+    let (status, body) = call(&state, "GET", "/servers/srv-health-dead/cleanup-executions").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["executions"], json!([]), "{body}");
+}

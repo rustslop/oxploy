@@ -14,6 +14,7 @@ pub mod app_redeploy_zero_downtime;
 pub mod app_stop_start_delete;
 pub mod backup_restore_postgres;
 pub mod compose_raw_with_domain;
+pub mod container_metrics_history;
 pub mod crash_recovery;
 pub mod db_lifecycle;
 pub mod db_postgres_persistence;
@@ -110,6 +111,11 @@ pub fn all() -> Vec<Scenario> {
             "The two-node topology: a remote node on the test network, registered over the API, and which node holds a service",
             two_node_smoke::run,
         ),
+        Scenario::two_nodes(
+            "container_metrics_history",
+            "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
+            container_metrics_history::run,
+        ),
         Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
@@ -192,6 +198,7 @@ mod tests {
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
         expected.push("two_node_smoke");
+        expected.push("container_metrics_history");
         expected.push("db_lifecycle");
         expected.push("two_node_agent_metrics");
         assert_eq!(names, expected);

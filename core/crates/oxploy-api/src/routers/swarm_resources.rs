@@ -1529,7 +1529,6 @@ pub async fn list_service_tasks(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
 

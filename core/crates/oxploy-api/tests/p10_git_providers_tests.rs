@@ -4651,3 +4651,175 @@ async fn push_matches_its_instance() {
     assert_eq!(deployments_of(&state, &gt_id).await, 0, "gitea no-account app matched a push");
     let _ = status;
 }
+
+/// P10.S46 (GIT-062): a code GitLab exchanges whose tokens are stored,
+/// where the statement taking the broken mark off its provider fails, is
+/// answered by POST /gitlab/access-token with 200 (not 502), the next
+/// account is not asked, the provider keeps its mark, and a Gitea account
+/// is answered the same way. The failure is forced with a trigger on
+/// git_provider that refuses clearing brokenReason.
+#[tokio::test]
+async fn exchange_stored_unmark_failed() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "CREATE OR REPLACE FUNCTION p10_fail_unmark() RETURNS trigger AS $$ BEGIN IF NEW.\"brokenReason\" IS NULL AND OLD.\"brokenReason\" IS NOT NULL THEN RAISE EXCEPTION 'forced unmark failure'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql",
+        ))
+        .await
+        .unwrap();
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "CREATE TRIGGER p10_fail_unmark_trigger BEFORE UPDATE ON git_provider FOR EACH ROW EXECUTE FUNCTION p10_fail_unmark()",
+        ))
+        .await
+        .unwrap();
+
+    let fake = FakeHttp::start(vec![route(
+        "POST",
+        "/oauth/token",
+        200,
+        r#"{"access_token":"gl-s46-access","refresh_token":"gl-s46-refresh","expires_in":7200}"#,
+    )])
+    .await;
+    let fake_second = FakeHttp::start(vec![route(
+        "POST",
+        "/oauth/token",
+        400,
+        r#"{"error":"invalid_grant","error_description":"second account"}"#,
+    )])
+    .await;
+
+    insert_provider(&state.db, "gp-exch-s46", GitProviderType::Gitlab, MAKER, false).await;
+    // Mark it broken, as an earlier refused refresh left it.
+    {
+        use oxploy_infra::db::entities::git_provider;
+        use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+        let row =
+            git_provider::Entity::find_by_id("gp-exch-s46").one(&state.db).await.unwrap().unwrap();
+        let mut active: git_provider::ActiveModel = row.into();
+        active.broken_reason = Set(Some("earlier failure".to_owned()));
+        active.broken_at = Set(Some("2026-12-01T00:00:00Z".to_owned()));
+        active.update(&state.db).await.unwrap();
+    }
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-exch-s46".to_owned()),
+        gitlab_url: Set(fake.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-s46".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(Some(sealed_with(&key_vec, "app-secret-s46"))),
+        access_token: Set(None),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(None),
+        git_provider_id: Set("gp-exch-s46".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    // A second account of the same host, asked only if the first fails:
+    // inserted after, so the exchange reaches it second.
+    insert_provider(&state.db, "gp-exch2-s46", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-exch2-s46".to_owned()),
+        gitlab_url: Set(fake_second.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-s46".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(Some(sealed_with(&key_vec, "app-secret-s46"))),
+        access_token: Set(None),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(None),
+        git_provider_id: Set("gp-exch2-s46".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/gitlab/access-token",
+        Some(json!({"code": "code-s46", "redirect_uri": "https://example.com/cb"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["status"], "ok", "{value}");
+    assert_eq!(fake.count().await, 1, "first fake not asked exactly once");
+    assert_eq!(fake_second.count().await, 0, "second account was asked after a stored exchange");
+
+    // Tokens stored; the broken mark kept (the unmark statement failed).
+    let provider = oxploy_infra::db::entities::git_provider::Entity::find_by_id("gp-exch-s46")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(provider.broken_reason.as_deref(), Some("earlier failure"));
+    let account = oxploy_infra::db::entities::gitlab::Entity::find_by_id("gl-exch-s46")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(account.access_token.is_some(), "exchanged tokens were not stored");
+
+    // Gitea answered the same way.
+    let gt_fake = FakeHttp::start(vec![route(
+        "POST",
+        "/login/oauth/access_token",
+        200,
+        r#"{"access_token":"gt-s46-access","refresh_token":"gt-s46-refresh","expires_in":7200}"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-gtexch-s46", GitProviderType::Gitea, MAKER, false).await;
+    {
+        use oxploy_infra::db::entities::git_provider;
+        use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+        let row = git_provider::Entity::find_by_id("gp-gtexch-s46")
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut active: git_provider::ActiveModel = row.into();
+        active.broken_reason = Set(Some("earlier failure".to_owned()));
+        active.update(&state.db).await.unwrap();
+    }
+    oxploy_infra::db::entities::gitea::ActiveModel {
+        gitea_id: Set("gt-exch-s46".to_owned()),
+        gitea_url: Set(gt_fake.base_url()),
+        gitea_internal_url: Set(None),
+        redirect_uri: Set(None),
+        client_id: Set(Some("cid-s46".to_owned())),
+        client_secret: Set(Some(sealed_with(&key_vec, "gt-secret-s46"))),
+        git_provider_id: Set("gp-gtexch-s46".to_owned()),
+        access_token: Set(None),
+        refresh_token: Set(None),
+        expires_at: Set(None),
+        scopes: Set(None),
+        last_authenticated_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/gitea/access-token",
+        Some(json!({"code": "code-gt46", "redirect_uri": "https://example.com/cb"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["status"], "ok", "{value}");
+}

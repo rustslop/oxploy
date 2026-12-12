@@ -426,3 +426,110 @@ async fn health_checks_record_unreachable_and_alert_once() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["executions"], json!([]), "{body}");
 }
+
+async fn ws_upgrade_status(state: &AppState, uri: &str) -> u16 {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = routers::build_ws_router(state.clone()).with_state(state.clone());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let request = format!(
+        "GET {uri} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: __Host-oxploy_session={AUTH_TOKEN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut buf = vec![0u8; 4096];
+    let read = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buf)).await;
+    server.abort();
+    let n = read.map_or(0, |result| result.unwrap_or(0));
+    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+    head.split_whitespace().nth(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0)
+}
+#[tokio::test]
+async fn terminal_controls_refuse_upgrade_and_registries_attach() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    insert_server(&state, "srv-term", "127.0.0.1", 22, &org).await;
+    let (status, body) =
+        call_json(&state, "PUT", "/servers/srv-term/security/terminal", json!({"enabled": false}))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], json!(false), "{body}");
+    // A disabled terminal refuses the WebSocket upgrade itself.
+    let status = ws_upgrade_status(&state, "/ws/terminal?server_id=srv-term").await;
+    assert_eq!(status, 403, "a disabled terminal must refuse the upgrade");
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/servers/srv-term/security/terminal",
+        json!({"enabled": true, "allowedIps": ["10.0.0.5", "192.168.0.0/16"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(&state, "GET", "/servers/srv-term/security/terminal").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], json!(true), "{body}");
+    assert_eq!(body["allowed_ips"], json!(["10.0.0.5", "192.168.0.0/16"]), "{body}");
+    // The peer (127.0.0.1) is not on that allow-list: still refused.
+    let status = ws_upgrade_status(&state, "/ws/terminal?server_id=srv-term").await;
+    assert_eq!(status, 403, "an address off the allow-list must be refused");
+    // With an empty allow-list every address may connect: the upgrade proceeds.
+    let (status, body) =
+        call_json(&state, "PUT", "/servers/srv-term/security/terminal", json!({"allowedIps": []}))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let status = ws_upgrade_status(&state, "/ws/terminal?server_id=srv-term").await;
+    assert_eq!(status, 101, "an allowed upgrade must proceed");
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/servers/srv-term/security/terminal",
+        json!({"allowedIps": ["not-an-ip"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // A registry attaches to the server; its password is never sent back.
+    let (status, registry) = call_json(
+        &state,
+        "POST",
+        "/registry",
+        json!({
+            "registry_name": "reg1",
+            "username": "alice",
+            "password": "pw-secret-value",
+            "registry_url": "https://registry.example.com",
+            "registry_type": "docker",
+            "organization_id": org,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{registry}");
+    assert!(
+        !serde_json::to_string(&registry).unwrap().contains("pw-secret-value"),
+        "the create answer must not carry the password: {registry}"
+    );
+    let registry_id = registry["id"].as_str().unwrap().to_owned();
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/servers/srv-term/registries",
+        json!({"registry_ids": [registry_id]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body.as_array().unwrap().len(), 1, "{body}");
+    assert!(
+        !serde_json::to_string(&body).unwrap().contains("pw-secret-value"),
+        "the attach answer must not carry the password: {body}"
+    );
+    let (status, body) = call(&state, "GET", "/servers/srv-term/registries").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body.as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body[0]["id"], json!(registry_id), "{body}");
+}

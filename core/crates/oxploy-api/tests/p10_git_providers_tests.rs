@@ -5106,3 +5106,361 @@ async fn refresh_stored_unmark_failed() {
         .unwrap();
     assert_eq!(provider.broken_reason, None, "later store did not take the mark off");
 }
+
+/// P10.S54 (GIT-070): a fork pull request on GitHub Enterprise Server is
+/// asked of its author through the GHES account alone (the preview is
+/// queued on a readable permission) and its comments are left on that
+/// server alone; an account on another instance is asked nothing.
+#[tokio::test]
+async fn pull_request_asked_of_its_instance() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let ghes_fake = FakeHttp::start(vec![
+        route("POST", "/api/v3/app/installations/54/access_tokens", 201, r#"{"token":"ghs_s54"}"#),
+        route(
+            "GET",
+            "/api/v3/repos/acme/api/collaborators/dev/permission",
+            200,
+            r#"{"permission":"write"}"#,
+        ),
+        route("POST", "/api/v3/repos/acme/api/issues/31/comments", 201, r#"{"id":1}"#),
+    ])
+    .await;
+    let plain_fake = FakeHttp::start(vec![route(
+        "GET",
+        "/api/v3/repos/acme/api/collaborators/dev/permission",
+        200,
+        r#"{"permission":"write"}"#,
+    )])
+    .await;
+
+    insert_provider(&state.db, "gp-ghes-s54", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-ghes-s54".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(5454)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("54".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(Some("app-whsec-s54".to_owned())),
+        git_provider_id: Set("gp-ghes-s54".to_owned()),
+        github_url: Set(format!("{}/api/v3", ghes_fake.base_url())),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    insert_provider(&state.db, "gp-plain-s54", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-plain-s54".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(5455)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("55".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-plain-s54".to_owned()),
+        github_url: Set(plain_fake.base_url()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let app_id = make_project_env_app(&state, "ghesfork-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.github_id = Set(Some("gh-ghes-s54".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+
+    let body = json!({
+        "action": "opened",
+        "number": 31,
+        "pull_request": {
+            "number": 31,
+            "title": "Fork feat",
+            "html_url": format!("{}/acme/api/pull/31", ghes_fake.base_url()),
+            "base": {"ref": "main", "repo": {"full_name": "acme/api"}},
+            "head": {"ref": "feat-x", "sha": "abc123", "repo": {"full_name": "dev/api", "fork": true}},
+            "user": {"login": "dev"}
+        },
+        "repository": {"full_name": "acme/api", "html_url": format!("{}/acme/api", ghes_fake.base_url())}
+    })
+    .to_string();
+    let sig = sign("app-whsec-s54", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        previews_of(&state, &app_id).await.len(),
+        1,
+        "fork PR on GHES queued no preview: {value}"
+    );
+
+    let ghes_seen = ghes_fake.seen().await;
+    assert!(
+        ghes_seen.contains("/collaborators/dev/permission"),
+        "fork author not asked of the GHES account: {ghes_seen}"
+    );
+    assert!(
+        ghes_seen.contains("/issues/31/comments"),
+        "preview comment not left on the GHES instance: {ghes_seen}"
+    );
+    assert_eq!(plain_fake.count().await, 0, "an account on another instance was asked");
+}
+
+/// P10.S57 (GIT-073): POST /applications/{id}/preview-deploy of a github
+/// application whose account's private key cannot be used answers why
+/// that account could not be used, with nothing asked of a GitHub
+/// Enterprise account configured alongside.
+#[tokio::test]
+async fn repository_account_stays_on_its_instance() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let ghes_fake = FakeHttp::start(vec![route(
+        "GET",
+        "/api/v3/repos/acme/api/pulls/7",
+        200,
+        r#"{"title":"x"}"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-ghes-s57", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-ghes-s57".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(5757)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("57".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-ghes-s57".to_owned()),
+        github_url: Set(format!("{}/api/v3", ghes_fake.base_url())),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    insert_provider(&state.db, "gp-own-s57", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-bad-s57".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(5758)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("58".to_owned())),
+        github_private_key: Set(Some("enc:not-a-real-ciphertext".to_owned())),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-own-s57".to_owned()),
+        github_url: Set(String::new()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let app_id = make_project_env_app(&state, "ownbad-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.github_id = Set(Some("gh-bad-s57".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+
+    let sha = "c".repeat(40);
+    let (status, value, raw) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        &format!("/applications/{app_id}/preview-deploy"),
+        Some(json!({"branch": "feat-x", "commit_sha": sha, "pull_request_number": 7})),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{value}");
+    assert!(!matches!(status, StatusCode::ACCEPTED | StatusCode::CREATED), "{status} {value}");
+    assert!(
+        raw.contains("private key cannot be read"),
+        "answer does not say why the own account could not be used: {raw}"
+    );
+    assert_eq!(ghes_fake.count().await, 0, "a GHES account was asked for a github.com application");
+}
+
+/// P10.S58 (GIT-074): repo_url of a GitLab, Gitea or Bitbucket source
+/// whose repository is a URL of its own answers that address as written.
+#[tokio::test]
+async fn repo_url_of_own_repository() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::{SourceType, SourceTypeCompose};
+
+    let app_id = make_project_env_app(&state, "ownrepo-gl-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.gitlab_repository = Set(Some("https://git.example.com/group/project.git".to_owned()));
+        a.gitlab_path_namespace = Set(Some("group".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/group/project.git", "{value}");
+
+    // Shared repository holding the URL where the host column is empty.
+    let app2 = make_project_env_app(&state, "ownrepo-gl2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.owner = Set(Some("group".to_owned()));
+        a.repository = Set(Some("https://git.example.com/group/project.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app2}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/group/project.git", "{value}");
+
+    // Gitea and Bitbucket answer their address the same way.
+    for (name, source) in
+        [("ownrepo-gt-app", SourceType::Gitea), ("ownrepo-bb-app", SourceType::Bitbucket)]
+    {
+        let id = make_project_env_app(&state, name).await;
+        update_app(&state, &id, |a| {
+            a.source_type = Set(source);
+            if source == SourceType::Gitea {
+                a.gitea_owner = Set(Some("acme".to_owned()));
+                a.gitea_repository = Set(Some("https://gitea.example.com/acme/api.git".to_owned()));
+            } else {
+                a.bitbucket_owner = Set(Some("acme".to_owned()));
+                a.bitbucket_repository_slug =
+                    Set(Some("https://bitbucket.example.com/acme/api.git".to_owned()));
+            }
+        })
+        .await;
+        let (status, value, _) =
+            send(&state, MAKER_TOKEN, "GET", &format!("/applications/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let expected = if source == SourceType::Gitea {
+            "https://gitea.example.com/acme/api.git"
+        } else {
+            "https://bitbucket.example.com/acme/api.git"
+        };
+        assert_eq!(value["repo_url"], expected, "{value}");
+    }
+
+    // A gitlab compose the same way, in GET and in the list.
+    let compose_id = make_compose_via_api(&state, "ownrepo-gl-compose").await;
+    update_compose(&state, &compose_id, |a| {
+        a.source_type = Set(SourceTypeCompose::Gitlab);
+        a.gitlab_repository = Set(Some("https://git.example.com/group/project.git".to_owned()));
+        a.gitlab_path_namespace = Set(Some("group".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/compose/{compose_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/group/project.git", "{value}");
+}
+
+/// P10.S59 (GIT-075): repo_url of a github application and compose whose
+/// repository is a URL of its own answers that address as written, also
+/// where the account is gone or no owner is named; a plain name answers
+/// the link on its GitHub as before.
+#[tokio::test]
+async fn github_repo_url_of_own_repository() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::{SourceType, SourceTypeCompose};
+
+    let app_id = make_project_env_app(&state, "ownrepo-gh-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("https://github.com/acme/api.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://github.com/acme/api.git", "{value}");
+
+    // Account gone, no owner named: still the written address.
+    let app2 = make_project_env_app(&state, "ownrepo-gh2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.repository = Set(Some("https://github.com/acme/api.git".to_owned()));
+        a.github_id = Set(Some("gh-gone-s59".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app2}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://github.com/acme/api.git", "{value}");
+
+    // A plain name answers the link on github.com as before.
+    let app3 = make_project_env_app(&state, "ownrepo-gh3-app").await;
+    update_app(&state, &app3, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app3}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://github.com/acme/api", "{value}");
+
+    let compose_id = make_compose_via_api(&state, "ownrepo-gh-compose").await;
+    update_compose(&state, &compose_id, |a| {
+        a.source_type = Set(SourceTypeCompose::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("https://github.com/acme/api.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/compose/{compose_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://github.com/acme/api.git", "{value}");
+}

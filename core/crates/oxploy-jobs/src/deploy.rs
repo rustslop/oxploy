@@ -8734,4 +8734,59 @@ mod tests {
             "https://gitea.example.com/acme/api.git"
         );
     }
+    /// P10.S55 (GIT-071, worker half): a gitlab compose whose repository
+    /// is a URL of its own is cloned from it as written; a plain name
+    /// builds on gitlab.com where no account replaces the address.
+    #[test]
+    fn compose_git_url_own_repository() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Gitlab;
+        compose.gitlab_repository = Some("https://git.example.com/group/project.git".to_owned());
+        compose.gitlab_path_namespace = Some("group".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://git.example.com/group/project.git"
+        );
+
+        compose.gitlab_repository = Some("project".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://gitlab.com/group/project.git"
+        );
+    }
+
+    /// P10.S56 (GIT-072, worker half): a github application or compose
+    /// whose repository is a URL of its own is handed that address by
+    /// build_git_url and build_compose_git_url alike; a plain name
+    /// builds on the GitHub the job carries, github.com where none.
+    #[test]
+    fn github_own_repository_clone_url() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut job = make_deploy_job();
+        job.repository = Some("https://github.com/acme/api.git".to_owned());
+        job.github_host = Some("https://ghe.example.com".to_owned());
+        assert_eq!(build_git_url(&job).unwrap(), "https://github.com/acme/api.git");
+
+        job.repository = Some("api".to_owned());
+        assert_eq!(build_git_url(&job).unwrap(), "https://ghe.example.com/myorg/api.git");
+        job.github_host = None;
+        assert_eq!(build_git_url(&job).unwrap(), "https://github.com/myorg/api.git");
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Github;
+        compose.owner = Some("acme".to_owned());
+        compose.repository = Some("https://github.com/acme/api.git".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://github.com/acme/api.git"
+        );
+        compose.repository = Some("api".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, Some("https://ghe.example.com")).unwrap(),
+            "https://ghe.example.com/acme/api.git"
+        );
+    }
 }

@@ -2850,4 +2850,175 @@ mod tests {
             .expect("file:// gitea compose base accepted");
         assert!(matches!(err, ApiError::BadRequest(_)), "{err:?}");
     }
+    /// P10.S53 (GIT-069): the clone spec hands a host source the shared
+    /// owner and repository as stored (blanks kept) where the columns of
+    /// its host hold nothing, and a column of the host trimmed where it
+    /// holds something. A github source reads its shared two as stored.
+    #[tokio::test]
+    async fn clone_spec_shared_owner_as_worker_reads() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::enums::SourceType;
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db).await;
+        let mut app =
+            seed_patch_git(&db, SourceType::Gitlab, None, Some(" api "), None, Some("main"), None)
+                .await;
+        app.owner = Some("acme ".to_owned());
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(
+            spec.repo_url, "https://gitlab.com/acme / api .git",
+            "shared owner/repository not read as stored"
+        );
+
+        // A column of the host that holds something wins, trimmed.
+        app.gitlab_path_namespace = Some("group ".to_owned());
+        app.gitlab_repository = Some("proj ".to_owned());
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(spec.repo_url, "https://gitlab.com/group/proj.git");
+
+        // Github reads its shared owner and repository as stored, in
+        // the address and in the username alike.
+        let db2 = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db2).await;
+        let mut app =
+            seed_patch_git(&db2, SourceType::Github, None, Some(" api "), None, Some("main"), None)
+                .await;
+        app.owner = Some("acme ".to_owned());
+        let spec = resolve_app_clone_spec(&db2, None, &app).await.unwrap();
+        assert_eq!(spec.repo_url, "https://github.com/acme / api .git");
+        assert_eq!(spec.auth.username.as_deref(), Some("acme "));
+    }
+
+    /// P10.S55 (GIT-071, API half): the clone spec of a gitlab compose
+    /// whose repository is a URL of its own hands that address, with
+    /// the account token where it stands on the account's GitLab and
+    /// without it on another host; a plain name builds on the instance.
+    #[tokio::test]
+    async fn compose_clone_spec_own_repository() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::enums::{ComposeType, GitProviderType, SourceTypeCompose};
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db).await;
+        let mut app = seed_patch_git(
+            &db,
+            oxploy_infra::db::entities::enums::SourceType::Gitlab,
+            None,
+            Some("api"),
+            None,
+            Some("main"),
+            None,
+        )
+        .await;
+        app.owner = Some("acme".to_owned());
+        // The application seed made the org/project/env; compose below
+        // hangs off the same environment.
+        oxploy_infra::db::entities::git_provider::ActiveModel {
+            git_provider_id: Set("gp-s55".to_owned()),
+            name: Set("gp-s55".to_owned()),
+            provider_type: Set(GitProviderType::Gitlab),
+            created_at: Set(chrono::Utc::now().to_rfc3339()),
+            organization_id: Set("org-patch47".to_owned()),
+            user_id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            shared_with_organization: Set(false),
+            broken_reason: Set(None),
+            broken_at: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let future: i32 = (chrono::Utc::now().timestamp() + 3600).try_into().unwrap();
+        oxploy_infra::db::entities::gitlab::ActiveModel {
+            gitlab_id: Set("gl-s55".to_owned()),
+            gitlab_url: Set("https://gitlab.example.com".to_owned()),
+            gitlab_internal_url: Set(None),
+            application_id: Set(None),
+            redirect_uri: Set(None),
+            secret: Set(None),
+            access_token: Set(Some("gl-s55-token".to_owned())),
+            refresh_token: Set(None),
+            group_name: Set(None),
+            expires_at: Set(Some(future)),
+            git_provider_id: Set("gp-s55".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let stamp = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.fZ").to_string();
+        let make_compose = |repository: String| oxploy_infra::db::entities::compose::ActiveModel {
+            compose_id: Set("cmp-s55".to_owned()),
+            name: Set("s55-compose".to_owned()),
+            app_name: Set("s55-compose".to_owned()),
+            compose_file: Set(String::new()),
+            source_type: Set(SourceTypeCompose::Gitlab),
+            compose_type: Set(ComposeType::DockerCompose),
+            compose_status: Set(oxploy_infra::db::entities::enums::ApplicationStatus::Idle),
+            environment_id: Set("env-patch47".to_owned()),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp.clone()),
+            command: Set(String::new()),
+            compose_path: Set(String::new()),
+            suffix: Set(String::new()),
+            gitlab_repository: Set(Some(repository)),
+            gitlab_id: Set(Some("gl-s55".to_owned())),
+            owner: Set(Some("group".to_owned())),
+            ..Default::default()
+        };
+        let compose = make_compose("https://git.example.com/group/project.git".to_owned())
+            .insert(&db)
+            .await
+            .unwrap();
+        let spec = resolve_compose_clone_spec(&db, None, &compose).await.unwrap();
+        assert_eq!(spec.repo_url, "https://git.example.com/group/project.git");
+        assert_eq!(spec.auth.password, None, "token given to a clone on another host");
+
+        let mut compose = compose.clone();
+        compose.gitlab_repository = Some("https://gitlab.example.com/group/project.git".to_owned());
+        let spec = resolve_compose_clone_spec(&db, None, &compose).await.unwrap();
+        assert_eq!(spec.repo_url, "https://gitlab.example.com/group/project.git");
+        assert_eq!(spec.auth.password.as_deref(), Some("gl-s55-token"));
+
+        compose.gitlab_repository = Some("project".to_owned());
+        compose.gitlab_path_namespace = Some("group".to_owned());
+        let spec = resolve_compose_clone_spec(&db, None, &compose).await.unwrap();
+        assert_eq!(spec.repo_url, "https://gitlab.example.com/group/project.git");
+        assert_eq!(spec.auth.password.as_deref(), Some("gl-s55-token"));
+    }
+    /// P10.S56 (GIT-072, API half): the clone spec of a github
+    /// application whose repository is a URL of its own hands that
+    /// address; a plain name builds on github.com.
+    #[tokio::test]
+    async fn github_clone_spec_own_repository() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::enums::SourceType;
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db).await;
+        let mut app = seed_patch_git(
+            &db,
+            SourceType::Github,
+            None,
+            Some("https://github.com/acme/api.git"),
+            None,
+            Some("main"),
+            None,
+        )
+        .await;
+        app.owner = Some("acme".to_owned());
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(spec.repo_url, "https://github.com/acme/api.git");
+
+        app.repository = Some("api".to_owned());
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(spec.repo_url, "https://github.com/acme/api.git");
+    }
 }

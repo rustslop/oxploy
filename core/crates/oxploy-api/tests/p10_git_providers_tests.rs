@@ -4463,3 +4463,191 @@ async fn manual_preview_url_clone_fallback() {
     .await;
     assert_eq!(deploy_preview(&state, app3.clone(), &sha).await, "");
 }
+
+/// P10.S45 (GIT-061): a push deploys no application of an account on
+/// another instance: a github.com push deploys no GHES-account github
+/// application and a GHES push deploys it and no github.com one; a
+/// gitlab application naming no account is deployed by gitlab.com alone;
+/// a gitea application naming no account is matched by no push.
+#[tokio::test]
+async fn push_matches_its_instance() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    insert_provider(&state.db, "gp-ghes-s45", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-ghes-s45".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(4545)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("45".to_owned())),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(Some("app-whsec-s45".to_owned())),
+        git_provider_id: Set("gp-ghes-s45".to_owned()),
+        github_url: Set("https://ghe.example.com/api/v3".to_owned()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let ghes_app = make_project_env_app(&state, "p10-ghes-push-app").await;
+    update_app(&state, &ghes_app, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.github_id = Set(Some("gh-ghes-s45".to_owned()));
+    })
+    .await;
+    let plain_app = make_project_env_app(&state, "p10-plain-push-app").await;
+    update_app(&state, &plain_app, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+    })
+    .await;
+
+    let push = |html_url: &str| {
+        json!({
+            "ref": "refs/heads/main",
+            "after": "abc123",
+            "repository": {"full_name": "acme/api", "html_url": html_url},
+            "commits": [{"id": "abc123", "message": "feat", "added": ["f.txt"], "modified": [], "removed": []}]
+        })
+        .to_string()
+    };
+
+    // github.com push signed by the GHES App secret: the App signature
+    // verifies, but the GHES application is not on this instance.
+    let body = push("https://github.com/acme/api");
+    let sig = sign("app-whsec-s45", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(deployments_of(&state, &ghes_app).await, 0, "github.com push deployed a GHES app");
+    assert_eq!(
+        deployments_of(&state, &plain_app).await,
+        1,
+        "github.com push did not deploy the plain app"
+    );
+
+    // The same push on the GHES host deploys it and no github.com app.
+    let body_ghes = push("https://ghe.example.com/acme/api");
+    let sig_ghes = sign("app-whsec-s45", &body_ghes);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig_ghes)],
+        &body_ghes,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &ghes_app).await,
+        1,
+        "GHES push did not deploy the GHES app: {value}"
+    );
+    assert_eq!(deployments_of(&state, &plain_app).await, 1, "GHES push deployed a github.com app");
+
+    // A gitlab application naming no account: gitlab.com alone.
+    let gl_id = make_project_env_app(&state, "p10-gl-push-app").await;
+    update_app(&state, &gl_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_gitlab = Set(Some(sealed_with(&key_vec, "gl-s45-secret")));
+    })
+    .await;
+    let gl_push = |web_url: &str| {
+        json!({
+            "object_kind": "push",
+            "ref": "refs/heads/main",
+            "after": "abc123",
+            "project": {"path_with_namespace": "acme/api", "web_url": web_url},
+            "commits": [{"id": "abc123", "message": "feat", "added": ["f.txt"], "modified": [], "removed": []}]
+        })
+        .to_string()
+    };
+    let gl_body = gl_push("https://gitlab.com/acme/api");
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "gl-s45-secret")],
+        &gl_body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &gl_id).await,
+        1,
+        "gitlab.com push did not deploy the no-account app"
+    );
+
+    let gl_other = gl_push("https://gitlab.example.com/acme/api");
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "gl-s45-secret")],
+        &gl_other,
+    )
+    .await;
+    assert_ne!(value["status"], "triggered", "{value}");
+    assert_eq!(
+        deployments_of(&state, &gl_id).await,
+        1,
+        "other-instance push deployed a gitlab.com app"
+    );
+    let _ = status;
+
+    // A gitea application naming no account is matched by no push.
+    let gt_id = make_project_env_app(&state, "p10-gt-push-app").await;
+    update_app(&state, &gt_id, |a| {
+        a.source_type = Set(SourceType::Gitea);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_gitea = Set(Some(sealed_with(&key_vec, "gt-s45-secret")));
+    })
+    .await;
+    let gt_body = json!({
+        "ref": "refs/heads/main",
+        "after": "abc123",
+        "repository": {"full_name": "acme/api", "html_url": "https://gitea.example.com/acme/api"},
+        "commits": [{"id": "abc123", "message": "feat", "added": ["f.txt"], "modified": [], "removed": []}]
+    })
+    .to_string();
+    let gt_sig =
+        oxploy_providers::SignatureHash::Sha256.sign("gt-s45-secret", gt_body.as_bytes()).unwrap();
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitea/webhook",
+        &[("x-gitea-event", "push"), ("x-gitea-signature", &gt_sig)],
+        &gt_body,
+    )
+    .await;
+    assert_ne!(value["status"], "triggered", "{value}");
+    assert_eq!(deployments_of(&state, &gt_id).await, 0, "gitea no-account app matched a push");
+    let _ = status;
+}

@@ -73,6 +73,22 @@ impl Http {
         })
     }
 
+    /// A client at a stand-in base URL, for tests.
+    #[cfg(test)]
+    pub(crate) fn at_base(provider: CloudProvider, base: &str) -> Result<Self, CloudError> {
+        let client = reqwest::Client::builder()
+            .use_rustls_tls()
+            .timeout(REQUEST_TIMEOUT)
+            .build()
+            .map_err(|source| CloudError::Client { provider: provider.label(), source })?;
+        Ok(Self {
+            client,
+            base: base.trim().trim_end_matches('/').to_owned(),
+            provider: provider.label(),
+            kind: provider,
+        })
+    }
+
     /// One call. `path` starts with `/` and may hold a query.
     pub async fn call(
         &self,

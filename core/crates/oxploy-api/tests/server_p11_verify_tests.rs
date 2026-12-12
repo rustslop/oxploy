@@ -533,3 +533,110 @@ async fn terminal_controls_refuse_upgrade_and_registries_attach() {
     assert_eq!(body.as_array().unwrap().len(), 1, "{body}");
     assert_eq!(body[0]["id"], json!(registry_id), "{body}");
 }
+
+#[tokio::test]
+async fn cloud_init_scripts_and_cloud_delete_guard() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    // An empty script and an oversized one are refused with a field error.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/cloud-init-scripts",
+        json!({"name": "empty", "script": "", "organization_id": org}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let oversized = format!("#!{}", "x".repeat(40_000));
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/cloud-init-scripts",
+        json!({"name": "big", "script": oversized, "organization_id": org}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // A script is stored and read back.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/cloud-init-scripts",
+        json!({"name": "init", "script": "#!/bin/sh\necho ok", "organization_id": org}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["script"], json!("#!/bin/sh\necho ok"), "{body}");
+    // An unknown provider name is refused before any call is made.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/cloud-providers/tokens",
+        json!({"name": "t", "provider": "linode", "token": "x", "organization_id": org}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // Deleting a cloud-made server without saying whether to delete it at
+    // the provider is refused; saying false keeps the provider server and
+    // deletes only the row.
+    insert_server(&state, "srv-cloud", "127.0.0.1", 22, &org).await;
+    {
+        use sea_orm::EntityTrait;
+        let model = oxploy_infra::db::entities::server::Entity::find_by_id("srv-cloud".to_owned())
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut active: oxploy_infra::db::entities::server::ActiveModel = model.into();
+        active.cloud_provider = Set(Some("hetzner".to_owned()));
+        active.cloud_provider_server_id = Set(Some("42".to_owned()));
+        active.update(&state.db).await.unwrap();
+    }
+    let (status, body) = call(&state, "DELETE", "/servers/srv-cloud").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) =
+        call_json(&state, "DELETE", "/servers/srv-cloud", json!({"delete_cloud_server": false}))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cloud_server_deleted"], json!(false), "{body}");
+    let (status, _body) = call(&state, "GET", "/servers/srv-cloud").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn docker_tools_traversal_and_lookup() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    // A traversal path is refused before any container is started.
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/docker/volumes/testvol/file?path=/../../etc/passwd",
+        json!({"content": "x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    // A well-formed path on a missing volume is a 404 from Docker itself.
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/docker/volumes/testvol/file?path=/ok.txt",
+        json!({"content": "x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    // The by-name container lookup answers from the local daemon: nothing
+    // matches a name that was never created.
+    let (status, body) = call(
+        &state,
+        "GET",
+        "/docker/containers/by-app-name?app_name=zzz-no-such-app-12345&server_id=local",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!([]), "{body}");
+}

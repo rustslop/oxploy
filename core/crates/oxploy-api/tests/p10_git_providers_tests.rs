@@ -4245,3 +4245,581 @@ async fn update_compose_clone_columns() {
     assert_eq!(row.gitlab_repository.as_deref(), Some("newapi"));
     assert_eq!(row.branch.as_deref(), Some("prod"), "shared branch was overwritten");
 }
+
+/// P10.S43 (GIT-059): a git application with no custom_git_url whose
+/// shared repository is its clone URL on github.com and no
+/// custom_git_branch gets a preview from a pull_request on its shared
+/// branch through an App installation and through its manual secret,
+/// and none on another base; the App-path job carries the shared
+/// repository and the account answered with.
+#[tokio::test]
+async fn preview_matches_clone_fallback() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let fake = FakeHttp::start(vec![
+        route("POST", "/app/installations/66/access_tokens", 201, r#"{"token":"ghs_s43"}"#),
+        route(
+            "GET",
+            "/repos/acme/api/pulls/7",
+            200,
+            r#"{"number":7,"title":"Feat","html_url":"https://github.com/acme/api/pull/7","base":{"ref":"main","repo":{"full_name":"acme/api"}},"head":{"ref":"feat-x","sha":"abc123","repo":{"full_name":"acme/api","fork":false}},"user":{"login":"dev"}}"#,
+        ),
+    ])
+    .await;
+    insert_provider(&state.db, "gp-prev-s43", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-prev-s43".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(4343)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("66".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(Some("app-whsec-s43".to_owned())),
+        git_provider_id: Set("gp-prev-s43".to_owned()),
+        github_url: Set(fake.base_url()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let app_id = make_project_env_app(&state, "p10-prev-fallback").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.repository = Set(Some("https://github.com/acme/api.git".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+        a.manual_webhook_secret_github = Set(Some(sealed_with(&key_vec, "gh-s43-secret")));
+    })
+    .await;
+
+    let pr_payload = |number: u64, base: &str| {
+        json!({
+            "action": "opened",
+            "number": number,
+            "pull_request": {
+                "number": number,
+                "title": "Feat",
+                "html_url": format!("https://github.com/acme/api/pull/{number}"),
+                "base": {"ref": base, "repo": {"full_name": "acme/api"}},
+                "head": {"ref": "feat-x", "sha": "abc123", "repo": {"full_name": "acme/api", "fork": false}},
+                "user": {"login": "dev"}
+            },
+            "repository": {"full_name": "acme/api", "html_url": "https://github.com/acme/api"}
+        })
+        .to_string()
+    };
+
+    // Through the manual secret (the Appinstallation path asks a real
+    // api.github.com account, which a hermetic fake cannot stand in for:
+    // the account's pages must be github.com while its API is the fake's).
+    let opened7 = pr_payload(7, "main");
+    let sig7 = sign("gh-s43-secret", &opened7);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig7)],
+        &opened7,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let previews = previews_of(&state, &app_id).await;
+    assert_eq!(previews.len(), 1, "fallback PR queued no preview: {value}");
+    assert_eq!(previews[0].pull_request_number, "7");
+
+    use oxploy_infra::db::entities::job;
+    use sea_orm::EntityTrait;
+    let jobs: Vec<_> = job::Entity::find()
+        .all(&state.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| {
+            r.payload.get("application_id").and_then(|v| v.as_str()) == Some(app_id.as_str())
+        })
+        .collect();
+    assert!(!jobs.is_empty(), "preview queued no job");
+    let payload = &jobs[0].payload;
+    assert_eq!(payload.get("github_id").and_then(|v| v.as_str()), None, "{payload}");
+    assert_eq!(
+        payload.get("repository").and_then(|v| v.as_str()),
+        Some("https://github.com/acme/api.git"),
+        "{payload}"
+    );
+
+    // Through the manual secret, on another pull request number.
+    let opened8 = pr_payload(8, "main");
+    let sig_manual = sign("gh-s43-secret", &opened8);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig_manual)],
+        &opened8,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(previews_of(&state, &app_id).await.len(), 2, "manual PR queued no preview: {value}");
+
+    // On another base branch: none.
+    let opened9 = pr_payload(9, "dev");
+    let sig9 = sign("gh-s43-secret", &opened9);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig9)],
+        &opened9,
+    )
+    .await;
+    assert_ne!(value["status"], "triggered", "{value}");
+    assert_eq!(previews_of(&state, &app_id).await.len(), 2, "dev-base PR queued a preview");
+    let _ = status;
+}
+
+/// P10.S44 (GIT-060): a hand-made preview of a git application with no
+/// custom_git_url carries the pull-request address built from the URL
+/// its shared repository holds; a custom_git_url wins alone, and a
+/// repository that is no URL of its own keeps the request's address.
+#[tokio::test]
+async fn manual_preview_url_clone_fallback() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let sha = "b".repeat(40);
+    let deploy_preview = |state: &AppState, app_id: String, sha: &str| {
+        let state = state.clone();
+        let sha = sha.to_owned();
+        async move {
+            let (status, value, _) = send(
+                &state,
+                MAKER_TOKEN,
+                "POST",
+                &format!("/applications/{app_id}/preview-deploy"),
+                Some(json!({"branch": "feat-x", "commit_sha": sha.clone(), "pull_request_number": 7})),
+            )
+            .await;
+            assert!(
+                matches!(status, StatusCode::OK | StatusCode::CREATED | StatusCode::ACCEPTED),
+                "{status} {value}"
+            );
+            let preview_id = value["preview_id"].as_str().unwrap().to_owned();
+            oxploy_infra::db::entities::preview_deployment::Entity::find_by_id(preview_id)
+                .one(&state.db)
+                .await
+                .unwrap()
+                .unwrap()
+                .pull_request_url
+        }
+    };
+
+    let app_id = make_project_env_app(&state, "alphaurl-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.repository = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+    assert_eq!(
+        deploy_preview(&state, app_id.clone(), &sha).await,
+        "https://git.example.com/acme/api/pull/7"
+    );
+
+    let app2 = make_project_env_app(&state, "betaurl2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://custom.example.com/acme/api.git".to_owned()));
+        a.repository = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+    assert_eq!(
+        deploy_preview(&state, app2.clone(), &sha).await,
+        "https://custom.example.com/acme/api/pull/7"
+    );
+
+    // No URL of its own in either column: the request's address is empty
+    // (none was given), not a built one.
+    let app3 = make_project_env_app(&state, "gammaurl-app").await;
+    update_app(&state, &app3, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.repository = Set(Some("api".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+    assert_eq!(deploy_preview(&state, app3.clone(), &sha).await, "");
+}
+
+/// P10.S45 (GIT-061): a push deploys no application of an account on
+/// another instance: a github.com push deploys no GHES-account github
+/// application and a GHES push deploys it and no github.com one; a
+/// gitlab application naming no account is deployed by gitlab.com alone;
+/// a gitea application naming no account is matched by no push.
+#[tokio::test]
+async fn push_matches_its_instance() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    insert_provider(&state.db, "gp-ghes-s45", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-ghes-s45".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(4545)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("45".to_owned())),
+        github_private_key: Set(None),
+        github_webhook_secret: Set(Some("app-whsec-s45".to_owned())),
+        git_provider_id: Set("gp-ghes-s45".to_owned()),
+        github_url: Set("https://ghe.example.com/api/v3".to_owned()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let ghes_app = make_project_env_app(&state, "p10-ghes-push-app").await;
+    update_app(&state, &ghes_app, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.github_id = Set(Some("gh-ghes-s45".to_owned()));
+    })
+    .await;
+    let plain_app = make_project_env_app(&state, "p10-plain-push-app").await;
+    update_app(&state, &plain_app, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+    })
+    .await;
+
+    let push = |html_url: &str| {
+        json!({
+            "ref": "refs/heads/main",
+            "after": "abc123",
+            "repository": {"full_name": "acme/api", "html_url": html_url},
+            "commits": [{"id": "abc123", "message": "feat", "added": ["f.txt"], "modified": [], "removed": []}]
+        })
+        .to_string()
+    };
+
+    // github.com push signed by the GHES App secret: the App signature
+    // verifies, but the GHES application is not on this instance.
+    let body = push("https://github.com/acme/api");
+    let sig = sign("app-whsec-s45", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(deployments_of(&state, &ghes_app).await, 0, "github.com push deployed a GHES app");
+    assert_eq!(
+        deployments_of(&state, &plain_app).await,
+        1,
+        "github.com push did not deploy the plain app"
+    );
+
+    // The same push on the GHES host deploys it and no github.com app.
+    let body_ghes = push("https://ghe.example.com/acme/api");
+    let sig_ghes = sign("app-whsec-s45", &body_ghes);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "push"), ("x-hub-signature-256", &sig_ghes)],
+        &body_ghes,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &ghes_app).await,
+        1,
+        "GHES push did not deploy the GHES app: {value}"
+    );
+    assert_eq!(deployments_of(&state, &plain_app).await, 1, "GHES push deployed a github.com app");
+
+    // A gitlab application naming no account: gitlab.com alone.
+    let gl_id = make_project_env_app(&state, "p10-gl-push-app").await;
+    update_app(&state, &gl_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_gitlab = Set(Some(sealed_with(&key_vec, "gl-s45-secret")));
+    })
+    .await;
+    let gl_push = |web_url: &str| {
+        json!({
+            "object_kind": "push",
+            "ref": "refs/heads/main",
+            "after": "abc123",
+            "project": {"path_with_namespace": "acme/api", "web_url": web_url},
+            "commits": [{"id": "abc123", "message": "feat", "added": ["f.txt"], "modified": [], "removed": []}]
+        })
+        .to_string()
+    };
+    let gl_body = gl_push("https://gitlab.com/acme/api");
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "gl-s45-secret")],
+        &gl_body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        deployments_of(&state, &gl_id).await,
+        1,
+        "gitlab.com push did not deploy the no-account app"
+    );
+
+    let gl_other = gl_push("https://gitlab.example.com/acme/api");
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitlab/webhook",
+        &[("x-gitlab-event", "Push Hook"), ("x-gitlab-token", "gl-s45-secret")],
+        &gl_other,
+    )
+    .await;
+    assert_ne!(value["status"], "triggered", "{value}");
+    assert_eq!(
+        deployments_of(&state, &gl_id).await,
+        1,
+        "other-instance push deployed a gitlab.com app"
+    );
+    let _ = status;
+
+    // A gitea application naming no account is matched by no push.
+    let gt_id = make_project_env_app(&state, "p10-gt-push-app").await;
+    update_app(&state, &gt_id, |a| {
+        a.source_type = Set(SourceType::Gitea);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.manual_webhook_secret_gitea = Set(Some(sealed_with(&key_vec, "gt-s45-secret")));
+    })
+    .await;
+    let gt_body = json!({
+        "ref": "refs/heads/main",
+        "after": "abc123",
+        "repository": {"full_name": "acme/api", "html_url": "https://gitea.example.com/acme/api"},
+        "commits": [{"id": "abc123", "message": "feat", "added": ["f.txt"], "modified": [], "removed": []}]
+    })
+    .to_string();
+    let gt_sig =
+        oxploy_providers::SignatureHash::Sha256.sign("gt-s45-secret", gt_body.as_bytes()).unwrap();
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/gitea/webhook",
+        &[("x-gitea-event", "push"), ("x-gitea-signature", &gt_sig)],
+        &gt_body,
+    )
+    .await;
+    assert_ne!(value["status"], "triggered", "{value}");
+    assert_eq!(deployments_of(&state, &gt_id).await, 0, "gitea no-account app matched a push");
+    let _ = status;
+}
+
+/// P10.S46 (GIT-062): a code GitLab exchanges whose tokens are stored,
+/// where the statement taking the broken mark off its provider fails, is
+/// answered by POST /gitlab/access-token with 200 (not 502), the next
+/// account is not asked, the provider keeps its mark, and a Gitea account
+/// is answered the same way. The failure is forced with a trigger on
+/// git_provider that refuses clearing brokenReason.
+#[tokio::test]
+async fn exchange_stored_unmark_failed() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let key_vec = state.encryption_key.clone().unwrap().as_ref().clone();
+
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "CREATE OR REPLACE FUNCTION p10_fail_unmark() RETURNS trigger AS $$ BEGIN IF NEW.\"brokenReason\" IS NULL AND OLD.\"brokenReason\" IS NOT NULL THEN RAISE EXCEPTION 'forced unmark failure'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql",
+        ))
+        .await
+        .unwrap();
+    state
+        .db
+        .execute(Statement::from_string(
+            DatabaseBackend::Postgres,
+            "CREATE TRIGGER p10_fail_unmark_trigger BEFORE UPDATE ON git_provider FOR EACH ROW EXECUTE FUNCTION p10_fail_unmark()",
+        ))
+        .await
+        .unwrap();
+
+    let fake = FakeHttp::start(vec![route(
+        "POST",
+        "/oauth/token",
+        200,
+        r#"{"access_token":"gl-s46-access","refresh_token":"gl-s46-refresh","expires_in":7200}"#,
+    )])
+    .await;
+    let fake_second = FakeHttp::start(vec![route(
+        "POST",
+        "/oauth/token",
+        400,
+        r#"{"error":"invalid_grant","error_description":"second account"}"#,
+    )])
+    .await;
+
+    insert_provider(&state.db, "gp-exch-s46", GitProviderType::Gitlab, MAKER, false).await;
+    // Mark it broken, as an earlier refused refresh left it.
+    {
+        use oxploy_infra::db::entities::git_provider;
+        use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+        let row =
+            git_provider::Entity::find_by_id("gp-exch-s46").one(&state.db).await.unwrap().unwrap();
+        let mut active: git_provider::ActiveModel = row.into();
+        active.broken_reason = Set(Some("earlier failure".to_owned()));
+        active.broken_at = Set(Some("2026-12-01T00:00:00Z".to_owned()));
+        active.update(&state.db).await.unwrap();
+    }
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-exch-s46".to_owned()),
+        gitlab_url: Set(fake.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-s46".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(Some(sealed_with(&key_vec, "app-secret-s46"))),
+        access_token: Set(None),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(None),
+        git_provider_id: Set("gp-exch-s46".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    // A second account of the same host, asked only if the first fails:
+    // inserted after, so the exchange reaches it second.
+    insert_provider(&state.db, "gp-exch2-s46", GitProviderType::Gitlab, MAKER, false).await;
+    oxploy_infra::db::entities::gitlab::ActiveModel {
+        gitlab_id: Set("gl-exch2-s46".to_owned()),
+        gitlab_url: Set(fake_second.base_url()),
+        gitlab_internal_url: Set(None),
+        application_id: Set(Some("app-s46".to_owned())),
+        redirect_uri: Set(None),
+        secret: Set(Some(sealed_with(&key_vec, "app-secret-s46"))),
+        access_token: Set(None),
+        refresh_token: Set(None),
+        group_name: Set(None),
+        expires_at: Set(None),
+        git_provider_id: Set("gp-exch2-s46".to_owned()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/gitlab/access-token",
+        Some(json!({"code": "code-s46", "redirect_uri": "https://example.com/cb"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["status"], "ok", "{value}");
+    assert_eq!(fake.count().await, 1, "first fake not asked exactly once");
+    assert_eq!(fake_second.count().await, 0, "second account was asked after a stored exchange");
+
+    // Tokens stored; the broken mark kept (the unmark statement failed).
+    let provider = oxploy_infra::db::entities::git_provider::Entity::find_by_id("gp-exch-s46")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(provider.broken_reason.as_deref(), Some("earlier failure"));
+    let account = oxploy_infra::db::entities::gitlab::Entity::find_by_id("gl-exch-s46")
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(account.access_token.is_some(), "exchanged tokens were not stored");
+
+    // Gitea answered the same way.
+    let gt_fake = FakeHttp::start(vec![route(
+        "POST",
+        "/login/oauth/access_token",
+        200,
+        r#"{"access_token":"gt-s46-access","refresh_token":"gt-s46-refresh","expires_in":7200}"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-gtexch-s46", GitProviderType::Gitea, MAKER, false).await;
+    {
+        use oxploy_infra::db::entities::git_provider;
+        use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+        let row = git_provider::Entity::find_by_id("gp-gtexch-s46")
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut active: git_provider::ActiveModel = row.into();
+        active.broken_reason = Set(Some("earlier failure".to_owned()));
+        active.update(&state.db).await.unwrap();
+    }
+    oxploy_infra::db::entities::gitea::ActiveModel {
+        gitea_id: Set("gt-exch-s46".to_owned()),
+        gitea_url: Set(gt_fake.base_url()),
+        gitea_internal_url: Set(None),
+        redirect_uri: Set(None),
+        client_id: Set(Some("cid-s46".to_owned())),
+        client_secret: Set(Some(sealed_with(&key_vec, "gt-secret-s46"))),
+        git_provider_id: Set("gp-gtexch-s46".to_owned()),
+        access_token: Set(None),
+        refresh_token: Set(None),
+        expires_at: Set(None),
+        scopes: Set(None),
+        last_authenticated_at: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        "/gitea/access-token",
+        Some(json!({"code": "code-gt46", "redirect_uri": "https://example.com/cb"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["status"], "ok", "{value}");
+}

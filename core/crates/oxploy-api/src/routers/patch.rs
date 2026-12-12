@@ -2483,4 +2483,255 @@ mod tests {
         let spec = resolve_compose_clone_spec(&db, None, &compose).await.unwrap();
         assert_eq!(spec.options.branch.as_deref(), Some("main "));
     }
+    async fn seed_patch_git(
+        db: &sea_orm::DatabaseConnection,
+        source: oxploy_infra::db::entities::enums::SourceType,
+        custom_url: Option<&str>,
+        repository: Option<&str>,
+        custom_branch: Option<&str>,
+        branch: Option<&str>,
+        gitlab_branch: Option<&str>,
+    ) -> oxploy_infra::db::entities::application::Model {
+        use oxploy_infra::db::entities::{
+            application,
+            enums::{ApplicationStatus, BuildType, CertificateType},
+            environment, organization, project,
+        };
+        use sea_orm::{ActiveModelTrait, Set};
+        let now = chrono::Utc::now().naive_utc();
+        let stamp = now.format("%Y-%m-%dT%H:%M:%S%.fZ").to_string();
+        organization::ActiveModel {
+            id: Set("org-patch47".to_owned()),
+            name: Set("Patch Org".to_owned()),
+            slug: Set(None),
+            logo: Set(None),
+            created_at: Set(now),
+            metadata: Set(None),
+            owner_id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            default_role: Set(None),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        project::ActiveModel {
+            project_id: Set("prj-patch47".to_owned()),
+            name: Set("Patch Project".to_owned()),
+            description: Set(None),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp.clone()),
+            organization_id: Set("org-patch47".to_owned()),
+            env: Set(String::new()),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        environment::ActiveModel {
+            environment_id: Set("env-patch47".to_owned()),
+            name: Set("production".to_owned()),
+            description: Set(None),
+            created_at: Set(stamp.clone()),
+            env: Set(String::new()),
+            project_id: Set("prj-patch47".to_owned()),
+            is_default: Set(true),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        application::ActiveModel {
+            application_id: Set("app-patch47".to_owned()),
+            name: Set("patch47-app".to_owned()),
+            app_name: Set("patch47-app".to_owned()),
+            source_type: Set(source),
+            build_type: Set(BuildType::Nixpacks),
+            application_status: Set(ApplicationStatus::Idle),
+            preview_certificate_type: Set(CertificateType::None),
+            replicas: Set(1),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp),
+            environment_id: Set("env-patch47".to_owned()),
+            owner: Set(Some("acme".to_owned())),
+            custom_git_url: Set(custom_url.map(str::to_owned)),
+            repository: Set(repository.map(str::to_owned)),
+            custom_git_branch: Set(custom_branch.map(str::to_owned)),
+            branch: Set(branch.map(str::to_owned)),
+            gitlab_branch: Set(gitlab_branch.map(str::to_owned)),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap()
+    }
+
+    async fn seed_patch_user(db: &sea_orm::DatabaseConnection) {
+        use oxploy_infra::db::entities::user;
+        use sea_orm::{ActiveModelTrait, Set};
+        let now = chrono::Utc::now().naive_utc();
+        user::ActiveModel {
+            id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            first_name: Set("Test".to_owned()),
+            last_name: Set("Patch".to_owned()),
+            is_registered: Set(true),
+            expiration_date: Set("2099-12-31".to_owned()),
+            created_at_text: Set(now.to_string()),
+            created_at_ts: Set(now),
+            two_factor_enabled: Set(None),
+            email: Set("patch47@api.test".to_owned()),
+            email_verified: Set(true),
+            image: Set(None),
+            banned: Set(None),
+            ban_expires: Set(None),
+            ban_reason: Set(None),
+            updated_at: Set(now),
+            role: Set("admin".to_owned()),
+            enable_paid_features: Set(false),
+            allow_impersonation: Set(false),
+            enable_enterprise_features: Set(false),
+            license_key: Set(None),
+            is_valid_enterprise_license: Set(false),
+            stripe_customer_id: Set(None),
+            stripe_subscription_id: Set(None),
+            servers_quantity: Set(0),
+            send_invoice_notifications: Set(false),
+            is_enterprise_cloud: Set(false),
+            bookmarked_templates: Set(None),
+            onboarding_completed_at: Set(None),
+            force_password_reset: Set(false),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+
+    /// P10.S47 (GIT-063): the clone spec refuses a file:// address in
+    /// custom_git_url or in the shared repository (400), hands an ssh://
+    /// custom URL through, and a non-empty file:// custom URL wins over a
+    /// shared repository naming its own address.
+    #[tokio::test]
+    async fn clone_spec_refuses_file_url() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::enums::SourceType;
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db).await;
+
+        let app = seed_patch_git(
+            &db,
+            SourceType::Git,
+            Some("file:///srv/git/project.git"),
+            None,
+            None,
+            Some("main"),
+            None,
+        )
+        .await;
+        let err = resolve_app_clone_spec(&db, None, &app)
+            .await
+            .err()
+            .expect("clone spec should refuse the file:// URL");
+        assert!(matches!(err, ApiError::BadRequest(_)), "{err:?}");
+
+        let db2 = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db2).await;
+        let app = seed_patch_git(
+            &db2,
+            SourceType::Git,
+            None,
+            Some("file:///srv/git/project.git"),
+            None,
+            Some("main"),
+            None,
+        )
+        .await;
+        let err = resolve_app_clone_spec(&db2, None, &app)
+            .await
+            .err()
+            .expect("clone spec should refuse the file:// URL");
+        assert!(matches!(err, ApiError::BadRequest(_)), "{err:?}");
+
+        let db3 = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db3).await;
+        let app = seed_patch_git(
+            &db3,
+            SourceType::Git,
+            Some("ssh://git@git.example.com/group/project.git"),
+            None,
+            None,
+            Some("main"),
+            None,
+        )
+        .await;
+        let spec = resolve_app_clone_spec(&db3, None, &app).await.unwrap();
+        assert_eq!(spec.repo_url, "ssh://git@git.example.com/group/project.git");
+
+        let db4 = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db4).await;
+        let app = seed_patch_git(
+            &db4,
+            SourceType::Git,
+            Some("file:///srv/git/project.git"),
+            Some("https://github.com/acme/api.git"),
+            None,
+            Some("main"),
+            None,
+        )
+        .await;
+        let err = resolve_app_clone_spec(&db4, None, &app)
+            .await
+            .err()
+            .expect("clone spec should refuse the file:// URL");
+        assert!(matches!(err, ApiError::BadRequest(_)), "{err:?}");
+    }
+
+    /// P10.S48 (GIT-064): the clone spec hands the shared branch of a
+    /// host source as stored ("dev" followed by a blank) where the
+    /// column of its host holds nothing, a host branch trimmed where it
+    /// holds something, and a github source reads its branch as stored.
+    #[tokio::test]
+    async fn clone_spec_shared_branch_as_worker_reads() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::enums::SourceType;
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db).await;
+        let app = seed_patch_git(
+            &db,
+            SourceType::Gitlab,
+            None,
+            Some("api"),
+            None,
+            Some("dev "),
+            Some(""),
+        )
+        .await;
+        let spec = resolve_app_clone_spec(&db, None, &app).await.unwrap();
+        assert_eq!(spec.options.branch.as_deref(), Some("dev "));
+
+        let db2 = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db2).await;
+        let app = seed_patch_git(
+            &db2,
+            SourceType::Gitlab,
+            None,
+            Some("api"),
+            None,
+            Some("main"),
+            Some("devx "),
+        )
+        .await;
+        let spec = resolve_app_clone_spec(&db2, None, &app).await.unwrap();
+        assert_eq!(spec.options.branch.as_deref(), Some("devx"));
+
+        let db3 = oxploy_test_support::db::create_test_db().await;
+        seed_patch_user(&db3).await;
+        let mut app =
+            seed_patch_git(&db3, SourceType::Github, None, Some("api"), None, Some("main "), None)
+                .await;
+        app.owner = Some("acme".to_owned());
+        let spec = resolve_app_clone_spec(&db3, None, &app).await.unwrap();
+        assert_eq!(spec.options.branch.as_deref(), Some("main "));
+    }
 }

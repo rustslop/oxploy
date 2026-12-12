@@ -85,9 +85,9 @@ async fn copy_blobs(db: &impl ConnectionTrait, key: Option<&[u8]>) -> Result<(),
     };
     let placeholders = (1..=11).map(placeholder).collect::<Vec<_>>().join(", ");
     let insert = format!(
-        r#"INSERT INTO "env_var" ("id", "resource_type", "resource_id", "key", "value", \
-         "is_build_time", "is_runtime", "is_multiline", "is_literal", "is_preview", \
-         "sort_order", "created_at", "updated_at") VALUES ({placeholders}, CURRENT_TIMESTAMP, \
+        r#"INSERT INTO "env_var" ("id", "resource_type", "resource_id", "key", "value",
+         "is_build_time", "is_runtime", "is_multiline", "is_literal", "is_preview",
+         "sort_order", "created_at", "updated_at") VALUES ({placeholders}, CURRENT_TIMESTAMP,
          CURRENT_TIMESTAMP)"#
     );
     for (table, key_column, env_column, resource_type, preview) in BLOBS {

@@ -673,9 +673,12 @@ where
                 && !project_of
                     .get(environment.project_id.as_str())
                     .is_some_and(|project| names(&project.env).iter().any(|name| name == key))
-                && !servers
-                    .iter()
-                    .any(|server_id| on_servers.contains(&(server_id.clone(), key.to_owned())))
+                // A variable of a server hides a team's, never the server
+                // scope's own: the changed row is the one on this server.
+                && (scope == SharedScope::Server
+                    || !servers
+                        .iter()
+                        .any(|server_id| on_servers.contains(&(server_id.clone(), key.to_owned()))))
         });
         if takes {
             affected.push(AffectedApplication {
@@ -814,5 +817,122 @@ mod sealed_blob_tests {
         );
         // Legacy plaintext values pass through `reveal` as they are.
         assert_eq!(reveal(Some(&key), "plain").unwrap(), "plain");
+    }
+}
+
+#[cfg(test)]
+mod shared_scope_tests {
+    use super::*;
+    use crate::db::services::auth::create_user;
+    use crate::db::services::core;
+    use oxploy_test_support::db::create_test_db_core;
+    use oxploy_test_support::skip_without_database;
+    use sea_orm::{ActiveModelTrait, EntityTrait, IntoActiveModel, Set};
+
+    fn input(key: &str, value: &str) -> EnvVarInput {
+        EnvVarInput {
+            id: None,
+            key: key.to_owned(),
+            value: value.to_owned(),
+            is_build_time: true,
+            is_runtime: true,
+            is_literal: false,
+        }
+    }
+
+    /// P15.S01: a change to a team or server variable lists the applications
+    /// that take the changed key from that scope and marks them for a
+    /// redeploy, without deploying anything itself.
+    #[tokio::test]
+    async fn env_var_affected_lists_team_and_server_apps_and_marks_redeploy() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db_core().await;
+        let user = create_user(&db, "shared-scope@example.com".into(), true).await.unwrap();
+        let org = core::create_organization(&db, "Shared Scope Org".into(), user.id.clone())
+            .await
+            .unwrap();
+        let project =
+            core::create_project(&db, "Shared Scope Project".into(), org.id.clone()).await.unwrap();
+        let environment =
+            core::create_environment(&db, "production".into(), project.project_id.clone())
+                .await
+                .unwrap();
+        let app = core::create_application(
+            &db,
+            "shared-scope-app".into(),
+            "shared-scope-app".into(),
+            environment.environment_id.clone(),
+        )
+        .await
+        .unwrap();
+        // The application deploys on a server named only by its id here.
+        let mut active = app.clone().into_active_model();
+        active.server_id = Set(Some("srv-shared-scope".to_owned()));
+        let app = active.update(&db).await.unwrap();
+
+        // A server variable the application takes (no scope above it has it).
+        replace_all(&db, None, SERVER, "srv-shared-scope", false, &[input("FROM_SERVER", "s")])
+            .await
+            .unwrap();
+        let listed =
+            affected(&db, SharedScope::Server, "srv-shared-scope", &["FROM_SERVER".to_owned()])
+                .await
+                .unwrap();
+        assert_eq!(
+            listed.iter().map(|row| row.application_id.as_str()).collect::<Vec<_>>(),
+            [app.application_id.as_str()],
+            "the server change reaches the application on that server: {listed:?}"
+        );
+
+        // The same key from the team reaches nothing: the application's
+        // server gives it that key itself, and server stands over team.
+        let listed =
+            affected(&db, SharedScope::Team, &org.id, &["FROM_SERVER".to_owned()]).await.unwrap();
+        assert!(listed.is_empty(), "the server's FROM_SERVER hides the team's: {listed:?}");
+
+        // A team variable the application's server does not also give it.
+        replace_all(&db, None, ORGANIZATION, &org.id, false, &[input("FROM_TEAM", "t")])
+            .await
+            .unwrap();
+        let listed =
+            affected(&db, SharedScope::Team, &org.id, &["FROM_TEAM".to_owned()]).await.unwrap();
+        assert_eq!(
+            listed.iter().map(|row| row.application_id.as_str()).collect::<Vec<_>>(),
+            [app.application_id.as_str()],
+            "the team change reaches the application of the team: {listed:?}"
+        );
+
+        // A key the application itself carries hides the shared one.
+        replace_all(
+            &db,
+            None,
+            APPLICATION,
+            &app.application_id,
+            false,
+            &[input("FROM_TEAM", "own")],
+        )
+        .await
+        .unwrap();
+        let listed =
+            affected(&db, SharedScope::Team, &org.id, &["FROM_TEAM".to_owned()]).await.unwrap();
+        assert!(listed.is_empty(), "the application's own FROM_TEAM hides the team's: {listed:?}");
+
+        // The mark a write leaves, and the clear after a deploy succeeds.
+        mark_for_redeploy(&db, std::slice::from_ref(&app.application_id)).await.unwrap();
+        let marked = application::Entity::find_by_id(app.application_id.clone())
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(marked.needs_redeploy, "a shared change marks the application");
+        clear_redeploy_mark(&db, &app.application_id).await.unwrap();
+        let cleared = application::Entity::find_by_id(app.application_id.clone())
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!cleared.needs_redeploy, "a successful deploy clears the mark");
     }
 }

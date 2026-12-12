@@ -154,7 +154,7 @@ TOP=$(
         echo '<<b'
         printf '%s\n' "$B"
     } | awk '
-        $1 == "<<" { part = $2; next }
+        $1 ~ /^<</ { part = substr($1, 3); next }
         part == "" { uid[$1] = $2; next }
         part == "a" { before[$1] = $4; next }
         { printf "%s|%s|%s|%s|%s|%s|%s|%s\n", $1, $2, (uid[$1] == "" ? "?" : uid[$1]), $3, $5, $6, ($1 in before ? $4 - before[$1] : 0), $4 }
@@ -170,7 +170,7 @@ printf '%s\n' "$TOP" | while IFS='|' read -r pid ppid uid state rss threads tick
     { read -r name < "/proc/$pid/comm"; } 2>/dev/null
     cmd=$(tr '\000\n' '  ' < "/proc/$pid/cmdline" 2>/dev/null | head -c 1024)
     printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$pid" "$ppid" "$user" "$state" "$rss" "$threads" "$ticks" "$used" "$name" "$cmd"
-done)
+done
 "#;
 
 /// Read the processes of the server of `ctx`: the `limit` that used the most
@@ -469,4 +469,24 @@ fn cut(text: &str, max: usize) -> String {
     let mut kept: String = text.chars().take(max.saturating_sub(1)).collect();
     kept.push('…');
     kept
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_unit_allow_list() {
+        for name in ["docker", "containerd", "ssh", "sshd", "fail2ban", "cloud-init"] {
+            assert!(log_unit(name).is_some(), "{name} must be readable");
+        }
+        assert_eq!(log_unit("docker.service").map(|unit| unit.name), Some("docker"));
+        assert_eq!(log_unit(" docker ").map(|unit| unit.name), Some("docker"));
+        for bad in ["auth", "", "systemd-journald", "docker.service.service", "../docker"] {
+            assert!(log_unit(bad).is_none(), "{bad:?} must not be readable");
+        }
+        // Every allow-listed name resolves to itself.
+        for unit in LOG_UNITS {
+            assert_eq!(log_unit(unit.name).map(|found| found.name), Some(unit.name));
+        }
+    }
 }

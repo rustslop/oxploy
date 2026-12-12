@@ -151,7 +151,8 @@ impl Matcher {
                 start += 1;
             }
         }
-        0
+        // No end of the text starts a value: everything can be written now.
+        text.len()
     }
 
     /// `text` with every whole value replaced by [`MASK`].
@@ -327,4 +328,106 @@ fn change(edit: impl FnOnce(&mut Secrets)) {
             *matcher = Arc::new(Matcher::new(secrets));
         });
     });
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn matcher_with(secret: &str) -> Matcher {
+        let mut secrets = Secrets::default();
+        secrets.hide(secret);
+        Matcher::new(&secrets)
+    }
+
+    #[test]
+    fn redact_replaces_locked_short_and_long_hidden_values() {
+        let mut secrets = Secrets::default();
+        secrets.lock("pw");
+        secrets.hide("s3cr3t-value");
+        secrets.hide("abc");
+        let out = secrets.redact("the pw and s3cr3t-value and abc stay");
+        assert_eq!(out, "the *** and *** and abc stay");
+    }
+
+    #[test]
+    fn redact_takes_the_longest_value_at_a_place() {
+        let mut secrets = Secrets::default();
+        secrets.lock("secret12");
+        secrets.hide("secret123456");
+        assert_eq!(secrets.redact("x secret123456 y secret12 z"), "x *** y *** z");
+    }
+
+    #[test]
+    fn redact_stream_writes_safe_text_now_and_holds_only_a_partial_value() {
+        let matcher = matcher_with("s3cr3t-value");
+        let mut stream = Stream::default();
+        // No secret starts here: the line can go out at once, not at the end
+        // of the deploy, or a reader of the log file sees nothing live.
+        assert_eq!(stream.push(&matcher, "hello world\n"), "hello world\n");
+        // The end of this chunk may be the start of the value: it is held,
+        // and only it.
+        assert_eq!(stream.push(&matcher, "the value is s3cr"), "the value is ");
+        // The rest of the value arrives in the next write: found whole.
+        assert_eq!(stream.push(&matcher, "3t-value in it\n"), "*** in it\n");
+        assert_eq!(stream.finish(&matcher), "");
+    }
+
+    #[test]
+    fn redact_stream_finish_keeps_an_unfinished_value_as_written() {
+        let matcher = matcher_with("s3cr3t-value");
+        let mut stream = Stream::default();
+        let mut out = stream.push(&matcher, "abc s3cr");
+        out.push_str(&stream.finish(&matcher));
+        assert_eq!(out, "abc s3cr");
+    }
+
+    #[test]
+    fn redact_stream_finds_a_value_split_at_every_point() {
+        let secret = "s3cr3t-value";
+        for split in 1..secret.len() {
+            let matcher = matcher_with(secret);
+            let mut stream = Stream::default();
+            let mut out = stream.push(&matcher, &format!("a {}", &secret[..split]));
+            out.push_str(&stream.push(&matcher, &format!("{}\n", &secret[split..])));
+            out.push_str(&stream.finish(&matcher));
+            assert_eq!(out, "a ***\n", "split at {split}: {out:?}");
+            assert!(!out.contains(secret), "split at {split}");
+        }
+    }
+
+    #[tokio::test]
+    async fn redact_scope_log_file_hides_the_secret_from_the_first_line() {
+        let dir = std::env::temp_dir().join(format!(
+            "oxploy-redact-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let log = dir.join("log");
+        let secret = "s3cr3t-value-42";
+        scope(async {
+            lock(secret);
+            crate::deploy::append_log(&Some(log.to_string_lossy().into_owned()), "first line")
+                .await;
+            // The line is in the file while the deploy runs: the stream a
+            // reader follows is the file.
+            let during = tokio::fs::read_to_string(&log).await.unwrap_or_default();
+            assert!(during.contains("first line"), "during the deploy the file holds: {during:?}");
+            crate::deploy::append_log(
+                &Some(log.to_string_lossy().into_owned()),
+                &format!("printing {secret} now"),
+            )
+            .await;
+            let during = tokio::fs::read_to_string(&log).await.unwrap_or_default();
+            assert!(!during.contains(secret), "the secret reached the file: {during:?}");
+            assert!(during.contains(MASK), "the mask reached the file: {during:?}");
+            assert_eq!(text(&format!("again {secret}")), format!("again {MASK}"));
+        })
+        .await;
+        let after = tokio::fs::read_to_string(&log).await.unwrap();
+        assert!(!after.contains(secret), "the secret is in the finished log: {after:?}");
+        assert!(after.contains("first line") && after.contains(MASK), "{after:?}");
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
 }

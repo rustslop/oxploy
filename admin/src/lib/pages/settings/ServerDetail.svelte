@@ -23,6 +23,8 @@
 		type SshSettings,
 	} from "$lib/api/client";
 	import JobLog from "$lib/components/shared/JobLog.svelte";
+	import ServerAgent from "$lib/components/shared/ServerAgent.svelte";
+	import ServerTraffic from "$lib/components/shared/ServerTraffic.svelte";
 	import ResourceForm, { type Field } from "$lib/components/shared/ResourceForm.svelte";
 	import ResourceTable, { type Column } from "$lib/components/shared/ResourceTable.svelte";
 	import SettingsForm from "$lib/components/shared/SettingsForm.svelte";
@@ -872,6 +874,18 @@
 			<p class="text-sm text-muted-foreground">This server cannot be set to install its security updates on its own.</p>
 		{/if}
 	{/if}
+</section>
+
+{#if !local}
+	<section class={section} aria-labelledby="server-agent">
+		<h2 id="server-agent" class="text-sm font-semibold">Metrics agent</h2>
+		<ServerAgent {serverId} />
+	</section>
+{/if}
+
+<section class={section} aria-labelledby="server-traffic">
+	<h2 id="server-traffic" class="text-sm font-semibold">Traffic analytics</h2>
+	<ServerTraffic {serverId} />
 </section>
 
 <TypedConfirm

@@ -31,15 +31,10 @@ impl WebhookSender {
         }
         Ok(Self { client, endpoint, headers })
     }
-}
 
-#[async_trait::async_trait]
-impl NotificationSender for WebhookSender {
-    fn name(&self) -> &str {
-        "webhook"
-    }
-
-    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+    /// Build the generic-webhook JSON payload for `message`.
+    #[must_use]
+    pub fn build_payload(message: &NotificationMessage) -> serde_json::Value {
         let mut payload = serde_json::json!({
             "title": message.title,
             "body": message.body,
@@ -54,6 +49,19 @@ impl NotificationSender for WebhookSender {
         if !message.fields.is_empty() {
             payload["fields"] = serde_json::json!(message.fields);
         }
+
+        payload
+    }
+}
+
+#[async_trait::async_trait]
+impl NotificationSender for WebhookSender {
+    fn name(&self) -> &str {
+        "webhook"
+    }
+
+    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+        let payload = Self::build_payload(message);
 
         let mut request =
             self.client.post(&self.endpoint).header("Content-Type", "application/json");

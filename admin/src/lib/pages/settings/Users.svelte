@@ -6,7 +6,11 @@
 	import { Input } from "$lib/components/ui/input";
 	import { Label } from "$lib/components/ui/label";
 	import { Plus, Search, Shield, ShieldCheck, Trash2, X } from "lucide-svelte";
-	import { usersApi, organizationsApi, ssoApi, type User, type Invitation } from "$lib/api/client";
+	import { adminUsersApi, usersApi, organizationsApi, ssoApi, type User, type Invitation } from "$lib/api/client";
+	import OrgMembers from "$lib/components/shared/OrgMembers.svelte";
+	import CustomRoles from "$lib/components/shared/CustomRoles.svelte";
+	import ServiceUsers from "$lib/components/shared/ServiceUsers.svelte";
+	import TypedConfirm from "$lib/components/shared/TypedConfirm.svelte";
 	import MaturityLabel from "$lib/components/shared/MaturityLabel.svelte";
 
 	let search = $state("");
@@ -92,6 +96,36 @@
 			},
 		},
 	);
+
+	// Per-user lifecycle (IAM-023/027, P17.S24): ban, unban, force a password reset, impersonate.
+	let banningUser = $state<User | null>(null);
+	let banReason = $state("");
+	let banError = $state("");
+	const banMut = useMutation(
+		(arg: { id: string; reason: string }) => adminUsersApi.ban(arg.id, arg.reason),
+		{
+			onSuccess: () => {
+				banningUser = null;
+				banReason = "";
+				users.refetch();
+			},
+			onError: (err: string) => (banError = err),
+		},
+	);
+	const unbanMut = useMutation((id: string) => adminUsersApi.unban(id), {
+		onSuccess: () => users.refetch(),
+	});
+	let resetUser = $state<User | null>(null);
+	const forceResetMut = useMutation((id: string) => adminUsersApi.forcePasswordReset(id), {
+		onSuccess: () => (resetUser = null),
+	});
+	let impersonateUser = $state<User | null>(null);
+	const impersonateMut = useMutation((id: string) => adminUsersApi.impersonate(id), {
+		onSuccess: () => window.location.reload(),
+	});
+
+	let pickedOrgId = $state("");
+	const effectiveOrgId = $derived(pickedOrgId || orgs.data?.[0]?.id || "");
 
 	function resetInvite() {
 		showInvite = false;
@@ -251,6 +285,22 @@
 				</div>
 			{/if}
 
+			{#if banningUser}
+				<div class="rounded-xl border border-red-200 bg-card p-6 flex flex-col gap-4 max-w-lg">
+					<h2 class="text-sm font-semibold text-red-600">Ban {banningUser.first_name} {banningUser.last_name} ({banningUser.email})?</h2>
+					<p class="text-sm text-muted-foreground">A banned user cannot sign in, and their live sessions are revoked.</p>
+					<div class="flex flex-col gap-2">
+						<Label for="ban-reason">Ban reason</Label>
+						<Input id="ban-reason" bind:value={banReason} placeholder="Why is this account banned?" />
+					</div>
+					{#if banError}<p class="text-xs text-red-500">{banError}</p>{/if}
+					<div class="flex items-center gap-2">
+						<Button variant="destructive" onclick={() => banReason.trim() && banMut.mutate({ id: banningUser!.id, reason: banReason.trim() })} disabled={banMut.isPending || !banReason.trim()}>Ban user</Button>
+						<Button variant="outline" onclick={() => { banningUser = null; banError = ""; }}>Cancel</Button>
+					</div>
+				</div>
+			{/if}
+
 			{#if users.isLoading}
 				<div class="animate-pulse flex flex-col gap-3">
 					{#each Array(4) as _}
@@ -309,9 +359,15 @@
 									</td>
 									<td class="px-5 py-3 text-muted-foreground">{formatDate(user.created_at)}</td>
 									<td class="px-5 py-3 text-right">
+										<div class="flex items-center justify-end gap-1 flex-wrap">
+											<Button variant="outline" size="xs" onclick={() => { banningUser = user; banReason = ""; banError = ""; }}>Ban</Button>
+											<Button variant="outline" size="xs" disabled={unbanMut.isPending} onclick={() => unbanMut.mutate(user.id)}>Unban</Button>
+											<Button variant="outline" size="xs" onclick={() => (resetUser = user)}>Force password reset</Button>
+											<Button variant="outline" size="xs" onclick={() => (impersonateUser = user)}>Impersonate</Button>
 										<Button variant="ghost" size="sm" class="text-red-500 hover:text-red-600" onclick={() => { deletingUser = user; deleteError = ""; }}>
 											<Trash2 class="size-4" />
 										</Button>
+										</div>
 									</td>
 								</tr>
 							{/each}
@@ -319,6 +375,56 @@
 					</table>
 				</div>
 			{/if}
+
+			{#if unbanMut.error}<p role="alert" class="text-sm text-destructive">{unbanMut.error}</p>{/if}
+
+			<div class="flex flex-col gap-3 rounded-xl border p-4">
+				<span class="text-sm font-medium">Organization</span>
+				<select class="dark:bg-input/30 border-input focus-visible:border-ring focus-visible:ring-ring/50 h-8 rounded-lg border bg-transparent px-2.5 py-1 text-sm outline-none w-fit" bind:value={pickedOrgId} aria-label="Organization">
+					{#each orgs.data ?? [] as org (org.id)}<option value={org.id}>{org.name}</option>{/each}
+				</select>
+			</div>
+
+			{#if effectiveOrgId}
+				<div class="flex flex-col gap-3 rounded-xl border p-4">
+					<span class="text-sm font-medium">Members of the organization</span>
+					<OrgMembers orgId={effectiveOrgId} />
+				</div>
+
+				<div class="flex flex-col gap-3 rounded-xl border p-4">
+					<span class="text-sm font-medium">Custom roles</span>
+					<CustomRoles />
+				</div>
+
+				<div class="flex flex-col gap-3 rounded-xl border p-4">
+					<span class="text-sm font-medium">Service users</span>
+					<ServiceUsers orgId={effectiveOrgId} />
+				</div>
+			{/if}
+
+			<TypedConfirm
+				open={resetUser !== null}
+				title="Force a password reset?"
+				description="The user must set a new password at the next sign-in, and their sessions are revoked."
+				expected={resetUser?.email ?? ""}
+				confirmLabel="Force password reset"
+				pending={forceResetMut.isPending}
+				error={forceResetMut.error}
+				onconfirm={() => resetUser && forceResetMut.mutate(resetUser.id)}
+				onopenchange={(open) => { if (!open) resetUser = null; }}
+			/>
+
+			<TypedConfirm
+				open={impersonateUser !== null}
+				title="Impersonate this user?"
+				description="You act under their account until you stop the impersonation from the banner at the top."
+				expected={impersonateUser?.email ?? ""}
+				confirmLabel="Impersonate"
+				pending={impersonateMut.isPending}
+				error={impersonateMut.error}
+				onconfirm={() => impersonateUser && impersonateMut.mutate(impersonateUser.id)}
+				onopenchange={(open) => { if (!open) impersonateUser = null; }}
+			/>
 		</div>
 	</Card>
 </div>

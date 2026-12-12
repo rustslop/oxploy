@@ -6,6 +6,7 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
+pub mod ai_suggest_bundled;
 pub mod app_git_dockerfile;
 pub mod app_git_nixpacks;
 pub mod app_image_deploy;
@@ -13,15 +14,39 @@ pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
 pub mod app_stop_start_delete;
 pub mod backup_restore_postgres;
+pub mod compose_adopt;
+pub mod compose_cascade_magic;
+pub mod compose_content_default_raw;
+pub mod compose_converted_raw_path;
+pub mod compose_converted_stored_suffix;
+pub mod compose_delete_confirm;
+pub mod compose_delete_stack_volumes;
+pub mod compose_delete_unreachable;
+pub mod compose_deploy_log_path;
+pub mod compose_empty_create_raw;
+pub mod compose_git_magic;
+pub mod compose_github_deploy;
+pub mod compose_github_patch_repo;
+pub mod compose_implicit_volumes;
+pub mod compose_move;
+pub mod compose_options;
+pub mod compose_policy;
 pub mod compose_raw_with_domain;
+pub mod compose_remote_stop_start;
+pub mod compose_service_ops;
+pub mod compose_token_magic;
+pub mod compose_workflow;
 pub mod crash_recovery;
 pub mod db_lifecycle;
 pub mod db_postgres_persistence;
 pub mod doctor;
 pub mod notification_on_deploy;
 pub mod rbac_denied;
+pub mod service_db_backup;
 pub mod smoke;
 pub mod steps;
+pub mod template_bundled_deploy;
+pub mod template_coolify_uptime_kuma;
 pub mod two_node_smoke;
 
 use crate::runner::Scenario;
@@ -110,6 +135,131 @@ pub fn all() -> Vec<Scenario> {
             two_node_smoke::run,
         ),
         Scenario::runnable(
+            "compose_options",
+            "Raw mode deploys byte-identical, fresh volumes need a confirm, build command runs",
+            compose_options::run,
+        ),
+        Scenario::runnable(
+            "compose_service_ops",
+            "Restart, stop and start one service; per-service logs; on Swarm too",
+            compose_service_ops::run,
+        ),
+        Scenario::runnable(
+            "template_coolify_uptime_kuma",
+            "Coolify uptime-kuma template deploys with its domain, redeploy keeps values",
+            template_coolify_uptime_kuma::run,
+        ),
+        Scenario::runnable(
+            "service_db_backup",
+            "Postgres service detected, backed up to S3, restored",
+            service_db_backup::run,
+        ),
+        Scenario::runnable(
+            "compose_workflow",
+            "Merged files, deploy only if changed, one-off run",
+            compose_workflow::run,
+        ),
+        Scenario::runnable(
+            "compose_policy",
+            "Project policy refuses privileged and host-network services",
+            compose_policy::run,
+        ),
+        Scenario::runnable(
+            "compose_adopt",
+            "Discovered project adopted and redeployed under its name",
+            compose_adopt::run,
+        ),
+        Scenario::two_nodes(
+            "compose_move",
+            "Move a stateless stack to another server, refuse one with volumes",
+            compose_move::run,
+        ),
+        Scenario::runnable(
+            "compose_delete_confirm",
+            "Volume delete needs its confirm, then volumes are gone",
+            compose_delete_confirm::run,
+        ),
+        Scenario::two_nodes(
+            "compose_remote_stop_start",
+            "Stop, start and delete a remote compose on its own server",
+            compose_remote_stop_start::run,
+        ),
+        Scenario::runnable(
+            "compose_implicit_volumes",
+            "Uptime-kuma undeclared volume is declared and created",
+            compose_implicit_volumes::run,
+        ),
+        Scenario::runnable(
+            "ai_suggest_bundled",
+            "Offline AI suggestion deploys the bundled template",
+            ai_suggest_bundled::run,
+        ),
+        Scenario::runnable(
+            "compose_git_magic",
+            "Git-backed compose gets its magic password on first deploy",
+            compose_git_magic::run,
+        ),
+        Scenario::runnable(
+            "compose_github_patch_repo",
+            "Patch editor clones a private GitHub repo with its App token",
+            compose_github_patch_repo::run,
+        ),
+        Scenario::runnable(
+            "template_bundled_deploy",
+            "Bundled template deploys from the stored file, no clone",
+            template_bundled_deploy::run,
+        ),
+        Scenario::runnable(
+            "compose_delete_stack_volumes",
+            "Swarm stack volume delete refused, plain delete leaves volumes",
+            compose_delete_stack_volumes::run,
+        ),
+        Scenario::two_nodes(
+            "compose_delete_unreachable",
+            "Delete on an unreachable server fails 502 and keeps the row",
+            compose_delete_unreachable::run,
+        ),
+        Scenario::runnable(
+            "compose_token_magic",
+            "Deploy by token generates the magic password once",
+            compose_token_magic::run,
+        ),
+        Scenario::runnable(
+            "compose_converted_raw_path",
+            "Converted-compose finds the deployed file of a raw compose",
+            compose_converted_raw_path::run,
+        ),
+        Scenario::runnable(
+            "compose_github_deploy",
+            "Private GitHub compose deploys with its App token",
+            compose_github_deploy::run,
+        ),
+        Scenario::runnable(
+            "compose_content_default_raw",
+            "Content with no source type deploys as raw",
+            compose_content_default_raw::run,
+        ),
+        Scenario::runnable(
+            "compose_deploy_log_path",
+            "Token, template and import deploy logs live in the data dir",
+            compose_deploy_log_path::run,
+        ),
+        Scenario::runnable(
+            "compose_cascade_magic",
+            "Cascade and schedule runs generate magic passwords",
+            compose_cascade_magic::run,
+        ),
+        Scenario::runnable(
+            "compose_converted_stored_suffix",
+            "Converted-compose never suffixes a deployed file twice",
+            compose_converted_stored_suffix::run,
+        ),
+        Scenario::runnable(
+            "compose_empty_create_raw",
+            "Empty create is raw and deploys the editor file",
+            compose_empty_create_raw::run,
+        ),
+        Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
@@ -187,6 +337,31 @@ mod tests {
         expected.extend(CORE);
         expected.push("two_node_smoke");
         expected.push("db_lifecycle");
+        expected.push("compose_options");
+        expected.push("compose_service_ops");
+        expected.push("template_coolify_uptime_kuma");
+        expected.push("service_db_backup");
+        expected.push("compose_workflow");
+        expected.push("compose_policy");
+        expected.push("compose_adopt");
+        expected.push("compose_move");
+        expected.push("compose_delete_confirm");
+        expected.push("compose_remote_stop_start");
+        expected.push("compose_implicit_volumes");
+        expected.push("ai_suggest_bundled");
+        expected.push("compose_git_magic");
+        expected.push("compose_github_patch_repo");
+        expected.push("template_bundled_deploy");
+        expected.push("compose_delete_stack_volumes");
+        expected.push("compose_delete_unreachable");
+        expected.push("compose_token_magic");
+        expected.push("compose_converted_raw_path");
+        expected.push("compose_github_deploy");
+        expected.push("compose_content_default_raw");
+        expected.push("compose_deploy_log_path");
+        expected.push("compose_cascade_magic");
+        expected.push("compose_converted_stored_suffix");
+        expected.push("compose_empty_create_raw");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -231,12 +406,8 @@ mod tests {
             .collect();
         assert_eq!(rows.iter().map(|(name, _)| *name).collect::<Vec<_>>(), CORE);
 
-        let core: Vec<Scenario> = all()
-            .into_iter()
-            .filter(|scenario| {
-                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle")
-            })
-            .collect();
+        let core: Vec<Scenario> =
+            all().into_iter().filter(|scenario| CORE.contains(&scenario.name)).collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");
         for (scenario, (name, proves)) in core.iter().zip(rows) {
             assert_eq!(scenario.name, name);

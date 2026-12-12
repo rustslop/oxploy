@@ -783,3 +783,41 @@ pub async fn adopt_project(
         }
     })))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn document(yaml: &str) -> serde_yaml::Mapping {
+        let value: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+        value.as_mapping().unwrap().clone()
+    }
+
+    #[test]
+    fn adopted_relative_bind_mounts_in_both_syntaxes() {
+        let doc = document(
+            "services:\n  web:\n    image: busybox\n    volumes:\n      - ./html:/var/www/html\n      - data:/data\n      - /abs:/abs\n  api:\n    image: busybox\n    volumes:\n      - type: bind\n        source: ../shared\n        target: /shared\n      - type: volume\n        source: ./not-a-bind\n        target: /x\n",
+        );
+        assert_eq!(
+            relative_bind_mounts(&doc),
+            vec![
+                ("web".to_owned(), "./html".to_owned()),
+                ("api".to_owned(), "../shared".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn adopted_relative_bind_skipped_names_both_directories() {
+        let line = relative_bind_skipped(
+            "web",
+            "./html",
+            "/srv/site",
+            std::path::Path::new("/data/compose/site/code"),
+        );
+        assert!(line.contains("`./html`"), "{line}");
+        assert!(line.contains("/srv/site/./html"), "{line}");
+        assert!(line.contains("/data/compose/site/code/./html"), "{line}");
+        assert!(line.contains("`web`"), "{line}");
+    }
+}

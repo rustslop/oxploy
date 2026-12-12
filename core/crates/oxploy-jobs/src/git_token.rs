@@ -950,7 +950,8 @@ pub fn bitbucket_clone_credentials(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use sea_orm::{ActiveModelTrait, Set};
+    use oxploy_infra::db::entities::{gitea, gitlab};
+    use sea_orm::{ActiveModelTrait, EntityTrait, Set};
     use std::sync::{Arc, Mutex as StdMutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1083,7 +1084,7 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        panic!("fake token host was never asked");
+        assert!(!seen.lock().unwrap().is_empty(), "fake token host was never asked");
     }
 
     /// P10.S25 (GIT-041): a refresh answered after the account's instance
@@ -1095,8 +1096,6 @@ mod tests {
         if oxploy_test_support::skip_without_database().await {
             return;
         }
-        use oxploy_infra::db::entities::gitlab;
-        use sea_orm::EntityTrait;
 
         let db = oxploy_test_support::db::create_test_db().await;
         seed_provider(&db, "gp-s25").await;
@@ -1198,8 +1197,6 @@ mod tests {
         if oxploy_test_support::skip_without_database().await {
             return;
         }
-        use oxploy_infra::db::entities::{gitea, gitlab};
-        use sea_orm::EntityTrait;
 
         let db = oxploy_test_support::db::create_test_db().await;
         seed_provider(&db, "gp-s29").await;

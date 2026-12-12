@@ -1415,7 +1415,7 @@ impl Env {
         ]
     }
 
-    async fn oxploy(&self, args: &[&str]) -> Result<std::process::Output, E2eError> {
+    pub(crate) async fn oxploy(&self, args: &[&str]) -> Result<std::process::Output, E2eError> {
         Ok(Command::new(&self.options.oxploy_bin)
             .args(args)
             .envs(self.product_env())

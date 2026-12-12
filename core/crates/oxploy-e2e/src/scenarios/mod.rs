@@ -13,6 +13,7 @@ pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
 pub mod app_stop_start_delete;
 pub mod backup_restore_postgres;
+pub mod cli_login;
 pub mod compose_raw_with_domain;
 pub mod crash_recovery;
 pub mod db_lifecycle;
@@ -20,7 +21,9 @@ pub mod db_postgres_persistence;
 pub mod doctor;
 pub mod notification_on_deploy;
 pub mod rbac_denied;
+pub mod setup_token;
 pub mod smoke;
+pub mod step_up;
 pub mod steps;
 pub mod two_node_smoke;
 
@@ -109,6 +112,21 @@ pub fn all() -> Vec<Scenario> {
             two_node_smoke::run,
         ),
         Scenario::runnable(
+            "setup_token",
+            "The setup token made the first admin; a second setup is refused and no new token is issued",
+            setup_token::run,
+        ),
+        Scenario::runnable(
+            "step_up",
+            "A destructive action needs the password confirmed again, then goes through with the grant",
+            step_up::run,
+        ),
+        Scenario::runnable(
+            "cli_login",
+            "A CLI sign-in completes through browser approval and hands its key over once",
+            cli_login::run,
+        ),
+        Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
@@ -184,6 +202,9 @@ mod tests {
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
         expected.push("two_node_smoke");
+        expected.push("setup_token");
+        expected.push("step_up");
+        expected.push("cli_login");
         expected.push("db_lifecycle");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -237,6 +258,9 @@ mod tests {
                     "doctor"
                         | "smoke"
                         | "two_node_smoke"
+                        | "setup_token"
+                        | "step_up"
+                        | "cli_login"
                         | "db_lifecycle"
                 )
             })

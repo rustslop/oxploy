@@ -120,9 +120,11 @@ pub async fn skip_without_database() -> bool {
     true
 }
 
-/// End a test that needs a Docker daemon when this machine has none: `true`
-/// means return at once. The harness lists such a test as passed without it
-/// having run; stderr says why, through the same inherited handle as above.
+/// End a test that needs a Docker daemon when this machine has none.
+///
+/// `true` means return at once. The harness lists such a test as passed
+/// without it having run; stderr says why, through the same inherited handle
+/// as above.
 pub async fn skip_without_docker() -> bool {
     match daemon_answers().await {
         Ok(()) => false,

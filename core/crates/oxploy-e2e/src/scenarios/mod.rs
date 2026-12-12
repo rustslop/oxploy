@@ -13,7 +13,9 @@ pub mod app_crash_reports_error;
 pub mod app_custom_command;
 pub mod app_deploy_hooks;
 pub mod app_git_dockerfile;
+pub mod app_git_heroku;
 pub mod app_git_nixpacks;
+pub mod app_git_paketo;
 pub mod app_git_railpack;
 pub mod app_image_deploy;
 pub mod app_limits_applied;
@@ -262,6 +264,16 @@ pub fn all() -> Vec<Scenario> {
             "A crash-looping app is stopped at max_restart_count and notifies once",
             restart_loop::run,
         ),
+        Scenario::runnable(
+            "app_git_heroku",
+            "A small Python program built with the Heroku buildpacks serves its page",
+            app_git_heroku::run,
+        ),
+        Scenario::runnable(
+            "app_git_paketo",
+            "A small Python program built with the Paketo buildpacks serves its page",
+            app_git_paketo::run,
+        ),
     ]
 }
 
@@ -356,6 +368,8 @@ mod tests {
         expected.push("vault_secret_deploy");
         expected.push("status_reconcile");
         expected.push("restart_loop");
+        expected.push("app_git_heroku");
+        expected.push("app_git_paketo");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -431,6 +445,8 @@ mod tests {
                         | "service_dependencies"
                         | "status_reconcile"
                         | "restart_loop"
+                        | "app_git_heroku"
+                        | "app_git_paketo"
                         | "env_flags"
                         | "global_variables"
                         | "vault_secret_deploy"

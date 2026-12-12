@@ -4171,3 +4171,77 @@ async fn patch_repo_url_of_git_source() {
         .unwrap();
     assert_eq!(row.repository.as_deref(), Some("https://git.example.com/new2.git"));
 }
+
+/// P10.S41 (GIT-057): PATCH /compose/{id} writes branch, owner and
+/// repository to the columns the clone reads first (custom_git_* for a
+/// git compose, the host columns for gitlab/gitea/bitbucket where they
+/// hold something), answers the branch it wrote, and a gitlab compose
+/// answers the branch of its host.
+#[tokio::test]
+async fn update_compose_clone_columns() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+    let compose_id = make_compose_via_api(&state, "p10-git-patch-compose").await;
+    update_compose(&state, &compose_id, |a| {
+        a.source_type = Set(SourceTypeCompose::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.branch = Set(Some("prod".to_owned()));
+    })
+    .await;
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/compose/{compose_id}"),
+        Some(json!({"branch": "dev"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+    let row = oxploy_infra::db::entities::compose::Entity::find_by_id(compose_id.clone())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.custom_git_branch.as_deref(), Some("dev"));
+    assert_eq!(row.branch.as_deref(), Some("prod"), "shared branch was overwritten");
+
+    let gl_id = make_compose_via_api(&state, "p10-gl-patch-compose").await;
+    update_compose(&state, &gl_id, |a| {
+        a.source_type = Set(SourceTypeCompose::Gitlab);
+        a.gitlab_branch = Set(Some("main".to_owned()));
+        a.branch = Set(Some("prod".to_owned()));
+        a.gitlab_path_namespace = Set(Some("acme".to_owned()));
+        a.gitlab_repository = Set(Some("api".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/compose/{gl_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "main", "{value}");
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/compose/{gl_id}"),
+        Some(json!({"branch": "dev", "owner": "newacme", "repository": "newapi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["branch"], "dev", "{value}");
+    let row = oxploy_infra::db::entities::compose::Entity::find_by_id(gl_id)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.gitlab_branch.as_deref(), Some("dev"));
+    assert_eq!(row.gitlab_path_namespace.as_deref(), Some("newacme"));
+    assert_eq!(row.gitlab_repository.as_deref(), Some("newapi"));
+    assert_eq!(row.branch.as_deref(), Some("prod"), "shared branch was overwritten");
+}

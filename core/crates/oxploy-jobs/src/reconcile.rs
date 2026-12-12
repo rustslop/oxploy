@@ -209,6 +209,10 @@ struct SeenService {
     /// The ids of the service's tasks that failed, of which Swarm keeps a
     /// short history.
     failed: HashSet<String>,
+    /// Whether the service is settled failed: nothing runs, nothing is on
+    /// its way, and the restart policy is `none`, so Swarm will not replace
+    /// the failed tasks (P04.S08).
+    settled_failed: bool,
 }
 
 /// Everything the poller saw of one resource.
@@ -224,6 +228,12 @@ impl Seen {
         if !self.services.is_empty() {
             let running = self.services.iter().map(|s| s.running).sum();
             let desired = self.services.iter().map(|s| s.desired).sum();
+            // A service whose tasks failed under a `none` restart policy
+            // is settled, not restarting: Swarm will not replace them, so
+            // counting it restarting would report that forever (P04.S08).
+            if running == 0 && desired > 0 && self.services.iter().all(|s| s.settled_failed) {
+                return LiveStatus::Exited;
+            }
             return aggregate_service(running, desired);
         }
         aggregate_containers(&self.containers.iter().map(|c| c.observation).collect::<Vec<_>>())
@@ -905,6 +915,7 @@ async fn observe_on(ctx: &ServerContext, resource: &Resource, seen: &mut Seen) -
                     desired: service.desired,
                     versions: service.versions,
                     failed: service.failed,
+                    settled_failed: service.settled_failed,
                 });
             }
         }
@@ -927,6 +938,7 @@ async fn observe_on(ctx: &ServerContext, resource: &Resource, seen: &mut Seen) -
                         desired: service.desired,
                         versions: service.versions,
                         failed: service.failed,
+                        settled_failed: service.settled_failed,
                     });
                 }
             }
@@ -1018,6 +1030,8 @@ struct ServiceObservation {
     /// The ids of the service's tasks that failed, of which Swarm keeps a
     /// short history.
     failed: HashSet<String>,
+    /// Whether the service is settled failed (see `SeenService`).
+    settled_failed: bool,
 }
 
 /// One Swarm service: running and desired tasks, its version index, and the
@@ -1050,11 +1064,39 @@ async fn observe_service(
     let global = tasks.iter().filter(|task| live(task)).count();
     let desired =
         replicated.map_or(global, |replicas| usize::try_from(replicas.max(0)).unwrap_or(0));
-    Ok(Some(ServiceObservation {
-        running: tasks
+    let running =
+        tasks.iter().filter(|task| live(task) && state(task) == Some(TaskState::RUNNING)).count();
+    // Settled failed: a task failed and Swarm wants no task running any
+    // more (the failed task's desired state is shutdown and no replacement
+    // is on its way), P04.S08. The restart policy in the spec is not the
+    // test: Swarm may store `none` as unset, and a service it keeps
+    // replacing always has a live-desired or transient task. What settles
+    // a service is that nothing it wants is trying to run.
+    let settled_failed = running == 0
+        && desired > 0
+        && global == 0
+        && tasks
             .iter()
-            .filter(|task| live(task) && state(task) == Some(TaskState::RUNNING))
-            .count(),
+            .any(|task| matches!(state(task), Some(TaskState::FAILED | TaskState::REJECTED)))
+        && !tasks.iter().any(|task| {
+            matches!(
+                state(task),
+                Some(
+                    TaskState::NEW
+                        | TaskState::ALLOCATED
+                        | TaskState::PENDING
+                        | TaskState::ASSIGNED
+                        | TaskState::ACCEPTED
+                        | TaskState::PREPARING
+                        | TaskState::READY
+                        | TaskState::STARTING
+                        | TaskState::RUNNING
+                )
+            )
+        });
+    Ok(Some(ServiceObservation {
+        running,
+        settled_failed,
         desired,
         versions: service
             .version
@@ -1176,4 +1218,34 @@ async fn notify_limit_reached(
         max_restart,
     );
     notify_event(db, NotificationEvent::RestartLimitReached, message).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen_service(running: usize, desired: usize, settled_failed: bool) -> SeenService {
+        SeenService {
+            server_id: None,
+            name: "oxploy-test".to_owned(),
+            running,
+            desired,
+            versions: Vec::new(),
+            failed: HashSet::new(),
+            settled_failed,
+        }
+    }
+
+    #[test]
+    fn a_settled_failed_service_is_exited_not_restarting() {
+        // P04.S08: a killed task under a `none` restart policy stays down;
+
+        // counting it restarting would report that forever.
+        let seen = Seen { containers: Vec::new(), services: vec![seen_service(0, 1, true)] };
+        assert_eq!(seen.status(), LiveStatus::Exited);
+        let replacing = Seen { containers: Vec::new(), services: vec![seen_service(0, 1, false)] };
+        assert_eq!(replacing.status(), LiveStatus::Restarting);
+        let running = Seen { containers: Vec::new(), services: vec![seen_service(1, 1, false)] };
+        assert_eq!(running.status(), LiveStatus::Running);
+    }
 }

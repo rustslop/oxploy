@@ -1,9 +1,10 @@
-//! The metrics agent on node B (P12.S01): the panel's agent binary, run
-//! against node B's daemon with a token the panel issued, pushes host and
-//! container readings the panel answers at `GET /servers/{id}/metrics`;
-//! stopping the panel for five minutes loses no reading, because the agent
-//! buffers them and sends the backlog when the panel is back; and a revoked
-//! token gets 401.
+//! The metrics agent on node B (P12.S01).
+//!
+//! The panel's agent binary, run against node B's daemon with a token the
+//! panel issued, pushes host and container readings the panel answers at
+//! `GET /servers/{id}/metrics`; stopping the panel for five minutes loses
+//! no reading, because the agent buffers them and sends the backlog when
+//! the panel is back; and a revoked token gets 401.
 //!
 //! The agent runs as a process the runner starts, reading node B through
 //! its Docker daemon: the container install path

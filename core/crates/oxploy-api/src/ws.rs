@@ -2014,7 +2014,6 @@ impl DeploymentEventBus {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
 mod resize_tests {
     use super::*;
 

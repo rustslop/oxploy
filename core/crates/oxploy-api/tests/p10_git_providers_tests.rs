@@ -4109,3 +4109,65 @@ async fn exchange_not_stored_answered() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{value}");
     assert!(raw.contains("GitLab did not exchange the code"), "{raw}");
 }
+
+/// P10.S40 (GIT-056): PATCH repo_url/repository of a git application
+/// writes custom_git_url where it is not empty (shared repository left as
+/// it was, answer names the new URL), else the shared repository; a
+/// request naming git as the source writes where the clone reads then on.
+#[tokio::test]
+async fn patch_repo_url_of_git_source() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let app_id = make_project_env_app(&state, "p10-git-repo-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://git.example.com/old.git".to_owned()));
+        a.repository = Set(Some("shared-repo".to_owned()));
+    })
+    .await;
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app_id}"),
+        Some(json!({"repo_url": "https://git.example.com/new.git"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/new.git", "{value}");
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(app_id.clone())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.custom_git_url.as_deref(), Some("https://git.example.com/new.git"));
+    assert_eq!(row.repository.as_deref(), Some("shared-repo"), "shared repository was overwritten");
+
+    // Empty custom_git_url: the shared repository is written.
+    let app2 = make_project_env_app(&state, "p10-git-repo2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.repository = Set(Some("shared-repo".to_owned()));
+    })
+    .await;
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "PATCH",
+        &format!("/applications/{app2}"),
+        Some(json!({"repository": "https://git.example.com/new2.git"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/new2.git", "{value}");
+    let row = oxploy_infra::db::entities::application::Entity::find_by_id(app2)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.repository.as_deref(), Some("https://git.example.com/new2.git"));
+}

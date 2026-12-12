@@ -5324,3 +5324,80 @@ async fn repository_account_stays_on_its_instance() {
     );
     assert_eq!(ghes_fake.count().await, 0, "a GHES account was asked for a github.com application");
 }
+
+/// P10.S58 (GIT-074): repo_url of a GitLab, Gitea or Bitbucket source
+/// whose repository is a URL of its own answers that address as written.
+#[tokio::test]
+async fn repo_url_of_own_repository() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::{SourceType, SourceTypeCompose};
+
+    let app_id = make_project_env_app(&state, "ownrepo-gl-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.gitlab_repository = Set(Some("https://git.example.com/group/project.git".to_owned()));
+        a.gitlab_path_namespace = Set(Some("group".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/group/project.git", "{value}");
+
+    // Shared repository holding the URL where the host column is empty.
+    let app2 = make_project_env_app(&state, "ownrepo-gl2-app").await;
+    update_app(&state, &app2, |a| {
+        a.source_type = Set(SourceType::Gitlab);
+        a.owner = Set(Some("group".to_owned()));
+        a.repository = Set(Some("https://git.example.com/group/project.git".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/applications/{app2}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/group/project.git", "{value}");
+
+    // Gitea and Bitbucket answer their address the same way.
+    for (name, source) in
+        [("ownrepo-gt-app", SourceType::Gitea), ("ownrepo-bb-app", SourceType::Bitbucket)]
+    {
+        let id = make_project_env_app(&state, name).await;
+        update_app(&state, &id, |a| {
+            a.source_type = Set(source);
+            if source == SourceType::Gitea {
+                a.gitea_owner = Set(Some("acme".to_owned()));
+                a.gitea_repository = Set(Some("https://gitea.example.com/acme/api.git".to_owned()));
+            } else {
+                a.bitbucket_owner = Set(Some("acme".to_owned()));
+                a.bitbucket_repository_slug =
+                    Set(Some("https://bitbucket.example.com/acme/api.git".to_owned()));
+            }
+        })
+        .await;
+        let (status, value, _) =
+            send(&state, MAKER_TOKEN, "GET", &format!("/applications/{id}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let expected = if source == SourceType::Gitea {
+            "https://gitea.example.com/acme/api.git"
+        } else {
+            "https://bitbucket.example.com/acme/api.git"
+        };
+        assert_eq!(value["repo_url"], expected, "{value}");
+    }
+
+    // A gitlab compose the same way, in GET and in the list.
+    let compose_id = make_compose_via_api(&state, "ownrepo-gl-compose").await;
+    update_compose(&state, &compose_id, |a| {
+        a.source_type = Set(SourceTypeCompose::Gitlab);
+        a.gitlab_repository = Set(Some("https://git.example.com/group/project.git".to_owned()));
+        a.gitlab_path_namespace = Set(Some("group".to_owned()));
+    })
+    .await;
+    let (status, value, _) =
+        send(&state, MAKER_TOKEN, "GET", &format!("/compose/{compose_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(value["repo_url"], "https://git.example.com/group/project.git", "{value}");
+}

@@ -455,6 +455,7 @@ async fn backup_and_restore(
             region: "us-east-1".to_owned(),
             endpoint: env.s3_url(),
             organization_id: state.organization.clone(),
+            ..CreateDestination::default()
         })
         .await
         .map(|answer| answer.id),
@@ -470,6 +471,7 @@ async fn backup_and_restore(
             schedule: Some("0 3 * * *".to_owned()),
             retention: Some(3),
             destination_id: Some(destination.clone()),
+            ..CreateBackup::default()
         })
         .await
         .map(|answer| answer.id),

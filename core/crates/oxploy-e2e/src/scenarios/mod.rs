@@ -12,6 +12,7 @@ pub mod app_image_deploy;
 pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
 pub mod app_stop_start_delete;
+pub mod backup_history;
 pub mod backup_restore_postgres;
 pub mod compose_raw_with_domain;
 pub mod crash_recovery;
@@ -114,6 +115,11 @@ pub fn all() -> Vec<Scenario> {
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
         ),
+        Scenario::runnable(
+            "backup_history",
+            "One backup_execution row per run, with size and key; a failed run stores its error; the restore log streams live",
+            backup_history::run,
+        ),
     ]
 }
 
@@ -187,6 +193,7 @@ mod tests {
         expected.extend(CORE);
         expected.push("two_node_smoke");
         expected.push("db_lifecycle");
+        expected.push("backup_history");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -234,7 +241,7 @@ mod tests {
         let core: Vec<Scenario> = all()
             .into_iter()
             .filter(|scenario| {
-                !matches!(scenario.name, "doctor" | "smoke" | "two_node_smoke" | "db_lifecycle")
+                !matches!("doctor" | "smoke" | "two_node_smoke" | "db_lifecycle" | "backup_history")
             })
             .collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");

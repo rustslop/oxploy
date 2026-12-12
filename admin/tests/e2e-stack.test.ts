@@ -43,6 +43,7 @@ const FIELDS = {
 	oxploy_e2e_application: "browser-app",
 	oxploy_e2e_compose: "browser-compose",
 	oxploy_e2e_database: "browser-db",
+	oxploy_e2e_proxy: "http://127.0.0.1:8080",
 };
 
 /** Shaped like the password of a real run, which the runner makes up as 64 hex characters (`Env::new` in env.rs). */
@@ -86,6 +87,7 @@ describe("the E2E stack's ready line (admin suite vs oxploy-e2e --stack)", () =>
 			application: "browser-app",
 			compose: "browser-compose",
 			database: "browser-db",
+			proxy: "http://127.0.0.1:8080",
 		});
 	});
 

@@ -482,7 +482,7 @@ fn render_forward_auth(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
 /// site block.
 fn redirect_matchers(routes: &ProxyAppRoutes, out: &mut String) -> Result<(), ProxyError> {
     for (n, redirect) in routes.redirects.iter().enumerate() {
-        let _ = writeln!(out, "\t@oxploy_redirect_{n} regexp {}", token(&redirect.regex)?);
+        let _ = writeln!(out, "\t@oxploy_redirect_{n} path_regexp {}", token(&redirect.regex)?);
     }
     Ok(())
 }
@@ -539,4 +539,60 @@ fn file_stem(app_name: &str) -> String {
 #[must_use]
 pub fn app_route_file(app_name: &str) -> PathBuf {
     PathBuf::from("caddy").join("sites").join(format!("{}.caddy", file_stem(app_name)))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxploy_proxy::{
+        ProxyAppOptions, ProxyAuthUser, ProxyCertificate, ProxyRedirect, ProxyRoute,
+    };
+
+    /// A redirect matcher Caddy 2.x registers is `path_regexp`, not
+    /// `regexp`: with the latter the whole site file fails to load on
+    /// reload and every later route of the application is silently not
+    /// applied (live: `domain_basic` on Caddy answered 200 past both the
+    /// redirect and basic auth).
+    #[test]
+    fn a_redirect_is_written_with_the_path_regexp_matcher() {
+        let routes = ProxyAppRoutes {
+            app_name: "app".to_owned(),
+            upstream: "oxploy-app".to_owned(),
+            base_port: 80,
+            routes: vec![ProxyRoute {
+                host: "app.example.com".to_owned(),
+                https: false,
+                path: None,
+                strip_path: false,
+                internal_path: None,
+                service: None,
+                port: 80,
+                custom_entrypoint: None,
+                certificate: ProxyCertificate::None,
+                certificate_id: None,
+                custom_cert_resolver: None,
+                extra_middlewares: Vec::new(),
+                forward_auth: false,
+                primary: false,
+            }],
+            disabled_hosts: Vec::new(),
+            redirects: vec![ProxyRedirect {
+                regex: "^(.*)/old$".to_owned(),
+                replacement: "$1/new".to_owned(),
+                permanent: true,
+                unique_config_key: None,
+            }],
+            basic_auth: vec![ProxyAuthUser {
+                username: "e2e-user".to_owned(),
+                password: "e2e-secret-password".to_owned(),
+            }],
+            options: ProxyAppOptions::default(),
+            forward_auth: None,
+            access_log: false,
+        };
+        let rendered = render_app_routes(&routes).expect("routes render");
+        let text = String::from_utf8(rendered[0].content.clone()).expect("utf8");
+        assert!(text.contains("path_regexp"), "{text}");
+        assert!(!text.contains(" regexp "), "{text}");
+        assert!(text.contains("{re.oxploy_redirect_0.1}/new"), "{text}");
+    }
 }

@@ -324,9 +324,14 @@ jobs:
         working-directory: core
         run: cargo clippy --workspace --all-targets --features billing -- -D warnings
 
+      # The doctests link the whole crate; on 2026-12-12 the billing build's
+      # `oxploy-infra` doctest made the runner's linker die (rust-lld bus
+      # error). The `test` job runs every doctest without the feature, and
+      # the feature adds none, so this job runs the libraries and test
+      # binaries alone.
       - name: Run tests (billing)
         working-directory: core
-        run: cargo test --workspace --features billing
+        run: cargo test --workspace --features billing --lib --tests
 
   # The TypeScript types of the admin and the Rust client of the CLI come from the OpenAPI
   # document the panel builds (P16.S02, P16.S07): `just gen-api` prints them from the code,

@@ -289,7 +289,9 @@ fn lint_job_runs_deny_and_audit() {
 /// feature once carried 27 compile errors because nothing ever built it;
 /// IAM-025 (P14.S02) removed that gate everywhere but Stripe billing and
 /// renamed the remnant `billing` — this job is what keeps it visible
-/// instead of silently rotting.
+/// instead of silently rotting. The doctests run in the `test` job; the
+/// billing build's `oxploy-infra` doctest link crashed the runner's linker
+/// on 2026-12-12, so this job runs the libraries and test binaries alone.
 #[test]
 fn billing_job_runs_fmt_clippy_and_tests_with_the_billing_feature() {
     let commands = job_run_commands(&workflow_text(), "billing");
@@ -301,7 +303,7 @@ fn billing_job_runs_fmt_clippy_and_tests_with_the_billing_feature() {
     for expected in [
         "cargo fmt --all -- --check",
         "cargo clippy --workspace --all-targets --features billing -- -D warnings",
-        "cargo test --workspace --features billing",
+        "cargo test --workspace --features billing --lib --tests",
     ] {
         assert!(
             commands.iter().any(|cmd| cmd == expected),

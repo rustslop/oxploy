@@ -5106,3 +5106,130 @@ async fn refresh_stored_unmark_failed() {
         .unwrap();
     assert_eq!(provider.broken_reason, None, "later store did not take the mark off");
 }
+
+/// P10.S54 (GIT-070): a fork pull request on GitHub Enterprise Server is
+/// asked of its author through the GHES account alone (the preview is
+/// queued on a readable permission) and its comments are left on that
+/// server alone; an account on another instance is asked nothing.
+#[tokio::test]
+async fn pull_request_asked_of_its_instance() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let ghes_fake = FakeHttp::start(vec![
+        route("POST", "/api/v3/app/installations/54/access_tokens", 201, r#"{"token":"ghs_s54"}"#),
+        route(
+            "GET",
+            "/api/v3/repos/acme/api/collaborators/dev/permission",
+            200,
+            r#"{"permission":"write"}"#,
+        ),
+        route("POST", "/api/v3/repos/acme/api/issues/31/comments", 201, r#"{"id":1}"#),
+    ])
+    .await;
+    let plain_fake = FakeHttp::start(vec![route(
+        "GET",
+        "/api/v3/repos/acme/api/collaborators/dev/permission",
+        200,
+        r#"{"permission":"write"}"#,
+    )])
+    .await;
+
+    insert_provider(&state.db, "gp-ghes-s54", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-ghes-s54".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(5454)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("54".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(Some("app-whsec-s54".to_owned())),
+        git_provider_id: Set("gp-ghes-s54".to_owned()),
+        github_url: Set(format!("{}/api/v3", ghes_fake.base_url())),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    insert_provider(&state.db, "gp-plain-s54", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-plain-s54".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(5455)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("55".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-plain-s54".to_owned()),
+        github_url: Set(plain_fake.base_url()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let app_id = make_project_env_app(&state, "ghesfork-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.github_id = Set(Some("gh-ghes-s54".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+
+    let body = json!({
+        "action": "opened",
+        "number": 31,
+        "pull_request": {
+            "number": 31,
+            "title": "Fork feat",
+            "html_url": format!("{}/acme/api/pull/31", ghes_fake.base_url()),
+            "base": {"ref": "main", "repo": {"full_name": "acme/api"}},
+            "head": {"ref": "feat-x", "sha": "abc123", "repo": {"full_name": "dev/api", "fork": true}},
+            "user": {"login": "dev"}
+        },
+        "repository": {"full_name": "acme/api", "html_url": format!("{}/acme/api", ghes_fake.base_url())}
+    })
+    .to_string();
+    let sig = sign("app-whsec-s54", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(
+        previews_of(&state, &app_id).await.len(),
+        1,
+        "fork PR on GHES queued no preview: {value}"
+    );
+
+    let ghes_seen = ghes_fake.seen().await;
+    assert!(
+        ghes_seen.contains("/collaborators/dev/permission"),
+        "fork author not asked of the GHES account: {ghes_seen}"
+    );
+    assert!(
+        ghes_seen.contains("/issues/31/comments"),
+        "preview comment not left on the GHES instance: {ghes_seen}"
+    );
+    assert_eq!(plain_fake.count().await, 0, "an account on another instance was asked");
+}

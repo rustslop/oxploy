@@ -8223,4 +8223,25 @@ mod tests {
         let job = apply_custom_git(job, None, Some("dev"), None);
         assert_eq!(job.branch.as_deref(), Some("dev"));
     }
+
+    /// P10.S38 (GIT-054): a git application whose custom_git_url is an
+    /// ssh:// address is handed that URL by build_git_url after
+    /// apply_custom_git; one naming no address is still refused.
+    #[test]
+    fn git_url_of_ssh_custom_url() {
+        let mut job = make_deploy_job();
+        job.source_type = "git".to_owned();
+        job.repository = None;
+        job.owner = None;
+        let job =
+            apply_custom_git(job, Some("ssh://git@git.example.com/group/project.git"), None, None);
+        assert_eq!(build_git_url(&job).unwrap(), "ssh://git@git.example.com/group/project.git");
+
+        let mut job = make_deploy_job();
+        job.source_type = "git".to_owned();
+        job.repository = None;
+        let job = apply_custom_git(job, None, None, None);
+        let err = build_git_url(&job).unwrap_err().to_string();
+        assert!(err.contains("this application has no Git URL: set custom_git_url"), "{err}");
+    }
 }

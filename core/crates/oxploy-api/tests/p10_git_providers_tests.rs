@@ -5233,3 +5233,94 @@ async fn pull_request_asked_of_its_instance() {
     );
     assert_eq!(plain_fake.count().await, 0, "an account on another instance was asked");
 }
+
+/// P10.S57 (GIT-073): POST /applications/{id}/preview-deploy of a github
+/// application whose account's private key cannot be used answers why
+/// that account could not be used, with nothing asked of a GitHub
+/// Enterprise account configured alongside.
+#[tokio::test]
+async fn repository_account_stays_on_its_instance() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+
+    let ghes_fake = FakeHttp::start(vec![route(
+        "GET",
+        "/api/v3/repos/acme/api/pulls/7",
+        200,
+        r#"{"title":"x"}"#,
+    )])
+    .await;
+    insert_provider(&state.db, "gp-ghes-s57", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-ghes-s57".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(5757)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("57".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-ghes-s57".to_owned()),
+        github_url: Set(format!("{}/api/v3", ghes_fake.base_url())),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    insert_provider(&state.db, "gp-own-s57", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-bad-s57".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(5758)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("58".to_owned())),
+        github_private_key: Set(Some("enc:not-a-real-ciphertext".to_owned())),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-own-s57".to_owned()),
+        github_url: Set(String::new()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+
+    let app_id = make_project_env_app(&state, "ownbad-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.github_id = Set(Some("gh-bad-s57".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+
+    let sha = "c".repeat(40);
+    let (status, value, raw) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        &format!("/applications/{app_id}/preview-deploy"),
+        Some(json!({"branch": "feat-x", "commit_sha": sha, "pull_request_number": 7})),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{value}");
+    assert!(!matches!(status, StatusCode::ACCEPTED | StatusCode::CREATED), "{status} {value}");
+    assert!(
+        raw.contains("private key cannot be read"),
+        "answer does not say why the own account could not be used: {raw}"
+    );
+    assert_eq!(ghes_fake.count().await, 0, "a GHES account was asked for a github.com application");
+}

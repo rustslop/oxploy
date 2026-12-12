@@ -6,15 +6,16 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
-pub mod adopt_container;
-pub mod app_deploy_hooks;
 pub mod app_git_dockerfile;
+pub mod app_git_heroku;
 pub mod app_git_nixpacks;
+pub mod app_git_paketo;
 pub mod app_git_railpack;
+pub mod app_github_deploy;
+pub mod app_github_patch_repo;
 pub mod app_image_deploy;
 pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
-pub mod app_rollback;
 pub mod app_stop_start_delete;
 pub mod app_zip_upload;
 pub mod backup_restore_postgres;
@@ -23,11 +24,20 @@ pub mod crash_recovery;
 pub mod db_lifecycle;
 pub mod db_postgres_persistence;
 pub mod doctor;
-pub mod git_options;
 pub mod notification_on_deploy;
-pub mod patch_workflow;
+pub mod preview_deploy_log_path;
+pub mod preview_fork_blocked;
+pub mod preview_fork_head;
+pub mod preview_fork_manual;
+pub mod preview_git_source_branch;
+pub mod preview_git_source_closed;
+pub mod preview_git_source_webhook;
+pub mod preview_lifecycle;
+pub mod preview_public_no_mounts;
+pub mod preview_public_no_secrets;
+pub mod preview_status_own;
+pub mod preview_teardown_race;
 pub mod rbac_denied;
-pub mod service_dependencies;
 pub mod smoke;
 pub mod steps;
 pub mod two_node_smoke;
@@ -127,39 +137,90 @@ pub fn all() -> Vec<Scenario> {
             db_lifecycle::run,
         ),
         Scenario::runnable(
+            "app_git_heroku",
+            "A small Python program built with the Heroku buildpacks serves its page",
+            app_git_heroku::run,
+        ),
+        Scenario::runnable(
+            "app_git_paketo",
+            "A small Python program built with the Paketo buildpacks serves its page",
+            app_git_paketo::run,
+        ),
+        Scenario::runnable(
             "app_zip_upload",
             "A zip upload deploys and serves its page; an escaping entry is refused",
             app_zip_upload::run,
         ),
         Scenario::runnable(
-            "app_rollback",
-            "Deploy v1, then v2, then roll back: v1 serves with no build, and cleanup keeps its image",
-            app_rollback::run,
+            "preview_lifecycle",
+            "Open, push and close a pull request: build, rebuild under one preview, zero leftovers",
+            preview_lifecycle::run,
         ),
         Scenario::runnable(
-            "app_deploy_hooks",
-            "Each hook output is in the log; a failing pre-deploy leaves the old version serving",
-            app_deploy_hooks::run,
+            "preview_fork_blocked",
+            "A non-collaborator fork PR gets no preview and a blocked comment",
+            preview_fork_blocked::run,
         ),
         Scenario::runnable(
-            "patch_workflow",
-            "Edit a file through the API and the next deploy includes the change; traversal answers 400",
-            patch_workflow::run,
+            "preview_deploy_log_path",
+            "A webhook preview log stands in the data dir",
+            preview_deploy_log_path::run,
         ),
         Scenario::runnable(
-            "service_dependencies",
-            "A cycle answers 422; redeploying a service redeploys its dependent, a failed deploy does not",
-            service_dependencies::run,
+            "app_github_patch_repo",
+            "A private GitHub app is read through its App token",
+            app_github_patch_repo::run,
         ),
         Scenario::runnable(
-            "git_options",
-            "A pinned commit deploys that commit; unpinning deploys the tip",
-            git_options::run,
+            "app_github_deploy",
+            "A private GitHub app deploys through its App token",
+            app_github_deploy::run,
         ),
         Scenario::runnable(
-            "adopt_container",
-            "A container found on the server becomes a managed app keeping its settings",
-            adopt_container::run,
+            "preview_fork_head",
+            "A collaborator fork preview builds from the pull request head",
+            preview_fork_head::run,
+        ),
+        Scenario::runnable(
+            "preview_public_no_secrets",
+            "A public fork preview holds no production env",
+            preview_public_no_secrets::run,
+        ),
+        Scenario::runnable(
+            "preview_teardown_race",
+            "A preview torn down mid-build leaves nothing behind",
+            preview_teardown_race::run,
+        ),
+        Scenario::runnable(
+            "preview_fork_manual",
+            "A fork preview made by hand builds the head GitHub names",
+            preview_fork_manual::run,
+        ),
+        Scenario::runnable(
+            "preview_public_no_mounts",
+            "A public preview mounts none of the application mounts",
+            preview_public_no_mounts::run,
+        ),
+        Scenario::runnable(
+            "preview_status_own",
+            "A failed preview leaves the application status alone",
+            preview_status_own::run,
+        ),
+        Scenario::runnable(
+            "preview_git_source_branch",
+            "A git-source preview redeploys on its own branch",
+            preview_git_source_branch::run,
+        ),
+        Scenario::runnable(
+            "preview_git_source_closed",
+            "A closed pull request tears down git-source previews",
+            preview_git_source_closed::run,
+        ),
+        Scenario::waiting(
+            "preview_git_source_webhook",
+            "A PR webhook queues a preview of a github.com git-source app through its account",
+            "P05.S29",
+            preview_git_source_webhook::run,
         ),
     ]
 }
@@ -187,7 +248,8 @@ mod tests {
     ];
 
     /// The step each scenario waits for. Every other one must pass today.
-    const WAITS_FOR: [(&str, &str); 3] = [
+    const WAITS_FOR: [(&str, &str); 4] = [
+        ("preview_git_source_webhook", "P05.S29"),
         ("app_limits_applied", "P04.S01"),
         ("crash_recovery", "P02.S06"),
         ("rbac_denied", "P14.S01"),
@@ -234,13 +296,9 @@ mod tests {
         expected.push("two_node_smoke");
         expected.push("app_git_railpack");
         expected.push("db_lifecycle");
+        expected.push("app_git_heroku");
+        expected.push("app_git_paketo");
         expected.push("app_zip_upload");
-        expected.push("app_rollback");
-        expected.push("app_deploy_hooks");
-        expected.push("patch_workflow");
-        expected.push("service_dependencies");
-        expected.push("git_options");
-        expected.push("adopt_container");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -295,13 +353,9 @@ mod tests {
                         | "two_node_smoke"
                         | "db_lifecycle"
                         | "app_git_railpack"
+                        | "app_git_heroku"
+                        | "app_git_paketo"
                         | "app_zip_upload"
-                        | "app_rollback"
-                        | "app_deploy_hooks"
-                        | "patch_workflow"
-                        | "service_dependencies"
-                        | "git_options"
-                        | "adopt_container"
                 )
             })
             .collect();

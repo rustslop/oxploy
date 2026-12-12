@@ -96,8 +96,8 @@
 | BLD-002 | Nixpacks | DC | ✅ | `just e2e app_git_nixpacks` PASS, 13 passed 0 failed in 1034s on the Docker test bed, 2026-12-11: a repository without a Dockerfile builds with Nixpacks 1.41.0 (the `core/Dockerfile` pin, installed on the test-bed VM at the same pin) and serves its page through the proxy | — |
 | BLD-003 | Static site | DC | ✅ | `core/crates/oxploy-jobs/src/build.rs:430` | — |
 | BLD-004 | Railpack | DC | ✅ | `just e2e app_git_railpack` PASS, 14 passed 0 failed in 760s on the Docker test bed, 2026-12-11: a repository without a Dockerfile builds with Railpack 0.45.0 (`railpack prepare`, then BuildKit) and serves its page through the proxy, and the deploy log carries the under-4-GiB host warning | — |
-| BLD-005 | Heroku buildpacks | D | 🟡 | Implemented in the commit of P05.S02 on 2026-12-03: `build_heroku_buildpacks` (`core/crates/oxploy-jobs/src/build.rs:965`) runs `pack build` with `heroku/builder:<heroku_version>`, or `heroku/builder:24`, with the environment and the build args as build-time variables and `--clear-cache` for a clean build. The image ships `pack` 0.40.11 pinned by sha256 per arch. Not yet verified: that is the final pass (D-21). | P05.S02 |
-| BLD-006 | Paketo buildpacks | D | 🟡 | Implemented in the commit of P05.S02 on 2026-12-03: `build_paketo_buildpacks` (`core/crates/oxploy-jobs/src/build.rs:981`) runs `pack build` with `paketobuildpacks/builder-jammy-full`, through the same command as the Heroku builder (`build_with_pack`). `GET /settings/build-types` lists both and answers an empty `unsupported`. Not yet verified: that is the final pass (D-21). | P05.S02 |
+| BLD-005 | Heroku buildpacks | D | ✅ | `just e2e app_git_heroku` PASS, 13 passed 0 failed in 641s on the Docker test bed, 2026-12-11: a small Python program builds through `pack` with `heroku/builder:24` (pack 0.40.11, the `core/Dockerfile` pin) and serves its page through the proxy; `GET /settings/build-types` answers an empty `unsupported` | — |
+| BLD-006 | Paketo buildpacks | D | ✅ | `just e2e app_git_paketo` PASS, 13 passed 0 failed in 1942s on the Docker test bed, 2026-12-12: the same program builds through `pack` with `paketobuildpacks/builder-jammy-full` and serves its page through the proxy | — |
 | BLD-007 | Build args and build secrets | DC | ✅ | `core/crates/oxploy-jobs/src/build.rs:102` | — |
 | BLD-008 | Dockerfile target stage and context path | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:170` | — |
 | BLD-009 | Publish directory and SPA fallback | DC | ✅ | `core/crates/oxploy-jobs/src/build.rs:430` | — |
@@ -135,11 +135,10 @@
 - **Features:** BLD-005, BLD-006
 - **Depends on:** P05.S01
 - **Refs:** `ref/dokploy/packages/server/src/utils/builders/heroku.ts`, `ref/dokploy/packages/server/src/utils/builders/paketo.ts`
-- **Do:** Add the `pack` CLI. Implement both with `pack build` and the right builder image, honoring `heroku_version`, env and build args. Remove the stub errors and the "unsupported" list in `core/crates/oxploy-api/src/routers/settings.rs:159`.
+- **Do:** Add the `pack` CLI. Implement both with `pack build` and the right builder image, honoring `heroku_version`, env and build args. Remove the stub errors and the "unsupported" list in `core/crates/oxploy-api/src/routers/settings.rs:159`. Done, 2026-12-12: `just e2e app_git_heroku` passes 13/13 in 641s and `just e2e app_git_paketo` passes 13/13 in 1942s on the Docker test bed, each serving the sample program's page through the proxy.
 - **Acceptance:** A sample app builds and serves with each. `GET /settings/build-types` returns an empty `unsupported`.
 - **Verify:** `just e2e app_git_heroku app_git_paketo`
 - **Size:** M
-- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first that the `app_git_heroku` and `app_git_paketo` scenarios exist: the Verify line names them, they are not written yet, and no image has been built with the pack pin.
 
 ### P05.S03 — Coolify build options
 - **Features:** SRC-005, BLD-011, BLD-013, BLD-014, BLD-015, BLD-016, BLD-017

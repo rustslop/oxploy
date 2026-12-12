@@ -546,6 +546,7 @@ impl Env {
 
     /// Where the server under test clones the repository `name` from.
     #[must_use]
+    /// Where the server under test clones the repository `name` from.
     pub fn git_url_of(&self, name: &str) -> String {
         self.git.as_ref().map_or_else(String::new, |git| git.url(name))
     }
@@ -1389,6 +1390,18 @@ impl Env {
                 Arc::new(GitRepo::write(
                     &self.work_dir.join(crate::git::NIXPACKS_REPO),
                     &[(crate::git::PAGE, crate::git::FIRST_PAGE)],
+                )?),
+            ),
+            (
+                crate::git::PY_REPO,
+                Arc::new(GitRepo::write(
+                    &self.work_dir.join(crate::git::PY_REPO),
+                    &[
+                        (crate::git::PAGE, crate::git::FIRST_PAGE),
+                        ("server.py", crate::git::PY_SERVER),
+                        ("requirements.txt", "# no dependencies\n"),
+                        ("Procfile", crate::git::PY_PROCFILE),
+                    ],
                 )?),
             ),
         ])

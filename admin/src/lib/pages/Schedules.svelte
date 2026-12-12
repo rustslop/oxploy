@@ -14,10 +14,30 @@
 		DialogFooter,
 		DialogDescription,
 	} from "$lib/components/ui/dialog";
-	import { schedulesApi } from "$lib/api/client";
+	import { scheduleExecutionsApi, schedulesApi, type ScheduleExecution } from "$lib/api/client";
+	import ResourceTable, { type Column } from "$lib/components/shared/ResourceTable.svelte";
 
 	let search = $state("");
 	const schedules = useQuery(() => schedulesApi.list());
+
+	// The runs of the schedule whose table is open (OBS-022, P17.S22).
+	let runsFor = $state<string | null>(null);
+	const runs = useQuery(() => (runsFor ? scheduleExecutionsApi.list(runsFor) : Promise.resolve([] as ScheduleExecution[])));
+	function toggleRuns(id: string) {
+		if (runsFor === id) {
+			runsFor = null;
+			return;
+		}
+		runsFor = id;
+		void runs.refetch();
+	}
+	const runColumns: Column<ScheduleExecution>[] = [
+		{ label: "Started at", value: (row) => row.started_at },
+		{ label: "Status", value: (row) => row.status },
+		{ label: "Exit code", value: (row) => row.exit_code ?? null },
+		{ label: "Finished at", value: (row) => row.finished_at ?? null },
+		{ label: "Error", value: (row) => row.error ?? null },
+	];
 
 	// ── Create schedule state ──
 	let showCreate = $state(false);
@@ -137,6 +157,7 @@
 									<td class="px-5 py-3 text-muted-foreground">{schedule.schedule_type ?? "—"}</td>
 									<td class="px-5 py-3 text-right">
 										<div class="flex items-center justify-end gap-1">
+											<Button variant="outline" size="sm" onclick={() => toggleRuns(schedule.id)} aria-label="Runs of {schedule.name}">Runs</Button>
 											<Button
 												variant="ghost"
 												size="sm"
@@ -157,6 +178,10 @@
 						</tbody>
 					</table>
 				</div>
+			{#if runsFor}
+				<h2 class="text-sm font-semibold">Runs</h2>
+				<ResourceTable columns={runColumns} rows={runs.data} loading={runs.isLoading} error={runs.error} emptyText="This schedule has not run yet." onRetry={() => runs.refetch()} />
+			{/if}
 			{/if}
 		</div>
 	</Card>

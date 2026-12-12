@@ -60,6 +60,10 @@ utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"] }
 # product's `totp-rs` verifier checks it; no non-test target of this crate uses
 # ring (P00.S16, REP-027).
 ring = { workspace = true }
+# `p10_git_providers_tests` installs a process rustls provider (ring) before
+# any GitHub App client is built: this crate's own graph enables neither
+# rustls provider feature, and octocrab's client build panics without one.
+rustls = { workspace = true }
 oxploy-test-support = { path = "../oxploy-test-support" }
 # The scenarios of the E2E suite: the test that holds every Stable feature of the maturity
 # registry to one of them asks the suite for its table (PLT-026).

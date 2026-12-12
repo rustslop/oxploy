@@ -29,15 +29,10 @@ impl DiscordSender {
         }
         Ok(Self { client, webhook_url })
     }
-}
 
-#[async_trait::async_trait]
-impl NotificationSender for DiscordSender {
-    fn name(&self) -> &str {
-        "discord"
-    }
-
-    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+    /// Build the Discord webhook payload (one embed) for `message`.
+    #[must_use]
+    pub fn build_payload(message: &NotificationMessage) -> serde_json::Value {
         let mut embed = serde_json::json!({
             "title": message.title,
             "description": message.body,
@@ -66,9 +61,20 @@ impl NotificationSender for DiscordSender {
             embed["url"] = serde_json::json!(url);
         }
 
-        let payload = serde_json::json!({
+        serde_json::json!({
             "embeds": [embed],
-        });
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl NotificationSender for DiscordSender {
+    fn name(&self) -> &str {
+        "discord"
+    }
+
+    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+        let payload = Self::build_payload(message);
 
         let response = self
             .client

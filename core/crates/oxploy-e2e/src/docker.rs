@@ -21,8 +21,9 @@ use bollard::models::{
 use bollard::query_parameters::{
     AttachContainerOptionsBuilder, BuildImageOptionsBuilder, CreateContainerOptionsBuilder,
     CreateImageOptionsBuilder, InspectContainerOptions, ListContainersOptionsBuilder,
-    ListNetworksOptionsBuilder, ListServicesOptionsBuilder, ListTasksOptionsBuilder,
-    ListVolumesOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
+    ListImagesOptionsBuilder, ListNetworksOptionsBuilder, ListServicesOptionsBuilder,
+    ListTasksOptionsBuilder, ListVolumesOptionsBuilder, LogsOptionsBuilder,
+    RemoveContainerOptionsBuilder,
 };
 use futures_util::StreamExt;
 
@@ -674,6 +675,17 @@ pub async fn inventory(docker: &Docker) -> Result<Inventory, E2eError> {
     })
 }
 
+/// Every tag on the daemon's images.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn image_tags(docker: &Docker) -> Result<Vec<String>, E2eError> {
+    let images =
+        docker.list_images(Some(ListImagesOptionsBuilder::default().all(true).build())).await?;
+    Ok(images.into_iter().flat_map(|image| image.repo_tags).collect())
+}
+
 async fn tasks(docker: &Docker, service: &str) -> Result<Vec<bollard::models::Task>, E2eError> {
     let options = ListTasksOptionsBuilder::default()
         .filters(&HashMap::from([("service".to_owned(), vec![service.to_owned()])]))
@@ -871,6 +883,166 @@ pub async fn container_exit(docker: &Docker, name: &str) -> Result<ContainerExit
     let code = details.state.and_then(|state| state.exit_code).unwrap_or_default();
     let last = logs(docker, &id, 1).await.unwrap_or_default();
     Ok(ContainerExit::Stopped(code, last.trim().to_owned()))
+}
+
+/// What a check reads off one container: its state, resource limits and
+/// labels, from an inspect.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainerDetails {
+    /// Container id.
+    pub id: String,
+    /// Container name, without the leading slash.
+    pub name: String,
+    /// Inspect state status, lowercased: running, paused, exited, ...
+    pub status: String,
+    /// Whether it is running.
+    pub running: bool,
+    /// Whether it is paused.
+    pub paused: bool,
+    /// Exit code, when it stopped.
+    pub exit_code: i64,
+    /// How often Docker restarted it.
+    pub restart_count: i64,
+    /// CPU quota in NanoCPUs; 0 is unset.
+    pub nano_cpus: i64,
+    /// Hard memory limit in bytes; 0 is unset.
+    pub memory: i64,
+    /// Soft memory reservation in bytes; 0 is unset.
+    pub memory_reservation: i64,
+    /// Memory+swap limit in bytes.
+    pub memory_swap: i64,
+    /// CPU shares.
+    pub cpu_shares: i64,
+    /// Cpuset (CPU list the container is confined to).
+    pub cpuset_cpus: String,
+    /// OCI runtime set on the container.
+    pub runtime: String,
+    /// Whether it runs privileged.
+    pub privileged: bool,
+    /// Image it runs.
+    pub image: String,
+    /// Its labels.
+    pub labels: std::collections::HashMap<String, String>,
+    /// Names of the networks it is attached to.
+    pub networks: Vec<String>,
+    /// Network aliases it answers to, by network name.
+    pub aliases: std::collections::HashMap<String, Vec<String>>,
+    /// Its environment.
+    pub env: Vec<String>,
+}
+
+/// The first running container whose name contains the name asked for,
+/// inspected; None when there is none.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn container_details(
+    docker: &Docker,
+    name: &str,
+) -> Result<Option<ContainerDetails>, E2eError> {
+    inspect_application_container(docker, name, false).await
+}
+
+/// Like container_details but stopped containers included.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn container_details_all(
+    docker: &Docker,
+    name: &str,
+) -> Result<Option<ContainerDetails>, E2eError> {
+    inspect_application_container(docker, name, true).await
+}
+
+async fn inspect_application_container(
+    docker: &Docker,
+    name: &str,
+    all: bool,
+) -> Result<Option<ContainerDetails>, E2eError> {
+    let mut builder = ListContainersOptionsBuilder::default()
+        .filters(&HashMap::from([("name".to_owned(), vec![name.to_owned()])]));
+    if all {
+        builder = builder.all(true);
+    }
+    let options = builder.build();
+    let Some(container) =
+        docker.list_containers(Some(options)).await?.into_iter().find(|c| c.id.is_some())
+    else {
+        return Ok(None);
+    };
+    let id = container.id.unwrap_or_default();
+    let details = docker.inspect_container(&id, None).await?;
+    let host = details.host_config.unwrap_or_default();
+    let state = details.state.unwrap_or_default();
+    let config = details.config.unwrap_or_default();
+    let mut networks = Vec::new();
+    let mut aliases = std::collections::HashMap::new();
+    if let Some(settings) = details.network_settings
+        && let Some(map) = settings.networks
+    {
+        for (network, endpoint) in map {
+            networks.push(network.clone());
+            if let Some(list) = endpoint.aliases {
+                aliases.insert(network, list);
+            }
+        }
+    }
+    networks.sort();
+    Ok(Some(ContainerDetails {
+        id,
+        name: details.name.unwrap_or_default().trim_start_matches('/').to_owned(),
+        status: state.status.map_or_else(String::new, |s| format!("{s:?}").to_lowercase()),
+        running: state.running.unwrap_or(false),
+        paused: state.paused.unwrap_or(false),
+        exit_code: state.exit_code.unwrap_or_default(),
+        restart_count: details.restart_count.unwrap_or_default(),
+        nano_cpus: host.nano_cpus.unwrap_or_default(),
+        memory: host.memory.unwrap_or_default(),
+        memory_reservation: host.memory_reservation.unwrap_or_default(),
+        memory_swap: host.memory_swap.unwrap_or_default(),
+        cpu_shares: host.cpu_shares.unwrap_or_default(),
+        cpuset_cpus: host.cpuset_cpus.unwrap_or_default(),
+        runtime: host.runtime.unwrap_or_default(),
+        privileged: host.privileged.unwrap_or(false),
+        image: config.image.unwrap_or_default(),
+        labels: config.labels.unwrap_or_default(),
+        networks,
+        aliases,
+        env: config.env.unwrap_or_default(),
+    }))
+}
+
+/// Kill a container by id or name, so the status poller has something to
+/// notice.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn kill_container(docker: &Docker, container: &str) -> Result<(), E2eError> {
+    docker
+        .kill_container(container, None::<bollard::query_parameters::KillContainerOptions>)
+        .await?;
+    Ok(())
+}
+
+/// Pause or unpause a container by id or name.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn set_container_paused(
+    docker: &Docker,
+    container: &str,
+    paused: bool,
+) -> Result<(), E2eError> {
+    if paused {
+        docker.pause_container(container).await?;
+    } else {
+        docker.unpause_container(container).await?;
+    }
+    Ok(())
 }
 
 /// The names of the containers of a run that are still on the daemon. The

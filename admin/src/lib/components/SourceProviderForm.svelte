@@ -64,6 +64,7 @@
 	let gitBranch = $state(application?.branch || "");
 
 	// Docker form state
+	let uploadFile = $state<File | null>(null);
 	let dockerImage = $state(application?.docker_image || "");
 	let registryUrl = $state(application?.registry_url || "");
 	let registryUser = $state("");
@@ -221,7 +222,10 @@
 		saving = true;
 		saveError = null;
 		try {
-			if (activeTab === "git") {
+			if (activeTab === "upload") {
+				if (!uploadFile) throw new Error("Choose a zip archive to upload");
+				await applicationsApi.upload(application.id, uploadFile);
+			} else if (activeTab === "git") {
 				// J-9: the only BE save route for git sources is
 				// POST /applications/{id}/save-git-provider (the old
 				// PUT /applications/{id}/source/git never existed).
@@ -566,19 +570,19 @@
 			</Button>
 		</div>
 
-	<!-- Upload: J-9 — the BE has NO source-upload route (see
-	     docs/ui-divergence.md); the old call hit the SPA html-fallback and
-	     faked success. Render an explicit unavailable notice instead. -->
+	<!-- Upload (SRC-006): POST /applications/{id}/upload deploys from the zip and makes it the source. -->
 	{:else}
-		<div class="pt-2">
-			<div class="border-2 border-dashed rounded-lg p-12 text-center opacity-60">
+		<div class="space-y-4 pt-2">
+			<div class="border-2 border-dashed rounded-lg p-8 text-center">
 				<UploadCloud class="size-10 mx-auto text-muted-foreground mb-3" />
-				<p class="text-sm font-medium">Source upload is not available</p>
-				<p class="text-xs text-muted-foreground mt-1 max-w-md mx-auto">
-					Zip / tar.gz source upload is not supported by the backend yet.
-					Connect a Git provider or use a public Git URL instead.
-				</p>
+				<p class="text-sm font-medium">Upload a zip archive</p>
+				<p class="text-xs text-muted-foreground mt-1 max-w-md mx-auto">The archive root is the build context. Uploading deploys it and makes the upload the source.</p>
+				<input type="file" accept=".zip" class="mt-4 mx-auto block text-sm" onchange={(e: Event) => { uploadFile = (e.target as HTMLInputElement).files?.[0] ?? null; }} />
+				{#if uploadFile}<p class="text-xs text-muted-foreground mt-2">{uploadFile.name}</p>{/if}
 			</div>
+			<Button onclick={saveSource} disabled={!uploadFile || saving} class="w-full">
+				{#if saving}<Loader2 class="size-4 mr-2 animate-spin" />Uploading...{:else}<UploadCloud class="size-4 mr-2" />Upload and deploy{/if}
+			</Button>
 		</div>
 	{/if}
 

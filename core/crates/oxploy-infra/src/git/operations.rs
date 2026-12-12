@@ -341,7 +341,11 @@ fn clone_with_git2(
 
 /// Whether a clone failed because the server has no `shallow` capability.
 fn shallow_unsupported(error: &InfraError) -> bool {
-    matches!(error, InfraError::Git(err) if err.message().contains("doesn't support shallow"))
+    // Over HTTP a server without the `shallow` capability refuses the depth;
+    // the local transport refuses a shallow fetch on principle. Either way
+    // the clone takes the whole history instead of failing.
+    matches!(error, InfraError::Git(err) if err.message().contains("doesn't support shallow")
+        || err.message().contains("shallow fetch is not supported"))
 }
 
 /// One git2 clone of `url`, with its submodules when `options` asks for them.
@@ -659,8 +663,10 @@ fn make_callbacks(auth: &GitAuth, url: &str) -> Result<RemoteCallbacks<'static>,
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
+#[allow(clippy::print_stderr, clippy::field_reassign_with_default)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     // -----------------------------------------------------------------------
     // CloneResult
@@ -819,6 +825,388 @@ mod tests {
         let result = clone_repo("file:///nonexistent/repo", &target, &auth);
         // Should fail with a git error (not panic)
         assert!(result.is_err(), "clone to nonexistent repo should fail");
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    // -----------------------------------------------------------------------
+    // P05.S05 git options and P05.S20 submodule credentials, against real
+    // local repositories (and the real git CLI for the LFS clone).
+    // -----------------------------------------------------------------------
+
+    /// A repository of `contents.len()` commits of file.txt on main.
+    fn test_repo(tag: &str, contents: &[&str]) -> (PathBuf, Vec<git2::Oid>) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir()
+            .join(format!("oxploy-git-test-{tag}-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = git2::Repository::init_opts(
+            &dir,
+            git2::RepositoryInitOptions::new().initial_head("main").mkpath(true),
+        )
+        .expect("init");
+        let author = git2::Signature::now("oxploy-test", "test@oxploy.invalid").expect("author");
+        let mut parent: Option<git2::Commit<'_>> = None;
+        let mut ids = Vec::new();
+        for content in contents {
+            std::fs::write(dir.join("file.txt"), content).expect("write");
+            let mut index = repo.index().expect("index");
+            if let Some(parent) = &parent {
+                index.read_tree(&parent.tree().expect("tree")).expect("read tree");
+            }
+            index.add_path(Path::new("file.txt")).expect("add");
+            let tree_id = index.write_tree().expect("write tree");
+            let tree = repo.find_tree(tree_id).expect("find tree");
+            let parents: Vec<&git2::Commit<'_>> = parent.as_ref().into_iter().collect();
+            let id = repo
+                .commit(Some("HEAD"), &author, &author, "commit", &tree, &parents)
+                .expect("commit");
+            ids.push(id);
+            parent = Some(repo.find_commit(id).expect("find commit"));
+        }
+        (dir, ids)
+    }
+
+    fn count_commits(dir: &Path) -> usize {
+        let repo = git2::Repository::open(dir).expect("open clone");
+        let mut walk = repo.revwalk().expect("revwalk");
+        walk.push_head().expect("push head");
+        walk.count()
+    }
+
+    fn no_auth() -> GitAuth {
+        GitAuth { ssh_key_path: None, ssh_key_content: None, username: None, password: None }
+    }
+
+    fn temp_target(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let target = std::env::temp_dir()
+            .join(format!("oxploy-git-clone-{tag}-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        target
+    }
+
+    #[test]
+    fn git_options_shallow_clone_falls_back_when_transport_refuses_depth() {
+        // libgit2's local transport refuses a shallow fetch outright; the
+        // clone takes the whole history instead of failing. Over a real
+        // remote the depth is honored (the CLI test below, and deploys
+        // against the E2E sample server).
+        let (source, _ids) = test_repo("shallow", &["one", "two", "three"]);
+        let url = format!("file://{}", source.display());
+        let shallow_target = temp_target("shallow");
+        let options = CloneOptions {
+            branch: Some("main".to_owned()),
+            shallow: true,
+            ..CloneOptions::default()
+        };
+        clone_repository(&url, &shallow_target, &no_auth(), &options).expect("shallow clone");
+        assert_eq!(
+            count_commits(&shallow_target),
+            3,
+            "the refused depth falls back to the whole history"
+        );
+        let full_target = temp_target("full");
+        let options = CloneOptions { branch: Some("main".to_owned()), ..CloneOptions::default() };
+        clone_repository(&url, &full_target, &no_auth(), &options).expect("full clone");
+        assert_eq!(count_commits(&full_target), 3, "a full clone holds the whole history");
+        let _ = std::fs::remove_dir_all(&source);
+        let _ = std::fs::remove_dir_all(&shallow_target);
+        let _ = std::fs::remove_dir_all(&full_target);
+    }
+
+    #[test]
+    fn git_options_shallow_clone_via_cli_has_one_commit() {
+        let lfs_ran = std::process::Command::new("git")
+            .args(["lfs", "version"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !lfs_ran {
+            eprintln!(
+                "git_options_shallow_clone_via_cli_has_one_commit: git-lfs is not on PATH here (the CLI clone path needs it); skipping"
+            );
+            return;
+        }
+        let (source, _ids) = test_repo("shallowcli", &["one", "two", "three"]);
+        let url = format!("file://{}", source.display());
+        let target = temp_target("shallowcli");
+        let options = CloneOptions {
+            branch: Some("main".to_owned()),
+            shallow: true,
+            git_lfs_enabled: true,
+            ..CloneOptions::default()
+        };
+        clone_repository(&url, &target, &no_auth(), &options).expect("cli shallow clone");
+        assert_eq!(count_commits(&target), 1, "a shallow clone holds one commit");
+        let _ = std::fs::remove_dir_all(&source);
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn git_options_pinned_commit_deploys_that_commit() {
+        let (source, ids) = test_repo("pinned", &["first", "second", "third"]);
+        let url = format!("file://{}", source.display());
+        let target = temp_target("pinned");
+        let options = CloneOptions {
+            branch: Some("main".to_owned()),
+            shallow: true,
+            commit_sha: Some(ids[0].to_string()),
+            ..CloneOptions::default()
+        };
+        let result = clone_repository(&url, &target, &no_auth(), &options).expect("pinned clone");
+        assert_eq!(result.commit_sha.as_deref(), Some(ids[0].to_string()).as_deref());
+        assert_eq!(std::fs::read_to_string(target.join("file.txt")).expect("file"), "first");
+        let _ = std::fs::remove_dir_all(&source);
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn git_options_lfs_clone_materializes_real_files() {
+        let lfs_ran = std::process::Command::new("git")
+            .args(["lfs", "version"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !lfs_ran {
+            eprintln!(
+                "git_options_lfs_clone_materializes_real_files: git-lfs is not on PATH here (provisioning installs it on servers); skipping"
+            );
+            return;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let source =
+            std::env::temp_dir().join(format!("oxploy-git-lfs-src-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&source);
+        std::fs::create_dir_all(&source).expect("source dir");
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&source)
+                .args(args)
+                .status()
+                .expect("git runs");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.email", "test@oxploy.invalid"]);
+        git(&["config", "user.name", "oxploy-test"]);
+        git(&["lfs", "install", "--local"]);
+        let real = "lfs-content-".repeat(200);
+        std::fs::write(source.join("data.txt"), &real).expect("data");
+        git(&["lfs", "track", "data.txt"]);
+        git(&["add", "data.txt", ".gitattributes"]);
+        git(&["commit", "-m", "lfs commit"]);
+        let shown = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&source)
+            .args(["show", "HEAD:data.txt"])
+            .output()
+            .expect("git show");
+        let committed = String::from_utf8_lossy(&shown.stdout);
+        assert!(
+            committed.starts_with("version https://git-lfs.github.com/spec/v1"),
+            "the committed file is a pointer: {committed}"
+        );
+        let target = temp_target("lfs");
+        let mut options = CloneOptions::default();
+        options.git_lfs_enabled = true;
+        clone_repository(&format!("file://{}", source.display()), &target, &no_auth(), &options)
+            .expect("lfs clone");
+        assert_eq!(std::fs::read_to_string(target.join("data.txt")).expect("cloned data"), real);
+        let _ = std::fs::remove_dir_all(&source);
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn submodule_credentials_endpoint_answers_its_own_host_alone() {
+        let clone = Endpoint::parse("http://127.0.0.1:1111/main.git").expect("clone endpoint");
+        let same = Endpoint::parse("http://127.0.0.1:1111/other.git").expect("same endpoint");
+        let other_port = Endpoint::parse("http://127.0.0.1:2222/sub.git").expect("other endpoint");
+        assert!(clone.gives_credentials_to(&same));
+        assert!(!clone.gives_credentials_to(&other_port), "another port is another host");
+        let https = Endpoint::parse("https://Example.com/repo.git").expect("https endpoint");
+        let downgrade = Endpoint::parse("http://example.com/repo.git").expect("http endpoint");
+        assert!(
+            !https.gives_credentials_to(&downgrade),
+            "an https clone never answers over plain http"
+        );
+        assert!(https.gives_credentials_to(
+            &Endpoint::parse("https://example.com/other.git").expect("endpoint")
+        ));
+    }
+
+    #[test]
+    fn submodule_credentials_cross_host_submodule_is_refused_by_name() {
+        let error = check_submodule_host(
+            "sub",
+            "http://127.0.0.1:1111/main.git",
+            "http://127.0.0.1:2222/sub.git",
+        )
+        .expect_err("refused");
+        let message = error.to_string();
+        assert!(message.contains("sub"), "names the submodule: {message}");
+        assert!(message.contains("127.0.0.1:2222"), "names its host: {message}");
+        assert!(message.contains("127.0.0.1:1111"), "names the clone host: {message}");
+        assert!(
+            check_submodule_host(
+                "sub",
+                "http://127.0.0.1:1111/main.git",
+                "http://127.0.0.1:1111/sub.git"
+            )
+            .is_ok()
+        );
+        assert!(
+            check_submodule_host("sub", "http://127.0.0.1:1111/main.git", "../sub.git").is_ok()
+        );
+    }
+
+    #[test]
+    fn submodule_credentials_clone_refuses_cross_host_submodule_before_fetch() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("addr").port();
+        let (sub_source, _ids) = test_repo("subsrc", &["sub content"]);
+        let (main_source, _ids) = test_repo("mainhost", &["main content"]);
+        let git = |dir: &Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .expect("git runs");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&main_source, &["config", "user.email", "test@oxploy.invalid"]);
+        git(&main_source, &["config", "user.name", "oxploy-test"]);
+        git(
+            &main_source,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                sub_source.to_str().expect("sub path"),
+                "sub",
+            ],
+        );
+        let modules = std::fs::read_to_string(main_source.join(".gitmodules")).expect("gitmodules");
+        let rewritten = modules.replace(
+            sub_source.to_str().expect("sub path"),
+            &format!("http://127.0.0.1:{port}/sub.git"),
+        );
+        std::fs::write(main_source.join(".gitmodules"), rewritten).expect("rewrite");
+        git(&main_source, &["add", ".gitmodules", "sub"]);
+        git(&main_source, &["commit", "-m", "point sub at another host"]);
+        let target = temp_target("subhost");
+        let auth = GitAuth {
+            ssh_key_path: None,
+            ssh_key_content: None,
+            username: Some("user".to_owned()),
+            password: Some("s3cret-password".to_owned()),
+        };
+        let options = CloneOptions {
+            branch: Some("main".to_owned()),
+            enable_submodules: true,
+            ..CloneOptions::default()
+        };
+        let error = clone_repository(
+            &format!("file://{}", main_source.display()),
+            &target,
+            &auth,
+            &options,
+        )
+        .expect_err("cross-host submodule refused");
+        let message = error.to_string();
+        assert!(message.contains("another host"), "refusal says why: {message}");
+        assert!(message.contains("sub"), "refusal names the submodule: {message}");
+        listener.set_nonblocking(true).expect("nonblocking");
+        assert!(
+            listener.accept().is_err(),
+            "nothing was fetched from the other host, so no credential reached it"
+        );
+        let _ = std::fs::remove_dir_all(&sub_source);
+        let _ = std::fs::remove_dir_all(&main_source);
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    #[test]
+    fn submodule_credentials_cli_clone_refuses_cross_host_submodule() {
+        let lfs_ran = std::process::Command::new("git")
+            .args(["lfs", "version"])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !lfs_ran {
+            eprintln!(
+                "submodule_credentials_cli_clone_refuses_cross_host_submodule: git-lfs is not on PATH here; skipping"
+            );
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("addr").port();
+        let (sub_source, _ids) = test_repo("clisubsrc", &["sub content"]);
+        let (main_source, _ids) = test_repo("climainhost", &["main content"]);
+        let git = |dir: &Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .expect("git runs");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&main_source, &["config", "user.email", "test@oxploy.invalid"]);
+        git(&main_source, &["config", "user.name", "oxploy-test"]);
+        git(
+            &main_source,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                sub_source.to_str().expect("sub path"),
+                "sub",
+            ],
+        );
+        let modules = std::fs::read_to_string(main_source.join(".gitmodules")).expect("gitmodules");
+        let rewritten = modules.replace(
+            sub_source.to_str().expect("sub path"),
+            &format!("http://127.0.0.1:{port}/sub.git"),
+        );
+        std::fs::write(main_source.join(".gitmodules"), rewritten).expect("rewrite");
+        git(&main_source, &["add", ".gitmodules", "sub"]);
+        git(&main_source, &["commit", "-m", "point sub at another host"]);
+        let target = temp_target("clisubhost");
+        let auth = GitAuth {
+            ssh_key_path: None,
+            ssh_key_content: None,
+            username: Some("user".to_owned()),
+            password: Some("s3cret-password".to_owned()),
+        };
+        let options = CloneOptions {
+            branch: Some("main".to_owned()),
+            enable_submodules: true,
+            git_lfs_enabled: true,
+            ..CloneOptions::default()
+        };
+        let error = clone_repository(
+            &format!("file://{}", main_source.display()),
+            &target,
+            &auth,
+            &options,
+        )
+        .expect_err("cross-host submodule refused through the CLI");
+        let message = error.to_string();
+        assert!(message.contains("another host"), "refusal says why: {message}");
+        listener.set_nonblocking(true).expect("nonblocking");
+        assert!(
+            listener.accept().is_err(),
+            "nothing was fetched from the other host through the CLI either"
+        );
+        let _ = std::fs::remove_dir_all(&sub_source);
+        let _ = std::fs::remove_dir_all(&main_source);
         let _ = std::fs::remove_dir_all(&target);
     }
 

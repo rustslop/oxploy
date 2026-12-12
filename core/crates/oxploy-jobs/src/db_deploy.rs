@@ -148,7 +148,7 @@ fn decrypt_secret(value: &str) -> JobResult<String> {
     secrets::decrypt_stored(value).map_err(|e| JobError::DeployFailed(e.to_string()))
 }
 
-fn build_db_resources(
+pub(crate) fn build_db_resources(
     cpu_limit: Option<&str>,
     memory_limit: Option<&str>,
     memory_reservation: Option<&str>,
@@ -1075,9 +1075,61 @@ async fn start_container(
 }
 
 #[cfg(test)]
-#[allow(clippy::print_stderr, clippy::unwrap_used)]
+#[allow(clippy::print_stderr, clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty)]
 mod extra_env_tests {
     use super::*;
+
+    #[test]
+    fn config_arguments_are_passed_only_when_the_file_is_mounted() {
+        // A database with no stored config must start on the image's own
+        // configuration; passing `-c config_file=...` without the mount
+        // stops Postgres before its first health check.
+        assert!(config_args(Engine::Postgres, false).is_empty());
+        assert_eq!(
+            config_args(Engine::Postgres, true),
+            ["-c".to_owned(), "config_file=/etc/postgresql/postgresql.conf".to_owned()]
+        );
+        // MySQL and MariaDB read a drop-in directory, so their config file
+        // needs no argument even when it is mounted.
+        assert!(config_args(Engine::Mysql, true).is_empty());
+        assert!(config_args(Engine::Mariadb, true).is_empty());
+        // An engine with no config file never gets one.
+        assert!(config_args(Engine::Sqlite, true).is_empty());
+    }
+
+    #[test]
+    fn the_database_health_check_uses_the_nanoseconds_the_docker_api_takes() {
+        // Docker refuses an interval below one millisecond, and Bollard
+        // passes these numbers through as nanoseconds: a value in
+        // microseconds fails every database deploy with "Interval in
+        // Healthcheck cannot be less than 1ms".
+        let engines = [
+            Engine::Postgres,
+            Engine::Mysql,
+            Engine::Mariadb,
+            Engine::Mongo,
+            Engine::Redis,
+            Engine::Libsql,
+            Engine::Keydb,
+            Engine::Dragonfly,
+            Engine::Clickhouse,
+            Engine::Sqlite,
+            Engine::Valkey,
+            Engine::Postgis,
+            Engine::Timescaledb,
+            Engine::Rustfs,
+        ];
+        for engine in engines {
+            let check = health_check(engine, false);
+            let interval = check.interval.expect("an interval");
+            assert_eq!(interval, 5 * NANOS_PER_SECOND, "{engine:?}");
+            assert_eq!(check.timeout, Some(5 * NANOS_PER_SECOND), "{engine:?}");
+            assert_eq!(check.start_period, Some(300 * NANOS_PER_SECOND), "{engine:?}");
+            assert_eq!(check.retries, Some(3), "{engine:?}");
+            assert!(interval >= 1_000_000, "{engine:?} is below Docker's 1 ms floor");
+            assert!(check.test.is_some(), "{engine:?} has no probe");
+        }
+    }
 
     #[test]
     fn append_extra_env_opens_sealed_and_passes_legacy_plain() {

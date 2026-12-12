@@ -83,7 +83,7 @@ async fn wait_deployment_id(env: &Env, api: &ApiClient, job_id: &str) -> Option<
 /// Deploy the slow version and wait until it is building. Returns the job
 /// id and the deployment id.
 async fn deploy_slow(
-    env: &mut Env,
+    env: &Env,
     api: &ApiClient,
     app_id: &str,
 ) -> Result<(String, String), Failure> {
@@ -213,7 +213,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let _ = broken_deployment;
         let broken_clone = env.temp_artifact(
             "oxploy-build-",
-            &newest(&api, &app.id).await.map(|one| one.0).unwrap_or_default(),
+            &newest(&api, &app.id).await.map_or_default(|one| one.0),
         );
         let gone =
             env.wait_for(10, Duration::from_secs(1), || async { !broken_clone.exists() }).await;

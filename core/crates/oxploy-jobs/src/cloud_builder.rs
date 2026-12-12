@@ -275,7 +275,8 @@ async fn connect(
             None,
             known_hosts.path(),
         );
-        match cancel.until_stopped(async { attempt.await.map_err(JobError::Infra) }).await {
+        match Box::pin(cancel.until_stopped(async { attempt.await.map_err(JobError::Infra) })).await
+        {
             Ok(ssh) => {
                 let server =
                     ServerContext::from_ssh(format!("cloud-{lease_id}"), Arc::new(ssh)).await?;
@@ -608,4 +609,385 @@ async fn run_is_live(db: &DatabaseConnection, row: &lease::Model) -> JobResult<b
     let held = [JobStatus::Running, JobStatus::CancelRequested];
     let job = job::Entity::find_by_id(&row.job_id).one(db).await.map_err(JobError::Database)?;
     Ok(job.is_some_and(|job| held.contains(&job.status) && job.attempt == row.attempt))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex as StdMutex};
+    use std::time::Duration;
+
+    use oxploy_domain::cloud_builder::AwsBuilder;
+    use oxploy_infra::cloud::{CloudInstance, CloudProvider, LeasedInstance, StartInstance};
+    use oxploy_infra::db::entities::enums::{
+        BuilderTypeEnum, CloudInstanceStatus, JobKind, JobStatus,
+    };
+    use oxploy_infra::error::InfraError;
+    use oxploy_test_support::db::create_test_db;
+    use oxploy_test_support::skip_without_database;
+    use sea_orm::{
+        ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
+    };
+    use serde_json::json;
+
+    use super::*;
+    use crate::queue::{Actor, NewJob, enqueue};
+
+    /// What the stand-in cloud remembers.
+    #[derive(Debug, Default)]
+    #[allow(dead_code)]
+    struct FakeState {
+        refuse_start: bool,
+        terminate_outcomes: VecDeque<bool>,
+        started_tokens: Vec<String>,
+        terminated: Vec<String>,
+    }
+
+    /// A stand-in cloud: it starts one canned instance and answers
+    /// termination the way the test told it to.
+    #[derive(Debug, Clone, Default)]
+    struct FakeProvider {
+        state: Arc<StdMutex<FakeState>>,
+    }
+
+    impl FakeProvider {
+        fn new(refuse_start: bool, outcomes: &[bool]) -> Self {
+            Self {
+                state: Arc::new(StdMutex::new(FakeState {
+                    refuse_start,
+                    terminate_outcomes: outcomes.iter().copied().collect(),
+                    ..FakeState::default()
+                })),
+            }
+        }
+
+        fn terminated(&self) -> Vec<String> {
+            self.state.lock().expect("fake state").terminated.clone()
+        }
+    }
+
+    impl CloudProvider for FakeProvider {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn start<'a>(
+            &'a self,
+            request: &'a StartInstance<'a>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<CloudInstance, InfraError>> + Send + 'a>,
+        > {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state.started_tokens.push(request.client_token.to_owned());
+                let refused = state.refuse_start;
+                drop(state);
+                if refused {
+                    return Err(InfraError::OperationFailed(
+                        "the cloud refused the instance".to_owned(),
+                    ));
+                }
+                Ok(CloudInstance { id: "i-fake-1".to_owned(), address: "127.0.0.1".to_owned() })
+            })
+        }
+
+        fn terminate<'a>(
+            &'a self,
+            instance: &'a LeasedInstance<'a>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), InfraError>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                let mut state = self.state.lock().expect("fake state");
+                state
+                    .terminated
+                    .push(instance.cloud_instance_id.unwrap_or(instance.client_token).to_owned());
+                let ends = state.terminate_outcomes.pop_front().unwrap_or(true);
+                drop(state);
+                if ends {
+                    Ok(())
+                } else {
+                    Err(InfraError::OperationFailed("the cloud would not end it yet".to_owned()))
+                }
+            })
+        }
+    }
+
+    fn aws() -> AwsBuilder {
+        AwsBuilder {
+            region: "us-east-2".to_owned(),
+            instance_type: "c7a.metal-48xl".to_owned(),
+            ami_id: "ami-0123456789abcdef0".to_owned(),
+            subnet_id: Some("subnet-0123456789abcdef0".to_owned()),
+            key_pair_name: "ci-key".to_owned(),
+            security_group_ids: vec!["sg-0123456789abcdef0".to_owned()],
+            ssh_user: "ubuntu".to_owned(),
+            ssh_key_id: "key-1".to_owned(),
+            ..AwsBuilder::default()
+        }
+    }
+
+    async fn seeded_builder(db: &DatabaseConnection) -> builder::Model {
+        builder::ActiveModel {
+            builder_id: Set(generate_id()),
+            name: Set(format!("fake-{}", generate_id())),
+            description: Set(None),
+            builder_type: Set(BuilderTypeEnum::Aws),
+            config: Set(serde_json::to_value(aws()).expect("aws config")),
+            credentials: Set(None),
+            created_at: Set(OffsetDateTime::now_utc()),
+            updated_at: Set(OffsetDateTime::now_utc()),
+        }
+        .insert(db)
+        .await
+        .expect("builder row")
+    }
+
+    async fn seeded_job(db: &DatabaseConnection) -> job::Model {
+        enqueue(db, NewJob::new(JobKind::Cleanup, json!({}), Some(""), Actor::System).expect("job"))
+            .await
+            .expect("enqueued")
+    }
+
+    async fn lease_of(db: &DatabaseConnection, job_id: &str) -> lease::Model {
+        lease::Entity::find()
+            .filter(lease::Column::JobId.eq(job_id.to_owned()))
+            .one(db)
+            .await
+            .expect("lease query")
+            .expect("the lease row")
+    }
+
+    async fn wait_terminated(db: &DatabaseConnection, lease_id: &str) -> lease::Model {
+        for _ in 0..50 {
+            let row = lease::Entity::find_by_id(lease_id.to_owned())
+                .one(db)
+                .await
+                .expect("lease query")
+                .expect("lease row");
+            if row.status == CloudInstanceStatus::Terminated {
+                return row;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let row = lease::Entity::find_by_id(lease_id.to_owned())
+            .one(db)
+            .await
+            .expect("lease query")
+            .expect("lease row");
+        assert_eq!(
+            row.status,
+            CloudInstanceStatus::Terminated,
+            "lease {lease_id} was not terminated"
+        );
+        row
+    }
+
+    #[tokio::test]
+    async fn cloud_builder_run_that_ends_well_terminates_its_instance() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db().await;
+        let builder_row = seeded_builder(&db).await;
+        let job_row = seeded_job(&db).await;
+        let fake = FakeProvider::new(false, &[true]);
+        let run = CloudRun { job_id: &job_row.id, attempt: 1, builder: &builder_row, log: None };
+        let row = record_start(&db, &run, "us-east-2").await.expect("recorded");
+        let mut ongoing = Ongoing {
+            db: db.clone(),
+            row: row.clone(),
+            aws: aws(),
+            provider: Arc::new(fake.clone()),
+            log: None,
+            instance: Some(CloudInstance {
+                id: "i-fake-1".to_owned(),
+                address: "127.0.0.1".to_owned(),
+            }),
+            ended: false,
+        };
+        ongoing.end().await.expect("ended");
+        assert_eq!(fake.terminated(), vec!["i-fake-1".to_owned()]);
+        assert_eq!(
+            wait_terminated(&db, &row.lease_id).await.status,
+            CloudInstanceStatus::Terminated
+        );
+    }
+
+    #[tokio::test]
+    async fn cloud_builder_drop_terminates_its_instance() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db().await;
+        let builder_row = seeded_builder(&db).await;
+        let job_row = seeded_job(&db).await;
+        let fake = FakeProvider::new(false, &[true]);
+        let run = CloudRun { job_id: &job_row.id, attempt: 1, builder: &builder_row, log: None };
+        let row = record_start(&db, &run, "us-east-2").await.expect("recorded");
+        let ongoing = Ongoing {
+            db: db.clone(),
+            row: row.clone(),
+            aws: aws(),
+            provider: Arc::new(fake.clone()),
+            log: None,
+            instance: Some(CloudInstance {
+                id: "i-fake-1".to_owned(),
+                address: "127.0.0.1".to_owned(),
+            }),
+            ended: false,
+        };
+        drop(ongoing);
+        wait_terminated(&db, &row.lease_id).await;
+        assert_eq!(fake.terminated(), vec!["i-fake-1".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn cloud_builder_refused_start_terminates_by_token() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db().await;
+        let builder_row = seeded_builder(&db).await;
+        let job_row = seeded_job(&db).await;
+        let fake = FakeProvider::new(true, &[true]);
+        let run = CloudRun { job_id: &job_row.id, attempt: 1, builder: &builder_row, log: None };
+        let scope = CancelScope::new();
+        let started = CloudSession::start(&db, &run, Arc::new(fake.clone()), &scope).await;
+        assert!(started.is_err(), "a refused start fails the run");
+        let row = lease_of(&db, &job_row.id).await;
+        assert_eq!(row.status, CloudInstanceStatus::Terminated);
+        assert_eq!(fake.terminated(), vec![format!("oxploy-{}", row.lease_id)]);
+    }
+
+    #[tokio::test]
+    async fn cloud_builder_cancel_while_booting_terminates_its_instance() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db().await;
+        let builder_row = seeded_builder(&db).await;
+        let job_row = seeded_job(&db).await;
+        // The ssh key the boot wait signs in with, so the run gets as far as
+        // waiting for the instance to answer.
+        oxploy_infra::db::entities::ssh_key::ActiveModel {
+            ssh_key_id: Set("key-1".to_owned()),
+            private_key: Set("not-a-real-key".to_owned()),
+            public_key: Set("ssh-ed25519 AAAA".to_owned()),
+            name: Set("boot-key".to_owned()),
+            description: Set(None),
+            created_at: Set("2026-01-01T00:00:00Z".to_owned()),
+            last_used_at: Set(None),
+            organization_id: Set("org-1".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .expect("ssh key row");
+        let fake = FakeProvider::new(false, &[true]);
+        let scope = Arc::new(CancelScope::new());
+        let db_run = db.clone();
+        let builder_run = builder_row.clone();
+        let fake_run = fake.clone();
+        let scope_run = Arc::clone(&scope);
+        let job_id = job_row.id.clone();
+        let handle = tokio::spawn(async move {
+            CloudSession::start(
+                &db_run,
+                &CloudRun { job_id: &job_id, attempt: 1, builder: &builder_run, log: None },
+                Arc::new(fake_run),
+                &scope_run,
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        scope.stop();
+        let started = handle.await.expect("start task");
+        assert!(
+            matches!(started, Err(JobError::Cancelled)),
+            "a cancelled boot ends cancelled: {started:?}"
+        );
+        let row = lease_of(&db, &job_row.id).await;
+        assert_eq!(row.status, CloudInstanceStatus::Terminated);
+        assert_eq!(fake.terminated(), vec!["i-fake-1".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn cloud_builder_failed_termination_is_finished_by_the_sweep() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db().await;
+        let builder_row = seeded_builder(&db).await;
+        let job_row = seeded_job(&db).await;
+        let refusing = FakeProvider::new(false, &[false]);
+        let run = CloudRun { job_id: &job_row.id, attempt: 1, builder: &builder_row, log: None };
+        let row = record_start(&db, &run, "us-east-2").await.expect("recorded");
+        record_up(
+            &db,
+            &row,
+            &CloudInstance { id: "i-fake-1".to_owned(), address: "127.0.0.1".to_owned() },
+        )
+        .await
+        .expect("recorded up");
+        let mut ongoing = Ongoing {
+            db: db.clone(),
+            row: row.clone(),
+            aws: aws(),
+            provider: Arc::new(refusing.clone()),
+            log: None,
+            instance: Some(CloudInstance {
+                id: "i-fake-1".to_owned(),
+                address: "127.0.0.1".to_owned(),
+            }),
+            ended: false,
+        };
+        assert!(ongoing.end().await.is_err(), "the refusal is the answer");
+        let refused = lease::Entity::find_by_id(row.lease_id.clone())
+            .one(&db)
+            .await
+            .expect("query")
+            .expect("row");
+        assert_eq!(refused.status, CloudInstanceStatus::Terminating);
+        assert!(refused.error.is_some(), "the refusal is written on the row");
+
+        // A second run, still held by its worker, must be left alone.
+        let live_job = seeded_job(&db).await;
+        let live_run =
+            CloudRun { job_id: &live_job.id, attempt: 1, builder: &builder_row, log: None };
+        let live_row = record_start(&db, &live_run, "us-east-2").await.expect("recorded");
+        crate::queue::transition(
+            &db,
+            &live_job.id,
+            JobStatus::Queued,
+            JobStatus::Running,
+            crate::queue::Holder::Worker("worker-live"),
+            None,
+        )
+        .await
+        .expect("held");
+
+        let finishing = FakeProvider::new(false, &[true]);
+        let finishing_for_sweep = finishing.clone();
+        let ended = terminate_leftovers_with(&db, &move |_builder: &builder::Model| {
+            Ok(Arc::new(finishing_for_sweep.clone()) as Arc<dyn CloudProvider>)
+        })
+        .await
+        .expect("sweep");
+        assert_eq!(ended, 1, "only the unheld instance ended");
+        assert_eq!(
+            wait_terminated(&db, &row.lease_id).await.status,
+            CloudInstanceStatus::Terminated
+        );
+        let live_after = lease::Entity::find_by_id(live_row.lease_id.clone())
+            .one(&db)
+            .await
+            .expect("query")
+            .expect("row");
+        assert_ne!(
+            live_after.status,
+            CloudInstanceStatus::Terminated,
+            "a held run keeps its instance"
+        );
+        assert_eq!(finishing.terminated(), vec!["i-fake-1".to_owned()]);
+    }
 }

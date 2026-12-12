@@ -250,8 +250,12 @@ pub async fn revoke_ci_token(
         .await?
         .filter(|row| row.application_id == id)
         .ok_or_else(|| ApiError::NotFound(format!("CI token {token_id} not found")))?;
+    // Whether the token already stands revoked, read on the model: an
+    // ActiveModel converted from it has every field set, so asking the
+    // active model would always say it is.
+    let already_revoked = row.revoked_at.is_some();
     let mut active: ci_token::ActiveModel = row.into();
-    if active.revoked_at.is_not_set() {
+    if !already_revoked {
         active.revoked_at = Set(Some(OffsetDateTime::now_utc()));
     }
     active.updated_at = Set(OffsetDateTime::now_utc());

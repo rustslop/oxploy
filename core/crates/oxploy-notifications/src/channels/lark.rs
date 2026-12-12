@@ -168,4 +168,54 @@ mod tests {
         let msg = NotificationMessage::new("T", "B").field("k", "v");
         assert!(sender.send(&msg).await.is_err());
     }
+
+    #[test]
+    fn payload_snapshot_matches_card_json_2_format() {
+        // Documented Card JSON 2.0: schema 2.0, update_multi config, a
+        // colored header, and body.elements markdown plus an open_url
+        // button (NTF-024).
+        let msg = NotificationMessage::new("Deploy Finished", "app web deployed")
+            .severity(Severity::Warn)
+            .url("https://example.com/d/1")
+            .field("app", "web")
+            .field("status", "done");
+        assert_eq!(
+            LarkSender::build_payload(&msg),
+            serde_json::json!({
+                "msg_type": "interactive",
+                "card": {
+                    "schema": "2.0",
+                    "config": { "update_multi": true },
+                    "header": {
+                        "title": { "tag": "plain_text", "content": "⚠️ Deploy Finished" },
+                        "template": "orange",
+                    },
+                    "body": {
+                        "direction": "vertical",
+                        "elements": [
+                            { "tag": "markdown", "content": "app web deployed" },
+                            { "tag": "markdown", "content": "**app:** web\n**status:** done" },
+                            {
+                                "tag": "button",
+                                "text": { "tag": "plain_text", "content": "View Details" },
+                                "type": "primary",
+                                "behaviors": [{ "type": "open_url", "default_url": "https://example.com/d/1" }],
+                            },
+                        ],
+                    },
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn logical_error_codes_are_reported() {
+        let err = check_lark_response_body(r#"{"code":19024,"msg":"invalid token"}"#).unwrap_err();
+        assert!(err.to_string().contains("19024"), "{err}");
+        let err =
+            check_lark_response_body(r#"{"StatusCode":3,"StatusMessage":"bad hook"}"#).unwrap_err();
+        assert!(err.to_string().contains("bad hook"), "{err}");
+        assert!(check_lark_response_body(r#"{"code":0,"msg":"success"}"#).is_ok());
+        assert!(check_lark_response_body("not json").is_ok());
+    }
 }

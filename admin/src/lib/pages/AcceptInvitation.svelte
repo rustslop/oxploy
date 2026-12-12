@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { push } from "svelte-spa-router";
+	import { push, router } from "svelte-spa-router";
+	import { tokenFromLink } from "$lib/link-token";
 	import OnboardingLayout from "$lib/layouts/OnboardingLayout.svelte";
 	import { branding } from "$lib/stores/branding.svelte";
 	import Logo from "$lib/components/shared/Logo.svelte";
@@ -31,8 +32,7 @@
 	// ── Helpers ──────────────────────────────────────────────────────────
 
 	function getToken(): string {
-		const params = new URLSearchParams(window.location.search);
-		return params.get("token") ?? "";
+		return tokenFromLink(router.querystring ?? "", window.location.search);
 	}
 
 	// ── Fetch invitation details ─────────────────────────────────────────

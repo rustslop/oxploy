@@ -4,9 +4,13 @@ use crate::channels::NotificationSender;
 use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
+/// Default Resend API endpoint for sending mail.
+const RESEND_API_URL: &str = "https://api.resend.com/emails";
+
 /// Resend (resend.com) email sender.
 pub struct ResendSender {
     client: reqwest::Client,
+    endpoint: String,
     api_key: String,
     from_address: String,
     to_addresses: Vec<String>,
@@ -20,7 +24,35 @@ impl ResendSender {
         from_address: String,
         to_addresses: Vec<String>,
     ) -> Self {
-        Self { client, api_key, from_address, to_addresses }
+        Self::with_base_url(client, RESEND_API_URL, api_key, from_address, to_addresses)
+    }
+
+    /// Create a new Resend sender posting to base_url instead of the Resend
+    /// API (useful for testing against a fake server).
+    pub fn with_base_url(
+        client: reqwest::Client,
+        base_url: impl Into<String>,
+        api_key: String,
+        from_address: String,
+        to_addresses: Vec<String>,
+    ) -> Self {
+        Self { client, endpoint: base_url.into(), api_key, from_address, to_addresses }
+    }
+
+    /// Build the Resend send-email payload for message.
+    #[must_use]
+    pub fn build_payload(&self, message: &NotificationMessage) -> serde_json::Value {
+        serde_json::json!({
+            "from": self.from_address,
+            "to": self.to_addresses,
+            "subject": message.title,
+            "html": format!(
+                "<h2>{}</h2><p>{}</p><hr><p><em>Severity: {}</em></p>",
+                html_escape(&message.title),
+                html_escape(&message.body),
+                message.severity.as_str(),
+            ),
+        })
     }
 }
 
@@ -38,21 +70,11 @@ impl NotificationSender for ResendSender {
     }
 
     async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
-        let body = serde_json::json!({
-            "from": self.from_address,
-            "to": self.to_addresses,
-            "subject": message.title,
-            "html": format!(
-                "<h2>{}</h2><p>{}</p><hr><p><em>Severity: {}</em></p>",
-                html_escape(&message.title),
-                html_escape(&message.body),
-                message.severity.as_str(),
-            ),
-        });
+        let body = self.build_payload(message);
 
         let response = self
             .client
-            .post("https://api.resend.com/emails")
+            .post(&self.endpoint)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
             .json(&body)

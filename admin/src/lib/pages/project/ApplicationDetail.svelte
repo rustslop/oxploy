@@ -72,10 +72,13 @@
 	import SettingsForm from "$lib/components/shared/SettingsForm.svelte";
 	import DomainDnsNote from "$lib/components/shared/DomainDnsNote.svelte";
 	import EnvVars from "$lib/components/shared/EnvVars.svelte";
+	import HealthMonitor from "$lib/components/shared/HealthMonitor.svelte";
+	import TrafficTable from "$lib/components/shared/TrafficTable.svelte";
 	import { previewDeploymentApi, rollbackApi, volumeBackupApi, type PreviewDeployment, type Rollback, type VolumeBackup } from "$lib/api/client";
 	import {
 		applicationsApi,
 		buildsApi,
+		certificatesApi,
 		deploymentsApi,
 		destinationsApi,
 		domainsApi,
@@ -84,6 +87,7 @@
 		portsApi,
 		registryApi,
 		schedulesApi,
+		trafficApi,
 		securityApi,
 		serversApi,
 		type Application,
@@ -132,6 +136,7 @@
 		path: string;
 		https: boolean;
 		certificate_type: string;
+		certificate_id: string;
 		forward_auth_enabled: boolean;
 	};
 	const emptyDomain: NewDomain = {
@@ -140,10 +145,12 @@
 		path: "/",
 		https: false,
 		certificate_type: "none",
+		certificate_id: "",
 		forward_auth_enabled: false,
 	};
 	let newDomain = $state<NewDomain>({ ...emptyDomain });
-	const newDomainFields: Field<NewDomain>[] = [
+	const certificatesQuery = useQuery(() => certificatesApi.list());
+	const newDomainFields = $derived<Field<NewDomain>[]>([
 		{ kind: "text", name: "host", label: "Host", required: true, placeholder: "example.com" },
 		{ kind: "number", name: "port", label: "Port", min: 1, max: 65535 },
 		{ kind: "text", name: "path", label: "Path", placeholder: "/" },
@@ -159,12 +166,22 @@
 			],
 		},
 		{
+			kind: "select",
+			name: "certificate_id",
+			label: "Uploaded certificate",
+			options: [
+				{ value: "", label: "None named" },
+				...(certificatesQuery.data ?? []).map((certificate) => ({ value: certificate.id, label: certificate.name })),
+			],
+			help: "The certificate served to this domain with the certificate type custom (PRX-023).",
+		},
+		{
 			kind: "toggle",
 			name: "forward_auth_enabled",
 			label: "Forward auth: the auth service of the server asks every request to sign in",
 			help: "The auth service is deployed on the Proxy page; the API refuses the domain while there is none.",
 		},
-	];
+	]);
 	// The last domain the form stored, with what the API answered about its DNS.
 	let addedDomain = $state<Domain | null>(null);
 
@@ -204,6 +221,7 @@
 	const rollbacksQuery = useQuery(() => rollbackApi.listByApp(serviceId));
 	// plan task 13 — per-app monitoring samples + linked schedules
 	const monitoringQuery = useQuery(() => applicationsApi.monitoring(serviceId), 30_000);
+	const trafficQuery = useQuery(() => trafficApi.application(serviceId));
 	const allSchedulesQuery = useQuery(() => schedulesApi.list());
 	const appSchedules = $derived(
 		(allSchedulesQuery.data ?? []).filter((s: Schedule) => s.service_id === serviceId),
@@ -338,6 +356,7 @@
 				path: newDomain.path.trim() || "/",
 				https: newDomain.https,
 				certificate_type: newDomain.certificate_type,
+				certificate_id: newDomain.certificate_type === "custom" && newDomain.certificate_id ? newDomain.certificate_id : undefined,
 				forward_auth_enabled: newDomain.forward_auth_enabled,
 				application_id: serviceId,
 			}),
@@ -349,6 +368,17 @@
 				domainsQuery.refetch();
 			},
 		},
+	);
+
+	const toggleDomainMut = useMutation(
+		(domainId: string) => domainsApi.toggle(domainId),
+		{ onSuccess: () => domainsQuery.refetch() },
+	);
+
+	const primaryDomainMut = useMutation(
+		(arg: { id: string; primary: boolean }) =>
+			arg.primary ? domainsApi.unsetPrimary(arg.id) : domainsApi.setPrimary(arg.id),
+		{ onSuccess: () => domainsQuery.refetch() },
 	);
 
 	const deleteDomainMut = useMutation(
@@ -541,6 +571,13 @@
 		build_server_id: string;
 		build_registry_id: string;
 		build_id: string;
+		heroku_version: string;
+		railpack_version: string;
+		dockerfile: string;
+		docker_context_path: string;
+		docker_build_stage: string;
+		publish_directory: string;
+		is_static_spa: boolean;
 	};
 
 	const builderFields = $derived<Field<BuilderValues>[]>([
@@ -575,6 +612,13 @@
 			placeholder: "None: build from the source",
 			help: "A build whose newest version every deploy takes, building nothing.",
 		},
+		{ kind: "text", name: "heroku_version", label: "Heroku builder version", placeholder: "24", help: "The builder image is heroku/builder:<version>. Empty uses the default." },
+		{ kind: "text", name: "railpack_version", label: "Railpack version", placeholder: "1.2.3", help: "Empty uses the default Railpack version." },
+		{ kind: "text", name: "dockerfile", label: "Dockerfile path", placeholder: "Dockerfile", help: "Dockerfile path for a Dockerfile build. Empty uses the default." },
+		{ kind: "text", name: "docker_context_path", label: "Docker build context", help: "Empty uses the source root as the context." },
+		{ kind: "text", name: "docker_build_stage", label: "Docker build stage", help: "Empty builds the final stage." },
+		{ kind: "text", name: "publish_directory", label: "Publish directory", help: "For a static build. Empty uses the build output." },
+		{ kind: "toggle", name: "is_static_spa", label: "Static SPA" },
 	]);
 
 	function readBuilder(a: Application): BuilderValues {
@@ -583,6 +627,13 @@
 			build_server_id: a.build_server_id ?? "",
 			build_registry_id: a.build_registry_id ?? "",
 			build_id: a.build_id ?? "",
+			heroku_version: a.heroku_version ?? "",
+			railpack_version: a.railpack_version ?? "",
+			dockerfile: a.dockerfile ?? "",
+			docker_context_path: a.docker_context_path ?? "",
+			docker_build_stage: a.docker_build_stage ?? "",
+			publish_directory: a.publish_directory ?? "",
+			is_static_spa: a.is_static_spa ?? false,
 		};
 	}
 
@@ -592,6 +643,13 @@
 			build_server_id: v.build_server_id,
 			build_registry_id: v.build_registry_id,
 			build_id: v.build_id || null,
+			heroku_version: v.heroku_version || null,
+			railpack_version: v.railpack_version || null,
+			dockerfile: v.dockerfile || null,
+			docker_context_path: v.docker_context_path || null,
+			docker_build_stage: v.docker_build_stage || null,
+			publish_directory: v.publish_directory || null,
+			is_static_spa: v.is_static_spa,
 		});
 	}
 
@@ -966,7 +1024,7 @@
 			label: "Port",
 			min: 1,
 			max: 65535,
-			help: "Empty leaves the port as it is. Once one is set, the API keeps it.",
+			help: "Empty clears the port.",
 		},
 		{
 			kind: "number",
@@ -1015,7 +1073,7 @@
 	}
 
 	// A number the API takes as `Option` keeps its stored value when the request names none, so
-	// an empty port, code or timing changes nothing.
+	// an empty code or timing changes nothing. The port is clearable: null clears it (P17.S16).
 	function kept(value: number | null): number | undefined {
 		return value === null ? undefined : value;
 	}
@@ -1030,7 +1088,7 @@
 			health_check_host: v.health_check_host,
 			health_check_path: v.health_check_path,
 			health_check_response_text: v.health_check_response_text,
-			health_check_port: kept(v.health_check_port),
+			health_check_port: v.health_check_port,
 			health_check_return_code: kept(v.health_check_return_code),
 			health_check_interval: kept(v.health_check_interval),
 			health_check_timeout: kept(v.health_check_timeout),
@@ -1070,7 +1128,7 @@
 			name: "stop_grace_period_swarm",
 			label: "Stop grace period (nanoseconds)",
 			min: 0,
-			help: "How long a task is given to exit before it is killed. Once set, the API keeps it.",
+			help: "How long a task is given to exit before it is killed. Empty clears it.",
 		},
 		{
 			kind: "code",
@@ -1166,7 +1224,7 @@
 	function writeSwarm(v: SwarmValues): Promise<Application> {
 		return saveSettings({
 			replicas: v.replicas ?? undefined,
-			stop_grace_period_swarm: v.stop_grace_period_swarm ?? undefined,
+			stop_grace_period_swarm: v.stop_grace_period_swarm,
 			restart_policy_swarm: v.restart_policy_swarm,
 			placement_swarm: v.placement_swarm,
 			mode_swarm: v.mode_swarm,
@@ -1647,6 +1705,7 @@
 			<TabsPrimitive.Trigger value="security" class={tabClass}>Security</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="resources" class={tabClass}>Resources</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="health-check" class={tabClass}>Health Check</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="health-monitor" class={tabClass}>Health Monitor</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="swarm" class={tabClass}>Swarm</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="hooks" class={tabClass}>Hooks</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="deployments" class={tabClass}>Deployments</TabsPrimitive.Trigger>
@@ -1792,6 +1851,8 @@
 				</CardHeader>
 				<CardContent class="flex flex-col gap-3">
 					<DomainDnsNote domain={addedDomain} />
+					{#if toggleDomainMut.error}<p role="alert" class="text-sm text-destructive">{toggleDomainMut.error}</p>{/if}
+					{#if primaryDomainMut.error}<p role="alert" class="text-sm text-destructive">{primaryDomainMut.error}</p>{/if}
 					{#if domains.length === 0}
 						<div class="flex flex-col items-center justify-center py-12 text-center">
 							<Globe class="size-10 text-muted-foreground mb-3" />
@@ -1820,10 +1881,15 @@
 											<div class="flex items-center gap-2 mt-1">
 												<Badge variant={status.protocolVariant}>{status.protocol}</Badge>
 												<Badge variant="outline">{status.certLabel}</Badge>
+												{#if domain.is_primary}<Badge>Primary</Badge>{/if}
+												{#if !domain.enabled}<Badge variant="destructive">Off</Badge>{/if}
 											</div>
 										</div>
 									</div>
-									<Button
+									<div class="flex items-center gap-1">
+										<Button variant="outline" size="sm" disabled={toggleDomainMut.isPending} onclick={() => toggleDomainMut.mutate(domain.id)}>{domain.enabled ? "Switch off" : "Switch on"}</Button>
+										<Button variant="outline" size="sm" disabled={primaryDomainMut.isPending} onclick={() => primaryDomainMut.mutate({ id: domain.id, primary: domain.is_primary })}>{domain.is_primary ? "Unset primary" : "Make primary"}</Button>
+																			<Button
 										variant="ghost"
 										size="icon"
 										class="size-8 text-muted-foreground hover:text-destructive"
@@ -1834,6 +1900,7 @@
 									>
 										<Trash2 class="size-4" />
 									</Button>
+									</div>
 								</div>
 							{/each}
 						</div>
@@ -2471,7 +2538,13 @@
 		</TabsPrimitive.Content>
 
 		<!-- Monitoring Tab (plan task 13) -->
+		<TabsPrimitive.Content value="health-monitor" class={tabContentClass}>
+			<HealthMonitor appId={serviceId} />
+		</TabsPrimitive.Content>
+
 		<TabsPrimitive.Content value="monitoring" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
+			<TrafficTable title="Traffic" data={trafficQuery.data} loading={trafficQuery.isLoading} error={trafficQuery.error} />
+			<div class="border-t my-2"></div>
 			{#if monitoringQuery.isLoading}
 				<p class="text-sm text-muted-foreground">Loading monitoring samples...</p>
 			{:else if !monitoringSamples.length}

@@ -176,7 +176,7 @@ pub mod schemas {
         pub organization_id: String,
     }
 
-    #[doc = "`POST /compose/ai/suggest` — suggest deployment variants for a prompt. Matches the prompt against the one catalog that `GET /compose/templates` lists: the templates bundled with the binary, the local catalog and the remote registry's list, fresh or cached. A prompt therefore names a bundled template with no network. Each suggestion carries its `format`, which `/compose/ai/deploy` takes back, so the template that was suggested is the one deployed. A registry that cannot be reached is not an error here, as it is not in the listing: the bundled templates are still matched, and `remote` says what became of the rest. (Upstream routes this through a configured AI provider; the catalog matcher is the deterministic fallback when no provider is configured — declared deviation.)"]
+    #[doc = "`POST /compose/ai/suggest` — suggest deployment variants for a prompt. Matches the prompt against the one catalog that `GET /compose/templates` lists: the templates bundled with the binary, the local catalog and the remote registry's list, fresh or cached. A prompt therefore names a bundled template with no network. Each suggestion carries its `format`, which `/compose/ai/deploy` takes back, so the template that was suggested is the one deployed. A registry that cannot be reached is not an error here: the bundled templates are still matched, and `remote` says what became of the rest. (Upstream routes this through a configured AI provider; the catalog matcher is the deterministic fallback when no provider is configured — declared deviation.)"]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AiSuggestRequest {
         pub prompt: String,
@@ -281,7 +281,13 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub description: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        pub docker_build_stage: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub docker_context_path: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         pub docker_image: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub dockerfile: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub dockerfile_content: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -324,6 +330,8 @@ pub mod schemas {
         pub health_check_swarm: Option<serde_json::Value>,
         pub health_check_timeout: i64,
         pub health_check_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub heroku_version: Option<String>,
         pub id: String,
         #[doc = "The digest of the image tag as the last check saw it (APP-020)."]
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -336,6 +344,8 @@ pub mod schemas {
         pub install_command: Option<String>,
         pub is_consistent_container_name_enabled: bool,
         pub is_debug_enabled: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub is_static_spa: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub labels_swarm: Option<serde_json::Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -370,6 +380,10 @@ pub mod schemas {
         pub pre_deploy_container: Option<String>,
         #[doc = "The preview deployment settings (P05.S06)."]
         pub preview: PreviewSettingsResponse,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub publish_directory: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub railpack_version: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub registry_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -13771,6 +13785,26 @@ pub mod operations {
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/compose/templates/deploy";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /compose/templates/generated-values` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostComposeTemplatesGeneratedValues;
+    impl Operation for PostComposeTemplatesGeneratedValues {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/compose/templates/generated-values";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
@@ -44054,6 +44088,23 @@ pub mod operations {
         }
     }
 
+    #[doc = "`DELETE /whitelabel` Reset the branding to the panel's own look (P17.S26): the defaults, with `configured` false, and both stored images removed."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteWhitelabel;
+    impl Operation for DeleteWhitelabel {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::WhitelabelSettings;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/whitelabel";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     #[doc = "`GET /whitelabel/favicon` Serve the stored favicon bytes (public)."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetWhitelabelFavicon;
@@ -44089,6 +44140,23 @@ pub mod operations {
         }
     }
 
+    #[doc = "`DELETE /whitelabel/favicon` Remove the custom favicon (P17.S26)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteWhitelabelFavicon;
+    impl Operation for DeleteWhitelabelFavicon {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::WhitelabelSettings;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/whitelabel/favicon";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     #[doc = "`GET /whitelabel/logo` Serve the stored logo bytes (public: the login page loads it by URL)."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetWhitelabelLogo;
@@ -44117,6 +44185,23 @@ pub mod operations {
         type Ok = schemas::WhitelabelSettings;
 
         const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/whitelabel/logo";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`DELETE /whitelabel/logo` Remove the custom logo (P17.S26): the file goes, and the reference to it."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteWhitelabelLogo;
+    impl Operation for DeleteWhitelabelLogo {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::WhitelabelSettings;
+
+        const METHOD: Method = Method::Delete;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/whitelabel/logo";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {

@@ -154,8 +154,10 @@ static REGION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[a-z]{2}(-[a-z]+)+-[0-9]$").expect("regex literal is known-valid")
 });
 #[allow(clippy::expect_used)]
-static INSTANCE_TYPE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^[a-z0-9]+\.[a-z0-9]+$").expect("regex literal is known-valid"));
+static INSTANCE_TYPE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*\.[a-z0-9]+(-[a-z0-9]+)*$")
+        .expect("regex literal is known-valid")
+});
 #[allow(clippy::expect_used)]
 static RESOURCE_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z]+-[0-9a-f]{8,17}$").expect("regex literal is known-valid"));
@@ -298,4 +300,66 @@ pub fn validate_builder(builder: &BuilderDefinition<'_>) -> Result<(), BuilderEr
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn aws(instance_type: &str) -> AwsBuilder {
+        AwsBuilder {
+            region: "us-east-2".to_owned(),
+            instance_type: instance_type.to_owned(),
+            ami_id: "ami-0123456789abcdef0".to_owned(),
+            subnet_id: Some("subnet-0123456789abcdef0".to_owned()),
+            key_pair_name: "ci-key".to_owned(),
+            security_group_ids: vec!["sg-0123456789abcdef0".to_owned()],
+            ssh_user: "ubuntu".to_owned(),
+            ssh_key_id: "key-1".to_owned(),
+            ..AwsBuilder::default()
+        }
+    }
+
+    fn validate(aws: &AwsBuilder) -> Result<(), BuilderError> {
+        validate_builder(&BuilderDefinition {
+            name: "aws-builder",
+            builder_type: BuilderType::Aws,
+            server_id: None,
+            aws: Some(aws),
+            credentials: None,
+            has_credentials: true,
+        })
+    }
+
+    #[test]
+    fn cloud_builder_accepts_hyphenated_instance_types() {
+        for instance_type in
+            ["c5.2xlarge", "t3.medium", "m7i-flex.large", "c7a.metal-48xl", "m6i.12xlarge"]
+        {
+            assert!(
+                validate(&aws(instance_type)).is_ok(),
+                "{instance_type} is an EC2 instance type"
+            );
+        }
+    }
+
+    #[test]
+    fn cloud_builder_refuses_instance_types_ec2_does_not_have() {
+        for instance_type in [
+            "",
+            "c5",
+            "C5.2xlarge",
+            "c5.",
+            ".2xlarge",
+            "c5.2x large",
+            "c5.2xlarge.extra",
+            "-c5.2xlarge",
+        ] {
+            assert!(
+                validate(&aws(instance_type)).is_err(),
+                "{instance_type:?} is not an EC2 instance type"
+            );
+        }
+    }
 }

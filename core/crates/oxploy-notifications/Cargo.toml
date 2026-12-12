@@ -24,6 +24,7 @@ ulid = { workspace = true }
 croner = { workspace = true }
 
 [dev-dependencies]
+oxploy-test-support = { path = "../oxploy-test-support" }
 wiremock = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
 

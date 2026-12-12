@@ -572,3 +572,63 @@ async fn whitelabel_failed_save_leaves_no_orphaned_branding_file() {
     assert_eq!(body["app_name"], json!("Acme"));
     assert_eq!(body["logo_url"], Value::Null, "the failed upload stored nothing: {body}");
 }
+
+// ---------------------------------------------------------------------------
+// Removal and reset (P17.S26, UI-044)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn whitelabel_logo_and_favicon_can_be_removed() {
+    if skip_without_database().await {
+        return;
+    }
+    let (state, _dir) = whitelabel_state().await;
+    let (status, body) = upload(&state, "/whitelabel/logo", "logo.png", TINY_PNG.to_vec()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ico = vec![0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x10, 0x10, 0x00, 0x00];
+    let (status, body) = upload(&state, "/whitelabel/favicon", "favicon.ico", ico).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = call(&state, "DELETE", "/whitelabel/logo").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["logo_url"], Value::Null, "the logo is gone: {body}");
+    assert_eq!(
+        body["favicon_url"],
+        json!("/api/v1/whitelabel/favicon"),
+        "the favicon stays: {body}"
+    );
+    let (status, _ct, _bytes) = fetch_raw(&state, "/whitelabel/logo", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, body) = call(&state, "DELETE", "/whitelabel/favicon").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["favicon_url"], Value::Null, "the favicon is gone: {body}");
+}
+
+#[tokio::test]
+async fn whitelabel_reset_restores_the_defaults() {
+    if skip_without_database().await {
+        return;
+    }
+    let (state, _dir) = whitelabel_state().await;
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/whitelabel",
+        json!({"app_name": "Acme", "primary_color": "#112233"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["configured"], json!(true));
+    let (status, body) = upload(&state, "/whitelabel/logo", "logo.png", TINY_PNG.to_vec()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = call(&state, "DELETE", "/whitelabel").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["app_name"], json!("Oxploy"));
+    assert_eq!(body["primary_color"], json!("#6366f1"));
+    assert_eq!(body["logo_url"], Value::Null);
+    assert_eq!(body["configured"], json!(false), "a reset panel shows its own look: {body}");
+    let (status, _ct, _bytes) = fetch_raw(&state, "/whitelabel/logo", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

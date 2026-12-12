@@ -98,3 +98,41 @@ impl SigV4<'_> {
         })
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::similar_names)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone as _;
+
+    #[test]
+    fn cloud_sigv4_signs_the_canonical_request() {
+        // The expected signature was computed independently (Python
+        // hashlib/hmac over the same canonical request) for these inputs.
+        let signer = SigV4 {
+            access_key_id: "AKIDEXAMPLE",
+            secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+            region: "us-east-1",
+            service: "ec2",
+        };
+        let now = Utc.with_ymd_and_hms(2026, 1, 2, 3, 4, 5).single().expect("date");
+        let signed = signer
+            .sign(
+                "ec2.us-east-1.amazonaws.com",
+                "/",
+                "application/x-www-form-urlencoded",
+                b"Action=TerminateInstances&InstanceId.1=i-123",
+                now,
+            )
+            .expect("signed");
+        assert_eq!(signed.date, "20260102T030405Z");
+        assert_eq!(
+            signed.content_hash,
+            "101c59c1e40ab6393724b790f5e1f88de612921018bdade805ead7da261bbca6"
+        );
+        assert_eq!(
+            signed.authorization,
+            "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260102/us-east-1/ec2/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date, Signature=d80d6e21b9bb07b5f780d65e5bd7afe8fc9f00676b40172661b2a85aefa3e6ee"
+        );
+    }
+}

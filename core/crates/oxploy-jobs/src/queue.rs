@@ -1626,7 +1626,7 @@ async fn record_result(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::items_after_statements)]
 mod tests {
     use oxploy_test_support::skip_without_database;
     use std::collections::BTreeSet;

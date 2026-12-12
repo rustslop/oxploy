@@ -136,7 +136,7 @@ impl Engine {
     /// Whether the engine answers a trivial statement as its user.
     async fn ready(&self, env: &Env) -> bool {
         let statement = if self.kind == DatabaseKind::Mongo {
-            "d.adminCommand({ping:1}).ok"
+            concat!("d.adminCommand(", "{", "ping:1", "}).ok")
         } else {
             "select 1"
         };
@@ -158,36 +158,26 @@ impl Engine {
 
     /// Read the row and the blob back, as `42` and its hex.
     async fn read_back(&self, env: &Env) -> Result<(String, String), String> {
-        match self.kind {
-            DatabaseKind::Mongo => {
-                let row =
-                    self.query(env, "const r = d.keeps.findOne(); print(r ? r.x : 'none')").await?;
-                let blob = self
-                    .query(
-                        env,
-                        "const r = d.blobs.findOne(); print(r ? r.b.toString('hex') : 'none')",
-                    )
-                    .await?;
-                Ok((row, blob))
-            }
-            _ => {
-                let row = self.query(env, "select x from keeps").await?;
-                let blob = self.query(env, "select hex(b) from blobs").await?;
-                Ok((row, blob))
-            }
+        if self.kind == DatabaseKind::Mongo {
+            let row =
+                self.query(env, "const r = d.keeps.findOne(); print(r ? r.x : 'none')").await?;
+            let blob = self
+                .query(env, "const r = d.blobs.findOne(); print(r ? r.b.toString('hex') : 'none')")
+                .await?;
+            Ok((row, blob))
+        } else {
+            let row = self.query(env, "select x from keeps").await?;
+            let blob = self.query(env, "select hex(b) from blobs").await?;
+            Ok((row, blob))
         }
     }
 
     /// Drop the written data, so only a restore can bring it back.
     async fn drop_data(&self, env: &Env) {
-        match self.kind {
-            DatabaseKind::Mongo => {
-                let _ = self.query(env, "d.keeps.drop(); d.blobs.drop()").await;
-            }
-            _ => {
-                let _ =
-                    self.query(env, "drop table if exists keeps; drop table if exists blobs").await;
-            }
+        if self.kind == DatabaseKind::Mongo {
+            let _ = self.query(env, "d.keeps.drop(); d.blobs.drop()").await;
+        } else {
+            let _ = self.query(env, "drop table if exists keeps; drop table if exists blobs").await;
         }
     }
 }
@@ -223,9 +213,11 @@ async fn wait_status(
 async fn leak_seen(env: &Env, api: &ApiClient, job_id: &str, engine: &Engine) -> bool {
     let mut leaked = false;
     for _ in 0..900 {
-        match task_status(api, job_id).await.as_deref() {
-            Some("done" | "failed" | "cancelled") => break,
-            _ => {}
+        if matches!(
+            task_status(api, job_id).await.as_deref(),
+            Some("done" | "failed" | "cancelled")
+        ) {
+            break;
         }
         for password in [PW, ROOT_PW] {
             if env.host_ps_contains(password) {
@@ -251,10 +243,9 @@ async fn mongo_config_left(env: &Env, engine: &Engine) -> bool {
     if engine.kind != DatabaseKind::Mongo {
         return false;
     }
-    match env.exec_in(engine.name, &[], &["ls", "/tmp"]).await {
-        Ok(result) => result.output().contains("oxploy-mongo"),
-        Err(_) => false,
-    }
+    env.exec_in(engine.name, &[], &["ls", "/tmp"])
+        .await
+        .is_ok_and(|result| result.output().contains("oxploy-mongo"))
 }
 
 /// One engine, end to end. A failure is recorded and the next engine still

@@ -40,6 +40,28 @@ impl NtfySender {
         }
         Ok(Self { client, server_url, topic, access_token, priority })
     }
+
+    /// Build the plain-text body posted to the ntfy topic for `message`:
+    /// the message body followed by its fields, one per line.
+    #[must_use]
+    pub fn build_body(message: &NotificationMessage) -> String {
+        let mut body = message.body.clone();
+
+        if !message.fields.is_empty() {
+            body.push_str("\n\n");
+            for (key, value) in &message.fields {
+                body.push_str(&format!("{key}: {value}\n"));
+            }
+        }
+
+        body
+    }
+
+    /// Build the `X-Title` header value posted to the ntfy topic.
+    #[must_use]
+    pub fn build_title_header(message: &NotificationMessage) -> String {
+        format!("{} {}", message.severity.emoji(), message.title)
+    }
 }
 
 #[async_trait::async_trait]
@@ -52,21 +74,14 @@ impl NotificationSender for NtfySender {
         let base_url = self.server_url.trim_end_matches('/');
         let url = format!("{base_url}/{}", self.topic);
 
-        let mut body = message.body.clone();
-
-        if !message.fields.is_empty() {
-            body.push_str("\n\n");
-            for (key, value) in &message.fields {
-                body.push_str(&format!("{key}: {value}\n"));
-            }
-        }
+        let body = Self::build_body(message);
 
         let mut request = self
             .client
             .post(&url)
             .header("Content-Type", "text/plain")
             .header("X-Priority", self.priority.to_string())
-            .header("X-Title", format!("{} {}", message.severity.emoji(), message.title));
+            .header("X-Title", Self::build_title_header(message));
 
         if let Some(token) = &self.access_token {
             request = request.header("Authorization", format!("Bearer {token}"));

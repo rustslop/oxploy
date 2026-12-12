@@ -48,8 +48,70 @@ const PINNED_TOOLS: [&str; 7] =
 
 /// The advisories `bun audit` may ignore in CI, mirroring the written
 /// reasons in the workflow comment. Anything outside this list fails.
-const ALLOWED_BUN_IGNORES: [&str; 3] =
-    ["GHSA-gcqx-w48m-w2h4", "GHSA-pfhg-q3qv-9q6r", "GHSA-27mw-82g8-phjj"];
+/// P18.S09 (2026-12-11) added the last two: both are fixed only in
+/// @sveltejs/kit 3.1.1+, which the bits-ui/runed chain does not accept
+/// (see the workflow comment); the admin never imports kit.
+const ALLOWED_BUN_IGNORES: [&str; 5] = [
+    "GHSA-gcqx-w48m-w2h4",
+    "GHSA-pfhg-q3qv-9q6r",
+    "GHSA-27mw-82g8-phjj",
+    "GHSA-3r8g-jcqq-3p5j",
+    "GHSA-6cf5-gc4q-fm3x",
+];
+
+const DENY_TOML: &str = "core/deny.toml";
+const AUDIT_TOML: &str = "core/.cargo/audit.toml";
+const CARGO_LOCK: &str = "core/Cargo.lock";
+
+/// Every advisory `cargo deny check` may ignore, in the order `core/deny.toml`
+/// lists them (P18.S09). The list may only change together with a written
+/// reason in deny.toml, a lockfile move, and this pin - never silently.
+/// Advisory database fetched 2026-12-11 for the P18.S09 proofs.
+const PINNED_DENY_IGNORES: [&str; 11] = [
+    "RUSTSEC-2026-0440",
+    "RUSTSEC-2023-0089",
+    "RUSTSEC-2024-0449",
+    "RUSTSEC-2026-0183",
+    "RUSTSEC-2026-0184",
+    "RUSTSEC-2026-0543",
+    "RUSTSEC-2026-0555",
+    "RUSTSEC-2026-0387",
+    "RUSTSEC-2023-0071",
+    "RUSTSEC-2026-0620",
+    "RUSTSEC-2026-0459",
+];
+
+/// The subset of the deny list that `core/.cargo/audit.toml` carries (the
+/// vulnerability-class entries, plus the P18.S09 chrono/libsqlite3-sys/
+/// curve25519-dalek entries), in file order. Mirrors the deny list: every
+/// entry here must also be in `PINNED_DENY_IGNORES`.
+const PINNED_AUDIT_IGNORES: [&str; 6] = [
+    "RUSTSEC-2026-0387",
+    "RUSTSEC-2023-0071",
+    "RUSTSEC-2026-0543",
+    "RUSTSEC-2026-0555",
+    "RUSTSEC-2026-0620",
+    "RUSTSEC-2026-0459",
+];
+
+/// Advisories P18.S09 cleared by upgrading the dependency, never by
+/// ignoring it. If one of these ever appears in either ignore list, the
+/// upgrade regressed and the explanation belongs in a commit, not here.
+const UPGRADED_NOT_IGNORED: [&str; 13] = [
+    "RUSTSEC-2026-0492",
+    "RUSTSEC-2026-0493",
+    "RUSTSEC-2026-0494",
+    "RUSTSEC-2026-0495",
+    "RUSTSEC-2026-0665",
+    "RUSTSEC-2026-0666",
+    "RUSTSEC-2026-0667",
+    "RUSTSEC-2026-0668",
+    "RUSTSEC-2026-0669",
+    "RUSTSEC-2026-0649",
+    "RUSTSEC-2026-0650",
+    "RUSTSEC-2026-0659",
+    "RUSTSEC-2026-0544",
+];
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../")
@@ -437,4 +499,207 @@ fn pin_verifier_knows_every_pinned_tool() {
         script.contains("core") && script.contains("Dockerfile"),
         "{PIN_SCRIPT} no longer reads core/Dockerfile"
     );
+}
+
+// ── Advisory backlog: pinned ignore lists and lock floors (P18.S09) ────
+//
+// `cargo deny check` and `cargo audit` read the RustSec advisory database
+// at run time, so a green run is only as current as that fetch. The
+// P18.S09 proofs (2026-12-11) fetched it that day; the fetch date is
+// recorded next to each proof in docs/plans/18-release.md (REL-002) and in
+// the step's Done line. These tests pin the *lists* so a new ignore (or a
+// regressed upgrade) cannot land silently: changing an ignore means
+// updating deny.toml/audit.toml with a reason AND the pin here in one
+// commit.
+
+/// The `id = "RUSTSEC-..."` ignore entries of core/deny.toml, in file order.
+fn deny_ignore_ids(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let rest = line.split("id = \"").nth(1)?;
+            let id = rest.split('"').next()?;
+            id.starts_with("RUSTSEC-").then(|| id.to_string())
+        })
+        .collect()
+}
+
+/// The bare `"RUSTSEC-..."` entries of core/.cargo/audit.toml's ignore
+/// list, in file order. Comment lines (which discuss ids in prose) do not
+/// count: an entry line is exactly a quoted id and a comma.
+fn audit_ignore_ids(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            let inner = trimmed.strip_prefix('"')?.strip_suffix("\",")?;
+            inner.starts_with("RUSTSEC-").then(|| inner.to_string())
+        })
+        .collect()
+}
+
+#[test]
+fn rust_advisory_ignore_lists_are_exactly_the_pinned_ones() {
+    let deny_ids = deny_ignore_ids(&read(DENY_TOML));
+    assert_eq!(
+        deny_ids, PINNED_DENY_IGNORES,
+        "{DENY_TOML} ignore list changed. P18.S09 pinned it so the list cannot \
+         grow silently: update the pin and the written reason together, or \
+         upgrade the crate past its fixed version instead"
+    );
+    let audit_ids = audit_ignore_ids(&read(AUDIT_TOML));
+    assert_eq!(
+        audit_ids, PINNED_AUDIT_IGNORES,
+        "{AUDIT_TOML} ignore list changed. It mirrors the deny list (see the \
+         header there); update both files and PINNED_AUDIT_IGNORES together"
+    );
+    for id in &audit_ids {
+        assert!(
+            PINNED_DENY_IGNORES.contains(&id.as_str()),
+            "{AUDIT_TOML} ignores {id}, which {DENY_TOML} does not: the two \
+             gates must agree on every ignore"
+        );
+    }
+    for id in UPGRADED_NOT_IGNORED {
+        assert!(
+            !deny_ids.iter().any(|d| d == id) && !audit_ids.iter().any(|a| a == id),
+            "{id} is ignored again. P18.S09 cleared it by upgrading (russh, \
+             lettre, serde_json, libz-sys); an ignore here means the lock \
+             regressed - fix the version, not the list"
+        );
+    }
+}
+
+#[test]
+fn every_deny_ignore_carries_a_written_reason() {
+    let text = read(DENY_TOML);
+    for line in text.lines() {
+        if line.contains("id = \"RUSTSEC-") {
+            assert!(
+                line.contains("reason = \"") && !line.contains("reason = \"\""),
+                "{DENY_TOML} entry without a written reason: {line}\nEvery \
+                 ignore carries a reason (P18.S09 acceptance)"
+            );
+        }
+    }
+}
+
+/// Every version of `name` in core/Cargo.lock, in file order.
+fn lock_versions(name: &str) -> Vec<String> {
+    let text = read(CARGO_LOCK);
+    let want = format!("name = \"{name}\"");
+    let mut versions = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if line.trim() == want {
+            // The version line follows the name line in a [[package]] block.
+            if let Some(version_line) = lines.next() {
+                let version = version_line
+                    .trim()
+                    .strip_prefix("version = \"")
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    .unwrap_or("");
+                if !version.is_empty() {
+                    versions.push(version.to_string());
+                }
+            }
+        }
+    }
+    versions
+}
+
+/// A lock version as a comparable triple, ignoring any `-pre`/`-rc` suffix
+/// ("5.0.0-pre.6" compares as its 5.0.0 base; the tests below pin the
+/// pre-release copies out separately where that matters).
+fn floor_triple(raw: &str) -> [u64; 3] {
+    version_triple(raw.split('-').next().unwrap_or("")).unwrap_or([0, 0, 0])
+}
+
+#[test]
+fn lockfile_is_past_every_upgraded_advisory_floor() {
+    // (crate, fixed floor) from the P18.S09 backlog: russh >= 0.65.0
+    // (RUSTSEC-2026-0495 is the highest of its four), lettre >= 0.11.26,
+    // serde_json >= 1.0.157, libz-sys >= 1.1.33 (already moved by P00.S08).
+    let floors: [(&str, [u64; 3]); 4] = [
+        ("russh", [0, 65, 0]),
+        ("lettre", [0, 11, 26]),
+        ("serde_json", [1, 0, 157]),
+        ("libz-sys", [1, 1, 33]),
+    ];
+    for (name, floor) in floors {
+        let versions = lock_versions(name);
+        assert!(
+            !versions.is_empty(),
+            "{CARGO_LOCK} has no {name} entry; the floor check for {name} \
+             would prove nothing"
+        );
+        for version in &versions {
+            assert!(
+                floor_triple(version) >= floor,
+                "{name} {version} in {CARGO_LOCK} is below its fixed floor \
+                 {floor:?} (P18.S09); update the lockfile past it instead of \
+                 ignoring the advisory"
+            );
+        }
+    }
+    // zip: RUSTSEC-2026-0548 is fixed in >= 9.0.5, and no zip copy below
+    // that floor (the vulnerable zip 3 line) may return to the tree.
+    for version in lock_versions("zip") {
+        assert!(
+            floor_triple(&version) >= [9, 0, 5],
+            "zip {version} in {CARGO_LOCK} carries RUSTSEC-2026-0548 (fixed \
+             >= 9.0.5); the zip 3 line left the tree in P00.S16 - keep it out"
+        );
+    }
+}
+
+#[test]
+fn lockfile_curve25519_dalek_copies_are_the_pinned_ones() {
+    // RUSTSEC-2026-0620 (AVX-512 scalar-multiplication bug, fixed >= 5.1.0).
+    // The russh 0.60 stack's 5.0.0-pre.6 copy left with the russh upgrade.
+    // The 4.1.3 copy is pinned by octocrab -> jsonwebtoken 10 -> ed25519-dalek
+    // 2, whose `rust_crypto` feature octocrab's default `jwt-rust-crypto`
+    // enables (verified by `cargo tree -e features`) and whose
+    // AVX-512 backend needs a nightly cfg our stable toolchain never sets;
+    // it is ignored with that reason in deny.toml/audit.toml (D-23-era
+    // entries, P18.S09). Any other copy here is a silent change: pin it or
+    // upgrade past 5.1.0.
+    let versions = lock_versions("curve25519-dalek");
+    assert!(
+        !versions.is_empty(),
+        "{CARGO_LOCK} has no curve25519-dalek entry; the pin check would \
+         prove nothing about RUSTSEC-2026-0620"
+    );
+    for version in &versions {
+        let allowed = version == "4.1.3" || floor_triple(version) >= [5, 1, 0];
+        assert!(
+            allowed,
+            "curve25519-dalek {version} in {CARGO_LOCK} is neither the pinned \
+             4.1.3 copy nor past the RUSTSEC-2026-0620 fix (>= 5.1.0); the \
+             pre-release stack must not return (P18.S09)"
+        );
+    }
+}
+
+#[test]
+fn lockfile_libsqlite3_sys_copy_is_the_pinned_not_compiled_one() {
+    // RUSTSEC-2026-0459 (fixed >= 0.39.0). libsqlite3-sys 0.30.1 is in the
+    // lock through sqlx-sqlite 0.8.6 (sea-orm 1.x -> sqlx 0.8), but no
+    // workspace target enables sqlx's sqlite feature, so it is never
+    // compiled; reaching >= 0.39.0 needs sqlx 0.9 / sea-orm 2. It is
+    // ignored with that reason (P18.S09). Pin the exact copy so a lockfile
+    // move here is a conscious decision, and accept >= 0.39.0 outright.
+    let versions = lock_versions("libsqlite3-sys");
+    assert!(
+        !versions.is_empty(),
+        "{CARGO_LOCK} has no libsqlite3-sys entry; if it left the lock, drop \
+         PINNED_*_IGNORES' RUSTSEC-2026-0459 entries and this test together"
+    );
+    for version in &versions {
+        let allowed = version == "0.30.1" || floor_triple(version) >= [0, 39, 0];
+        assert!(
+            allowed,
+            "libsqlite3-sys {version} in {CARGO_LOCK} is neither the pinned \
+             not-compiled 0.30.1 copy nor past the RUSTSEC-2026-0459 fix \
+             (>= 0.39.0) (P18.S09)"
+        );
+    }
 }

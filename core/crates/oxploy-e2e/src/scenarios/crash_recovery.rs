@@ -1,8 +1,8 @@
-//! Killing or stopping the server while a deploy runs leaves no stuck
-//! state: the interrupted deploy is finished, released or failed by the
-//! restarted server without anyone asking, what the deploy left in the
-//! temp dir goes, and the queue goes on (P02.S06, P02.S12, P02.S14,
-//! P02.S15, P02.S18).
+//! Killing or stopping the server while a deploy runs leaves no stuck state.
+//!
+//! The interrupted deploy is finished, released or failed by the restarted
+//! server without anyone asking, what the deploy left in the temp dir goes,
+//! and the queue goes on (P02.S06, P02.S12, P02.S14, P02.S15, P02.S18).
 //!
 //! Phases: a graceful stop during a build lets the job go back on the
 //! queue and it finishes after the restart; a kill during a build is

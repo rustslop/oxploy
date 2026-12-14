@@ -32,7 +32,7 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 | Pier | 108 | 69 | 20 | 19 | 64% |
 | Temps | 129 | 50 | 19 | 60 | 39% |
 | Ployer | 38 | 26 | 12 | 0 | 68% |
-| Oxploy engineering (O) | 310 | 159 | 144 | 7 | 51% |
+| Oxploy engineering (O) | 310 | 161 | 142 | 7 | 52% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -40,7 +40,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 | Plan | Title | Steps | Features | ✅ | 🟡 | ❌ | Done | Est. days left | Depends on |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 27 | 43 | 40 | 2 | 1 | 93% | 3 | — |
+| P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 27 | 43 | 42 | 0 | 1 | 98% | 1 | — |
 | P01 | [Test harness](plans/01-test-harness.md) | 22 | 29 | 27 | 2 | 0 | 93% | 4 | P00 |
 | P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 16 | 17 | 0 | 48% | 18 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 6 | 14 | 0 | 30% | 32 | P00, P01, P02 |
@@ -70,7 +70,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 580 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 578 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

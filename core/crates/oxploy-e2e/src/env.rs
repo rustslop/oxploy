@@ -41,8 +41,8 @@ const WEBSECURE_PORT: u16 = 443;
 
 /// The alternate host ports a proxy may be rebound onto inside the
 /// throwaway host (P09.S17: the saved Traefik ports pair).
-const ALT_WEB_PORT: u16 = 8080;
-const ALT_WEBSECURE_PORT: u16 = 8443;
+const ALT_WEB_PORT: u16 = 18080;
+const ALT_WEBSECURE_PORT: u16 = 18443;
 
 /// The port Postgres listens on.
 const POSTGRES_PORT: u16 = 5432;

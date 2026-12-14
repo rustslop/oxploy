@@ -884,10 +884,17 @@ pub async fn write_certificate_files(
     let dir = traefik_certificates_dir(data_dir).join(cert_id);
     let chain_path = PathBuf::from(data_dir).join(&files.certificate);
     let key_path = PathBuf::from(data_dir).join(&files.key);
+    // The dynamic file is read by the Traefik container, where the
+    // traefik directory is mounted at its config dir: the host's
+    // absolute data path does not exist in there, so the certificate
+    // must be named by its container path or Traefik serves its own
+    // default certificate instead (live on `certificate_update`).
     let dynamic = format!(
-        "tls:\n  certificates:\n    - certFile: {}\n      keyFile: {}\n",
-        chain_path.display(),
-        key_path.display()
+        "tls:\n  certificates:\n    - certFile: {}/certificates/{}/chain.crt\n      keyFile: {}/certificates/{}/privkey.key\n",
+        oxploy_traefik::TRAEFIK_CONTAINER_CONFIG_DIR,
+        cert_id,
+        oxploy_traefik::TRAEFIK_CONTAINER_CONFIG_DIR,
+        cert_id,
     );
     let dyn_path = traefik_dynamic_dir(data_dir).join(format!("certificate-{cert_id}.yml"));
 

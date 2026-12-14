@@ -43,6 +43,7 @@ pub mod domain_options;
 pub mod domain_routing_options;
 pub mod domain_toggle;
 pub mod env_flags;
+pub mod forward_auth;
 pub mod git_options;
 pub mod global_variables;
 pub mod network_isolation;
@@ -400,6 +401,11 @@ pub fn all() -> Vec<Scenario> {
             "Saving the Traefik ports pair rebinds the proxy onto them and serves there",
             proxy_port_overrides::run,
         ),
+        Scenario::runnable(
+            "forward_auth",
+            "A protected domain redirects to sign in and, after OIDC sign-in, answers with user headers",
+            forward_auth::run,
+        ),
         Scenario::two_nodes(
             "container_metrics_history",
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
@@ -521,6 +527,7 @@ mod tests {
         expected.push("domain_options");
         expected.push("acme_management");
         expected.push("proxy_port_overrides");
+        expected.push("forward_auth");
         expected.push("container_metrics_history");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -607,6 +614,7 @@ mod tests {
                         | "two_node_agent_metrics"
                         | "provision_matrix"
                         | "container_metrics_history"
+                        | "forward_auth"
                         | "proxy_port_overrides"
                         | "acme_management"
                         | "domain_custom_plain_http"

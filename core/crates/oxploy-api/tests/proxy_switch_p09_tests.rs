@@ -89,3 +89,33 @@ async fn regenerate_writes_preview_and_auth_routes_for_the_new_proxy() {
         std::fs::read_to_string(sites.join(format!("{preview_app_name}.caddy"))).unwrap();
     assert!(preview_site.contains("e2e.test"), "{preview_site}");
 }
+
+#[tokio::test]
+async fn switch_stores_the_proxy_type_on_a_fresh_settings_row() {
+    if common::skip_without_database().await {
+        return;
+    }
+    let cast = cast().await;
+    // Nothing has stored the local settings row yet (a fresh install):
+    // the switch must insert it, not update a row that is not there.
+    let (status, answer) = common::call(
+        &cast.state,
+        "POST",
+        "/servers/local/proxy",
+        Some(&cast.owner1_token),
+        Some(&serde_json::json!({ "proxy_type": "caddy", "confirm": true }).to_string()),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{answer}");
+    let (_, settings) =
+        common::call(&cast.state, "GET", "/settings", Some(&cast.owner1_token), None).await;
+    // The stored choice is visible through the proxy status endpoint.
+    let (_, proxy) =
+        common::call(&cast.state, "GET", "/servers/local/proxy", Some(&cast.owner1_token), None)
+            .await;
+    assert_eq!(
+        proxy.get("proxy_type").and_then(serde_json::Value::as_str),
+        Some("caddy"),
+        "settings={settings} proxy={proxy}"
+    );
+}

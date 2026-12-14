@@ -429,6 +429,7 @@ pub async fn store_server_proxy_type<C: sea_orm::ConnectionTrait>(
         )
         .one(db)
         .await?;
+        let creating = existing.is_none();
         let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel =
             match existing {
                 Some(model) => model.into(),
@@ -438,10 +439,21 @@ pub async fn store_server_proxy_type<C: sea_orm::ConnectionTrait>(
                 },
             };
         active.proxy_type = Set(proxy_type.to_string());
-        active
-            .update(db)
-            .await
-            .map_err(|e| ApiError::Internal(format!("failed to store the proxy: {e}")))?;
+        // A fresh install has no settings row yet: insert it, as the
+        // wildcard save does. Updating a row that is not there made
+        // the first proxy switch of a fresh host a 500 (live on
+        // `proxy_switch_routes`, where nothing had stored settings).
+        if creating {
+            active
+                .insert(db)
+                .await
+                .map_err(|e| ApiError::Internal(format!("failed to store the proxy: {e}")))?;
+        } else {
+            active
+                .update(db)
+                .await
+                .map_err(|e| ApiError::Internal(format!("failed to store the proxy: {e}")))?;
+        }
         return Ok(());
     }
     let id = server_id.unwrap_or_default();

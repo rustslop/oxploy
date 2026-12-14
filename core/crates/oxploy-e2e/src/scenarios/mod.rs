@@ -13,6 +13,7 @@ pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
 pub mod app_stop_start_delete;
 pub mod backup_history;
+pub mod backup_options;
 pub mod backup_restore_postgres;
 pub mod compose_raw_with_domain;
 pub mod crash_recovery;
@@ -24,6 +25,7 @@ pub mod rbac_denied;
 pub mod smoke;
 pub mod steps;
 pub mod two_node_smoke;
+pub mod volume_backup_restore;
 
 use crate::runner::Scenario;
 
@@ -120,6 +122,16 @@ pub fn all() -> Vec<Scenario> {
             "One backup_execution row per run, with size and key; a failed run stores its error; the restore log streams live",
             backup_history::run,
         ),
+        Scenario::runnable(
+            "volume_backup_restore",
+            "A volume backed up stopped and restored matches checksums; a failed copy still restarts its container",
+            volume_backup_restore::run,
+        ),
+        Scenario::runnable(
+            "backup_options",
+            "A signed download link works and then expires; a destination keeps only the S3 flags the client reads",
+            backup_options::run,
+        ),
     ]
 }
 
@@ -194,6 +206,8 @@ mod tests {
         expected.push("two_node_smoke");
         expected.push("db_lifecycle");
         expected.push("backup_history");
+        expected.push("volume_backup_restore");
+        expected.push("backup_options");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -241,7 +255,16 @@ mod tests {
         let core: Vec<Scenario> = all()
             .into_iter()
             .filter(|scenario| {
-                !matches!("doctor" | "smoke" | "two_node_smoke" | "db_lifecycle" | "backup_history")
+                !matches!(
+                    scenario.name,
+                    "doctor"
+                        | "smoke"
+                        | "two_node_smoke"
+                        | "db_lifecycle"
+                        | "backup_history"
+                        | "volume_backup_restore"
+                        | "backup_options"
+                )
             })
             .collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");

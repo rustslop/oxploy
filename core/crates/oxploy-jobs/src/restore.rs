@@ -39,7 +39,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use oxploy_infra::docker::{DockerClient, ExecChunk, ExecResult};
-use oxploy_infra::s3::S3Service;
+use oxploy_infra::s3::ObjectStore;
 use oxploy_infra::server::ServerContext;
 use oxploy_infra::ssh::{SshChunk, SshClient};
 use sea_orm::DatabaseConnection;
@@ -72,7 +72,7 @@ use crate::{JobError, JobResult};
 ))]
 pub async fn run_restore(
     db: &DatabaseConnection,
-    s3: &S3Service,
+    s3: &ObjectStore,
     job: RestoreJob,
 ) -> JobResult<RestoreResult> {
     info!(
@@ -153,9 +153,16 @@ pub async fn run_restore(
     // 3. A restore to a moment replaces the data directory with a base backup
     // and replays the archived WAL up to it (P08.S05).
     if let Some(moment) = plan.moment.as_ref() {
+        let ObjectStore::S3(s3_service) = s3 else {
+            let err = JobError::RestoreFailed(
+                "a local backup keeps no continuous archive to restore to a moment from".to_owned(),
+            );
+            log.say(format!("Restore failed: {err}")).await;
+            return Err(err);
+        };
         let outcome = crate::wal_archive::restore_to_moment(
             docker,
-            s3,
+            s3_service,
             &container_id,
             &job.database_user,
             &job.database_password,
@@ -1026,7 +1033,7 @@ async fn restore_redis<R: AsyncRead + Unpin + Send>(
 ))]
 pub async fn run_volume_restore(
     db: &DatabaseConnection,
-    s3: &S3Service,
+    s3: &ObjectStore,
     job: VolumeRestoreJob,
 ) -> JobResult<VolumeRestoreResult> {
     info!(
@@ -1066,7 +1073,7 @@ impl<T> Drop for WhileWaiting<T> {
 /// every step said in `log`, the file `log_path`.
 async fn restore_volume(
     db: &DatabaseConnection,
-    s3: &S3Service,
+    s3: &ObjectStore,
     job: &VolumeRestoreJob,
     log: &Log<'_>,
     log_path: &str,
@@ -1315,7 +1322,7 @@ impl Printed {
 ))]
 pub async fn run_webserver_restore(
     db: &DatabaseConnection,
-    s3: &S3Service,
+    s3: &ObjectStore,
     job: WebServerRestoreJob,
 ) -> JobResult<WebServerRestoreResult> {
     info!(
@@ -1351,7 +1358,7 @@ pub async fn run_webserver_restore(
 /// does, with every step said in `log`, the file `log_path`.
 async fn restore_webserver(
     db: &DatabaseConnection,
-    s3: &S3Service,
+    s3: &ObjectStore,
     job: &WebServerRestoreJob,
     log: &Log<'_>,
     log_path: &str,
@@ -1652,6 +1659,7 @@ mod tests {
             server_id: None,
             log_path: None,
             deployment_id: None,
+            data_dir: None,
         };
         let json = serde_json::to_string(&job).expect("serialize");
         let deserialized: VolumeRestoreJob = serde_json::from_str(&json).expect("deserialize");

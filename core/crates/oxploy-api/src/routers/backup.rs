@@ -47,6 +47,8 @@ pub struct BackupResponse {
     pub wal_archiving: bool,
     /// Optional second S3 destination that receives a copy after the primary upload (BAK-013).
     pub replica_destination_id: Option<String>,
+    /// CPU percentage the dump compression may use (BAK-017); `None` is unbounded.
+    pub compression_cpu_percentage: Option<i32>,
     /// When this backup last completed successfully, as RFC 3339 (BAK-014).
     pub last_success_at: Option<String>,
 }
@@ -69,6 +71,7 @@ impl From<oxploy_infra::db::entities::backup::Model> for BackupResponse {
             database_type: database_type_to_str(m.database_type).to_owned(),
             wal_archiving: m.wal_archiving,
             replica_destination_id: m.replica_destination_id,
+            compression_cpu_percentage: m.compression_cpu_percentage,
             last_success_at,
         }
     }
@@ -248,6 +251,9 @@ pub struct CreateBackupRequest {
     /// destination, so the database can be restored to a moment (P08.S05).
     #[garde(skip)]
     pub wal_archiving: Option<bool>,
+    /// CPU percentage the dump compression may use, 1 to 100 (BAK-017).
+    #[garde(skip)]
+    pub compression_cpu_percentage: Option<i32>,
     /// Optional second S3 destination that receives a copy after the primary
     /// upload (P08.S04, BAK-013).
     #[garde(skip)]
@@ -302,6 +308,31 @@ pub async fn create_backup(
         && let Err(msg) = oxploy_jobs::scheduler::validate_cron_expression(schedule)
     {
         return Err(ApiError::BadRequest(msg));
+    }
+
+    // A backup with no destination and no inline credentials is local:
+    // its files live on this server's disk (BAK-016). WAL archiving and a
+    // replica both need a destination to ship to.
+    let is_local = body.bucket.as_deref().is_none_or(|b| b.is_empty())
+        && body.destination_id.as_deref().is_none_or(|d| d.is_empty());
+    if is_local && body.wal_archiving.unwrap_or(false) {
+        return Err(ApiError::BadRequest(
+            "wal_archiving needs an S3 destination: a local backup keeps no continuous archive"
+                .to_owned(),
+        ));
+    }
+    if is_local && body.replica_destination_id.as_deref().is_some_and(|d| !d.is_empty()) {
+        return Err(ApiError::BadRequest(
+            "replica_destination_id needs an S3 destination: a local backup has no primary to replicate from"
+                .to_owned(),
+        ));
+    }
+    if let Some(pct) = body.compression_cpu_percentage
+        && !(1..=100).contains(&pct)
+    {
+        return Err(ApiError::BadRequest(format!(
+            "compression_cpu_percentage must be between 1 and 100, got {pct}"
+        )));
     }
 
     // WAL archiving is of a PostgreSQL database's own server (P08.S05).
@@ -363,10 +394,9 @@ pub async fn create_backup(
             .ok_or_else(|| ApiError::NotFound(format!("destination {dest_id} not found")))?
             .destination_id
     } else {
-        return Err(ApiError::BadRequest(
-            "either destination_id or inline bucket/access_key/secret_key credentials are required"
-                .to_owned(),
-        ));
+        // No destination and no inline credentials: a local-only backup
+        // (BAK-016), kept on this server's disk under its retention.
+        String::new()
     };
 
     let replica_destination_id =
@@ -560,6 +590,7 @@ pub async fn create_backup(
             include_encryption_key: sea_orm::Set(true),
             wal_archiving: sea_orm::Set(body.wal_archiving.unwrap_or(false)),
             replica_destination_id: sea_orm::Set(replica_destination_id),
+            compression_cpu_percentage: sea_orm::Set(body.compression_cpu_percentage),
             created_at: sea_orm::NotSet,
             last_success_at: sea_orm::Set(None),
             missing_alert_sent_at: sea_orm::Set(None),
@@ -595,6 +626,8 @@ pub struct UpdateBackupRequest {
     /// Optional second S3 destination that receives a copy after the primary
     /// upload (P08.S04, BAK-013). Pass an empty string to remove the replica.
     pub replica_destination_id: Option<String>,
+    /// CPU percentage the dump compression may use, 1 to 100 (BAK-017).
+    pub compression_cpu_percentage: Option<i32>,
 }
 
 /// Update a backup configuration (schedule/enabled/retention/destination)
@@ -658,6 +691,26 @@ pub async fn update_backup(
         None
     };
 
+    // A destination_id written as an empty string makes the backup local
+    // (BAK-016); turning WAL archiving on for a local backup is refused,
+    // as is switching to local while its archive is on.
+    let switching_local = body.destination_id.as_deref() == Some("");
+    let effective_local =
+        switching_local || (body.destination_id.is_none() && existing.destination_id.is_empty());
+    if effective_local && body.wal_archiving.unwrap_or(existing.wal_archiving) {
+        return Err(ApiError::BadRequest(
+            "wal_archiving needs an S3 destination: a local backup keeps no continuous archive"
+                .to_owned(),
+        ));
+    }
+    if let Some(pct) = body.compression_cpu_percentage
+        && !(1..=100).contains(&pct)
+    {
+        return Err(ApiError::BadRequest(format!(
+            "compression_cpu_percentage must be between 1 and 100, got {pct}"
+        )));
+    }
+
     // WAL archiving is of a PostgreSQL database's own server (P08.S05). Turning it off
     // stops the shipping: the server goes on archiving into its spool until it is turned on
     // again.
@@ -689,8 +742,11 @@ pub async fn update_backup(
     if let Some(keep) = body.keep_latest_count {
         active.keep_latest_count = sea_orm::Set(Some(keep));
     }
-    if let Some(dest_id) = body.destination_id.filter(|d| !d.is_empty()) {
+    if let Some(dest_id) = body.destination_id {
         active.destination_id = sea_orm::Set(dest_id);
+    }
+    if let Some(pct) = body.compression_cpu_percentage {
+        active.compression_cpu_percentage = sea_orm::Set(Some(pct));
     }
     if let Some(replica_opt) = updated_replica {
         active.replica_destination_id = sea_orm::Set(replica_opt);
@@ -839,11 +895,7 @@ async fn s3_key_to_restore(
     if let Some(key) = requested.filter(|key| !key.is_empty()) {
         return Ok(key);
     }
-    let destination =
-        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
-            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
-        })?;
-    let s3 = destination_client(state, &destination).await?;
+    let s3 = backup_store(state, backup).await?;
     newest_backup_file(&s3, backup).await
 }
 
@@ -930,6 +982,7 @@ async fn queue_restore(
         deployment_id: Some(deployment.deployment_id.clone()),
         restore_to: to_a_moment.map(str::to_owned),
         overwrite,
+        data_dir: Some(state.config.data_dir.clone()),
     };
     let new_job = oxploy_jobs::queue::NewJob::new(
         oxploy_infra::db::entities::enums::JobKind::Restore,
@@ -1051,17 +1104,11 @@ pub async fn restore_compose_volume(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {compose_id} not found")))?;
 
-    // 2. Load destination for S3 config
-    let destination =
-        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
-            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
-        })?;
-
     // 3. Resolve the S3 key
     let s3_key = match body.s3_key {
         Some(key) if !key.is_empty() => key,
         _ => {
-            let s3 = destination_client(&state, &destination).await?;
+            let s3 = backup_store(&state, &backup).await?;
             newest_backup_file(&s3, &backup).await?
         }
     };
@@ -1077,6 +1124,7 @@ pub async fn restore_compose_volume(
         server_id: compose.server_id,
         log_path: None,
         deployment_id: None,
+        data_dir: Some(state.config.data_dir.clone()),
     };
 
     let new_job = oxploy_jobs::queue::NewJob::new(
@@ -1108,7 +1156,7 @@ pub async fn restore_compose_volume(
 /// an engine backup alike, and every page of its listing is read. Answered
 /// with 404 when the folder holds no file, and 502 when it cannot be listed.
 async fn newest_backup_file(
-    s3: &oxploy_infra::s3::S3Service,
+    s3: &oxploy_infra::s3::ObjectStore,
     backup: &oxploy_infra::db::entities::backup::Model,
 ) -> Result<String, ApiError> {
     oxploy_jobs::backup::newest_backup_file(s3, backup).await.map_err(|error| match error {
@@ -1797,17 +1845,11 @@ pub async fn restore_webserver(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
 
-    // 2. Load destination for S3 config
-    let destination =
-        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
-            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
-        })?;
-
     // 3. Resolve the S3 key
     let s3_key = match body.s3_key {
         Some(key) if !key.is_empty() => key,
         _ => {
-            let s3 = destination_client(&state, &destination).await?;
+            let s3 = backup_store(&state, &backup).await?;
             newest_backup_file(&s3, &backup).await?
         }
     };
@@ -1928,11 +1970,6 @@ pub async fn list_backup_files(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
 
-    let destination =
-        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
-            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
-        })?;
-
     // Build the list prefix from the backup config.
     let base_prefix = if backup.prefix.is_empty() {
         format!("backups/{}/", backup.app_name)
@@ -1940,19 +1977,7 @@ pub async fn list_backup_files(
         backup.prefix.clone()
     };
 
-    // Decrypt S3 credentials.
-    let enc_key = state.encryption_key.as_deref();
-    let access_key = crypto::decrypt_value(enc_key, &destination.access_key).map_err(|e| {
-        ApiError::Internal(format!("failed to decrypt destination access key: {e}"))
-    })?;
-    let secret_key =
-        crypto::decrypt_value(enc_key, &destination.secret_access_key).map_err(|e| {
-            ApiError::Internal(format!("failed to decrypt destination secret key: {e}"))
-        })?;
-
-    let s3 = oxploy_infra::s3::S3Service::for_destination(&destination, &access_key, &secret_key)
-        .await
-        .map_err(|e| ApiError::Upstream(format!("failed to create S3 client: {e}")))?;
+    let s3 = backup_store(&state, &backup).await?;
 
     // Every page is read, and the WAL segments of a continuous archive are left
     // out (P08.S05): they are thousands of small objects no one restores by
@@ -2067,6 +2092,11 @@ pub async fn download_url(
     let backup = find_backup_by_id(&state.db, &backup_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    if backup.destination_id.is_empty() {
+        return Err(ApiError::NotImplemented(
+            "a local backup has no download link: its files are on this server's disk".to_owned(),
+        ));
+    }
     let destination =
         find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
             ApiError::NotFound(format!("destination {} not found", backup.destination_id))
@@ -2091,7 +2121,7 @@ pub async fn download_url(
     // the WAL archive that lies beside the dumps (P08.S05).
     let s3_key = match params.s3_key.filter(|key| !key.is_empty()) {
         Some(key) => key,
-        None => newest_backup_file(&s3, &backup).await?,
+        None => newest_backup_file(&oxploy_infra::s3::ObjectStore::S3(s3.clone()), &backup).await?,
     };
     if !s3_key.starts_with(&folder) || s3_key.ends_with('/') {
         return Err(ApiError::BadRequest(format!(
@@ -2352,6 +2382,24 @@ pub struct RestorePlanParams {
     pub overwrite: Option<bool>,
 }
 
+/// The store a backup reads and writes: its S3 destination, or the local
+/// disk under the data directory for a local-only backup (BAK-016).
+async fn backup_store(
+    state: &AppState,
+    backup: &oxploy_infra::db::entities::backup::Model,
+) -> Result<oxploy_infra::s3::ObjectStore, ApiError> {
+    if backup.destination_id.is_empty() {
+        return Ok(oxploy_infra::s3::ObjectStore::Local(oxploy_infra::s3::LocalStore::new(
+            std::path::PathBuf::from(&state.config.data_dir).join("local-backups"),
+        )));
+    }
+    let destination =
+        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
+            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
+        })?;
+    Ok(oxploy_infra::s3::ObjectStore::S3(destination_client(state, &destination).await?))
+}
+
 /// The client of a backup's destination, with its keys read.
 async fn destination_client(
     state: &AppState,
@@ -2412,11 +2460,7 @@ pub async fn restore_plan(
         .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
     let (database_type, database_user, database_password, server_id) =
         resolve_database_credentials(&state.db, &backup, state.encryption_key.as_deref()).await?;
-    let destination =
-        find_destination_by_id(&state.db, &backup.destination_id).await?.ok_or_else(|| {
-            ApiError::NotFound(format!("destination {} not found", backup.destination_id))
-        })?;
-    let s3 = destination_client(&state, &destination).await?;
+    let s3 = backup_store(&state, &backup).await?;
     // A moment written as an empty string is no moment, as the restore reads it.
     let restore_to = params.restore_to.filter(|moment| !moment.is_empty());
     // A plan of a restore that names no file is the plan of the newest one,
@@ -2691,6 +2735,7 @@ mod tests {
                 include_encryption_key: false,
                 wal_archiving: false,
                 replica_destination_id: None,
+                compression_cpu_percentage: None,
                 created_at: time::OffsetDateTime::UNIX_EPOCH,
                 last_success_at: None,
                 missing_alert_sent_at: None,
@@ -2755,6 +2800,7 @@ mod tests {
             database_type: "postgres".to_string(),
             wal_archiving: false,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
             last_success_at: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
@@ -2785,6 +2831,7 @@ mod tests {
             database_type: "mysql".to_string(),
             wal_archiving: false,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
             last_success_at: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
@@ -2806,6 +2853,7 @@ mod tests {
             database_type: String::new(),
             wal_archiving: false,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
             last_success_at: None,
         };
         let json = serde_json::to_value(&resp).unwrap();
@@ -2828,6 +2876,7 @@ mod tests {
             database_type: "mongo".to_string(),
             wal_archiving: false,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
             last_success_at: None,
         };
         let serialized = serde_json::to_string(&resp).unwrap();
@@ -3537,6 +3586,7 @@ mod tests {
             database_type: "dt".into(),
             wal_archiving: false,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
             last_success_at: None,
         })
         .unwrap();

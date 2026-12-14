@@ -39,6 +39,7 @@ rcgen = { workspace = true }
 
 [dev-dependencies]
 oxploy-test-support = { path = "../oxploy-test-support" }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

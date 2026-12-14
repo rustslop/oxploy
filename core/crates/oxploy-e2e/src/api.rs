@@ -272,6 +272,9 @@ pub struct CreateBackup {
     /// The service inside a compose stack a backup is of (P08.S10).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_name: Option<String>,
+    /// CPU percentage the dump compression may use (P08.S03).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compression_cpu_percentage: Option<i32>,
 }
 
 /// `POST /servers`.

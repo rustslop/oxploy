@@ -76,6 +76,11 @@ pub enum S3Error {
     /// region where Bunny has no S3 endpoint.
     #[error("Bunny Storage has no S3 endpoint in the region '{region}'")]
     UnknownBunnyRegion { region: String },
+
+    /// The store cannot do what was asked of it (a local store has no
+    /// download link, P08.S03).
+    #[error("not supported: {0}")]
+    NotSupported(String),
 }
 
 /// A `provider` a destination names that the S3 client builds itself for.
@@ -771,5 +776,607 @@ impl S3Service {
             .map_err(|e| S3Error::GetFailed(e))?;
 
         Ok(presigned.uri().to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ObjectStore: S3, or the server's own disk for a local-only backup (P08.S03)
+// ---------------------------------------------------------------------------
+
+/// The store a backup reads and writes: an S3 destination, or the local
+/// disk under the data directory for a backup with no destination
+/// (`destination_id` empty, BAK-016). The backup and restore jobs speak
+/// this one surface to either.
+#[derive(Debug, Clone)]
+pub enum ObjectStore {
+    /// An S3-compatible destination.
+    S3(S3Service),
+    /// Files under a root directory, keys as relative paths under it.
+    Local(LocalStore),
+}
+
+impl ObjectStore {
+    /// Whether this store is the local disk.
+    #[must_use]
+    pub fn is_local(&self) -> bool {
+        matches!(self, Self::Local(_))
+    }
+
+    /// The bucket name, or `local` for the disk store.
+    #[must_use]
+    pub fn bucket(&self) -> &str {
+        match self {
+            Self::S3(s3) => s3.bucket(),
+            Self::Local(_) => "local",
+        }
+    }
+
+    /// Write one whole object.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot take the object.
+    pub async fn put_object(&self, key: &str, data: &[u8]) -> Result<(), S3Error> {
+        match self {
+            Self::S3(s3) => s3.put_object(key, data).await,
+            Self::Local(local) => local.put_object(key, data).await,
+        }
+    }
+
+    /// Begin streaming one object in.
+    #[must_use]
+    pub fn start_stream_upload(&self, key: &str) -> StreamUploader {
+        match self {
+            Self::S3(s3) => StreamUploader::S3(s3.start_stream_upload(key)),
+            Self::Local(local) => StreamUploader::Local(local.start_stream_upload(key)),
+        }
+    }
+
+    /// Open one object for streaming out.
+    ///
+    /// # Errors
+    ///
+    /// When the object is not there or cannot be read.
+    pub async fn get_object_stream(&self, key: &str) -> Result<ObjectStream, S3Error> {
+        match self {
+            Self::S3(s3) => s3.get_object_stream(key).await.map(ObjectStream::S3),
+            Self::Local(local) => local.get_object_stream(key).await,
+        }
+    }
+
+    /// Read one whole object.
+    ///
+    /// # Errors
+    ///
+    /// When the object is not there or cannot be read.
+    pub async fn get_object(&self, key: &str) -> Result<Vec<u8>, S3Error> {
+        match self {
+            Self::S3(s3) => s3.get_object(key).await,
+            Self::Local(local) => local.get_object(key).await,
+        }
+    }
+
+    /// Delete one object; a missing object is not an error.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot delete it.
+    pub async fn delete_object(&self, key: &str) -> Result<(), S3Error> {
+        match self {
+            Self::S3(s3) => s3.delete_object(key).await,
+            Self::Local(local) => local.delete_object(key).await,
+        }
+    }
+
+    /// The size of one object, or `None` where there is none.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot be asked.
+    pub async fn object_size(&self, key: &str) -> Result<Option<u64>, S3Error> {
+        match self {
+            Self::S3(s3) => s3.object_size(key).await,
+            Self::Local(local) => local.object_size(key).await,
+        }
+    }
+
+    /// Every object under `prefix`, every page of the listing.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot be listed.
+    pub async fn list_every_object_with_sizes(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<ObjectInfo>, S3Error> {
+        match self {
+            Self::S3(s3) => s3.list_every_object_with_sizes(prefix).await,
+            Self::Local(local) => local.list_every_object_with_sizes(prefix).await,
+        }
+    }
+
+    /// The size of one object and when it was written, where there is one.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot be asked.
+    pub async fn object_summary(&self, key: &str) -> Result<Option<ObjectSummary>, S3Error> {
+        match self {
+            Self::S3(s3) => s3.object_summary(key).await,
+            Self::Local(local) => local.object_summary(key).await,
+        }
+    }
+
+    /// The first `max_bytes` of one object, where there is one.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot be asked or read.
+    pub async fn object_head(&self, key: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, S3Error> {
+        match self {
+            Self::S3(s3) => s3.object_head(key, max_bytes).await,
+            Self::Local(local) => local.object_head(key, max_bytes).await,
+        }
+    }
+
+    /// Copy one object onto another key.
+    ///
+    /// # Errors
+    ///
+    /// When the object is not there or cannot be copied.
+    pub async fn copy_object(&self, from_key: &str, to_key: &str) -> Result<(), S3Error> {
+        match self {
+            Self::S3(s3) => s3.copy_object(from_key, to_key).await,
+            Self::Local(local) => local.copy_object(from_key, to_key).await,
+        }
+    }
+
+    /// A signed download link. A local object has no link: it is on this
+    /// server's disk, and the API answers so (501) where it is asked.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot sign, or is the local disk.
+    pub async fn presigned_url(&self, key: &str, expires_in: Duration) -> Result<String, S3Error> {
+        match self {
+            Self::S3(s3) => s3.presigned_url(key, expires_in).await,
+            Self::Local(_) => Err(S3Error::NotSupported(
+                "a local backup has no download link: its files are on this server's disk"
+                    .to_owned(),
+            )),
+        }
+    }
+}
+
+/// A streaming upload into an [`ObjectStore`].
+#[derive(Debug)]
+pub enum StreamUploader {
+    /// A multipart upload into S3.
+    S3(S3StreamUploader),
+    /// A file being written under the local store's root.
+    Local(LocalUploader),
+}
+
+impl StreamUploader {
+    /// Feed one chunk.
+    ///
+    /// # Errors
+    ///
+    /// When the chunk cannot be taken.
+    pub async fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), S3Error> {
+        match self {
+            Self::S3(uploader) => uploader.write_chunk(chunk).await,
+            Self::Local(uploader) => uploader.write_chunk(chunk).await,
+        }
+    }
+
+    /// Finish the upload; answers how many bytes it wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the object cannot be completed.
+    pub async fn finish(self) -> Result<u64, S3Error> {
+        match self {
+            Self::S3(uploader) => uploader.finish().await,
+            Self::Local(uploader) => uploader.finish().await,
+        }
+    }
+
+    /// Abort the upload, leaving no object behind.
+    pub async fn abort(self) {
+        match self {
+            Self::S3(uploader) => uploader.abort().await,
+            Self::Local(uploader) => uploader.abort().await,
+        }
+    }
+}
+
+/// A streaming download from an [`ObjectStore`].
+#[derive(Debug)]
+pub enum ObjectStream {
+    /// An S3 response body.
+    S3(S3ObjectStream),
+    /// A file of the local store.
+    Local(tokio::fs::File),
+}
+
+impl ObjectStream {
+    /// The body as a streaming reader.
+    #[must_use]
+    pub fn into_async_read(self) -> Box<dyn tokio::io::AsyncRead + Send + Unpin> {
+        match self {
+            Self::S3(stream) => Box::new(stream.into_async_read()),
+            Self::Local(file) => Box::new(file),
+        }
+    }
+}
+
+/// The local-disk store behind a backup with no destination (BAK-016):
+/// objects are files under one root, keys are paths under it.
+#[derive(Debug, Clone)]
+pub struct LocalStore {
+    root: std::path::PathBuf,
+}
+
+impl LocalStore {
+    /// A store rooted at `root` (created on first write).
+    #[must_use]
+    pub fn new(root: std::path::PathBuf) -> Self {
+        Self { root }
+    }
+
+    /// The root objects live under.
+    #[must_use]
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
+    fn not_found(&self, key: &str) -> S3Error {
+        S3Error::NotFound { bucket: "local".to_owned(), key: key.to_owned() }
+    }
+
+    /// The path of `key` under the root. A key is a path the backup jobs
+    /// mint, or one a restore request names: anything that would leave the
+    /// root (`..`, an absolute path, a backslash) is refused as not found.
+    fn object_path(&self, key: &str) -> Result<std::path::PathBuf, S3Error> {
+        let mut path = self.root.clone();
+        for segment in key.split('/') {
+            if segment.is_empty() || segment == "." {
+                continue;
+            }
+            if segment == ".." || segment.contains('\\') {
+                return Err(self.not_found(key));
+            }
+            path.push(segment);
+        }
+        if path == self.root {
+            return Err(self.not_found(key));
+        }
+        Ok(path)
+    }
+
+    fn io_err(&self, key: &str, error: &std::io::Error) -> S3Error {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            self.not_found(key)
+        } else {
+            S3Error::BodyReadError(format!("local object {key}: {error}"))
+        }
+    }
+
+    /// Write one whole object.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be written.
+    pub async fn put_object(&self, key: &str, data: &[u8]) -> Result<(), S3Error> {
+        let path = self.object_path(key)?;
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| S3Error::BodyReadError(format!("local object {key}: {e}")))?;
+        }
+        tokio::fs::write(&path, data)
+            .await
+            .map_err(|e| S3Error::BodyReadError(format!("local object {key}: {e}")))
+    }
+
+    /// Begin streaming one object in; the file is made on the first chunk.
+    #[must_use]
+    pub fn start_stream_upload(&self, key: &str) -> LocalUploader {
+        LocalUploader {
+            store: self.clone(),
+            key: key.to_owned(),
+            tmp_path: None,
+            file: None,
+            total: 0,
+        }
+    }
+
+    /// Open one object for streaming out.
+    ///
+    /// # Errors
+    ///
+    /// When the object is not there or cannot be read.
+    pub async fn get_object_stream(&self, key: &str) -> Result<ObjectStream, S3Error> {
+        let path = self.object_path(key)?;
+        let file = tokio::fs::File::open(&path).await.map_err(|e| self.io_err(key, &e))?;
+        Ok(ObjectStream::Local(file))
+    }
+
+    /// Read one whole object.
+    ///
+    /// # Errors
+    ///
+    /// When the object is not there or cannot be read.
+    pub async fn get_object(&self, key: &str) -> Result<Vec<u8>, S3Error> {
+        let path = self.object_path(key)?;
+        tokio::fs::read(&path).await.map_err(|e| self.io_err(key, &e))
+    }
+
+    /// Delete one object; a missing object is not an error.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be removed for another reason.
+    pub async fn delete_object(&self, key: &str) -> Result<(), S3Error> {
+        let path = self.object_path(key)?;
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(self.io_err(key, &e)),
+        }
+    }
+
+    /// The size of one object, or `None` where there is none.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot be asked.
+    pub async fn object_size(&self, key: &str) -> Result<Option<u64>, S3Error> {
+        match self.object_path(key) {
+            Err(_) => Ok(None),
+            Ok(path) => match tokio::fs::metadata(&path).await {
+                Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
+                Ok(_) => Ok(None),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(self.io_err(key, &e)),
+            },
+        }
+    }
+
+    /// Every object under `prefix`.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot be listed.
+    pub async fn list_every_object_with_sizes(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<ObjectInfo>, S3Error> {
+        let base = if prefix.is_empty() {
+            self.root.clone()
+        } else {
+            // A folder prefix may end in a slash; the path under the root is
+            // the same either way, and a traversal prefix lists nothing.
+            match self.object_path(prefix.trim_end_matches('/')) {
+                Ok(path) => path,
+                Err(_) => return Ok(Vec::new()),
+            }
+        };
+        let mut found = Vec::new();
+        collect_objects(&self.root, &base, &mut found);
+        found.retain(|object| object.key.starts_with(prefix));
+        found.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(found)
+    }
+
+    /// The size of one object and when it was written, where there is one.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot be asked.
+    pub async fn object_summary(&self, key: &str) -> Result<Option<ObjectSummary>, S3Error> {
+        let Ok(path) = self.object_path(key) else { return Ok(None) };
+        match tokio::fs::metadata(&path).await {
+            Ok(meta) if meta.is_file() => Ok(Some(ObjectSummary {
+                size_bytes: meta.len(),
+                last_modified_secs: meta
+                    .modified()
+                    .ok()
+                    .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|dur| i64::try_from(dur.as_secs()).unwrap_or(i64::MAX)),
+            })),
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(self.io_err(key, &e)),
+        }
+    }
+
+    /// The first `max_bytes` of one object, where there is one.
+    ///
+    /// # Errors
+    ///
+    /// When the store cannot be asked or read.
+    pub async fn object_head(&self, key: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, S3Error> {
+        use tokio::io::AsyncReadExt as _;
+        let Some(bytes) = self.object_size(key).await? else { return Ok(None) };
+        let take = usize::try_from(bytes.min(max_bytes)).unwrap_or(usize::MAX);
+        let mut file = match self.get_object_stream(key).await {
+            Ok(ObjectStream::Local(file)) => file,
+            Ok(ObjectStream::S3(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut buf = vec![0u8; take];
+        let read = file.read(&mut buf).await.map_err(|e| self.io_err(key, &e))?;
+        buf.truncate(read);
+        Ok(Some(buf))
+    }
+
+    /// Copy one object onto another key.
+    ///
+    /// # Errors
+    ///
+    /// When the object is not there or cannot be copied.
+    pub async fn copy_object(&self, from_key: &str, to_key: &str) -> Result<(), S3Error> {
+        let data = self.get_object(from_key).await?;
+        self.put_object(to_key, &data).await
+    }
+}
+
+/// Every file under `dir`, as objects keyed from `root`.
+fn collect_objects(root: &std::path::Path, dir: &std::path::Path, found: &mut Vec<ObjectInfo>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_objects(root, &path, found);
+        } else if path.is_file()
+            && let Ok(meta) = entry.metadata()
+        {
+            let key = path
+                .strip_prefix(root)
+                .map_or_else(|_| String::new(), |rel| rel.to_string_lossy().replace('\\', "/"));
+            if !key.is_empty() {
+                found.push(ObjectInfo { key, size_bytes: meta.len() });
+            }
+        }
+    }
+}
+
+/// A streaming upload into a [`LocalStore`]: chunks land in a `.part` file
+/// beside the object and are renamed onto it at [`LocalUploader::finish`],
+/// so a reader never sees a half-written backup.
+#[derive(Debug)]
+pub struct LocalUploader {
+    store: LocalStore,
+    key: String,
+    tmp_path: Option<std::path::PathBuf>,
+    file: Option<tokio::fs::File>,
+    total: u64,
+}
+
+impl LocalUploader {
+    async fn ensure_open(&mut self) -> Result<(), S3Error> {
+        if self.file.is_some() {
+            return Ok(());
+        }
+        let path = self.store.object_path(&self.key)?;
+        if let Some(parent) = path.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| S3Error::BodyReadError(format!("local object {}: {e}", self.key)))?;
+        }
+        let tmp = path.with_extension(format!("part{}", std::process::id()));
+        let file = tokio::fs::File::create(&tmp)
+            .await
+            .map_err(|e| S3Error::BodyReadError(format!("local object {}: {e}", self.key)))?;
+        self.tmp_path = Some(tmp);
+        self.file = Some(file);
+        Ok(())
+    }
+
+    /// Feed one chunk.
+    ///
+    /// # Errors
+    ///
+    /// When the chunk cannot be written.
+    pub async fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), S3Error> {
+        use tokio::io::AsyncWriteExt as _;
+        self.ensure_open().await?;
+        let Some(file) = self.file.as_mut() else {
+            return Err(S3Error::BodyReadError(format!(
+                "local object {}: upload not open",
+                self.key
+            )));
+        };
+        file.write_all(chunk)
+            .await
+            .map_err(|e| S3Error::BodyReadError(format!("local object {}: {e}", self.key)))?;
+        self.total = self.total.saturating_add(u64::try_from(chunk.len()).unwrap_or(0));
+        Ok(())
+    }
+
+    /// Finish the upload: flush, then rename onto the object.
+    ///
+    /// # Errors
+    ///
+    /// When the object cannot be completed.
+    pub async fn finish(mut self) -> Result<u64, S3Error> {
+        use tokio::io::AsyncWriteExt as _;
+        self.ensure_open().await?;
+        if let Some(mut file) = self.file.take() {
+            file.flush()
+                .await
+                .map_err(|e| S3Error::BodyReadError(format!("local object {}: {e}", self.key)))?;
+        }
+        let Some(tmp) = self.tmp_path.take() else {
+            return Err(S3Error::BodyReadError(format!(
+                "local object {}: upload not open",
+                self.key
+            )));
+        };
+        let path = self.store.object_path(&self.key)?;
+        tokio::fs::rename(&tmp, &path)
+            .await
+            .map_err(|e| S3Error::BodyReadError(format!("local object {}: {e}", self.key)))?;
+        Ok(self.total)
+    }
+
+    /// Abort the upload, removing the partial file.
+    pub async fn abort(mut self) {
+        self.file.take();
+        if let Some(tmp) = self.tmp_path.take() {
+            let _ = tokio::fs::remove_file(tmp).await;
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod local_store_tests {
+    use super::*;
+
+    /// P08.S03, BAK-016: a local store round-trips objects on disk: stream
+    /// up, list, size, read back, delete.
+    #[tokio::test]
+    async fn a_local_store_round_trips_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ObjectStore::Local(LocalStore::new(dir.path().to_path_buf()));
+        let mut upload = store.start_stream_upload("backups/app/postgres/20261212_000000.dump");
+        upload.write_chunk(b"PGDMP-one").await.unwrap();
+        upload.write_chunk(b"-two").await.unwrap();
+        assert_eq!(upload.finish().await.unwrap(), 13);
+        store.put_object("backups/app/postgres/20261212_010000.key.txt", b"secret").await.unwrap();
+
+        let listed = store.list_every_object_with_sizes("backups/app/postgres/").await.unwrap();
+        assert_eq!(listed.len(), 2, "both objects listed: {listed:?}");
+        assert_eq!(
+            store.object_size("backups/app/postgres/20261212_000000.dump").await.unwrap(),
+            Some(13)
+        );
+        let head = store.object_head("backups/app/postgres/20261212_000000.dump", 5).await.unwrap();
+        assert_eq!(head.as_deref(), Some(&b"PGDMP"[..]));
+        let body = store.get_object("backups/app/postgres/20261212_000000.dump").await.unwrap();
+        assert_eq!(body, b"PGDMP-one-two");
+
+        use tokio::io::AsyncReadExt as _;
+        let mut streamed = Vec::new();
+        store
+            .get_object_stream("backups/app/postgres/20261212_010000.key.txt")
+            .await
+            .unwrap()
+            .into_async_read()
+            .read_to_end(&mut streamed)
+            .await
+            .unwrap();
+        assert_eq!(streamed, b"secret");
+
+        store.delete_object("backups/app/postgres/20261212_000000.dump").await.unwrap();
+        assert_eq!(
+            store.object_size("backups/app/postgres/20261212_000000.dump").await.unwrap(),
+            None
+        );
+        // A traversal key never escapes the root.
+        assert!(store.object_size("../escape.dump").await.unwrap().is_none());
     }
 }

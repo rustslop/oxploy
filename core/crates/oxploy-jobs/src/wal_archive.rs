@@ -534,7 +534,7 @@ pub(crate) async fn take_base_backup(
         .await?;
     let size_bytes = crate::backup::stream_exec_to_s3(
         exec,
-        s3,
+        &oxploy_infra::s3::ObjectStore::S3(s3.clone()),
         tar_key,
         &format!("pg_basebackup of {container}"),
         log,
@@ -607,7 +607,7 @@ pub async fn ship_spool(
         let exec = docker.start_exec_output(container, &["cat", &path], &[]).await?;
         crate::backup::stream_exec_to_s3(
             exec,
-            s3,
+            &oxploy_infra::s3::ObjectStore::S3(s3.clone()),
             &format!("{prefix}{name}"),
             &format!("the WAL segment {name} of {container}"),
             &nothing,

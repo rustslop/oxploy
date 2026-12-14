@@ -330,6 +330,7 @@ pub async fn create_backup(
         include_encryption_key: Set(true),
         wal_archiving: Set(false),
         replica_destination_id: Set(None),
+        compression_cpu_percentage: Set(None),
         created_at: NotSet,
         last_success_at: Set(None),
         missing_alert_sent_at: Set(None),

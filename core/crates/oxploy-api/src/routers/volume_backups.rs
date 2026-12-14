@@ -14,7 +14,7 @@ use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::{JobKind, ServiceType};
 use oxploy_infra::db::entities::volume_backup;
-use oxploy_infra::s3::S3Service;
+use oxploy_infra::s3::{LocalStore, ObjectStore, S3Service};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -154,7 +154,7 @@ pub struct CreateVolumeBackupRequest {
     pub cron_expression: String,
     #[garde(skip)]
     pub turn_off: Option<bool>,
-    #[garde(length(min = 1, max = 255))]
+    #[garde(length(max = 255))]
     pub destination_id: String,
     #[garde(skip)]
     pub application_id: Option<String>,
@@ -409,7 +409,7 @@ pub async fn update_volume_backup(
     if reset_missing_alert {
         active.missing_alert_sent_at = Set(None);
     }
-    if let Some(destination_id) = body.destination_id.filter(|d| !d.is_empty()) {
+    if let Some(destination_id) = body.destination_id {
         active.destination_id = Set(destination_id);
     }
     if let Some(replica_opt) = updated_replica {
@@ -600,6 +600,7 @@ pub async fn restore_volume_backup_with_logs(
         server_id: server_id.clone(),
         log_path: Some(log_path.clone()),
         deployment_id: Some(deployment.deployment_id.clone()),
+        data_dir: Some(state.config.data_dir.clone()),
     };
     let new_job = oxploy_jobs::queue::NewJob::new(
         JobKind::VolumeRestore,
@@ -654,7 +655,12 @@ fn job_error(error: oxploy_jobs::JobError) -> ApiError {
 async fn s3_of(
     state: &AppState,
     backup: &oxploy_infra::db::entities::volume_backup::Model,
-) -> Result<S3Service, ApiError> {
+) -> Result<ObjectStore, ApiError> {
+    if backup.destination_id.is_empty() {
+        return Ok(ObjectStore::Local(LocalStore::new(
+            std::path::PathBuf::from(&state.config.data_dir).join("local-backups"),
+        )));
+    }
     let destination = oxploy_infra::db::services::infra::find_destination_by_id(
         &state.db,
         &backup.destination_id,
@@ -671,9 +677,11 @@ async fn s3_of(
         crate::crypto::decrypt_value(key, &destination.secret_access_key).map_err(|e| {
             ApiError::Internal(format!("failed to decrypt destination secret key: {e}"))
         })?;
-    S3Service::for_destination(&destination, &access_key, &secret_key)
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to create S3 client: {e}")))
+    Ok(ObjectStore::S3(
+        S3Service::for_destination(&destination, &access_key, &secret_key)
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to create S3 client: {e}")))?,
+    ))
 }
 
 /// The newest archive of the volume of `backup` in its destination, as the

@@ -17,7 +17,7 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use oxploy_infra::db::entities::backup;
 use oxploy_infra::docker::DockerClient;
-use oxploy_infra::s3::S3Service;
+use oxploy_infra::s3::{ObjectStore, S3Service};
 use oxploy_infra::server::ServerContext;
 use sea_orm::DatabaseConnection;
 use serde::Serialize;
@@ -779,7 +779,7 @@ async fn choose_moment(
 /// is in the plan: [`RestorePlan::errors`] says why the restore is refused.
 pub async fn plan_restore(
     db: &DatabaseConnection,
-    s3: &S3Service,
+    s3: &ObjectStore,
     backup: &backup::Model,
     target: &RestoreTarget,
     request: &RestoreRequest,
@@ -845,6 +845,12 @@ pub async fn plan_restore(
         ));
         return Ok(plan);
     }
+    if pitr && s3.is_local() {
+        plan.refuse(
+            "a local backup keeps no continuous archive in a destination to replay: restore its dump instead",
+        );
+        return Ok(plan);
+    }
     if pitr && !backup.wal_archiving {
         plan.refuse(format!(
             "WAL archiving is off for the backup {}: turn it on, and run the backup once, before \
@@ -875,7 +881,13 @@ pub async fn plan_restore(
     }
 
     let moment = if pitr {
-        match choose_moment(s3, backup, request.restore_to.as_deref().unwrap_or_default()).await {
+        let ObjectStore::S3(s3_service) = s3 else {
+            plan.refuse("a local backup keeps no continuous archive in a destination to replay");
+            return Ok(plan);
+        };
+        match choose_moment(s3_service, backup, request.restore_to.as_deref().unwrap_or_default())
+            .await
+        {
             Ok((moment, time)) => {
                 plan.backup.base_backup = Some(moment.base.tar_key.clone());
                 plan.backup.size_bytes = Some(moment.base.manifest.size_bytes);

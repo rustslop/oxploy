@@ -38,8 +38,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "com.docker.compose.project.config_files".to_owned(),
             file.display().to_string(),
         );
-        let docker = env.inner().ok_or_else(|| Failure::new("no inner daemon"))?;
-        crate::docker::ensure_image(docker, "busybox:1.37")
+        let docker = env.inner().ok_or_else(|| Failure::new("no inner daemon"))?.clone();
+        crate::docker::ensure_image(&docker, "busybox:1.37")
             .await
             .map_err(|e| Failure::new(format!("pull busybox for the external container: {e}")))?;
         let created = docker

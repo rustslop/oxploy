@@ -30,8 +30,33 @@ async fn via_proxy(
     let empty =
         Answer { status: 0, location: String::new(), body: String::new(), cookies: Vec::new() };
     let Some(proxy) = env.traefik() else { return empty };
-    let mut request =
-        client.get(format!("http://{proxy}{path}")).header(reqwest::header::HOST, host);
+    // On Caddy the auth domain is served over HTTPS with its uploaded
+    // certificate: ask it there, by SNI, with certificates unchecked.
+    let tls_client;
+    let client = if env.proxy() == "caddy" && host == "auth.e2e.test" {
+        match (
+            env.traefik_secure(),
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .danger_accept_invalid_certs(true)
+                .resolve(host, env.traefik_secure().unwrap_or(proxy))
+                .build(),
+        ) {
+            (Some(_), Ok(c)) => {
+                tls_client = c;
+                &tls_client
+            }
+            _ => client,
+        }
+    } else {
+        client
+    };
+    let url = if env.proxy() == "caddy" && host == "auth.e2e.test" {
+        format!("https://{host}{path}")
+    } else {
+        format!("http://{proxy}{path}")
+    };
+    let mut request = client.get(url).header(reqwest::header::HOST, host);
     if !cookies.is_empty() {
         request = request.header(reqwest::header::COOKIE, cookies.join("; "));
     }

@@ -423,3 +423,34 @@ async fn managed_dns_records_follow_an_applications_move() {
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].get("content").and_then(Value::as_str), Some("1.2.3.20"), "{got:?}");
 }
+
+#[tokio::test]
+async fn dns_check_warning_on_domain_create() {
+    if common::skip_without_database().await {
+        return;
+    }
+    let fx = fixture().await;
+    // A host that does not resolve to this server (1.2.3.4, set by the
+    // fixture) warns in the create answer and never blocks the row.
+    let (status, answer) = call(
+        &fx.state,
+        "POST",
+        "/domains",
+        Some(&fx.token),
+        Some(
+            &json!({
+                "host": "missing.example.invalid",
+                "https": true,
+                "port": 443,
+                "certificate_type": "letsencrypt",
+                "application_id": fx.app,
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let warning = answer.pointer("/dns_check/warning").and_then(Value::as_str).unwrap_or("");
+    assert!(!warning.is_empty(), "{answer}");
+    assert!(warning.contains("missing.example.invalid"), "{warning}");
+}

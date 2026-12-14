@@ -499,6 +499,7 @@ pub async fn command_works(
 ) -> Result<(), Failure> {
     let variables = Vec::new();
     let started = Instant::now();
+    let mut missing_since: Option<Instant> = None;
     let mut last = String::from("nothing answered yet");
     loop {
         let over = started.elapsed() >= DATABASE_READY;
@@ -511,17 +512,28 @@ pub async fn command_works(
                 return Ok(());
             }
             Ok(result) => {
+                missing_since = None;
                 last = last_line(&result.output());
                 over.then(|| too_long(&last))
             }
             // No running container answered to that name. An accepted deploy started one, so it
             // exited or it is gone, unless this one command could not be run and it is still there.
+            // Missing is not gone at once: the deploy job may still be pulling
+            // the image, and no container exists until the pull finishes. Give
+            // it a grace window before calling it missing for good.
             Err(_) => match env.container_exit(name).await? {
                 ContainerExit::Stopped(code, line) => {
                     Some(format!("the container exited with code {code}; last log line: {line}"))
                 }
-                ContainerExit::Missing => Some(format!("there is no container named {name}")),
-                ContainerExit::Running => over.then(|| too_long(&last)),
+                ContainerExit::Missing => {
+                    let since = *missing_since.get_or_insert_with(Instant::now);
+                    (since.elapsed() >= Duration::from_secs(180))
+                        .then(|| format!("there is no container named {name}"))
+                }
+                ContainerExit::Running => {
+                    missing_since = None;
+                    over.then(|| too_long(&last))
+                }
             },
         };
         if let Some(detail) = failed {

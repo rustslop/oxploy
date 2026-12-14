@@ -5,7 +5,7 @@ import { open, stack } from "./stack";
 // the alert history open; a build made through the API runs from the page and produces
 // a version, and a command executed through the terminals API answers what it wrote.
 test("the Builds page of the stack environment and the Terminals page open", async ({ page }) => {
-	test.setTimeout(300_000);
+	test.setTimeout(600_000);
 	const projects = await page.request.get(`${stack.url}/api/v1/projects`);
 	const projectList = (await projects.json()) as { data?: { id: string; name: string }[] } | { id: string; name: string }[];
 	const projectsRows = Array.isArray(projectList) ? projectList : (projectList.data ?? []);

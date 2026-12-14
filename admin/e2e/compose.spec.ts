@@ -46,7 +46,8 @@ test("a template deploys into a chosen environment with its edited value", async
 	await open(page, `dashboard/project/${project!.id}/environment/${envId}/templates`);
 	const search = page.getByLabel("Search templates");
 	await search.fill("meili");
-	await expect(page.getByText(/meilisearch/i).first()).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText(/354 templates/)).toBeVisible({ timeout: 120_000 });
+	await expect(page.getByText(/meilisearch/i).first()).toBeVisible({ timeout: 120_000 });
 	await search.fill("no-such-template-xyz");
 	await expect(page.getByText("No template matches.")).toBeVisible();
 

@@ -10,13 +10,13 @@ test("the Notifications page lists a channel and shows digest, routes and test-a
 	});
 	const channelBody = (await created.json()) as { channel_id?: string; notification_id?: string };
 	expect(created.ok(), "the channel is made").toBe(true);
-	let channelId = channelBody.channel_id;
-	if (!channelId) {
-		const channels = await page.request.get(`${stack.url}/api/v1/notifications`);
-		const listBody = (await channels.json()) as { data?: { id: string; name?: string }[] } | { id: string; name?: string }[];
-		const rows = Array.isArray(listBody) ? listBody : (listBody.data ?? []);
-		channelId = rows.find((row) => row.name === "E2E Slack")?.id;
-	}
+	// The id a routing rule names is the one the page lists for the channel, which the
+	// create answer's channel_id is not necessarily.
+	void channelBody;
+	const channels = await page.request.get(`${stack.url}/api/v1/notifications`);
+	const listBody = (await channels.json()) as { data?: { id: string; name?: string }[] } | { id: string; name?: string }[];
+	const rows = Array.isArray(listBody) ? listBody : (listBody.data ?? []);
+	const channelId = rows.find((row) => row.name === "E2E Slack")?.id;
 	expect(channelId, "the slack channel has an id").toBeTruthy();
 
 	await open(page, "dashboard/settings/notifications");

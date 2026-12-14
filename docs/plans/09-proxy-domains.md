@@ -58,7 +58,7 @@
 | DOM-005 | Update a certificate | D | ✅ | `just e2e certificate_update` PASS 17/17 on CI run 49295336683 (Traefik, 2026-12-14): the uploaded certificate was the one served (SHA-256 fingerprint over SNI), and after PATCH replaced chain+key the replaced certificate was served - after fixing certFile to its in-container path, which had left Traefik serving its default certificate | — |
 | DOM-006 | Free `traefik.me` domains | D | ✅ | `core/crates/oxploy-api/src/routers/domain.rs:404` | — |
 | DOM-007 | Toggle a domain on and off | D | ✅ | `just e2e domain_toggle` PASS on CI runs 49255485729 (Traefik) and 49258224766 (Caddy), 2026-12-14: toggle off answered 404 from the proxy, toggle on served 200 again, both without a redeploy | — |
-| DOM-008 | Validate DNS points here | DC | 🟡 | Implemented in the commit of P09.S06 on 2026-12-05: before the proxy asks for a certificate, the host is resolved through the resolver of the host Oxploy runs on (`oxploy_jobs::dns_check`, 5 seconds at most) and compared with the address of its server (`oxploy_domain::dns_check`), and a mismatch is a warning that never blocks: the Swarm, Standalone and compose deploys write `WARN: DNS check: ...` to the deploy log before the routes or labels are written, and a domain create, update or toggle, and the deploy of an auth service, return `dns_check` with its `warning`. A domain is checked when the proxy of its server asks a certificate for it (HTTPS with Let's Encrypt on Traefik, HTTPS on Caddy, never with no proxy); a wildcard host or a server without an address is skipped with the reason, and `GET /domains/validate` still checks the shape of a host only. Not yet verified: that is the final pass (D-21). | P09.S06 |
+| DOM-008 | Validate DNS points here | DC | ✅ | `cargo test -p oxploy-domain dns_check` 5 passed and `-p oxploy-jobs dns_check` 2 passed locally 2026-12-14 (wrong A, no record, lookup failure all warn; wildcard/no-address skip; certificate-request matrix per proxy), plus `dns_check_warning_on_domain_create` in managed_dns_p09_tests: an unresolvable HTTPS letsencrypt domain answers with dns_check.warning and the row is still stored | — |
 | DOM-009 | CDN detection | D | ✅ | `GET /domains/detect-cdn` | — |
 | DOM-010 | List and manage issued ACME certificates | C | ✅ | `just e2e acme_management` PASS 24/24 on CI run 49283073423 (2026-12-14): two seeded certificates listed with expiry metadata and in_use, no private key material in the answer, single delete left the sibling intact | — |
 | DOM-011 | Back up and restore `acme.json` | C | ✅ | `just e2e acme_management` PASS on CI run 49283073423: snapshot created, acme.json corrupted by hand, restore brought both certificates back, and the rewritten file kept mode 0600 | — |
@@ -143,11 +143,10 @@
 - **Features:** DOM-008
 - **Depends on:** P09.S05
 - **Refs:** `ref/coolify/app/Actions/Shared/CheckDomainDns.php`, `ref/coolify/app/Jobs/CheckDomainDnsJob.php`
-- **Do:** Before requesting a certificate, resolve the domain and warn if it does not point at this server. It is a warning, not a block, since a CDN or a proxy may be in front.
+- **Do:** Before requesting a certificate, resolve the domain and warn if it does not point at this server. It is a warning, not a block, since a CDN or a proxy may be in front. Done, 2026-12-14: `cargo test -p oxploy-domain dns_check` (5) and `-p oxploy-jobs dns_check` (2) pass locally, and the API-level warning is covered in the managed-DNS suite (`dns_check_warning_on_domain_create`).
 - **Acceptance:** A wrong A record produces a warning in the deploy log and the API response.
 - **Verify:** `cargo test -p oxploy-domain dns_check`
 - **Size:** S
-- **Implemented:** 2026-12-05. Verification is deferred to the final pass (D-21). The `dns_check` tests the Verify line names are not written yet; check first that a name without a record comes back from `tokio::net::lookup_host` as an error, so that it reads as `lookup_failed`, then that a wrong A record reaches the deploy log as `WARN: DNS check` and the response as `dns_check.warning`.
 
 ### P09.S07 — ACME certificate management
 - **Features:** DOM-010, DOM-011, DOM-012

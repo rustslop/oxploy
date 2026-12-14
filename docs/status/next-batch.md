@@ -28,8 +28,11 @@ be less than 1ms`. Bollard passes `HealthConfig` durations to the Docker API in
 nanoseconds, and `db_deploy.rs` wrote five seconds as `5_000` (five
 microseconds), so Docker refused every database container. Fixed in
 `aca66df6`: the interval, timeout and start period are now written in
-nanoseconds, with a unit test that pins the floor. The old notes below are kept
-for the next failure of this kind:
+nanoseconds, with a unit test that pins the floor. A second layer showed once the
+container was created: a database with no stored config still passed
+`-c config_file=/etc/postgresql/postgresql.conf`, and Postgres stopped because
+the file was not mounted. `238c2a15` passes the config arguments only when the
+file is mounted. The old notes below are kept for the next failure of this kind:
 
 1. Whether the `database_deploy` job is claimed and what it reports: query the
    `job` table in the E2E Postgres, or read the full server log from the kept

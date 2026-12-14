@@ -67,6 +67,15 @@ pub struct ApplicationResponse {
     pub build_registry_id: Option<String>,
     pub rollback_active: bool,
     pub rollback_registry_id: Option<String>,
+    // Builder options save-build-type writes (P17.S16), sent back so the
+    // Builder form can show a saved value.
+    pub heroku_version: Option<String>,
+    pub railpack_version: Option<String>,
+    pub dockerfile: Option<String>,
+    pub docker_context_path: Option<String>,
+    pub docker_build_stage: Option<String>,
+    pub publish_directory: Option<String>,
+    pub is_static_spa: Option<bool>,
     pub command: Option<String>,
     pub args: Option<serde_json::Value>,
     pub replicas: i32,
@@ -275,6 +284,13 @@ impl ApplicationResponse {
             build_registry_id: m.build_registry_id,
             rollback_active: m.rollback_active.unwrap_or(false),
             rollback_registry_id: m.rollback_registry_id,
+            heroku_version: m.heroku_version,
+            railpack_version: m.railpack_version,
+            dockerfile: m.dockerfile,
+            docker_context_path: m.docker_context_path,
+            docker_build_stage: m.docker_build_stage,
+            publish_directory: m.publish_directory,
+            is_static_spa: m.is_static_spa,
             command: m.command,
             args: m.args,
             replicas: m.replicas,
@@ -851,7 +867,7 @@ struct HealthCheckUpdate {
     method: Option<String>,
     scheme: Option<String>,
     host: Option<String>,
-    port: Option<i32>,
+    port: NullablePatch<i32>,
     path: Option<String>,
     return_code: Option<i32>,
     response_text: Option<String>,
@@ -873,7 +889,7 @@ struct ValidatedHealthCheckUpdate {
     method: Option<String>,
     scheme: Option<String>,
     host: Option<String>,
-    port: Option<i32>,
+    port: NullablePatch<i32>,
     path: Option<String>,
     return_code: Option<i32>,
     response_text: NullablePatch<String>,
@@ -1223,12 +1239,16 @@ fn validate_health_check_update(
     };
 
     let port = match patch.port {
-        Some(p) => {
+        NullablePatch::Set(Some(p)) => {
             let valid = hc::validate_health_check_port(p).map_err(hc_err)?;
             effective.port = Some(valid);
-            Some(valid)
+            NullablePatch::Set(Some(valid))
         }
-        None => None,
+        NullablePatch::Set(None) => {
+            effective.port = None;
+            NullablePatch::Set(None)
+        }
+        NullablePatch::Unchanged => NullablePatch::Unchanged,
     };
 
     let path = match patch.path {
@@ -1336,8 +1356,8 @@ fn apply_health_check_update(
     if let Some(v) = validated.host {
         active.health_check_host = Set(v);
     }
-    if let Some(v) = validated.port {
-        active.health_check_port = Set(Some(v));
+    if let NullablePatch::Set(v) = validated.port {
+        active.health_check_port = Set(v);
     }
     if let Some(v) = validated.path {
         active.health_check_path = Set(v);
@@ -1368,6 +1388,14 @@ where
     D: serde::Deserializer<'de>,
 {
     Option::<i32>::deserialize(deserializer).map(Some)
+}
+
+#[allow(clippy::option_option)]
+fn deserialize_nullable_i64<'de, D>(deserializer: D) -> Result<Option<Option<i64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<i64>::deserialize(deserializer).map(Some)
 }
 
 fn deserialize_nullable_json<'de, D>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error>
@@ -1916,7 +1944,9 @@ pub async fn create_application(
             method: body.health_check_method,
             scheme: body.health_check_scheme,
             host: body.health_check_host,
-            port: body.health_check_port,
+            port: body
+                .health_check_port
+                .map_or(NullablePatch::Unchanged, |p| NullablePatch::Set(Some(p))),
             path: body.health_check_path,
             return_code: body.health_check_return_code,
             response_text: body.health_check_response_text,
@@ -2274,6 +2304,27 @@ pub struct UpdateApplicationRequest {
     #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
     #[garde(skip)]
     pub build_id: Option<Option<String>>,
+    // Builder options save-build-type writes (P17.S16); null clears.
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub heroku_version: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub railpack_version: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub dockerfile: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub docker_context_path: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub docker_build_stage: Option<Option<String>>,
+    #[serde(default, deserialize_with = "super::network::deserialize_nullable_string")]
+    #[garde(skip)]
+    pub publish_directory: Option<Option<String>>,
+    #[garde(skip)]
+    pub is_static_spa: Option<bool>,
     /// Container command (entrypoint override, parsed with shell-word rules).
     #[garde(skip)]
     pub command: Option<String>,
@@ -2307,8 +2358,9 @@ pub struct UpdateApplicationRequest {
     pub labels_swarm: Option<serde_json::Value>,
     #[garde(skip)]
     pub network_swarm: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "deserialize_nullable_i64")]
     #[garde(skip)]
-    pub stop_grace_period_swarm: Option<i64>,
+    pub stop_grace_period_swarm: Option<Option<i64>>,
     #[garde(skip)]
     pub ulimits_swarm: Option<serde_json::Value>,
     #[garde(skip)]
@@ -2326,8 +2378,9 @@ pub struct UpdateApplicationRequest {
     pub health_check_scheme: Option<String>,
     #[garde(skip)]
     pub health_check_host: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_nullable_i32")]
     #[garde(skip)]
-    pub health_check_port: Option<i32>,
+    pub health_check_port: Option<Option<i32>>,
     #[garde(skip)]
     pub health_check_path: Option<String>,
     #[garde(skip)]
@@ -2837,7 +2890,7 @@ pub async fn update_application(
             method: body.health_check_method,
             scheme: body.health_check_scheme,
             host: body.health_check_host,
-            port: body.health_check_port,
+            port: body.health_check_port.map_or(NullablePatch::Unchanged, NullablePatch::Set),
             path: body.health_check_path,
             return_code: body.health_check_return_code,
             response_text: body.health_check_response_text,
@@ -3131,10 +3184,14 @@ pub async fn update_application(
             oxploy_domain::swarm::parse_network_swarm,
         )?);
     }
-    if let Some(ns) = body.stop_grace_period_swarm {
-        let valid = oxploy_domain::swarm::validate_stop_grace_period_swarm(ns)
-            .map_err(|msg| super::field_validation_error("stop_grace_period_swarm", msg))?;
-        active.stop_grace_period_swarm = Set(Some(valid));
+    match body.stop_grace_period_swarm {
+        Some(Some(ns)) => {
+            let valid = oxploy_domain::swarm::validate_stop_grace_period_swarm(ns)
+                .map_err(|msg| super::field_validation_error("stop_grace_period_swarm", msg))?;
+            active.stop_grace_period_swarm = Set(Some(valid));
+        }
+        Some(None) => active.stop_grace_period_swarm = Set(None),
+        None => {}
     }
     if let Some(v) = body.ulimits_swarm {
         active.ulimits_swarm = Set(super::validate_swarm_json_field(
@@ -3152,6 +3209,28 @@ pub async fn update_application(
     }
     if let Some(mode) = body.cancel_superseded {
         active.cancel_superseded = Set(parse_cancel_superseded(&mode)?);
+    }
+    // Builder options (P17.S16): null clears, as save-build-type writes them.
+    if let Some(v) = body.heroku_version {
+        active.heroku_version = Set(v);
+    }
+    if let Some(v) = body.railpack_version {
+        active.railpack_version = Set(v);
+    }
+    if let Some(v) = body.dockerfile {
+        active.dockerfile = Set(v);
+    }
+    if let Some(v) = body.docker_context_path {
+        active.docker_context_path = Set(v);
+    }
+    if let Some(v) = body.docker_build_stage {
+        active.docker_build_stage = Set(v);
+    }
+    if let Some(v) = body.publish_directory {
+        active.publish_directory = Set(v);
+    }
+    if let Some(v) = body.is_static_spa {
+        active.is_static_spa = Set(Some(v));
     }
     apply_health_check_update(&mut active, validated_health_check);
     apply_container_options_patch(&mut active, validated_container_options);
@@ -6616,6 +6695,13 @@ mod tests {
             build_registry_id: None,
             rollback_active: false,
             rollback_registry_id: None,
+            heroku_version: None,
+            railpack_version: None,
+            dockerfile: None,
+            docker_context_path: None,
+            docker_build_stage: None,
+            publish_directory: None,
+            is_static_spa: None,
             command: None,
             args: None,
             replicas: 1,
@@ -6730,6 +6816,13 @@ mod tests {
             build_registry_id: None,
             rollback_active: false,
             rollback_registry_id: None,
+            heroku_version: None,
+            railpack_version: None,
+            dockerfile: None,
+            docker_context_path: None,
+            docker_build_stage: None,
+            publish_directory: None,
+            is_static_spa: None,
             command: None,
             args: None,
             replicas: 1,
@@ -6835,6 +6928,13 @@ mod tests {
             build_registry_id: None,
             rollback_active: false,
             rollback_registry_id: None,
+            heroku_version: None,
+            railpack_version: None,
+            dockerfile: None,
+            docker_context_path: None,
+            docker_build_stage: None,
+            publish_directory: None,
+            is_static_spa: None,
             command: None,
             args: None,
             replicas: 1,
@@ -6948,6 +7048,13 @@ mod tests {
             build_registry_id: None,
             rollback_active: false,
             rollback_registry_id: None,
+            heroku_version: None,
+            railpack_version: None,
+            dockerfile: None,
+            docker_context_path: None,
+            docker_build_stage: None,
+            publish_directory: None,
+            is_static_spa: None,
             command: None,
             args: None,
             replicas: 1,
@@ -7155,6 +7262,29 @@ mod tests {
         let json = r#"{"env_vars": null}"#;
         let req: UpdateApplicationRequest = serde_json::from_str(json).unwrap();
         assert!(req.env_vars.is_none());
+    }
+
+    #[test]
+    fn test_update_application_request_clearable_fields() {
+        // P17.S16: null clears, a value sets, omission leaves unchanged.
+        let req: UpdateApplicationRequest = serde_json::from_str(
+            r#"{"health_check_port": null, "stop_grace_period_swarm": null, "heroku_version": null}"#,
+        )
+        .unwrap();
+        assert_eq!(req.health_check_port, Some(None));
+        assert_eq!(req.stop_grace_period_swarm, Some(None));
+        assert_eq!(req.heroku_version, Some(None));
+        let req: UpdateApplicationRequest = serde_json::from_str(
+            r#"{"health_check_port": 8080, "stop_grace_period_swarm": 5000000000, "heroku_version": "24"}"#,
+        )
+        .unwrap();
+        assert_eq!(req.health_check_port, Some(Some(8080)));
+        assert_eq!(req.stop_grace_period_swarm, Some(Some(5_000_000_000)));
+        assert_eq!(req.heroku_version, Some(Some("24".to_string())));
+        let req: UpdateApplicationRequest = serde_json::from_str("{}").unwrap();
+        assert_eq!(req.health_check_port, None);
+        assert_eq!(req.stop_grace_period_swarm, None);
+        assert_eq!(req.heroku_version, None);
     }
 
     // -----------------------------------------------------------------------
@@ -7688,6 +7818,13 @@ mod tests {
             build_registry_id: None,
             rollback_active: false,
             rollback_registry_id: None,
+            heroku_version: None,
+            railpack_version: None,
+            dockerfile: None,
+            docker_context_path: None,
+            docker_build_stage: None,
+            publish_directory: None,
+            is_static_spa: None,
             command: None,
             args: None,
             replicas: 1,
@@ -7798,6 +7935,13 @@ mod tests {
             build_registry_id: None,
             rollback_active: false,
             rollback_registry_id: None,
+            heroku_version: None,
+            railpack_version: None,
+            dockerfile: None,
+            docker_context_path: None,
+            docker_build_stage: None,
+            publish_directory: None,
+            is_static_spa: None,
             command: None,
             args: None,
             replicas: 1,

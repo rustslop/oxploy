@@ -1049,6 +1049,27 @@ mod tests {
     }
 
     #[test]
+    fn cpu_strings_become_nanocpus_and_bad_cpu_is_rejected() {
+        assert_eq!(parse_cpu_nano_cpus("0.5"), Ok(500_000_000));
+        assert_eq!(parse_cpu_nano_cpus("1"), Ok(1_000_000_000));
+        assert_eq!(parse_cpu_nano_cpus("0.25"), Ok(250_000_000));
+        assert_eq!(parse_cpu_nano_cpus("2.000000001"), Ok(2_000_000_001));
+        for bad in ["", "-1", "half", "1e3", " 1", "0.1234567891", ".5", "1."] {
+            assert!(parse_cpu_nano_cpus(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn memory_strings_become_bytes_and_bad_memory_is_rejected() {
+        assert_eq!(parse_memory_bytes("256"), Ok(268_435_456));
+        assert_eq!(parse_memory_bytes("512m"), Ok(536_870_912));
+        assert_eq!(parse_memory_bytes("1g"), Ok(1_073_741_824));
+        for bad in ["", "0", "-5", "1.5", "1x", " 8"] {
+            assert!(parse_memory_bytes(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn test_port_config() {
         let port = PortConfig {
             protocol: "tcp".into(),

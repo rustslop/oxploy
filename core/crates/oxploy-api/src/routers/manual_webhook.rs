@@ -318,6 +318,178 @@ pub(crate) async fn deliver(
     })))))
 }
 
+/// The secrets an account push may be signed with (GIT-076): the OAuth
+/// application secret of the account (the stable value a GitLab or Gitea
+/// webhook's secret token / signing secret can be set to), and the
+/// account's access token, read through the token lifecycle so an
+/// expired one is refreshed first. A secret that cannot be read is left
+/// out with a warning, as a manual secret is.
+async fn account_secrets(
+    state: &AppState,
+    host: ManualWebhookHost,
+    account_id: &str,
+) -> Vec<String> {
+    use sea_orm::EntityTrait;
+    let key = state.encryption_key.as_deref();
+    let mut secrets = Vec::new();
+    let oauth_secret = match host {
+        ManualWebhookHost::Gitlab => {
+            match oxploy_infra::db::entities::gitlab::Entity::find_by_id(account_id.to_owned())
+                .one(&state.db)
+                .await
+            {
+                Ok(Some(row)) => row.secret,
+                Ok(None) => None,
+                Err(error) => {
+                    warn!(account = account_id, error = %error, "a GitLab account could not be read for its webhook");
+                    None
+                }
+            }
+        }
+        ManualWebhookHost::Gitea => {
+            match oxploy_infra::db::entities::gitea::Entity::find_by_id(account_id.to_owned())
+                .one(&state.db)
+                .await
+            {
+                Ok(Some(row)) => row.client_secret,
+                Ok(None) => None,
+                Err(error) => {
+                    warn!(account = account_id, error = %error, "a Gitea account could not be read for its webhook");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    if let Some(stored) = oauth_secret.filter(|stored| !stored.is_empty()) {
+        match crate::crypto::decrypt_value(key, &stored) {
+            Ok(secret) => secrets.push(secret),
+            Err(error) => warn!(
+                account = account_id,
+                host = host.name(),
+                error = %error,
+                "the OAuth secret of an account cannot be read; it verifies no webhook"
+            ),
+        }
+    }
+    let token_host = match host {
+        ManualWebhookHost::Gitlab => Some(oxploy_jobs::git_token::TokenHost::Gitlab),
+        ManualWebhookHost::Gitea => Some(oxploy_jobs::git_token::TokenHost::Gitea),
+        _ => None,
+    };
+    if let Some(token_host) = token_host
+        && let Ok(token) = super::git_provider::usable_token(
+            &state.db,
+            super::git_provider::data_key(state),
+            token_host,
+            account_id,
+        )
+        .await
+        && !token.is_empty()
+    {
+        secrets.push(token);
+    }
+    secrets
+}
+
+/// Carry out a push webhook through the account an application names
+/// (GIT-076).
+///
+/// The applications are those naming a GitLab or Gitea account whose
+/// repository, branch and instance are the push's
+/// ([`super::git_provider::application_of_push`]). The push is verified
+/// against each such account's own secrets ([`account_secrets`]): a
+/// GitLab `X-Gitlab-Token` equal to one of them, a Gitea HMAC-SHA256
+/// signature under one of them. Where no such application is named the
+/// delivery is [`Delivered::Unsigned`]; where they are named and none
+/// verifies, [`ApiError::Unauthorized`]. A commit message with a skip
+/// keyword deploys nothing, as for a manual secret.
+pub(crate) async fn deliver_account(
+    state: &AppState,
+    host: ManualWebhookHost,
+    headers: &HeaderMap,
+    body: &[u8],
+    push: Push<'_>,
+    commit_message: &str,
+    changed_files: &[String],
+) -> Result<Delivered, ApiError> {
+    if !matches!(host, ManualWebhookHost::Gitlab | ManualWebhookHost::Gitea) {
+        return Ok(Delivered::Unsigned);
+    }
+    let apps = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
+    let hosts = super::github::SourceHosts::read(
+        &state.db,
+        apps.iter()
+            .filter(|app| host.source_type() == Some(app.source_type))
+            .map(super::github::RepositorySource::from),
+    )
+    .await?;
+    let named: Vec<ApplicationModel> = apps
+        .into_iter()
+        .filter(|app| {
+            host.source_type() == Some(app.source_type)
+                && host.names_account(app)
+                && super::git_provider::application_of_push(app, host, &push, &hosts)
+        })
+        .collect();
+    if named.is_empty() {
+        return Ok(Delivered::Unsigned);
+    }
+
+    let has_signature = match host {
+        ManualWebhookHost::Gitlab => headers.contains_key("x-gitlab-token"),
+        ManualWebhookHost::Gitea => {
+            headers.contains_key("x-gitea-signature") || headers.contains_key("x-gogs-signature")
+        }
+        _ => false,
+    };
+    let mut verified = Vec::new();
+    if has_signature {
+        for app in named {
+            let account_id = match host {
+                ManualWebhookHost::Gitlab => app.gitlab_id.clone(),
+                ManualWebhookHost::Gitea => app.gitea_id.clone(),
+                _ => None,
+            };
+            let Some(account_id) = account_id.filter(|id| !id.is_empty()) else { continue };
+            let secrets = account_secrets(state, host, &account_id).await;
+            if secrets.iter().any(|secret| signed_by(host, headers, secret, body)) {
+                verified.push(app);
+            }
+        }
+    }
+    if verified.is_empty() {
+        warn!(
+            host = host.name(),
+            "a webhook names account applications and is signed with none of their secrets"
+        );
+        return Err(ApiError::Unauthorized);
+    }
+    if webhook::has_skip_keyword(commit_message) {
+        return Ok(Delivered::Answer(Ok(Json(serde_json::json!({
+            "status": "skipped",
+            "message": "Deployment skipped: commit message contains skip keyword",
+            "authenticated_by": "account_secret",
+        })))));
+    }
+
+    let triggered =
+        super::git_provider::spawn_deploys_for_apps(state, host.label(), verified, changed_files)
+            .await?;
+    let count = triggered.len();
+    Ok(Delivered::Answer(Ok(Json(serde_json::json!({
+        "status": if count == 0 { "ignored" } else { "triggered" },
+        "triggered_applications": triggered,
+        "count": count,
+        "authenticated_by": "account_secret",
+        "message": if count == 0 {
+            "No changed file matches the watch paths of the applications the account signed for"
+        } else {
+            "Deployed by the account's webhook secret"
+        },
+    })))))
+}
+
 /// Whether a pull request is one of `app` as an application that names no
 /// GitHub account reads its repository (GIT-026).
 ///

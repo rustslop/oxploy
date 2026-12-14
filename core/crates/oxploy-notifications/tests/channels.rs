@@ -2,7 +2,9 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use oxploy_notifications::types::{NotificationChannel, NotificationMessage, Severity};
+use oxploy_notifications::types::{
+    NotificationChannel, NotificationEvent, NotificationMessage, Severity,
+};
 use oxploy_notifications::{
     DiscordSender, GotifySender, NotificationDispatcher, NotificationError, NotificationSender,
     NtfySender, SlackSender, TelegramSender, WebhookSender,
@@ -432,4 +434,138 @@ fn test_notification_channel_display() {
 #[test]
 fn test_severity_default() {
     assert_eq!(Severity::default(), Severity::Info);
+}
+
+// ===========================================================================
+// Telegram per-event threads (NTF-026, P13.S03)
+// ===========================================================================
+
+#[tokio::test]
+async fn channels_telegram_message_reaches_configured_thread_in_fake_server() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/bot123456:ABC/sendMessage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "ok": true,
+            "result": {}
+        })))
+        .mount(&server)
+        .await;
+
+    let sender = TelegramSender::with_base_url(
+        reqwest::Client::new(),
+        server.uri(),
+        "123456:ABC",
+        "-1001234567890",
+        Some("7"),
+    )
+    .expect("telegram sender creation should succeed")
+    .with_event_thread_ids(std::collections::BTreeMap::from([
+        (NotificationEvent::AppDeploy, "42".to_owned()),
+        (NotificationEvent::BackupFailed, "77".to_owned()),
+    ]));
+
+    let deploy = NotificationMessage::new("Deploy", "app deployed").field("event", "app_deploy");
+    let backup =
+        NotificationMessage::new("Backup Failed", "no backup").field("event", "backup_failed");
+    let other = NotificationMessage::new("Threshold", "cpu hot").field("event", "server_threshold");
+    let plain = NotificationMessage::new("Plain", "no event field");
+    for message in [&deploy, &backup, &other, &plain] {
+        sender.send(message).await.expect("send should succeed");
+    }
+
+    let requests = server.received_requests().await.expect("wiremock records requests");
+    assert_eq!(requests.len(), 4);
+    let thread_of = |index: usize| {
+        let body: serde_json::Value =
+            serde_json::from_slice(&requests[index].body).expect("telegram payload is JSON");
+        body["message_thread_id"].as_str().map(str::to_owned)
+    };
+    assert_eq!(thread_of(0).as_deref(), Some("42"), "app_deploy goes to its topic");
+    assert_eq!(thread_of(1).as_deref(), Some("77"), "backup_failed goes to its topic");
+    assert_eq!(thread_of(2).as_deref(), Some("7"), "an unlisted event falls back to the default");
+    assert_eq!(thread_of(3).as_deref(), Some("7"), "no event falls back to the default");
+}
+
+#[test]
+fn channels_telegram_parse_event_thread_ids_skips_unknown_and_blank() {
+    let stored = serde_json::json!({
+        "app_deploy": "42",
+        "backup_failed": 99,
+        "no_such_event": "5",
+        "server_threshold": "   ",
+        "docker_cleanup": " 12 ",
+    });
+    let parsed = TelegramSender::parse_event_thread_ids(Some(&stored));
+    assert_eq!(parsed.get(&NotificationEvent::AppDeploy).map(String::as_str), Some("42"));
+    assert_eq!(parsed.get(&NotificationEvent::BackupFailed).map(String::as_str), Some("99"));
+    assert_eq!(parsed.get(&NotificationEvent::DockerCleanup).map(String::as_str), Some("12"));
+    assert!(!parsed.contains_key(&NotificationEvent::ServerThreshold));
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(TelegramSender::parse_event_thread_ids(None), std::collections::BTreeMap::new());
+}
+
+// ===========================================================================
+// Pushover and Resend against fake servers (P13.S03)
+// ===========================================================================
+
+#[tokio::test]
+async fn channels_pushover_posts_to_fake_server() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"status": 1})))
+        .mount(&server)
+        .await;
+
+    let sender = oxploy_notifications::PushoverSender::with_base_url(
+        reqwest::Client::new(),
+        format!("{}/messages", server.uri()),
+        "userkey".to_owned(),
+        "apitoken".to_owned(),
+        0,
+        None,
+        None,
+    );
+    sender.send(&sample_message()).await.expect("send should succeed");
+
+    let requests = server.received_requests().await.expect("wiremock records requests");
+    assert_eq!(requests.len(), 1);
+    let body: serde_json::Value =
+        serde_json::from_slice(&requests[0].body).expect("pushover payload is JSON");
+    assert_eq!(body["user"], "userkey");
+    assert_eq!(body["title"], "Test Title");
+    assert_eq!(body["message"], "Test body text");
+    assert_eq!(body["priority"], 0);
+}
+
+#[tokio::test]
+async fn channels_resend_posts_to_fake_server() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/emails"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "mail-1"})))
+        .mount(&server)
+        .await;
+
+    let sender = oxploy_notifications::ResendSender::with_base_url(
+        reqwest::Client::new(),
+        format!("{}/emails", server.uri()),
+        "re_test_key".to_owned(),
+        "from@example.com".to_owned(),
+        vec!["to@example.com".to_owned()],
+    );
+    sender.send(&sample_message()).await.expect("send should succeed");
+
+    let requests = server.received_requests().await.expect("wiremock records requests");
+    assert_eq!(requests.len(), 1);
+    let body: serde_json::Value =
+        serde_json::from_slice(&requests[0].body).expect("resend payload is JSON");
+    assert_eq!(body["from"], "from@example.com");
+    assert_eq!(body["to"], serde_json::json!(["to@example.com"]));
+    assert_eq!(body["subject"], "Test Title");
+    assert!(
+        body["html"].as_str().expect("html body").contains("Test body text"),
+        "resend html carries the message body: {body}"
+    );
 }

@@ -1686,3 +1686,116 @@ async fn test_schedule_cron_validation_rejects_bad_expressions() {
     let (status, _) = delete(state.clone(), &format!("/schedules/{schedule_id}")).await;
     assert_eq!(status, StatusCode::OK, "cleanup delete");
 }
+
+// ── P04.S01: PATCH /applications/{id} validation ──
+
+#[tokio::test]
+async fn patch_application_rejects_bad_limits_and_malformed_swarm_json_with_422() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let project_id = create_project_via_api(state.clone(), "P04 Limits Project").await;
+    let (status, body) = post(
+        state.clone(),
+        "/applications",
+        &format!(r#"{{"name":"limits-app","project_id":"{project_id}"}}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create app: {body}");
+    let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Good limits persist and are returned (RUN-037).
+    let (status, body) = patch(
+        state.clone(),
+        &format!("/applications/{app_id}"),
+        r#"{"cpu_limit":"0.5","memory_limit":"256","cpu_reservation":"0.25","memory_reservation":"128"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "valid limits: {body}");
+    let saved: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(saved["cpu_limit"], "0.5");
+    assert_eq!(saved["memory_limit"], "256");
+    assert_eq!(saved["cpu_reservation"], "0.25");
+    assert_eq!(saved["memory_reservation"], "128");
+
+    for bad in [
+        r#"{"cpu_limit":"half"}"#,
+        r#"{"cpu_limit":"-1"}"#,
+        r#"{"memory_limit":"1.5"}"#,
+        r#"{"memory_limit":"0"}"#,
+        r#"{"labels_swarm":"{not json"}"#,
+        r#"{"labels_swarm":{"ok":1}}"#,
+        r#"{"health_check_swarm":"{not json"}"#,
+        r#"{"health_check_swarm":{"bogus_field":1}}"#,
+        r#"{"restart_policy_swarm":{"condition":"sometimes"}}"#,
+        r#"{"stop_grace_period_swarm":-5}"#,
+        r#"{"mode_swarm":"{not json"}"#,
+        r#"{"network_swarm":"{not json"}"#,
+        r#"{"ulimits_swarm":"{not json"}"#,
+        r#"{"endpoint_spec_swarm":"{not json"}"#,
+    ] {
+        let (status, body) = patch(state.clone(), &format!("/applications/{app_id}"), bad).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "PATCH {bad} body: {body}");
+    }
+
+    // A malformed patch must not have overwritten the saved limits.
+    let (status, body) = get(state.clone(), &format!("/applications/{app_id}")).await;
+    assert_eq!(status, StatusCode::OK, "get app: {body}");
+    let fetched: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(fetched["cpu_limit"], "0.5");
+    assert_eq!(fetched["memory_limit"], "256");
+}
+
+/// P05.S22 (SRC-014): the GitHub source keeps the trigger type it is
+/// given, and a value that names no trigger answers 400 naming the
+/// field and changes nothing.
+#[tokio::test]
+async fn application_trigger_type_is_kept_and_validated() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let project_id = create_project_via_api(state.clone(), "Trigger Project").await;
+    let (_, body) = post(
+        state.clone(),
+        "/applications",
+        &format!(r#"{{"name":"trigger-app","project_id":"{project_id}"}}"#),
+    )
+    .await;
+    let app_id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, body) = post(
+        state.clone(),
+        &format!("/applications/{app_id}/save-github-provider"),
+        r#"{"repository":"api","owner":"acme","branch":"main","trigger_type":"tag"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "tag trigger: {body}");
+    let row = oxploy_infra::db::services::core::find_application_by_id(&state.db, &app_id)
+        .await
+        .unwrap()
+        .expect("application row");
+    assert_eq!(row.trigger_type, Some(oxploy_infra::db::entities::enums::TriggerType::Tag));
+
+    let (status, body) = post(
+        state.clone(),
+        &format!("/applications/{app_id}/save-github-provider"),
+        r#"{"repository":"other","owner":"acme","branch":"main","trigger_type":"pus"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "pus trigger: {body}");
+    assert!(body.contains("trigger_type"), "the 400 names the field: {body}");
+    let row = oxploy_infra::db::services::core::find_application_by_id(&state.db, &app_id)
+        .await
+        .unwrap()
+        .expect("application row");
+    assert_eq!(row.trigger_type, Some(oxploy_infra::db::entities::enums::TriggerType::Tag));
+    assert_eq!(row.repository.as_deref(), Some("api"), "the refused request changed nothing");
+}

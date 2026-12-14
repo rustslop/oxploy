@@ -8,7 +8,8 @@
 	import { Label } from "$lib/components/ui/label";
 	import { Separator } from "$lib/components/ui/separator";
 	import Passkeys from "$lib/components/shared/Passkeys.svelte";
-	import { usersApi, authApi } from "$lib/api/client";
+	import { accountDeletionApi, usersApi, authApi } from "$lib/api/client";
+	import TypedConfirm from "$lib/components/shared/TypedConfirm.svelte";
 
 	// ---------------------------------------------------------------------------
 	// Validation schemas
@@ -205,6 +206,20 @@
 		disable2FAErrors = {};
 		disable2FAMut.mutate({ password: disable2FAPassword });
 	}
+
+	// ── Delete my account (IAM-022, P17.S24) ─────────────────────────────
+
+	let deletionCheck = $state<{ can_delete: boolean; blockers: Array<{ organization_id: string; organization_name: string; reason: string }> } | null>(null);
+	const deletionCheckMut = useMutation(() => accountDeletionApi.check(), { onSuccess: (r) => (deletionCheck = r) });
+	let requestCodeMessage = $state<string | null>(null);
+	const requestCodeMut = useMutation(() => accountDeletionApi.requestCode(), { onSuccess: (r) => (requestCodeMessage = r.message) });
+	let deleteCode = $state("");
+	let confirmDeleteAccount = $state(false);
+	const deleteAccountMut = useMutation((code: string) => accountDeletionApi.deleteAccount(code), {
+		onSuccess: () => {
+			window.location.href = "/";
+		},
+	});
 </script>
 
 <div class="w-full">
@@ -338,6 +353,44 @@
 					<div class="flex flex-col gap-3">
 						<Passkeys />
 					</div>
+
+					<Separator />
+					<div class="flex flex-col gap-3">
+						<h2 class="text-sm font-semibold">Delete my account</h2>
+						<p class="text-xs text-muted-foreground">This ends your account, your sessions and your API keys. It cannot be undone.</p>
+						{#if deletionCheck}
+							{#if deletionCheck.can_delete}
+								<p class="text-sm text-muted-foreground">You can delete your account: you are not the sole owner of any organization.</p>
+							{:else}
+								<p class="text-sm text-muted-foreground">You cannot delete your account yet:</p>
+								<ul class="list-disc pl-5 text-sm text-muted-foreground">{#each deletionCheck.blockers as blocker (blocker.organization_id)}<li>{blocker.organization_name}: {blocker.reason}</li>{/each}</ul>
+							{/if}
+						{/if}
+						{#if deletionCheckMut.error}<p role="alert" class="text-sm text-destructive">{deletionCheckMut.error}</p>{/if}
+						<Button variant="outline" class="w-fit" disabled={deletionCheckMut.isPending} onclick={() => deletionCheckMut.mutate()}>{deletionCheckMut.isPending ? "Checking…" : "Check whether I can delete my account"}</Button>
+						{#if deletionCheck?.can_delete}
+							<Button variant="outline" class="w-fit" disabled={requestCodeMut.isPending} onclick={() => requestCodeMut.mutate()}>{requestCodeMut.isPending ? "Sending…" : "Email me a confirmation code"}</Button>
+							{#if requestCodeMessage}<p role="status" class="text-sm text-muted-foreground">{requestCodeMessage}</p>{/if}
+							{#if requestCodeMut.error}<p role="alert" class="text-sm text-destructive">{requestCodeMut.error}</p>{/if}
+							<div class="flex flex-col gap-2 max-w-sm">
+								<Label for="delete-code">Confirmation code from your email</Label>
+								<Input id="delete-code" bind:value={deleteCode} placeholder="123456" />
+							</div>
+							<Button variant="destructive" class="w-fit" disabled={!deleteCode.trim()} onclick={() => (confirmDeleteAccount = true)}>Delete my account</Button>
+						{/if}
+					</div>
+
+					<TypedConfirm
+						open={confirmDeleteAccount}
+						title="Delete your account?"
+						description="Your account, sessions and API keys are deleted. This cannot be undone."
+						expected={user.data?.email ?? ""}
+						confirmLabel="Delete my account"
+						pending={deleteAccountMut.isPending}
+						error={deleteAccountMut.error}
+						onconfirm={() => deleteAccountMut.mutate(deleteCode.trim())}
+						onopenchange={(open) => (confirmDeleteAccount = open)}
+					/>
 
 					{#if user.data?.two_factor_enabled}
 						<Separator />

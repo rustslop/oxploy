@@ -1002,3 +1002,29 @@ impl ServerContext {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxploy_test_support::skip_without_database;
+
+    #[test]
+    fn only_empty_local_and_none_are_local() {
+        assert!(is_local_server_id(None));
+        assert!(is_local_server_id(Some("")));
+        assert!(is_local_server_id(Some("local")));
+        assert!(!is_local_server_id(Some("a-real-server-id")));
+    }
+
+    /// P03.S01 acceptance: a resource pointing at a missing server errors and
+    /// never falls back to the local host.
+    #[tokio::test]
+    async fn resolve_of_a_missing_server_is_an_error_not_local() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = oxploy_test_support::db::create_test_db().await;
+        let resolved = ServerContext::resolve(&db, Some("no-such-server")).await;
+        assert!(resolved.is_err(), "a missing server must not resolve to local: {resolved:?}");
+    }
+}

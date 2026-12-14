@@ -220,7 +220,7 @@ pub const FEATURE_MATURITY: &[FeatureMaturity] = &[
     beta(
         "cli",
         "`oxploy login`, `list`, `deploy`, `logs`, `exec` and `ssh` are built on the \
-         generated Rust client. The scenario `cli_everyday` is not written.",
+         generated Rust client and covered by `cli_everyday`; the surface is still growing, so it stays Beta.",
     ),
     beta(
         "deploy-api",

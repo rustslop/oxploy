@@ -1269,7 +1269,10 @@ pub fn summarize_deployment_parts(parts: &[DeploymentPart<'_>]) -> Option<Deploy
     Some(DeploymentOutcome {
         status,
         finished: true,
-        error_message: (status == DeploymentStatus::Done).then_some(said.join("; ")),
+        // The reason is carried on every finished outcome, most of all on
+        // error: a parent that only says `error` hides which server failed
+        // and which one succeeded (RUN-025, P04.S07).
+        error_message: (!said.is_empty()).then(|| said.join("; ")),
     })
 }
 
@@ -2627,8 +2630,8 @@ mod test_support {
 
 #[cfg(test)]
 mod unit_tests {
-    use super::schedule_target_columns;
-    use crate::db::entities::enums::ScheduleType;
+    use super::{DeploymentPart, schedule_target_columns, summarize_deployment_parts};
+    use crate::db::entities::enums::{DeploymentStatus, ScheduleType};
 
     #[test]
     fn schedule_target_columns_routes_by_schedule_type() {
@@ -2645,6 +2648,30 @@ mod unit_tests {
         let (app, compose, server) =
             schedule_target_columns(ScheduleType::LocalServer, "srv_4".into());
         assert_eq!((app, compose, server.as_deref()), (None, None, Some("srv_4")));
+    }
+
+    #[test]
+    fn a_failed_part_names_both_servers_in_the_parent_reason() {
+        // P04.S07: one node failing must not hide the other's success.
+        let parts = [
+            DeploymentPart {
+                status: Some(DeploymentStatus::Done),
+                label: "the local server",
+                error_message: None,
+            },
+            DeploymentPart {
+                status: Some(DeploymentStatus::Error),
+                label: "remote",
+                error_message: Some("failed to pull image"),
+            },
+        ];
+        let outcome = summarize_deployment_parts(&parts).unwrap();
+        assert_eq!(outcome.status, DeploymentStatus::Error);
+        assert!(outcome.finished);
+        let reason = outcome.error_message.unwrap();
+        assert!(reason.contains("remote"), "{reason}");
+        assert!(reason.contains("failed to pull image"), "{reason}");
+        assert!(reason.contains("the local server"), "{reason}");
     }
 
     #[test]

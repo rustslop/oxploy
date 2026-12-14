@@ -1557,11 +1557,17 @@ async fn dump_mysql_compat_to_s3(
         .filter(|password| !password.is_empty())
         .map_or_else(Vec::new, |password| vec![("MYSQL_PWD", password)]);
 
+    // MariaDB's image carries `mariadb-dump`, not the `mysqldump` name
+    // (exit 127), and both speak TCP here: the socket a plain local
+    // connection would use is not where these servers listen.
+    let program = if db_type == "mariadb" { "mariadb-dump" } else { "mysqldump" };
     let exec = docker
         .start_exec_output(
             service_name,
             &[
-                "mysqldump",
+                program,
+                "-h",
+                "127.0.0.1",
                 "-u",
                 user,
                 "--single-transaction",

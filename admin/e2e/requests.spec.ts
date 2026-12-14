@@ -30,10 +30,19 @@ test("with the access log on, a request to an application is listed", async ({ p
 	// scenarios: give the application its domain, deploy it, and ask for it at
 	// the proxy with its Host header. A request to the panel's API directly
 	// never reaches the proxy, and nothing writes it to the log.
-	const domain = await page.request.post(`${stack.url}/api/v1/domains`, {
-		data: { host, https: false, port: 80, certificate_type: "none", application_id: application!.id },
-	});
-	expect(domain.ok()).toBe(true);
+	const existingDomains = await page.request.get(
+		`${stack.url}/api/v1/domains?application_id=${application!.id}`,
+	);
+	const existingBody = (await existingDomains.json().catch(() => null)) as unknown;
+	const existingRows = (Array.isArray(existingBody)
+		? existingBody
+		: ((existingBody as { data?: unknown[] } | null)?.data ?? [])) as { host?: string }[];
+	if (!existingRows.some((row) => row.host === host)) {
+		const domain = await page.request.post(`${stack.url}/api/v1/domains`, {
+			data: { host, https: false, port: 80, certificate_type: "none", application_id: application!.id },
+		});
+		expect(domain.ok(), await domain.text()).toBe(true);
+	}
 	const deployed = await page.request.post(
 		`${stack.url}/api/v1/applications/${application!.id}/deploy`,
 	);

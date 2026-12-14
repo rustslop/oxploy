@@ -10,7 +10,10 @@ import { hashRouteForLinkPath } from "./lib/link-token";
 // before the router reads the address, so the link reaches its page.
 const linkRoute = hashRouteForLinkPath(window.location.pathname, window.location.search);
 if (linkRoute && !window.location.hash) {
-	window.history.replaceState(null, "", linkRoute);
+	// A navigation, not a replaceState: the router has already read the empty hash by
+	// the time this module runs (its imports executed first), and replaceState fires
+	// no hashchange, so the sign-in page would stay up and the link would land there.
+	window.location.replace(linkRoute);
 }
 
 const app = mount(App, { target: document.getElementById("app")! });

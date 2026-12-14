@@ -7,6 +7,7 @@
 //! step that enables it.
 
 pub mod adopt_container;
+pub mod ai_suggest_bundled;
 pub mod app_bad_healthcheck_keeps_old;
 pub mod app_container_options;
 pub mod app_crash_reports_error;
@@ -27,7 +28,28 @@ pub mod backup_engines;
 pub mod backup_restore_postgres;
 pub mod cli_everyday;
 pub mod cli_login;
+pub mod compose_adopt;
+pub mod compose_cascade_magic;
+pub mod compose_content_default_raw;
+pub mod compose_converted_raw_path;
+pub mod compose_converted_stored_suffix;
+pub mod compose_delete_confirm;
+pub mod compose_delete_stack_volumes;
+pub mod compose_delete_unreachable;
+pub mod compose_deploy_log_path;
+pub mod compose_empty_create_raw;
+pub mod compose_git_magic;
+pub mod compose_github_deploy;
+pub mod compose_github_patch_repo;
+pub mod compose_implicit_volumes;
+pub mod compose_move;
+pub mod compose_options;
+pub mod compose_policy;
 pub mod compose_raw_with_domain;
+pub mod compose_remote_stop_start;
+pub mod compose_service_ops;
+pub mod compose_token_magic;
+pub mod compose_workflow;
 pub mod container_metrics_history;
 pub mod crash_recovery;
 pub mod cron_catchup;
@@ -39,25 +61,43 @@ pub mod domain_basic;
 pub mod env_flags;
 pub mod git_options;
 pub mod global_variables;
+pub mod jump_host;
 pub mod network_isolation;
 pub mod notification_on_deploy;
 pub mod patch_workflow;
+pub mod pause_unpause;
 pub mod provision_matrix;
 pub mod proxy_none;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
+pub mod registry_cleanup;
 pub mod restart_loop;
+pub mod service_db_backup;
 pub mod service_dependencies;
 pub mod setup_token;
 pub mod smoke;
+pub mod soak;
+pub mod ssh_pool;
 pub mod status_reconcile;
 pub mod step_up;
 pub mod steps;
 pub mod task_history;
+pub mod template_bundled_deploy;
+pub mod template_coolify_uptime_kuma;
 pub mod two_node_agent_metrics;
+pub mod two_node_app_deploy;
+pub mod two_node_backup_restore;
+pub mod two_node_build_server;
+pub mod two_node_compose_deploy;
+pub mod two_node_db;
+pub mod two_node_domain;
+pub mod two_node_multi_destination;
 pub mod two_node_smoke;
+pub mod two_node_streams;
 pub mod two_node_validate;
+pub mod two_node_volume_copy;
+pub mod update_from_previous;
 pub mod vault_secret_deploy;
 
 use crate::runner::Scenario;
@@ -126,10 +166,9 @@ pub fn all() -> Vec<Scenario> {
             "A deploy reaches the webhook sink",
             notification_on_deploy::run,
         ),
-        Scenario::waiting(
+        Scenario::runnable(
             "crash_recovery",
             "Killing the server mid-deploy leaves no stuck state and the queue resumes",
-            "P02.S06",
             crash_recovery::run,
         ),
         Scenario::runnable(
@@ -141,6 +180,131 @@ pub fn all() -> Vec<Scenario> {
             "two_node_smoke",
             "The two-node topology: a remote node on the test network, registered over the API, and which node holds a service",
             two_node_smoke::run,
+        ),
+        Scenario::runnable(
+            "compose_options",
+            "Raw mode deploys byte-identical, fresh volumes need a confirm, build command runs",
+            compose_options::run,
+        ),
+        Scenario::runnable(
+            "compose_service_ops",
+            "Restart, stop and start one service; per-service logs; on Swarm too",
+            compose_service_ops::run,
+        ),
+        Scenario::runnable(
+            "template_coolify_uptime_kuma",
+            "Coolify uptime-kuma template deploys with its domain, redeploy keeps values",
+            template_coolify_uptime_kuma::run,
+        ),
+        Scenario::runnable(
+            "service_db_backup",
+            "Postgres service detected, backed up to S3, restored",
+            service_db_backup::run,
+        ),
+        Scenario::runnable(
+            "compose_workflow",
+            "Merged files, deploy only if changed, one-off run",
+            compose_workflow::run,
+        ),
+        Scenario::runnable(
+            "compose_policy",
+            "Project policy refuses privileged and host-network services",
+            compose_policy::run,
+        ),
+        Scenario::runnable(
+            "compose_adopt",
+            "Discovered project adopted and redeployed under its name",
+            compose_adopt::run,
+        ),
+        Scenario::two_nodes(
+            "compose_move",
+            "Move a stateless stack to another server, refuse one with volumes",
+            compose_move::run,
+        ),
+        Scenario::runnable(
+            "compose_delete_confirm",
+            "Volume delete needs its confirm, then volumes are gone",
+            compose_delete_confirm::run,
+        ),
+        Scenario::two_nodes(
+            "compose_remote_stop_start",
+            "Stop, start and delete a remote compose on its own server",
+            compose_remote_stop_start::run,
+        ),
+        Scenario::runnable(
+            "compose_implicit_volumes",
+            "Uptime-kuma undeclared volume is declared and created",
+            compose_implicit_volumes::run,
+        ),
+        Scenario::runnable(
+            "ai_suggest_bundled",
+            "Offline AI suggestion deploys the bundled template",
+            ai_suggest_bundled::run,
+        ),
+        Scenario::runnable(
+            "compose_git_magic",
+            "Git-backed compose gets its magic password on first deploy",
+            compose_git_magic::run,
+        ),
+        Scenario::runnable(
+            "compose_github_patch_repo",
+            "Patch editor clones a private GitHub repo with its App token",
+            compose_github_patch_repo::run,
+        ),
+        Scenario::runnable(
+            "template_bundled_deploy",
+            "Bundled template deploys from the stored file, no clone",
+            template_bundled_deploy::run,
+        ),
+        Scenario::runnable(
+            "compose_delete_stack_volumes",
+            "Swarm stack volume delete refused, plain delete leaves volumes",
+            compose_delete_stack_volumes::run,
+        ),
+        Scenario::two_nodes(
+            "compose_delete_unreachable",
+            "Delete on an unreachable server fails 502 and keeps the row",
+            compose_delete_unreachable::run,
+        ),
+        Scenario::runnable(
+            "compose_token_magic",
+            "Deploy by token generates the magic password once",
+            compose_token_magic::run,
+        ),
+        Scenario::runnable(
+            "compose_converted_raw_path",
+            "Converted-compose finds the deployed file of a raw compose",
+            compose_converted_raw_path::run,
+        ),
+        Scenario::runnable(
+            "compose_github_deploy",
+            "Private GitHub compose deploys with its App token",
+            compose_github_deploy::run,
+        ),
+        Scenario::runnable(
+            "compose_content_default_raw",
+            "Content with no source type deploys as raw",
+            compose_content_default_raw::run,
+        ),
+        Scenario::runnable(
+            "compose_deploy_log_path",
+            "Token, template and import deploy logs live in the data dir",
+            compose_deploy_log_path::run,
+        ),
+        Scenario::runnable(
+            "compose_cascade_magic",
+            "Cascade and schedule runs generate magic passwords",
+            compose_cascade_magic::run,
+        ),
+        Scenario::runnable(
+            "compose_converted_stored_suffix",
+            "Converted-compose never suffixes a deployed file twice",
+            compose_converted_stored_suffix::run,
+        ),
+        Scenario::runnable(
+            "compose_empty_create_raw",
+            "Empty create is raw and deploys the editor file",
+            compose_empty_create_raw::run,
         ),
         Scenario::runnable(
             "proxy_none",
@@ -198,6 +362,16 @@ pub fn all() -> Vec<Scenario> {
             app_git_railpack::run,
         ),
         Scenario::runnable(
+            "pause_unpause",
+            "Pause freezes a standalone app and stack, Swarm answers 422",
+            pause_unpause::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_multi_destination",
+            "One app deploys to two nodes under one deployment, partial failure named, lifecycle scoped by server",
+            two_node_multi_destination::run,
+        ),
+        Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
@@ -211,6 +385,56 @@ pub fn all() -> Vec<Scenario> {
             "two_node_validate",
             "Server validate and prerequisites check the actual remote server over SSH: a healthy node passes, a stopped one fails, a missing server id is an error, and a key stored with its private half logs in",
             two_node_validate::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_app_deploy",
+            "An application assigned to node B deploys on B and not on A, a deploy to an unreachable server fails creating nothing, and cancelling a remote build stops it",
+            two_node_app_deploy::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_compose_deploy",
+            "A compose stack assigned to node B deploys on B and not on A, and a stack on an unreachable server fails creating nothing",
+            two_node_compose_deploy::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_db",
+            "A Postgres on node B deploys, stops, starts and keeps its data only on B",
+            two_node_db::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_backup_restore",
+            "A Postgres on node B is backed up to S3 from B and restored there",
+            two_node_backup_restore::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_streams",
+            "Docker tools and WebSocket logs, stats and terminal stream from a container on node B",
+            two_node_streams::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_domain",
+            "A domain on node B answers through B's proxy and node A's config has no entry",
+            two_node_domain::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_build_server",
+            "Build on node A, run on node B through a local registry, with login on the pushing and pulling servers",
+            two_node_build_server::run,
+        ),
+        Scenario::two_nodes(
+            "ssh_pool",
+            "100 sequential commands reuse one pooled SSH connection; a dead pooled connection is evicted and re-dialed",
+            ssh_pool::run,
+        ),
+        Scenario::three_nodes(
+            "jump_host",
+            "A server behind a jump host validates and deploys through it",
+            jump_host::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_volume_copy",
+            "A 1 GB volume copies across nodes with matching checksums; an interrupted copy leaves the source untouched",
+            two_node_volume_copy::run,
         ),
         Scenario::runnable(
             "queue_concurrency",
@@ -327,6 +551,21 @@ pub fn all() -> Vec<Scenario> {
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
             container_metrics_history::run,
         ),
+        Scenario::two_nodes(
+            "soak",
+            "Deploys, backups and restores loop while the panel and node B are killed at random; nothing sticks and no data is lost (P18.S04)",
+            soak::run,
+        ),
+        Scenario::runnable(
+            "update_from_previous",
+            "A panel on the previous release image updates to the next image in place, healthy, with its data intact (P18.S07)",
+            update_from_previous::run,
+        ),
+        Scenario::runnable(
+            "registry_cleanup",
+            "A deploy with a registry login and an SSH key leaves neither behind, by graceful stop or by kill and cancel",
+            registry_cleanup::run,
+        ),
     ]
 }
 
@@ -353,7 +592,7 @@ mod tests {
     ];
 
     /// The step each scenario waits for. Every other one must pass today.
-    const WAITS_FOR: [(&str, &str); 1] = [("crash_recovery", "P02.S06")];
+    const WAITS_FOR: [(&str, &str); 0] = [];
 
     fn repo_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -394,6 +633,31 @@ mod tests {
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
         expected.push("two_node_smoke");
+        expected.push("compose_options");
+        expected.push("compose_service_ops");
+        expected.push("template_coolify_uptime_kuma");
+        expected.push("service_db_backup");
+        expected.push("compose_workflow");
+        expected.push("compose_policy");
+        expected.push("compose_adopt");
+        expected.push("compose_move");
+        expected.push("compose_delete_confirm");
+        expected.push("compose_remote_stop_start");
+        expected.push("compose_implicit_volumes");
+        expected.push("ai_suggest_bundled");
+        expected.push("compose_git_magic");
+        expected.push("compose_github_patch_repo");
+        expected.push("template_bundled_deploy");
+        expected.push("compose_delete_stack_volumes");
+        expected.push("compose_delete_unreachable");
+        expected.push("compose_token_magic");
+        expected.push("compose_converted_raw_path");
+        expected.push("compose_github_deploy");
+        expected.push("compose_content_default_raw");
+        expected.push("compose_deploy_log_path");
+        expected.push("compose_cascade_magic");
+        expected.push("compose_converted_stored_suffix");
+        expected.push("compose_empty_create_raw");
         expected.push("proxy_none");
         expected.push("domain_basic");
         expected.push("setup_token");
@@ -405,9 +669,21 @@ mod tests {
         expected.push("network_isolation");
         expected.push("app_container_options");
         expected.push("app_git_railpack");
+        expected.push("pause_unpause");
+        expected.push("two_node_multi_destination");
         expected.push("db_lifecycle");
         expected.push("cli_everyday");
         expected.push("two_node_validate");
+        expected.push("two_node_app_deploy");
+        expected.push("two_node_compose_deploy");
+        expected.push("two_node_db");
+        expected.push("two_node_backup_restore");
+        expected.push("two_node_streams");
+        expected.push("two_node_domain");
+        expected.push("two_node_build_server");
+        expected.push("ssh_pool");
+        expected.push("jump_host");
+        expected.push("two_node_volume_copy");
         expected.push("queue_concurrency");
         expected.push("queue_api");
         expected.push("deploy_cancel");
@@ -431,6 +707,9 @@ mod tests {
         expected.push("two_node_agent_metrics");
         expected.push("provision_matrix");
         expected.push("container_metrics_history");
+        expected.push("soak");
+        expected.push("update_from_previous");
+        expected.push("registry_cleanup");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -475,54 +754,8 @@ mod tests {
             .collect();
         assert_eq!(rows.iter().map(|(name, _)| *name).collect::<Vec<_>>(), CORE);
 
-        let core: Vec<Scenario> = all()
-            .into_iter()
-            .filter(|scenario| {
-                !matches!(
-                    scenario.name,
-                    "doctor"
-                        | "smoke"
-                        | "two_node_smoke"
-                        | "proxy_none"
-                        | "domain_basic"
-                        | "setup_token"
-                        | "step_up"
-                        | "cli_login"
-                        | "db_lifecycle"
-                        | "cli_everyday"
-                        | "two_node_validate"
-                        | "queue_concurrency"
-                        | "queue_api"
-                        | "deploy_cancel"
-                        | "cron_catchup"
-                        | "task_history"
-                        | "backup_engines"
-                        | "app_custom_command"
-                        | "app_bad_healthcheck_keeps_old"
-                        | "app_crash_reports_error"
-                        | "network_isolation"
-                        | "app_container_options"
-                        | "app_git_railpack"
-                        | "adopt_container"
-                        | "app_deploy_hooks"
-                        | "app_rollback"
-                        | "app_zip_upload"
-                        | "git_options"
-                        | "patch_workflow"
-                        | "service_dependencies"
-                        | "status_reconcile"
-                        | "restart_loop"
-                        | "app_git_heroku"
-                        | "app_git_paketo"
-                        | "two_node_agent_metrics"
-                        | "provision_matrix"
-                        | "container_metrics_history"
-                        | "env_flags"
-                        | "global_variables"
-                        | "vault_secret_deploy"
-                )
-            })
-            .collect();
+        let core: Vec<Scenario> =
+            all().into_iter().filter(|scenario| CORE.contains(&scenario.name)).collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");
         for (scenario, (name, proves)) in core.iter().zip(rows) {
             assert_eq!(scenario.name, name);

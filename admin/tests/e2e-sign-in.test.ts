@@ -82,8 +82,11 @@ async function runTheTestOf(file: string): Promise<void> {
 	runner.waits.length = 0;
 	runner.timeoutSetSoFar.ms = undefined;
 	await specModule[`../e2e/${file}`]!();
-	expect(runner.tests).toHaveLength(1);
-	await runner.tests[0].run({ page: runner.page });
+	// A file may carry more tests than its sign-in (auth.spec.ts gained the link tests of
+	// P17.S25): the sign-in is the one named for signing in, and setup.ts has only it.
+	const signIn = runner.tests.find((entry) => entry.title.includes("sign"));
+	expect(signIn, `${file} registers its sign-in test`).toBeTruthy();
+	await signIn!.run({ page: runner.page });
 }
 
 describe("a spec that types the stack's password", () => {

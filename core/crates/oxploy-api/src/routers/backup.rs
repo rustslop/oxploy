@@ -2610,6 +2610,73 @@ pub(crate) fn is_valid_docker_volume_name(name: &str) -> bool {
     oxploy_jobs::backup::is_valid_docker_volume_name(name)
 }
 
+/// Put the `backup` job of a saved task template on the queue (P02.S08).
+///
+/// The job is the one the manual route of the backup's kind starts, through
+/// [`manual_route`](oxploy_jobs::backup::manual_route) and the same
+/// [`enqueue_backup_job`] those routes call, with the user who ran the
+/// template as its actor.
+///
+/// # Errors
+///
+/// Returns 404 when the backup is gone, 400 when it names no engine row its
+/// manual route could read, and whatever the queue answers when it refuses
+/// the job.
+pub(crate) async fn enqueue_template_backup(
+    state: &AppState,
+    auth: &AuthUser,
+    backup_id: &str,
+) -> Result<String, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+    let backup = load_backup_for_manual_run(state, backup_id).await?;
+    let (database_type, service_name, database, server_id) =
+        oxploy_jobs::backup::manual_route(&state.db, &backup).await.map_err(
+            |error| match error {
+                oxploy_jobs::JobError::NotFound { resource_type, id } => {
+                    ApiError::NotFound(format!("{resource_type} {id} not found"))
+                }
+                other => ApiError::BadRequest(other.to_string()),
+            },
+        )?;
+    let queued = enqueue_backup_job(
+        state.clone(),
+        backup,
+        database_type,
+        &service_name,
+        &database,
+        server_id,
+        crate::routers::actor_of(auth),
+    )
+    .await?;
+    Ok(queued.job_id)
+}
+
+/// Put the `restore` job of a saved task template on the queue (P02.S08):
+/// the restore of the newest file of its backup, through [`queue_restore`],
+/// with the user who ran the template as its actor.
+///
+/// # Errors
+///
+/// Returns 404 when the backup is gone, and whatever the restore route
+/// answers when it cannot queue the restore.
+pub(crate) async fn enqueue_template_restore(
+    state: &AppState,
+    auth: &AuthUser,
+    backup_id: &str,
+) -> Result<String, ApiError> {
+    auth.require_permission(Action::Execute, ResourceType::Backup)?;
+    let backup = load_backup_for_manual_run(state, backup_id).await?;
+    let queued = queue_restore(
+        state,
+        auth,
+        &backup,
+        &RestoreBackupRequest { s3_key: None, restore_to: None },
+        false,
+    )
+    .await?;
+    Ok(queued.job_id)
+}
+
 /// Load a backup record, returning 404 if not found.
 async fn load_backup_for_manual_run(
     state: &AppState,

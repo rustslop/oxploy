@@ -9,8 +9,9 @@ const STACK_READY =
 
 export default defineConfig({
 	testDir: "./e2e",
-	// P01.S05: the specs run in under five minutes. CI caps its step at the same.
-	globalTimeout: 5 * 60_000,
+	// P01.S05: the specs run in under ten minutes since P17.S11-S27's interactions
+	// (deploys included) joined the page-group smokes. CI caps its step at the same.
+	globalTimeout: 10 * 60_000,
 	timeout: 30_000,
 	expect: { timeout: 10_000 },
 	fullyParallel: true,

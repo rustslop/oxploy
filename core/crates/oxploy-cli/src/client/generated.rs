@@ -1008,6 +1008,7 @@ pub mod schemas {
         pub compose_files: Vec<String>,
         pub compose_source_type: String,
         pub compose_status: String,
+        pub compose_type: String,
         pub created_at: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub description: Option<String>,
@@ -1239,6 +1240,9 @@ pub mod schemas {
         pub compose_path: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub compose_source_type: Option<String>,
+        #[doc = "`docker-compose` (the default) or `stack` for a Swarm stack (CMP-004)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub compose_type: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub custom_git_branch: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1250,6 +1254,9 @@ pub mod schemas {
         #[doc = "Explicit environment to parent the compose to. When absent the project's default (or first) environment is used — the project id is never stored as the environment id (run-2 finding 8)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub environment_id: Option<String>,
+        #[doc = "The GitHub account (for its App) a `github` compose clones with (CMP-028, CMP-036)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub github_id: Option<String>,
         pub name: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub network_id: Option<String>,

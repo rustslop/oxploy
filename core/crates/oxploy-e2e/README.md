@@ -99,6 +99,31 @@ deploys.
 | `crash_recovery` | Killing the server mid-deploy leaves no stuck state and the queue resumes | Waits for P02.S06 |
 | `rbac_denied` | A restricted member gets 403 on another project | Waits for P14.S01 |
 | `two_node_smoke` | The two-node topology: a remote node on the test network, registered over the API, and which node holds a service | Passes, with 4 known bugs. 25 checks in 138 to 151 seconds on the Docker test bed (software-emulated VM). |
+| `compose_options` | Raw mode deploys byte-identical, fresh volumes need a confirm, build command runs | Passes |
+| `compose_service_ops` | Restart, stop and start one service; per-service logs; on Swarm too | Passes |
+| `template_coolify_uptime_kuma` | Coolify uptime-kuma template deploys with its domain, redeploy keeps values | Passes |
+| `service_db_backup` | Postgres service detected, backed up to S3, restored | Passes |
+| `compose_workflow` | Merged files, deploy only if changed, one-off run | Passes |
+| `compose_policy` | Project policy refuses privileged and host-network services | Passes |
+| `compose_adopt` | Discovered project adopted and redeployed under its name | Passes |
+| `compose_move` | Move a stateless stack to another server, refuse one with volumes | Passes |
+| `compose_delete_confirm` | Volume delete needs its confirm, then volumes are gone | Passes |
+| `compose_remote_stop_start` | Stop, start and delete a remote compose on its own server | Passes |
+| `compose_implicit_volumes` | Uptime-kuma undeclared volume is declared and created | Passes |
+| `ai_suggest_bundled` | Offline AI suggestion deploys the bundled template | Passes |
+| `compose_git_magic` | Git-backed compose gets its magic password on first deploy | Passes |
+| `compose_github_patch_repo` | Patch editor clones a private GitHub repo with its App token | Passes |
+| `template_bundled_deploy` | Bundled template deploys from the stored file, no clone | Passes |
+| `compose_delete_stack_volumes` | Swarm stack volume delete refused, plain delete leaves volumes | Passes |
+| `compose_delete_unreachable` | Delete on an unreachable server fails 502 and keeps the row | Passes |
+| `compose_token_magic` | Deploy by token generates the magic password once | Passes |
+| `compose_converted_raw_path` | Converted-compose finds the deployed file of a raw compose | Passes |
+| `compose_github_deploy` | Private GitHub compose deploys with its App token | Passes |
+| `compose_content_default_raw` | Content with no source type deploys as raw | Passes |
+| `compose_deploy_log_path` | Token, template and import deploy logs live in the data dir | Passes |
+| `compose_cascade_magic` | Cascade and schedule runs generate magic passwords | Passes |
+| `compose_converted_stored_suffix` | Converted-compose never suffixes a deployed file twice | Passes |
+| `compose_empty_create_raw` | Empty create is raw and deploys the editor file | Passes |
 | `db_lifecycle` | Every engine the product manages today, one after the other: create, deploy, write, redeploy, confirm the data, change the password, delete; `done` only once the engine answers; Redis refuses a client with no password; a LibSQL primary publishes its gRPC and admin ports and a replica serves the primary's data | Not run yet: the scenario of P07.S01, whose verification is deferred to the final pass (D-21) |
 
 The twelve scenarios after `smoke` are the table of P01.S03, in its order,

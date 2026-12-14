@@ -25,11 +25,11 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 604 | 334 | 183 | 87 | 55% |
-| Dokploy | 314 | 247 | 62 | 5 | 79% |
-| Coolify | 344 | 220 | 115 | 9 | 64% |
-| Komodo | 84 | 45 | 26 | 13 | 54% |
-| Pier | 108 | 71 | 18 | 19 | 66% |
+| **All reference features** | 604 | 339 | 178 | 87 | 56% |
+| Dokploy | 314 | 249 | 60 | 5 | 79% |
+| Coolify | 344 | 224 | 111 | 9 | 65% |
+| Komodo | 84 | 46 | 25 | 13 | 55% |
+| Pier | 108 | 72 | 17 | 19 | 67% |
 | Temps | 129 | 53 | 18 | 58 | 41% |
 | Ployer | 38 | 27 | 11 | 0 | 71% |
 | Oxploy engineering (O) | 310 | 186 | 120 | 4 | 60% |
@@ -46,7 +46,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 19 | 1 | 0 | 95% | 3 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 39 | 38 | 1 | 0 | 97% | 8 | P00, P01, P02, P03 |
 | P05 | [Applications and builds](plans/05-applications.md) | 33 | 91 | 50 | 41 | 0 | 55% | 51 | P00, P01, P02, P03, P04, P10 |
-| P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 16 | 40 | 0 | 29% | 43 | P00, P01, P02, P03, P04, P08 |
+| P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 21 | 35 | 0 | 38% | 41 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 22 | 49 | 13 | 34 | 2 | 27% | 69 | P00, P01, P02, P03, P04, P09 |
 | P08 | [Backups and restore](plans/08-backups.md) | 12 | 30 | 8 | 20 | 2 | 27% | 33 | P00, P01, P02, P03, P07, P13 |
 | P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 32 | 71 | 20 | 51 | 0 | 28% | 62 | P00, P01, P02, P03, P04, P11, P13 |
@@ -70,7 +70,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **2017 of 2017** (708 Dokploy procedures; 311 Coolify route groups, actions, jobs and models; 341 Komodo API requests; 296 Pier routes and modules; 302 Temps crates and route groups; 59 Ployer routes and services). 67 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 489 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 487 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

@@ -11,7 +11,7 @@ use crate::E2eError;
 use crate::Failure;
 use crate::api::{
     ApiClient, ApplicationAction, CreateApplication, CreateDatabase, CreateDomain, DatabaseKind,
-    DeploymentKind, Response, SaveGitProvider, Source,
+    DeploymentKind, Response, SaveGitProvider, Source, UpdateCompose,
 };
 use crate::docker::{ContainerExit, ExecResult};
 use crate::env::{Env, route_once};
@@ -215,6 +215,229 @@ pub async fn stack_domain(
         })
         .await?;
     accepted(&format!("domain {host}"), &response)
+}
+
+/// Create a compose stack from a raw JSON body: the fields a scenario sets
+/// vary too much for one typed request.
+pub async fn compose_json(
+    env: &Env,
+    api: &ApiClient,
+    body: serde_json::Value,
+) -> Result<String, Failure> {
+    env.need_id(
+        "compose id",
+        api.post("compose", body).await.and_then(|answer| {
+            answer.decode::<serde_json::Value>().map(|value| {
+                value.get("id").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
+            })
+        }),
+    )
+}
+
+/// Create a `raw` compose holding `content`, as `compose_raw_with_domain` does.
+pub async fn raw_compose(
+    env: &Env,
+    api: &ApiClient,
+    project: &str,
+    name: &str,
+    content: &str,
+) -> Result<String, Failure> {
+    let id = compose_json(
+        env,
+        api,
+        serde_json::json!({ "name": name, "project_id": project, "compose_source_type": "raw" }),
+    )
+    .await?;
+    let text =
+        api.update_compose(&id, &UpdateCompose { compose_content: content.to_owned() }).await?;
+    accepted("compose text", &text)?;
+    Ok(id)
+}
+
+/// Deploy a compose stack and wait for its newest deployment to end.
+pub async fn deploy_compose(
+    env: &Env,
+    api: &ApiClient,
+    id: &str,
+    rounds: usize,
+) -> Result<String, Failure> {
+    let response = api.deploy_compose(id).await?;
+    accepted("compose deploy", &response)?;
+    env.wait_deploy(DeploymentKind::Compose, id, rounds).await
+}
+
+/// Redeploy a compose stack and wait for its newest deployment to end.
+pub async fn redeploy_compose(
+    env: &Env,
+    api: &ApiClient,
+    id: &str,
+    rounds: usize,
+) -> Result<String, Failure> {
+    let response = api.post(&format!("compose/{id}/redeploy"), serde_json::json!({})).await?;
+    accepted("compose redeploy", &response)?;
+    env.wait_deploy(DeploymentKind::Compose, id, rounds).await
+}
+
+/// One field of `GET /compose/{id}`, as text.
+pub async fn compose_field(
+    env: &Env,
+    api: &ApiClient,
+    id: &str,
+    field: &str,
+) -> Result<String, Failure> {
+    let value: serde_json::Value = api.get(&format!("compose/{id}")).await?.decode()?;
+    env.need(
+        &format!("compose field {field}"),
+        value.get(field).and_then(|v| {
+            v.as_str().map(str::to_owned).or_else(|| v.as_bool().map(|b| b.to_string()))
+        }),
+    )
+}
+
+/// The stored environment of a compose, as `KEY=value` lines.
+pub async fn compose_environment(api: &ApiClient, id: &str) -> Result<String, E2eError> {
+    let value: serde_json::Value = api.get(&format!("compose/{id}/environment")).await?.decode()?;
+    Ok(value.get("env").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned())
+}
+
+/// The value of `key` in a compose's stored environment, when it holds one.
+#[must_use]
+pub fn env_value(environment: &str, key: &str) -> Option<String> {
+    environment
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v.to_owned())
+}
+
+/// `GET /compose/{id}/converted-compose`: the file a deploy wrote, or the
+/// file a deploy would deploy while the stack was never deployed.
+pub async fn compose_converted(api: &ApiClient, id: &str) -> Result<String, E2eError> {
+    let value: serde_json::Value =
+        api.get(&format!("compose/{id}/converted-compose")).await?.decode()?;
+    Ok(value.get("composeFile").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned())
+}
+
+/// The file a local deploy wrote for the stack named `app_name`, read from the
+/// product's own code directory on this host.
+#[must_use]
+pub fn deployed_compose_file(env: &Env, app_name: &str) -> String {
+    let path = env.work_dir().join("data/compose").join(app_name).join("code/docker-compose.yml");
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// The log of a compose's newest deployment, read through
+/// `GET /deployments/{id}/logs` as a user reads it.
+pub async fn compose_log_text(api: &ApiClient, id: &str) -> Result<String, E2eError> {
+    let deployments: serde_json::Value =
+        api.get(&format!("deployments/compose/{id}")).await?.decode()?;
+    let rows = deployments.as_array().cloned().unwrap_or_default();
+    let newest = rows.iter().max_by_key(|r| {
+        r.get("created_at").and_then(serde_json::Value::as_str).unwrap_or_default()
+    });
+    let Some(deployment_id) = newest.and_then(|row| {
+        ["id", "deploymentId", "deployment_id"]
+            .iter()
+            .find_map(|key| row.get(*key).and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+    }) else {
+        return Ok(String::new());
+    };
+    let answer: serde_json::Value =
+        api.get(&format!("deployments/{deployment_id}/logs")).await?.decode()?;
+    Ok(answer.get("logs").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned())
+}
+
+/// Run `cmd` in the first running container whose name contains `needle`.
+pub async fn exec_text(env: &Env, needle: &str, cmd: &[&str]) -> Result<ExecResult, Failure> {
+    env.exec_in(needle, &[], cmd).await
+}
+
+/// A throwaway RSA key for the fake GitHub App the GitHub scenarios use.
+/// It signs nothing real: the fake API ignores the signature and only
+/// checks that a bearer token was presented.
+const FAKE_APP_PRIVATE_KEY: &str = r#"-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCdeHBHiw35dci/
+3B3UGu2j50DFEPVtoSzHR3H1tnjzB8uq9XiGn8NDSlQmVQmgwiEOz/frIV0DW/0m
+n6lYK1ra2uFDgtx9N9JVCyPtpZcjbXe7S53Lw0j8XpibN+N3GVG0lRBE3VCyjJPJ
+jew2HzOXhkXJKgpuhb9F32NyKYM/Ms6U8L8mhzXiUo8DxZ7MB/RI/Rz31RHDJq8h
+8OC1cU9GNMNuBGzy81AB+nzd01569U4mq/k/Aiq+DxLj0XgTVj+yEBhM34qIvOZq
+Md5YvBoXQho2BcblRkZ2BYTsfbcnfHie9+uVtcwKaBAU1IPZoEq4IULx3sBev5Nv
+h/QyWFfnAgMBAAECggEABFr9GrLOk3nIhatRlTjxcw5wYi2n5tJbFLVLLPVRFG0W
+Gwe9v6t85nLl2kbmhJsZ+E4+7d1MX01qC77FcPoyAcpQCg1SipFtWzYlq5W1lSCa
+poQ0PHCNp5KjkezSeSGAJbMscgXVDOXf0zv+WTjftRnc+vATaHSBPS4tPU5x94t7
+GPviOEwCznNxK4QWAZ4ax1Vn1XQu7frH3SV65ALy++lPYfOsI/cnkPbxevrEwS6M
+5mAzSfT/FCNQ/JgmK3OxTKnpPtDxx00cQlKaZsKi3MSkO0x3AM98q+UjyYyKfo34
+bAU6AOJgg+gB9UIxueOy1VMoCbfCb6jtUxwM1jodsQKBgQDLprVmoy1OJ5W8DDrS
+hTay3uUcHrdod3c+30ldZlGUpZKFqIGaCmjZ/vxGopNy9y6Lpwu6fpZFQIJUzHI7
+7Ual9hY0Vr0V0RYtiH7pUaDEWjdLDvcaqxUIhzpWghIqu0T66TAgGbQMU7BM8qrZ
+OYk+OPxZeYBoLpJbqK8Ve/MSXQKBgQDF8s0EgPb70BM3GpPnbzFsVUKVZKWoPKlv
+VEJjXn5OOxiYo3ebUMXX0a3uZ3dRrU0ymORFOdZsuJ8ht42LSvzyR/91UvEhW6IT
+oV2NjNhB9Nm1dRr2zdkYK7yh7/nOdQBeQ7exAw/Eqe70YnJ+1S3TY9drp0jzPqv+
+/21C8gw3EwKBgQCLgf1cfUYI9wcVFg+prYYmDJlIpSYhU02F7XIVoIUcXjw8gY2e
+16iyRYHOZYq6w+fH1TwsmpEYibN+obtToBy4jhbx7cWET4Jw2MOP09JdECw2p97R
+DwfOmsx0/I+zZCxB8kJ8iv8TPrVUURyGyGpjDKiaJqi3NcgfMDQYdJu0JQKBgDtP
+CEZ1LYs9SMSV3gLVugUvdoe0ZD4IDuwgXtPPGCDwa+ov8EJE7UJAvNBVh9adCihC
+zwI+1hQ1LNi5WluF2EvvbocEluLbxbAEBTfIH3ODnUdVEwMnoggv8pDCiiJlw/p6
+Z6tNs4fFMqdeZ9fAn75ah8zljmHzQS1h8qbARxCpAoGBAJ/cUhVlmF1/doPsVR/c
+PfMAPrH5X1MsqEPQQXMN6MAHnVawUYE2HubZFTJ+vO0MuTyxdDZeuyXSHcbc3vr6
+jeTYN3f5EfQHGItJUzZqJKpbd54021CBA8ihpyo3e4JcKeU6ahLFvThdOw7lKD/s
+oQpAk12u8dYbkVY9ibFxNyJS
+-----END PRIVATE KEY-----"#;
+
+/// A fake GitHub (App API + authenticated clone) serving one repository
+/// written under this run's work directory.
+pub async fn fake_github(
+    env: &Env,
+    files: &[(&str, &str)],
+) -> Result<crate::git::FakeGitHub, Failure> {
+    let repo = std::sync::Arc::new(crate::git::GitRepo::write(
+        &env.work_dir().join("fakegh/repo"),
+        files,
+    )?);
+    Ok(crate::git::FakeGitHub::start(repo).await?)
+}
+
+/// Make a GitHub App account on the fake GitHub at `github_url` and return
+/// its `github_id`: the account a compose names to clone with its App.
+pub async fn github_app_account(
+    env: &mut Env,
+    api: &ApiClient,
+    github_url: &str,
+) -> Result<String, Failure> {
+    let me: serde_json::Value = api.get("users/me").await?.decode()?;
+    let user_id = env.need(
+        "admin user id",
+        me.get("id").and_then(serde_json::Value::as_str).map(str::to_owned),
+    )?;
+    let organization_id =
+        api.list_projects().await?.data.into_iter().next().map_or_default(|p| p.organization_id);
+    let provider = api.post("git-providers", serde_json::json!({
+        "name": "fake-github", "provider_type": "github", "organization_id": organization_id, "user_id": user_id,
+    })).await?;
+    accepted("git provider", &provider)?;
+    let provider_json: serde_json::Value = provider.decode()?;
+    let provider_id = env.need(
+        "git provider id",
+        provider_json.get("id").and_then(serde_json::Value::as_str).map(str::to_owned),
+    )?;
+    let account = api
+        .post(
+            &format!("github/{provider_id}/account"),
+            serde_json::json!({
+                "github_app_id": 12345, "github_installation_id": "6789", "github_url": github_url,
+                "github_private_key": FAKE_APP_PRIVATE_KEY,
+            }),
+        )
+        .await?;
+    env.is("the GitHub App account is made", matches!(account.code(), 200 | 201), || {
+        account.problem()
+    });
+    let account_json: serde_json::Value = account.decode()?;
+    env.need(
+        "github account id",
+        account_json.get("github_id").and_then(serde_json::Value::as_str).map(str::to_owned),
+    )
 }
 
 /// What a request loop through the proxy saw.

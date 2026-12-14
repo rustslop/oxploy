@@ -110,8 +110,8 @@ struct RawBundledTemplate {
     #[serde(default)]
     category: Option<String>,
     logo: String,
-    #[serde(default, deserialize_with = "de_port")]
-    port: Option<u16>,
+    #[serde(default)]
+    port: Option<serde_json::Value>,
 }
 
 /// The filters of a catalog search. Every field is optional; an empty or
@@ -236,6 +236,22 @@ pub fn suggest<'a>(entries: &'a [CatalogEntry], prompt: &str, limit: usize) -> V
     suggestions
 }
 
+/// The port a bundled entry declares. Upstream writes it as a string
+/// (`"3001"`, and for a template with several ports `"80, 2112"`), so
+/// it is read as text and the first port taken; an unreadable value
+/// declares none rather than losing the whole catalog.
+fn parse_port(value: Option<&serde_json::Value>) -> Option<u16> {
+    match value {
+        Some(serde_json::Value::Number(number)) => {
+            number.as_u64().and_then(|n| u16::try_from(n).ok())
+        }
+        Some(serde_json::Value::String(text)) => {
+            text.split(',').next()?.trim().parse::<u16>().ok().filter(|port| *port > 0)
+        }
+        _ => None,
+    }
+}
+
 fn decode(json: &str) -> Result<Vec<BundledTemplate>, String> {
     let raw: BTreeMap<String, RawBundledTemplate> =
         serde_json::from_str(json).map_err(|e| format!("invalid catalog JSON: {e}"))?;
@@ -260,7 +276,7 @@ fn decode(json: &str) -> Result<Vec<BundledTemplate>, String> {
                     category: raw.category,
                 },
                 compose,
-                port: raw.port,
+                port: parse_port(raw.port.as_ref()),
             })
         })
         .collect()
@@ -331,35 +347,13 @@ fn lists(field: Option<&str>, category: &str) -> bool {
     })
 }
 
-/// The port the vendored catalog writes: a string of digits (`"7700"`), where
-/// several ports are comma-separated (`"80, 2112"`). A number is read too.
-fn de_port<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Port {
-        Number(u64),
-        Text(String),
-    }
-    let parsed = Option::<Port>::deserialize(deserializer)?;
-    Ok(match parsed {
-        Some(Port::Number(n)) => u16::try_from(n).ok(),
-        Some(Port::Text(text)) => {
-            text.split(',').next().and_then(|first| first.trim().parse::<u16>().ok())
-        }
-        None => None,
-    })
-}
-
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{bundled, find_bundled};
+    use super::*;
 
-    /// The vendored catalog decodes whole: one entry whose port is written
-    /// differently must not empty every bundled template.
+    /// P17b: one entry whose port is written differently must not empty the
+    /// whole bundled catalog; the vendored meilisearch entry is the canary.
     #[test]
     fn the_bundled_catalog_decodes_and_carries_meilisearch() {
         let all = bundled();
@@ -367,5 +361,44 @@ mod tests {
         let meilisearch = find_bundled("meilisearch").expect("meilisearch is bundled");
         assert_eq!(meilisearch.port, Some(7700));
         assert!(meilisearch.compose.contains("meilisearch"), "its compose is decoded");
+    }
+
+    #[test]
+    fn catalog_parses_all() {
+        let all = bundled();
+        assert_eq!(all.len(), 353);
+        for template in all {
+            let document: serde_yaml::Value = serde_yaml::from_str(&template.compose)
+                .unwrap_or_else(|e| panic!("template {} does not parse: {e}", template.entry.id));
+            assert!(
+                document
+                    .get("services")
+                    .is_some_and(|s| s.as_mapping().is_some_and(|m| !m.is_empty())),
+                "template {} has no services",
+                template.entry.id
+            );
+            assert_eq!(template.entry.format, TemplateFormat::MagicCompose);
+        }
+    }
+
+    #[test]
+    fn catalog_filter_searches_and_tags_without_a_network() {
+        let entries: Vec<CatalogEntry> = bundled().iter().map(|t| t.entry.clone()).collect();
+        let found = filter(
+            &entries,
+            &CatalogQuery { search: Some("uptime kuma".to_owned()), ..Default::default() },
+        );
+        assert!(found.iter().any(|e| e.id == "uptime-kuma"), "search missed uptime-kuma");
+        let only_magic = filter(
+            &entries,
+            &CatalogQuery { format: Some(TemplateFormat::MagicCompose), ..Default::default() },
+        );
+        assert_eq!(only_magic.len(), 353);
+        // A category nothing declares filters everything out rather than matching all.
+        let by_category = filter(
+            &entries,
+            &CatalogQuery { category: Some("no-such-category".to_owned()), ..Default::default() },
+        );
+        assert!(by_category.is_empty());
     }
 }

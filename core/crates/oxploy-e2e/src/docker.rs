@@ -134,6 +134,10 @@ pub struct Spec<'a> {
     /// ports are reached on that network alone. `None` is the daemon's
     /// default network.
     pub network: Option<&'a str>,
+    /// A fixed IPv4 address on that network, when the address itself
+    /// must be known before the container starts (an issuer URL
+    /// baked into its environment, say).
+    pub static_ip: Option<&'a str>,
 }
 
 /// A started throwaway container.
@@ -260,7 +264,16 @@ pub async fn start(docker: &Docker, spec: &Spec<'_>) -> Result<Throwaway, E2eErr
         })
         .collect();
     let networking_config = spec.network.map(|network| NetworkingConfig {
-        endpoints_config: Some(HashMap::from([(network.to_owned(), EndpointSettings::default())])),
+        endpoints_config: Some(HashMap::from([(
+            network.to_owned(),
+            EndpointSettings {
+                ipam_config: spec.static_ip.map(|ip| bollard::models::EndpointIpamConfig {
+                    ipv4_address: Some(ip.to_owned()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )])),
     });
     let config = ContainerCreateBody {
         image: Some(spec.image.to_owned()),

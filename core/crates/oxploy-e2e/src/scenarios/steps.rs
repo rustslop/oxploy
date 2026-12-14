@@ -1469,51 +1469,41 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
             return Err(Failure::new("building the fake OIDC image failed"));
         }
     }
-    // Converge on the container's own address on the shared network
-    // as its issuer, so oauth2-proxy's discovery needs no DNS (its Go
-    // resolver hung on this network's IPv6 answer where busybox wget,
-    // asking the same name, answered at once). Docker may hand the
-    // restarted container a different address, so loop until the
-    // issuer baked into the running container is the address it has.
-    let mut issuer = "http://127.0.0.1:8080".to_owned();
-    let mut started = None;
-    for _attempt in 0..4 {
-        let now = crate::docker::start(
-            docker,
-            &crate::docker::Spec {
-                run_id: env.run_id().to_owned(),
-                role: "oidcfake",
-                image,
-                env: vec![format!("OIDC_ISSUER={issuer}")],
-                cmd: Vec::new(),
-                privileged: false,
-                binds: Vec::new(),
-                ports: vec![8080],
-                network: Some("oxploy-network"),
-            },
+    // The issuer is a fixed address on the shared network, chosen
+    // from the subnet a first start reports: Docker's IPAM does not
+    // hand the same address back on a restart, and oauth2-proxy's
+    // discovery by container name hung where wget answered (its Go
+    // resolver and this network's IPv6 answer).
+    let start_fake = |issuer: &str, static_ip: Option<&str>| crate::docker::Spec {
+        run_id: env.run_id().to_owned(),
+        role: "oidcfake",
+        image,
+        env: vec![format!("OIDC_ISSUER={issuer}")],
+        cmd: Vec::new(),
+        privileged: false,
+        binds: Vec::new(),
+        ports: vec![8080],
+        network: Some("oxploy-network"),
+        static_ip,
+    };
+    let first = crate::docker::start(docker, &start_fake("http://127.0.0.1:8080", None)).await?;
+    let probed =
+        first.address.ok_or_else(|| Failure::new("the fake OIDC reported no network address"))?;
+    let _ = docker
+        .remove_container(
+            &first.name,
+            Some(
+                bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                    .force(true)
+                    .build(),
+            ),
         )
-        .await?;
-        let ip =
-            now.address.ok_or_else(|| Failure::new("the fake OIDC reported no network address"))?;
-        let wanted = format!("http://{ip}:8080");
-        if wanted == issuer {
-            started = Some(now);
-            break;
-        }
-        issuer = wanted;
-        let _ = docker
-            .remove_container(
-                &now.name,
-                Some(
-                    bollard::query_parameters::RemoveContainerOptionsBuilder::default()
-                        .force(true)
-                        .build(),
-                ),
-            )
-            .await;
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    let started = started.ok_or_else(|| Failure::new("the fake OIDC address never settled"))?;
+        .await;
+    let mut octets = probed.octets();
+    octets[3] = 50;
+    let static_ip = std::net::Ipv4Addr::from(octets).to_string();
+    let issuer = format!("http://{static_ip}:8080");
+    let started = crate::docker::start(docker, &start_fake(&issuer, Some(&static_ip))).await?;
     let published = started
         .ports
         .get(&8080)

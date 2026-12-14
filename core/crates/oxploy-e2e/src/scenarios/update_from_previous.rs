@@ -98,6 +98,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 binds: Vec::new(),
                 ports: Vec::new(),
                 network: Some(&network),
+                static_ip: None,
             },
         )
         .await?;
@@ -131,6 +132,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 ],
                 ports: vec![3000],
                 network: Some(&network),
+                static_ip: None,
             },
         )
         .await?;

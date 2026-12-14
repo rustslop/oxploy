@@ -1070,6 +1070,7 @@ impl Env {
                 binds: Vec::new(),
                 ports: Vec::new(),
                 network: Some(&network),
+                static_ip: None,
             },
         )
         .await?;
@@ -1292,6 +1293,7 @@ impl Env {
                 binds: vec![format!("{data}:{data}")],
                 ports: vec![DIND_PORT, WEB_PORT, WEBSECURE_PORT, ALT_WEB_PORT, ALT_WEBSECURE_PORT],
                 network: None,
+                static_ip: None,
             },
         )
         .await?;
@@ -1318,6 +1320,7 @@ impl Env {
                 binds: Vec::new(),
                 ports: vec![POSTGRES_PORT],
                 network: None,
+                static_ip: None,
             },
         )
         .await?;
@@ -1336,6 +1339,7 @@ impl Env {
                 binds: Vec::new(),
                 ports: vec![S3_PORT],
                 network: None,
+                static_ip: None,
             },
         )
         .await?;

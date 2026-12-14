@@ -157,10 +157,14 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// `the_plan_states_the_allowance_baseline_the_guard_holds` holds the two
 /// together: a commit that moves this constant updates the plan's statements
 /// of it in the same commit, or fails that test.
-// 513 since P08.S04 (2026-12-14): the missed-schedule test module in
-// oxploy-jobs/src/backup_safety.rs carries one allowance for its database
-// unwraps, its crate root having no test allowance of its own.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 513;
+// 514 since P08.S03/S04 (2026-12-14): two allowances added, for the
+// missed-schedule test module in oxploy-jobs/src/backup_safety.rs (its
+// crate root has no test allowance of its own) and the inner allowance of
+// the new oxploy-api backup_local_tests.rs; three others were removed in
+// the same change (the LocalStore and dump_command test modules repeated
+// allowances their roots already carry under test, and dump_described_to_s3
+// dropped its CPU parameter with its allowance).
+const ALLOW_ATTRIBUTE_BASELINE: usize = 514;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:

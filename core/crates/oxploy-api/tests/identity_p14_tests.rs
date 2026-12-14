@@ -535,6 +535,9 @@ async fn rbac_route_table_anonymous_gets_are_refused() {
         // Public by design: the proxy's ACME ask (no session exists there)
         // and the uploaded branding files the login page prints.
         "/tls/ask",
+        // The invitation a token names: the token is the credential, and a bad
+        // one answers the uniform 400 every token route gives.
+        "/invitations/{token}",
         "/whitelabel/logo",
         "/whitelabel/favicon",
     ];

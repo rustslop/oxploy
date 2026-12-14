@@ -21,6 +21,7 @@ pub mod crash_recovery;
 pub mod db_lifecycle;
 pub mod db_postgres_persistence;
 pub mod doctor;
+pub mod emergency_export;
 pub mod notification_on_deploy;
 pub mod postgres_pitr;
 pub mod rbac_denied;
@@ -150,6 +151,11 @@ pub fn all() -> Vec<Scenario> {
             "A restore to a moment brings back the row written before it and not the one after",
             postgres_pitr::run,
         ),
+        Scenario::runnable(
+            "emergency_export",
+            "The password-protected archive opens only with its password and holds env and dump; a backup round-trips through Bunny",
+            emergency_export::run,
+        ),
     ]
 }
 
@@ -229,6 +235,7 @@ mod tests {
         expected.push("backup_safety_net");
         expected.push("restore_plan");
         expected.push("postgres_pitr");
+        expected.push("emergency_export");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -288,6 +295,7 @@ mod tests {
                         | "backup_safety_net"
                         | "restore_plan"
                         | "postgres_pitr"
+                        | "emergency_export"
                 )
             })
             .collect();

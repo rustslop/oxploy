@@ -28,6 +28,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 ulid = { workspace = true }
 url = { workspace = true }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "aes-crypto"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

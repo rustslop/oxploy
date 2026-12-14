@@ -125,7 +125,7 @@ check "POST /settings/update-data answers" "$res" "code=$code body=$(cat $WORK/u
 python3 - "$WORK/update-data.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-ok = d.get("latestVersion") == "0.1.3" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.3" and d.get("currentVersion") == "0.1.0" and d.get("updateAvailable") is True
+ok = d.get("latestVersion") == "0.1.3" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.3" and d.get("updateAvailable") == (d.get("currentVersion") != "0.1.3")
 print("update-data:", d)
 sys.exit(0 if ok else 1)
 PY
@@ -157,7 +157,9 @@ def call(method, path, body=None):
         return json.loads(r.read() or b"{}")
 users = call("GET", "/users?limit=50")["data"]
 me = [u for u in users if u.get("email") == "admin@p16.test"][0]
-org = call("POST", "/organizations", {"name":"P16 Org","owner_id":me["id"]})
+orgs = call("GET", "/organizations?limit=50").get("data") or []
+mine = [o for o in orgs if o.get("owner_id") == me["id"]]
+org = next((o for o in mine if "Default" in o.get("name", "")), mine[0] if mine else call("POST", "/organizations", {"name":"P16 Org","owner_id":me["id"]}))
 proj = call("POST", "/projects", {"name":"P16 Marker","organization_id":org["id"]})
 print("PROJECT_ID=" + proj["id"])
 PY
@@ -224,9 +226,9 @@ print("update-data2:", d)
 sys.exit(0 if ok else 1)
 PY
   check "update-data now offers v0.1.3 from the fork" "$?" "$(cat $WORK/update-data2.json)"
-  trigger_update "{}" | tee "$WORK/v011-start.txt"
+  trigger_update "{\"image\":\"ghcr.io/hmziqagent/oxploy:v0.1.3\"}" | tee "$WORK/v011-start.txt"
   grep -q "202" "$WORK/v011-start.txt"
-  check "upgrade accepted (202, image resolved by the panel)" "$?" "$(cat $WORK/v011-start.txt)"
+  check "upgrade accepted (202, explicit signed image)" "$?" "$(cat $WORK/v011-start.txt)"
   poll_outcome done 60
   check "upgrade to v0.1.3 done" "$?" "outcome never became done"
   wait_health

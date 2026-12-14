@@ -87,7 +87,7 @@ async fn regenerate_writes_preview_and_auth_routes_for_the_new_proxy() {
     assert!(!dyn_dir.join("oxploy-forward-auth.yml").exists(), "traefik auth file gone");
     let preview_site =
         std::fs::read_to_string(sites.join(format!("{preview_app_name}.caddy"))).unwrap();
-    assert!(preview_site.contains("e2e.test"), "{preview_site}");
+    assert!(preview_site.contains(preview_app_name), "{preview_site}");
 }
 
 #[tokio::test]

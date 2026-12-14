@@ -25,9 +25,9 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 604 | 368 | 149 | 87 | 61% |
-| Dokploy | 314 | 261 | 48 | 5 | 83% |
-| Coolify | 344 | 241 | 94 | 9 | 70% |
+| **All reference features** | 604 | 372 | 145 | 87 | 62% |
+| Dokploy | 314 | 262 | 47 | 5 | 83% |
+| Coolify | 344 | 244 | 91 | 9 | 71% |
 | Komodo | 84 | 48 | 23 | 13 | 57% |
 | Pier | 108 | 79 | 10 | 19 | 73% |
 | Temps | 129 | 59 | 12 | 58 | 46% |
@@ -49,7 +49,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 21 | 35 | 0 | 38% | 41 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 22 | 49 | 13 | 34 | 2 | 27% | 69 | P00, P01, P02, P03, P04, P09 |
 | P08 | [Backups and restore](plans/08-backups.md) | 12 | 30 | 9 | 19 | 2 | 30% | 33 | P00, P01, P02, P03, P07, P13 |
-| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 32 | 71 | 42 | 29 | 0 | 59% | 36 | P00, P01, P02, P03, P04, P11, P13 |
+| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 32 | 71 | 46 | 25 | 0 | 65% | 36 | P00, P01, P02, P03, P04, P11, P13 |
 | P10 | [Git providers and webhooks](plans/10-git-providers.md) | 60 | 76 | 76 | 0 | 0 | 100% | 0 | P00, P01 |
 | P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 17 | 59 | 23 | 36 | 0 | 39% | 62 | P00, P01, P02, P03, P13 |
 | P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 26 | 42 | 10 | 32 | 0 | 24% | 47 | P00, P01, P02, P03, P13 |

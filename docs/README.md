@@ -25,10 +25,10 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 603 | 338 | 178 | 87 | 56% |
-| Dokploy | 308 | 246 | 59 | 3 | 80% |
-| Coolify | 342 | 224 | 110 | 8 | 65% |
-| Komodo | 79 | 43 | 23 | 13 | 54% |
+| **All reference features** | 604 | 339 | 178 | 87 | 56% |
+| Dokploy | 314 | 249 | 60 | 5 | 79% |
+| Coolify | 344 | 224 | 111 | 9 | 65% |
+| Komodo | 84 | 46 | 25 | 13 | 55% |
 | Pier | 108 | 72 | 17 | 19 | 67% |
 | Temps | 129 | 53 | 18 | 58 | 41% |
 | Ployer | 38 | 27 | 11 | 0 | 71% |
@@ -68,7 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 0 | 0 | 9 | 0% | 27 | P18 |
 | P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 0 | 0 | 9 | 0% | 61 | P18, P23 |
 
-Reference units mapped: **1873 of 1873** (647 Dokploy procedures; 281 Coolify route groups, actions, jobs and models; 329 Komodo API requests; 286 Pier routes and modules; 271 Temps crates and route groups; 59 Ployer routes and services). 43 are marked N/A with a written reason.
+Reference units mapped: **2017 of 2017** (708 Dokploy procedures; 311 Coolify route groups, actions, jobs and models; 341 Komodo API requests; 296 Pier routes and modules; 302 Temps crates and route groups; 59 Ployer routes and services). 67 are marked N/A with a written reason.
 
 **Rough effort to 1.0: 487 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 

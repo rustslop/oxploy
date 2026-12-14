@@ -177,6 +177,7 @@ pub fn all() -> Vec<Scenario> {
             "cli_everyday",
             "The everyday CLI commands answer against a real panel, signed in with oxploy login",
             cli_everyday::run,
+        ),
         Scenario::two_nodes(
             "two_node_validate",
             "Server validate and prerequisites check the actual remote server over SSH: a healthy node passes, a stopped one fails, a missing server id is an error, and a key stored with its private half logs in",

@@ -103,7 +103,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let mut last_insert = String::from("nothing ran");
         let mut inserted = false;
         for _ in 0..20 {
-            match steps::psql(env, NAME, "insert into bigdata select gen_random_bytes(100000) from generate_series(1, 10000)").await {
+            match steps::psql(env, NAME, "insert into bigdata select gen_random_bytes(8192) from generate_series(1, 122100)").await {
                 Ok(result) if result.succeeded() => {
                     inserted = true;
                     break;

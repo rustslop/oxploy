@@ -162,7 +162,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             format!("backup_major was {}", plan["version"]["backup_major"])
         });
         env.is("the target is the older one", plan["version"]["verdict"] == "older_target", || {
-            format!("verdict was {}", plan["version"]["verdict"])
+            format!("verdict was {}; version was {}", plan["version"]["verdict"], plan["version"])
         });
         env.is(
             "the plan refuses the restore",

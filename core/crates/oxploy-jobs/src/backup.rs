@@ -2529,9 +2529,44 @@ async fn list_compose_volumes(
 
     if !service_name.is_empty() && service_name != app_name {
         let prefix = format!("{app_name}_{service_name}_");
-        let filtered: Vec<String> =
-            volumes.into_iter().filter(|v| v.starts_with(&prefix)).collect();
-        return Ok(filtered);
+        let prefixed: Vec<String> =
+            volumes.iter().filter(|v| v.starts_with(&prefix)).cloned().collect();
+        if !prefixed.is_empty() {
+            return Ok(prefixed);
+        }
+        // A swarm stack names every volume {stack}_{volume}, with no service
+        // in it: the service's volumes are the ones its containers mount.
+        let containers = docker
+            .list_containers_by_label(&format!("com.docker.compose.project={app_name}"))
+            .await
+            .map_err(|e| JobError::Other(format!("failed to list containers: {e}")))?;
+        let mut owned: Vec<String> = Vec::new();
+        for summary in &containers {
+            let labels = summary.labels.as_ref();
+            let service = labels
+                .and_then(|l| l.get("com.docker.compose.service"))
+                .cloned()
+                .or_else(|| {
+                    labels
+                        .and_then(|l| l.get("com.docker.swarm.service.name"))
+                        .and_then(|name| name.rsplit('_').next())
+                        .map(ToOwned::to_owned)
+                });
+            if service.as_deref() != Some(service_name) {
+                continue;
+            }
+            let Some(id) = summary.id.as_deref() else { continue };
+            let Ok(info) = docker.inspect_container(id).await else { continue };
+            for mount in info.mounts.unwrap_or_default() {
+                if let Some(name) = mount.name
+                    && volumes.contains(&name)
+                    && !owned.contains(&name)
+                {
+                    owned.push(name);
+                }
+            }
+        }
+        return Ok(owned);
     }
 
     Ok(volumes)

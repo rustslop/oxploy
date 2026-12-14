@@ -25,14 +25,14 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 604 | 318 | 197 | 89 | 53% |
-| Dokploy | 314 | 236 | 71 | 7 | 75% |
+| **All reference features** | 604 | 319 | 198 | 87 | 53% |
+| Dokploy | 314 | 237 | 72 | 5 | 75% |
 | Coolify | 344 | 207 | 128 | 9 | 60% |
 | Komodo | 84 | 43 | 28 | 13 | 51% |
 | Pier | 108 | 69 | 20 | 19 | 64% |
-| Temps | 129 | 50 | 19 | 60 | 39% |
+| Temps | 129 | 51 | 20 | 58 | 40% |
 | Ployer | 38 | 26 | 12 | 0 | 68% |
-| Oxploy engineering (O) | 310 | 164 | 140 | 6 | 53% |
+| Oxploy engineering (O) | 310 | 165 | 141 | 4 | 53% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -58,7 +58,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 9 | 24 | 24 | 0 | 0 | 100% | 0 | P00, P01, P02, P03 |
 | P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 16 | 35 | 26 | 9 | 0 | 74% | 19 | P00, P01, P02, P03, P08, P14 |
 | P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 28 | 46 | 9 | 37 | 0 | 20% | 56 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
-| P18 | [Release 1.0](plans/18-release.md) | 9 | 10 | 4 | 2 | 4 | 40% | 23 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
+| P18 | [Release 1.0](plans/18-release.md) | 9 | 10 | 5 | 3 | 2 | 50% | 23 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
 | P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 0 | 0 | 11 | 0% | 45 | P18 |
 | P21 | [Agents, mesh and federation](plans/21-mesh-federation.md) | 7 | 13 | 0 | 0 | 13 | 0% | 84 | P18 |

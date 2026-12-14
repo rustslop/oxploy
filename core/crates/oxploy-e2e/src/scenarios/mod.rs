@@ -51,6 +51,7 @@ pub mod restart_loop;
 pub mod service_dependencies;
 pub mod setup_token;
 pub mod smoke;
+pub mod soak;
 pub mod status_reconcile;
 pub mod step_up;
 pub mod steps;
@@ -63,6 +64,7 @@ pub mod two_node_db;
 pub mod two_node_multi_destination;
 pub mod two_node_smoke;
 pub mod two_node_validate;
+pub mod update_from_previous;
 pub mod vault_secret_deploy;
 
 use crate::runner::Scenario;
@@ -357,6 +359,16 @@ pub fn all() -> Vec<Scenario> {
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
             container_metrics_history::run,
         ),
+        Scenario::two_nodes(
+            "soak",
+            "Deploys, backups and restores loop while the panel and node B are killed at random; nothing sticks and no data is lost (P18.S04)",
+            soak::run,
+        ),
+        Scenario::runnable(
+            "update_from_previous",
+            "A panel on the previous release image updates to the next image in place, healthy, with its data intact (P18.S07)",
+            update_from_previous::run,
+        ),
     ]
 }
 
@@ -466,6 +478,8 @@ mod tests {
         expected.push("two_node_agent_metrics");
         expected.push("provision_matrix");
         expected.push("container_metrics_history");
+        expected.push("soak");
+        expected.push("update_from_previous");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -557,6 +571,8 @@ mod tests {
                         | "two_node_agent_metrics"
                         | "provision_matrix"
                         | "container_metrics_history"
+                        | "update_from_previous"
+                        | "soak"
                         | "env_flags"
                         | "global_variables"
                         | "vault_secret_deploy"

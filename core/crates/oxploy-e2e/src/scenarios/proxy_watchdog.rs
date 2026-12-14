@@ -1,5 +1,6 @@
 //! Proxy watchdog (P09.S11): the proxy container stopped by hand
 //! (`docker stop`, which its restart policy does not undo) is restarted
+//!
 //! by the watchdog and the host routes again.
 
 use futures_util::future::BoxFuture;

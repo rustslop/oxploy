@@ -247,6 +247,7 @@ mod tests {
     use super::*;
     use std::net::Ipv4Addr;
 
+    #[allow(clippy::unwrap_used)]
     fn server(ip: &str) -> ServerAddresses {
         ServerAddresses { configured: Some(ip.to_owned()), addresses: vec![ip.parse().unwrap()] }
     }

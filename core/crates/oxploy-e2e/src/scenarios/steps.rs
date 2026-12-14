@@ -296,6 +296,9 @@ pub fn served_fingerprint(env: &Env, host: &str) -> Option<String> {
         .ok()?;
     let output = child.wait_with_output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
+    let _debug_dir = env.work_dir().join("certs").join("served");
+    let _ = std::fs::create_dir_all(&_debug_dir);
+    let _ = std::fs::write(_debug_dir.join("s_client.txt"), text.as_bytes());
     let start = text.find("BEGIN CERTIFICATE")?;
     let end = text.find("END CERTIFICATE")? + "END CERTIFICATE".len();
     let dir = env.work_dir().join("certs").join("served");

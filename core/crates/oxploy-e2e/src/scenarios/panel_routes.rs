@@ -44,7 +44,16 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             !ip1.body.contains("\"error\""),
             || ip1.body.clone(),
         );
-        let text = read_panel(env, &initial_proxy);
+        // The panel routes are also written by the startup reconcile a
+        // minute after boot; poll for the file to name the address.
+        let mut text = read_panel(env, &initial_proxy);
+        for _ in 0..30 {
+            if text.contains("203.0.113.10.nip.io") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            text = read_panel(env, &initial_proxy);
+        }
         env.is(
             "the panel file names the new nip.io address",
             text.contains("203.0.113.10.nip.io"),

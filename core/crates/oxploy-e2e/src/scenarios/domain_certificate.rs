@@ -34,11 +34,22 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }),
         )
         .await?;
-        env.is(
-            "a custom HTTPS domain naming no certificate is refused",
-            matches!(refused.code(), 422 | 400),
-            || refused.problem(),
-        );
+        // Only Caddy refuses: it serves an uploaded certificate solely
+        // to a site that names it. Traefik chooses a certificate by the
+        // SNI the request asks for, so it needs no name.
+        if env.proxy() == "caddy" {
+            env.eq(
+                "a custom HTTPS domain naming no certificate is refused on Caddy",
+                &refused.code(),
+                &422,
+            );
+        } else {
+            env.is(
+                "a custom HTTPS domain naming no certificate is accepted on Traefik",
+                (200..300).contains(&refused.code()),
+                || refused.problem(),
+            );
+        }
 
         env.section("Named certificate");
         let (chain, key, fp) = self_signed_cert(env, "named-cert", &host)?;

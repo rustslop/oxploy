@@ -1,0 +1,388 @@
+//! P09 managed DNS verification (S08, S24-S27) against a stand-in
+//! Cloudflare: records are made, referenced, updated, followed across
+//! an address change and deleted across an address-family change at
+//! the fake provider, through the real HTTP surface on real Postgres.
+
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State as AxumState},
+    http::StatusCode,
+    routing::{get, post},
+};
+use common::{call, cast};
+use serde_json::{Value, json};
+
+#[derive(Clone, Default)]
+struct Fake {
+    records: Arc<Mutex<Vec<Value>>>,
+}
+
+fn record_json(id: &str, zone: &str, body: &Value) -> Value {
+    json!({
+        "id": id,
+        "zone_id": zone,
+        "type": body.get("type").and_then(Value::as_str).unwrap_or("A"),
+        "name": body.get("name").and_then(Value::as_str).unwrap_or(""),
+        "content": body.get("content").and_then(Value::as_str).unwrap_or(""),
+        "ttl": body.get("ttl").cloned().unwrap_or(json!(1)),
+        "proxied": body.get("proxied").cloned().unwrap_or(json!(false)),
+        "comment": body.get("comment").cloned().unwrap_or(Value::Null),
+    })
+}
+
+async fn zones() -> Json<Value> {
+    Json(json!({
+        "success": true,
+        "result": [
+            { "id": "zone1", "name": "example.com", "account": { "id": "acc1", "name": "Acc" } }
+        ],
+        "result_info": { "page": 1, "per_page": 50, "total_pages": 1 },
+    }))
+}
+
+async fn list_records(
+    AxumState(fake): AxumState<Fake>,
+    Path(zone): Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+) -> Json<Value> {
+    let all = fake.records.lock().unwrap().clone();
+    let name = query.get("name").cloned().unwrap_or_default();
+    let of_type = query.get("type").cloned();
+    let filtered: Vec<Value> = all
+        .into_iter()
+        .filter(|r| r.get("name").and_then(Value::as_str) == Some(name.as_str()))
+        .filter(|r| {
+            of_type.as_deref().is_none_or(|t| r.get("type").and_then(Value::as_str) == Some(t))
+        })
+        .filter(|r| r.get("zone_id").and_then(Value::as_str) == Some(zone.as_str()))
+        .collect();
+    Json(json!({ "success": true, "result": filtered }))
+}
+
+async fn create_record(
+    AxumState(fake): AxumState<Fake>,
+    Path(zone): Path<String>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let id = format!("rec-{}", fake.records.lock().unwrap().len() + 1);
+    let stored = record_json(&id, &zone, &body);
+    fake.records.lock().unwrap().push(stored.clone());
+    Json(json!({ "success": true, "result": stored }))
+}
+
+async fn get_record(
+    AxumState(fake): AxumState<Fake>,
+    Path((zone, id)): Path<(String, String)>,
+) -> (StatusCode, Json<Value>) {
+    let all = fake.records.lock().unwrap().clone();
+    match all.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+        Some(found) if found.get("zone_id").and_then(Value::as_str) == Some(zone.as_str()) => {
+            (StatusCode::OK, Json(json!({ "success": true, "result": found })))
+        }
+        _ => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "success": false, "errors": [{ "message": "not found" }] })),
+        ),
+    }
+}
+
+async fn patch_record(
+    AxumState(fake): AxumState<Fake>,
+    Path((zone, id)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let mut all = fake.records.lock().unwrap();
+    let Some(slot) =
+        all.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str()))
+    else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "success": false, "errors": [{ "message": "not found" }] })),
+        );
+    };
+    let _ = &zone;
+    if let Some(v) = body.get("content") {
+        slot["content"] = v.clone();
+    }
+    if let Some(v) = body.get("comment") {
+        slot["comment"] = v.clone();
+    }
+    if let Some(v) = body.get("name") {
+        slot["name"] = v.clone();
+    }
+    if let Some(v) = body.get("ttl") {
+        slot["ttl"] = v.clone();
+    }
+    if let Some(v) = body.get("proxied") {
+        slot["proxied"] = v.clone();
+    }
+    let found = slot.clone();
+    (StatusCode::OK, Json(json!({ "success": true, "result": found })))
+}
+
+async fn delete_record(
+    AxumState(fake): AxumState<Fake>,
+    Path((_zone, id)): Path<(String, String)>,
+) -> (StatusCode, Json<Value>) {
+    let mut all = fake.records.lock().unwrap();
+    let before = all.len();
+    all.retain(|r| r.get("id").and_then(Value::as_str) != Some(id.as_str()));
+    if all.len() == before {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "success": false, "errors": [{ "message": "not found" }] })),
+        );
+    }
+    (StatusCode::OK, Json(json!({ "success": true, "result": { "id": id } })))
+}
+
+struct Fixture {
+    state: common::AppState,
+    token: String,
+    org: String,
+    app: String,
+    provider: String,
+    fake: Fake,
+}
+
+async fn start_fake() -> (String, Fake) {
+    let fake = Fake::default();
+    let app = Router::new()
+        .route("/zones", get(zones))
+        .route("/zones/{id}/dns_records", get(list_records).post(create_record))
+        .route(
+            "/zones/{id}/dns_records/{rid}",
+            get(get_record).patch(patch_record).delete(delete_record),
+        )
+        .with_state(fake.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}"), fake)
+}
+
+async fn fixture() -> Fixture {
+    let cast = cast().await;
+    let (base, fake) = start_fake().await;
+    let mut state = cast.state.clone();
+    state.set_dns_api_base(&base);
+    // A settings row with a public server address exists after a GET.
+    let _ = call(&state, "GET", "/settings", Some(&cast.owner1_token), None).await;
+    let (_, patched) = call(
+        &state,
+        "PATCH",
+        "/settings",
+        Some(&cast.owner1_token),
+        Some(&json!({ "server_ip": "203.0.113.7" }).to_string()),
+    )
+    .await;
+    assert_eq!(patched.get("server_ip").and_then(Value::as_str), Some("203.0.113.7"), "{patched}");
+    let (status, provider) = call(
+        &state,
+        "POST",
+        "/dns-providers",
+        Some(&cast.owner1_token),
+        Some(
+            &json!({
+                "name": "fake-cf",
+                "provider_type": "cloudflare",
+                "config": { "dnsApiToken": "test-token" },
+                "organization_id": cast.org1,
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{provider}");
+    let provider_id = provider.get("id").and_then(Value::as_str).unwrap().to_owned();
+    let (status, synced) = call(
+        &state,
+        "POST",
+        &format!("/dns-providers/{provider_id}/sync-zones"),
+        Some(&cast.owner1_token),
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{synced}");
+    Fixture {
+        state,
+        token: cast.owner1_token,
+        org: cast.org1,
+        app: cast.app_p1_e1,
+        provider: provider_id,
+        fake,
+    }
+}
+
+fn records_at(fake: &Fake, name: &str) -> Vec<Value> {
+    fake.records
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.get("name").and_then(Value::as_str) == Some(name))
+        .cloned()
+        .collect()
+}
+
+async fn create_domain(fx: &Fixture, host: &str) -> (StatusCode, Value) {
+    call(
+        &fx.state,
+        "POST",
+        "/domains",
+        Some(&fx.token),
+        Some(
+            &json!({
+                "host": host,
+                "https": false,
+                "port": 80,
+                "certificate_type": "none",
+                "application_id": fx.app,
+            })
+            .to_string(),
+        ),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn managed_dns_makes_references_and_releases_records() {
+    if common::skip_without_database().await {
+        return;
+    }
+    let fx = fixture().await;
+    // A handmade record at the same address is referenced, not replaced.
+    fx.fake.records.lock().unwrap().push(json!({
+        "id": "rec-hand", "zone_id": "zone1", "type": "A", "name": "hand.example.com",
+        "content": "203.0.113.7", "ttl": 1, "proxied": false, "comment": "",
+    }));
+    let (status, answer) = create_domain(&fx, "hand.example.com").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let status_text = answer.pointer("/managed_dns/status").and_then(Value::as_str).unwrap_or("");
+    assert!(matches!(status_text, "referenced" | "used" | "adopted"), "{answer}");
+    let hand_id = answer.get("id").and_then(Value::as_str).unwrap().to_owned();
+
+    // A new domain under the zone gets its record made with our comment.
+    let (status, answer) = create_domain(&fx, "app.example.com").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer.pointer("/managed_dns/status").and_then(Value::as_str),
+        Some("created"),
+        "{answer}"
+    );
+    let made = records_at(&fx.fake, "app.example.com");
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(made[0].get("content").and_then(Value::as_str), Some("203.0.113.7"));
+    let comment = made[0].get("comment").and_then(Value::as_str).unwrap_or("");
+    assert!(comment.starts_with("managed-by: oxploy"), "{comment}");
+    let app_domain_id = answer.get("id").and_then(Value::as_str).unwrap().to_owned();
+
+    // Deleting the last domain on the host removes the record Oxploy
+    // made, and leaves the handmade one alone.
+    let (status, _) =
+        call(&fx.state, "DELETE", &format!("/domains/{app_domain_id}"), Some(&fx.token), None)
+            .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(records_at(&fx.fake, "app.example.com").is_empty());
+    let (status, _) =
+        call(&fx.state, "DELETE", &format!("/domains/{hand_id}"), Some(&fx.token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(records_at(&fx.fake, "hand.example.com").len(), 1);
+}
+
+#[tokio::test]
+async fn managed_dns_panel_record_follows_the_server_address() {
+    if common::skip_without_database().await {
+        return;
+    }
+    let fx = fixture().await;
+    // S24: a panel domain given by PATCH /settings gets its record.
+    let (status, answer) = call(
+        &fx.state,
+        "PATCH",
+        "/settings",
+        Some(&fx.token),
+        Some(&json!({ "host": "panel.example.com" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer.pointer("/managed_dns/status").and_then(Value::as_str),
+        Some("created"),
+        "{answer}"
+    );
+    assert_eq!(records_at(&fx.fake, "panel.example.com").len(), 1);
+
+    // S25: the record Oxploy made follows a change of the server address.
+    let (status, answer) = call(
+        &fx.state,
+        "PATCH",
+        "/settings",
+        Some(&fx.token),
+        Some(&json!({ "server_ip": "203.0.113.99" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer.pointer("/managed_dns/status").and_then(Value::as_str),
+        Some("updated"),
+        "{answer}"
+    );
+    let panel = records_at(&fx.fake, "panel.example.com");
+    assert_eq!(panel.len(), 1);
+    assert_eq!(panel[0].get("content").and_then(Value::as_str), Some("203.0.113.99"));
+
+    // S27: an address-family change deletes the A and makes an AAAA.
+    let (status, answer) = call(
+        &fx.state,
+        "PATCH",
+        "/settings",
+        Some(&fx.token),
+        Some(&json!({ "server_ip": "2606:4700:4700::1111" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer.pointer("/managed_dns/status").and_then(Value::as_str),
+        Some("created"),
+        "{answer}"
+    );
+    let panel = records_at(&fx.fake, "panel.example.com");
+    assert_eq!(panel.len(), 1, "{panel:?}");
+    assert_eq!(panel[0].get("type").and_then(Value::as_str), Some("AAAA"));
+    assert_eq!(panel[0].get("content").and_then(Value::as_str), Some("2606:4700:4700::1111"));
+}
+
+#[tokio::test]
+async fn managed_dns_saved_domains_follow_the_server_address() {
+    if common::skip_without_database().await {
+        return;
+    }
+    let fx = fixture().await;
+    for host in ["one.example.com", "two.example.com"] {
+        let (status, answer) = create_domain(&fx, host).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    // S26: both records follow a change of the server address with no
+    // request naming either domain.
+    let (status, answer) = call(
+        &fx.state,
+        "POST",
+        "/settings/server-ip",
+        Some(&fx.token),
+        Some(&json!({ "server_ip": "203.0.113.55" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    for host in ["one.example.com", "two.example.com"] {
+        let got = records_at(&fx.fake, host);
+        assert_eq!(got.len(), 1, "{host}: {got:?}");
+        assert_eq!(got[0].get("content").and_then(Value::as_str), Some("203.0.113.55"), "{host}");
+    }
+}

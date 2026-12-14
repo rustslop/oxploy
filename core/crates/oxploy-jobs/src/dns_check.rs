@@ -253,7 +253,7 @@ mod tests {
     fn domain(
         https: bool,
         certificate_type: CertificateType,
-        resolver: Option<&str>,
+        resolver: Option<&'static str>,
         enabled: bool,
     ) -> CertificateDomain<'static> {
         CertificateDomain {

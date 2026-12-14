@@ -1,5 +1,6 @@
 //! Traefik discovery (P09.S11): a router written into the dynamic config
 //! by hand, for a container Oxploy did not make the route for, is listed
+//!
 //! by the name of its container, and importing it makes a domain row
 //! that routes.
 

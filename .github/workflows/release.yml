@@ -98,7 +98,9 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/digests"
           digest="${{ steps.build.outputs.digest }}"
-          echo "${digest}" > "${RUNNER_TEMP}/digests/${digest#sha256:}"
+          # The file name and the merge's `@sha256:` prefix both want the bare
+          # hex; writing the full `sha256:` value here doubled it on 2026-12-14.
+          echo "${digest#sha256:}" > "${RUNNER_TEMP}/digests/${digest#sha256:}"
 
       - name: Upload digest
         uses: actions/upload-artifact@v4

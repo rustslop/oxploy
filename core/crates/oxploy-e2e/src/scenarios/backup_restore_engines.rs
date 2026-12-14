@@ -18,24 +18,39 @@ use crate::Failure;
 use crate::api::{ApiClient, CreateBackup};
 use crate::env::Env;
 
-/// Run `sql` in the ClickHouse named `name`, as its user.
+/// Run `sql` in the ClickHouse named `name`, as its user. A server that is
+/// momentarily not listening (its task being replaced) is retried for half
+/// a minute; any other failure is reported at once with its output.
 async fn ch_query(env: &Env, sql: &str) -> Result<String, Failure> {
-    let result = env
-        .exec_in(
-            "chbak",
-            &[],
-            &["clickhouse-client", "--user", "app", "--password", DB_PASSWORD, "--query", sql],
-        )
-        .await?;
-    if !result.succeeded() {
-        return Err(Failure::new(format!(
-            "clickhouse-client '{}' exited {:?}: {}",
-            sql,
-            result.exit_code,
-            result.output()
-        )));
+    let mut last = String::new();
+    for _ in 0..15 {
+        let result = env
+            .exec_in(
+                "chbak",
+                &[],
+                &["clickhouse-client", "--user", "app", "--password", DB_PASSWORD, "--query", sql],
+            )
+            .await;
+        match result {
+            Ok(result) if result.succeeded() => {
+                return Ok(result.stdout.trim_end().to_owned());
+            }
+            Ok(result) => {
+                last = format!(
+                    "clickhouse-client '{}' exited {:?}: {}",
+                    sql,
+                    result.exit_code,
+                    result.output()
+                );
+                if !last.contains("Connection refused") && !last.contains("Cannot connect") {
+                    return Err(Failure::new(last));
+                }
+            }
+            Err(e) => last = e.to_string(),
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    Ok(result.stdout.trim_end().to_owned())
+    Err(Failure::new(last))
 }
 
 /// Wait until `probe` answers, three seconds apart for up to two minutes.

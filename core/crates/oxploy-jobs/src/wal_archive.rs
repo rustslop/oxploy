@@ -840,9 +840,9 @@ fn tar_header(name: &str, size: u64, directory: bool) -> [u8; 512] {
     let mut block = [0u8; 512];
     let name = name.as_bytes();
     block[..name.len()].copy_from_slice(name);
-    block[100..107].copy_from_slice(if directory { b"0000700\0" } else { b"0000600\0" });
-    block[108..115].copy_from_slice(b"0000000\0");
-    block[116..123].copy_from_slice(b"0000000\0");
+    block[100..108].copy_from_slice(if directory { b"0000700\0" } else { b"0000600\0" });
+    block[108..116].copy_from_slice(b"0000000\0");
+    block[116..124].copy_from_slice(b"0000000\0");
     block[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
     block[136..148].copy_from_slice(b"00000000000\0");
     block[156] = u8::from(directory).saturating_mul(b'5' - b'0') + b'0';
@@ -1178,4 +1178,29 @@ pub(crate) async fn restore_to_moment(
     wait_out_of_recovery(docker, container, user, password, database, log).await?;
     clean_up_after_recovery(docker, container, &mount.data, user, password, database, log).await;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tar_header_tests {
+    use super::tar_header;
+
+    /// The header fields land in their tar offsets and the checksum over
+    /// the block (with the checksum field as spaces) matches what is
+    /// stored, as `tar` verifies it.
+    #[test]
+    fn a_tar_header_carries_its_fields_and_checksum() {
+        let block = tar_header("oxploy_wal/00000001000000000000000A", 16 * 1024 * 1024, false);
+        assert_eq!(&block[100..108], b"0000600\0");
+        assert_eq!(&block[124..136], b"00100000000\0");
+        assert_eq!(&block[156], b'0');
+        assert_eq!(&block[257..263], b"ustar\0");
+        let stored = std::str::from_utf8(&block[148..154]).unwrap_or_default();
+        let mut sum: u32 = block.iter().enumerate().fold(0, |acc, (at, byte)| {
+            acc + if (148..156).contains(&at) { u32::from(b' ') } else { u32::from(*byte) }
+        });
+        assert_eq!(format!("{sum:06o}"), stored);
+        let dir = tar_header("oxploy_wal/", 0, true);
+        assert_eq!(&dir[100..108], b"0000700\0");
+        assert_eq!(&dir[156], b'5');
+    }
 }

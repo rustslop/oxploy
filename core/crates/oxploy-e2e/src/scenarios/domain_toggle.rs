@@ -1,5 +1,6 @@
 //! Domain toggle and the server wildcard domain (P09.S05): a disabled
 //! domain answers 404 from the proxy and serves again once re-enabled;
+//!
 //! a wildcard domain set on the server is what generated domains use.
 
 use futures_util::future::BoxFuture;

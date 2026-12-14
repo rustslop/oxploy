@@ -1,5 +1,6 @@
 //! Per-app routing options (P09.S03): force HTTPS answers a 301 to
 //! everywhere over HTTPS, the www redirect sends one variant to the
+//!
 //! other with path and query kept, gzip answers `Content-Encoding:
 //! gzip`, and a request under an added prefix reaches the app under it.
 
@@ -7,8 +8,8 @@ use futures_util::future::BoxFuture;
 use serde_json::json;
 
 use super::steps::{
-    WHOAMI, create_domain_raw, deploy, http_get, https_get, image_app, self_signed_cert,
-    upload_cert, wait_https,
+    WHOAMI, create_domain_raw, deploy, http_get, https_get, https_get_padded, image_app,
+    self_signed_cert, upload_cert, wait_https,
 };
 use crate::Failure;
 use crate::env::Env;
@@ -23,7 +24,7 @@ async fn patch_options(
         Ok(answer) => {
             env.is("the routing options are accepted", (200..300).contains(&answer.code()), || {
                 answer.problem()
-            })
+            });
         }
         Err(error) => env.fail("the routing options are accepted", error.to_string()),
     }
@@ -89,13 +90,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("Gzip");
         patch_options(env, &api, &app.id, json!({ "gzip": true })).await;
-        let mut gz = https_get(env, &host, "/", true).await;
+        // A padded request header makes whoami's answer well over any
+        // size a compress middleware skips small bodies at.
+        let mut gz = https_get_padded(env, &host).await;
         for _ in 0..15 {
             if gz.encoding.to_lowercase().contains("gzip") {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            gz = https_get(env, &host, "/", true).await;
+            gz = https_get_padded(env, &host).await;
         }
         env.is(
             "a gzip-accepting request gets Content-Encoding: gzip",

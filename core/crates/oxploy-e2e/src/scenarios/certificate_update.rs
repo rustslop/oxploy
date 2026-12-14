@@ -1,5 +1,6 @@
 //! Certificate update (P09.S05): a domain served with an uploaded
 //! certificate answers with it, and after `PATCH /certificates/{id}`
+//!
 //! replaces the chain and key, the replaced certificate is what the
 //! proxy serves.
 

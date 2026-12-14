@@ -279,17 +279,21 @@ pub fn cert_fingerprint(chain_path: &std::path::Path) -> Result<String, Failure>
 /// TLS port, asked with `openssl s_client` by SNI.
 pub fn served_fingerprint(env: &Env, host: &str) -> Option<String> {
     let addr = env.traefik_secure()?;
-    let mut child = std::process::Command::new("openssl")
-        .args(["s_client", "-connect", &addr.to_string(), "-servername", host, "-showcerts"])
-        .stdin(std::process::Stdio::piped())
+    let child = std::process::Command::new("openssl")
+        .args([
+            "s_client",
+            "-connect",
+            &addr.to_string(),
+            "-servername",
+            host,
+            "-showcerts",
+            "-prexit",
+        ])
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
-    let _ = child.stdin.take().map(|mut stdin| {
-        use std::io::Write;
-        let _ = stdin.write_all(b"\n");
-    });
     let output = child.wait_with_output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     let start = text.find("BEGIN CERTIFICATE")?;
@@ -361,6 +365,32 @@ pub async fn https_get(env: &Env, host: &str, path: &str, gzip: bool) -> ProxyAn
     answer_of(response).await
 }
 
+/// `GET https://<host>/` with `Accept-Encoding: gzip` and a padding
+/// header, for a gzip check on an echoes-headers app (whoami): the
+/// padded request makes its answer body large.
+pub async fn https_get_padded(env: &Env, host: &str) -> ProxyAnswer {
+    let Some(addr) = env.traefik_secure() else { return ProxyAnswer::default() };
+    let Some(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(true)
+        .resolve(host, addr)
+        .build()
+        .ok()
+    else {
+        return ProxyAnswer::default();
+    };
+    let pad = "x".repeat(3000);
+    let Ok(response) = client
+        .get(format!("https://{host}/"))
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        .header("x-pad", pad)
+        .send()
+        .await
+    else {
+        return ProxyAnswer::default();
+    };
+    answer_of(response).await
+}
 async fn answer_of(response: reqwest::Response) -> ProxyAnswer {
     let status = response.status().as_u16();
     let location = response

@@ -1,5 +1,6 @@
 //! Proxy operations (P09.S02): the version report, the Traefik overview,
 //! an upgrade to a tag that cannot be pulled reverts with traffic
+//!
 //! continuing, and the panel port cannot be closed from a request that
 //! came in on the panel's own port.
 
@@ -14,14 +15,14 @@ use crate::env::Env;
 async fn wait_task(api: &crate::api::ApiClient, job_id: &str, rounds: usize) -> String {
     let mut status = String::from("unknown");
     for _ in 0..rounds {
-        match api.get(&format!("tasks/{job_id}")).await {
-            Ok(answer) => {
-                if let Ok(value) = answer.decode::<serde_json::Value>() {
-                    status =
-                        value.get("status").and_then(|v| v.as_str()).unwrap_or_default().to_owned();
-                }
-            }
-            Err(_) => {}
+        if let Ok(answer) = api.get(&format!("tasks/{job_id}")).await
+            && let Ok(value) = answer.decode::<serde_json::Value>()
+        {
+            value
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .clone_into(&mut status);
         }
         if !matches!(status.as_str(), "queued" | "running" | "unknown" | "") {
             break;
@@ -76,16 +77,16 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             matches!(upgrade.code(), 200 | 202),
             || upgrade.problem(),
         );
-        if let Ok(value) = upgrade.decode::<serde_json::Value>() {
-            if let Some(job_id) = value.get("job_id").and_then(|v| v.as_str()) {
-                let job_id = job_id.to_owned();
-                let ended = wait_task(&api, &job_id, 60).await;
-                env.is(
-                    "the bad upgrade ends without success (the old proxy is kept)",
-                    !matches!(ended.as_str(), "done" | "queued" | "running" | "unknown"),
-                    || format!("proxy_upgrade job ended as {ended}"),
-                );
-            }
+        if let Ok(value) = upgrade.decode::<serde_json::Value>()
+            && let Some(job_id) = value.get("job_id").and_then(|v| v.as_str())
+        {
+            let job_id = job_id.to_owned();
+            let ended = wait_task(&api, &job_id, 60).await;
+            env.is(
+                "the bad upgrade ends without success (the old proxy is kept)",
+                !matches!(ended.as_str(), "done" | "queued" | "running" | "unknown"),
+                || format!("proxy_upgrade job ended as {ended}"),
+            );
         }
         env.eq(
             "traffic continues through the proxy after the failed upgrade",

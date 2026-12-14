@@ -36,6 +36,9 @@ pub mod db_postgres_persistence;
 pub mod deploy_cancel;
 pub mod doctor;
 pub mod domain_basic;
+pub mod domain_certificate;
+pub mod domain_custom_plain_http;
+pub mod domain_options;
 pub mod domain_routing_options;
 pub mod domain_toggle;
 pub mod env_flags;
@@ -43,6 +46,7 @@ pub mod git_options;
 pub mod global_variables;
 pub mod network_isolation;
 pub mod notification_on_deploy;
+pub mod panel_routes;
 pub mod patch_workflow;
 pub mod provision_matrix;
 pub mod proxy_container_name;
@@ -364,6 +368,26 @@ pub fn all() -> Vec<Scenario> {
             "A foreign Traefik router is listed by its container and importing it routes its host",
             traefik_discovery::run,
         ),
+        Scenario::runnable(
+            "domain_custom_plain_http",
+            "A custom domain over plain HTTP with no certificate is accepted and routes, with no tls line written",
+            domain_custom_plain_http::run,
+        ),
+        Scenario::runnable(
+            "domain_certificate",
+            "A domain naming its uploaded certificate is served with it; deleting it answers 409",
+            domain_certificate::run,
+        ),
+        Scenario::runnable(
+            "panel_routes",
+            "The panel's nip.io address follows the server IP, its certificate type is stored and served, and a switch to Caddy is refused until a certificate is named",
+            panel_routes::run,
+        ),
+        Scenario::runnable(
+            "domain_options",
+            "A primary domain receives the others with path and query kept, the panel domain moves, and the TLS ask endpoint knows its hosts",
+            domain_options::run,
+        ),
         Scenario::two_nodes(
             "container_metrics_history",
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
@@ -479,6 +503,10 @@ mod tests {
         expected.push("proxy_reconcile");
         expected.push("proxy_watchdog");
         expected.push("traefik_discovery");
+        expected.push("domain_custom_plain_http");
+        expected.push("domain_certificate");
+        expected.push("panel_routes");
+        expected.push("domain_options");
         expected.push("container_metrics_history");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -565,6 +593,10 @@ mod tests {
                         | "two_node_agent_metrics"
                         | "provision_matrix"
                         | "container_metrics_history"
+                        | "domain_custom_plain_http"
+                        | "domain_certificate"
+                        | "panel_routes"
+                        | "domain_options"
                         | "certificate_update"
                         | "domain_routing_options"
                         | "domain_toggle"

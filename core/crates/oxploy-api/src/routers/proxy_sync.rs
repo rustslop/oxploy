@@ -471,6 +471,7 @@ pub async fn store_server_wildcard_domain(
     if oxploy_infra::server::is_local_server_id(server_id) {
         let existing =
             oxploy_infra::db::services::core::find_web_server_settings(db, "default").await?;
+        let creating = existing.is_none();
         let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel =
             match existing {
                 Some(model) => model.into(),
@@ -480,10 +481,18 @@ pub async fn store_server_wildcard_domain(
                 },
             };
         active.wildcard_domain = Set(wildcard_domain.map(str::to_owned));
-        active
-            .update(db)
-            .await
-            .map_err(|e| ApiError::Internal(format!("failed to store the wildcard domain: {e}")))?;
+        // A fresh install has no settings row yet: insert it, as moving
+        // the panel domain does. Updating a row that is not there made
+        // the first wildcard save a 500 (live on `domain_toggle`).
+        if creating {
+            active.insert(db).await.map_err(|e| {
+                ApiError::Internal(format!("failed to store the wildcard domain: {e}"))
+            })?;
+        } else {
+            active.update(db).await.map_err(|e| {
+                ApiError::Internal(format!("failed to store the wildcard domain: {e}"))
+            })?;
+        }
         return Ok(());
     }
     let id = server_id.unwrap_or_default();

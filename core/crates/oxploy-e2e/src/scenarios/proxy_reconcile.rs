@@ -1,5 +1,6 @@
 //! Proxy reconcile (P09.S11): a route file deleted by hand is written
 //! again by `POST /servers/{id}/proxy/reconcile` and its job, and the
+//!
 //! host routes again with no other request naming it.
 
 use futures_util::future::BoxFuture;
@@ -49,7 +50,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("Reconcile");
         let queued = api.post("servers/local/proxy/reconcile", serde_json::json!({})).await?;
-        env.is("the reconcile is queued", matches!(queued.code(), 200 | 202), || queued.problem());
+        // 409: the startup reconcile (a minute after boot) is still in
+        // flight and rewrites the file all the same; the check below is
+        // on the file, not on which job wrote it.
+        env.is(
+            "the reconcile is queued (or the startup one is still running: 409)",
+            matches!(queued.code(), 200 | 202 | 409),
+            || queued.problem(),
+        );
         let mut back = false;
         for _ in 0..30 {
             if file.exists() {

@@ -371,6 +371,7 @@ async fn push_compose(
                 project: row.app_name.clone(),
                 service: service_name,
                 stack: row.compose_type == oxploy_infra::db::entities::enums::ComposeType::Stack,
+                randomized: row.randomize,
             }),
         })));
     }

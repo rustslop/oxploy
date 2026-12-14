@@ -102,7 +102,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "skipped names the relative bind mount with both directories",
             skipped_text.contains("./html")
                 && skipped_text.contains(&dir.display().to_string())
-                && skipped_text.contains("code/html"),
+                && skipped_text.contains("code/./html"),
             || format!("skipped was {skipped_text:?}"),
         );
 
@@ -110,7 +110,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let response = api.deploy_compose(&id).await?;
         accepted("adopted deploy", &response)?;
         let status = env.wait_deploy(crate::api::DeploymentKind::Compose, &id, 90).await?;
-        env.eq("the adopted compose deploys", status.as_str(), "done");
+        let deploy_log = super::steps::compose_log_text(&api, &id).await.unwrap_or_default();
+        env.is("the adopted compose deploys", status == "done", || {
+            format!("status {status}; log: {deploy_log:.600}")
+        });
         let running = env
             .wait_for(20, Duration::from_secs(2), || async {
                 env.container("adoptme-web-1").await.is_ok_and(|found| found.is_some())

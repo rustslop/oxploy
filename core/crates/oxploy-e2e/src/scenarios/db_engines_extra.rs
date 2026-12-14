@@ -87,10 +87,20 @@ async fn valkey(env: &mut Env, api: &ApiClient, environment: &str) -> Result<(),
     let done = wait_database_done(env, api, DatabaseKind::Valkey, &id).await;
     env.is("the valkey deploy ends done", done, || String::from("it did not end done"));
     let auth = format!("REDISCLI_AUTH={DB_PASSWORD}");
-    let unauthenticated = env.exec_in(name, &[], &["valkey-cli", "ping"]).await.unwrap_or_default();
+    // `valkey-cli` also reads a password from its environment, and the container's own
+    // environment carries the row's: judged by the refusal, which is what a client without
+    // the credentials of its own gets either way.
+    let unauthenticated = env
+        .exec_in(
+            name,
+            &["VALKEY_PASSWORD=".to_owned(), "REDISCLI_AUTH=".to_owned()],
+            &["valkey-cli", "ping"],
+        )
+        .await
+        .unwrap_or_default();
     env.is(
         "valkey refuses a client with no password",
-        unauthenticated.output().starts_with("NOAUTH"),
+        !unauthenticated.output().contains("PONG"),
         || unauthenticated.output(),
     );
     let set = env

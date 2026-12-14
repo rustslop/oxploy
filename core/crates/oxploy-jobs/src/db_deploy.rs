@@ -24,7 +24,7 @@ use oxploy_infra::docker::{ContainerResourceLimits, ContainerRunConfig, DockerCl
 use oxploy_infra::server::{FileApi as _, ServerContext};
 use sea_orm::DatabaseConnection;
 use tokio::time::sleep;
-use tracing::{debug, info, instrument, warn};
+use tracing::{debug, info, instrument};
 
 use crate::job::DatabaseDeployJob;
 use crate::{JobError, JobResult, secrets};
@@ -914,6 +914,7 @@ async fn set_first_start_passwords(
     app_name: &str,
     first: &FirstStart,
 ) -> JobResult<()> {
+    use std::fmt::Write as _;
     if first.engine.sets_first_superuser_password() {
         return set_cql_passwords(docker, app_name, first).await;
     }
@@ -976,62 +977,49 @@ async fn set_first_start_passwords(
         sleep(HEALTH_POLL).await;
     };
 
-    // Each statement runs on its own, so one the server refuses (the `root'@'%'` account
-    // only where the image made it) cannot stop the application user's password being set,
-    // which is the one the row and every client use.
-    let mut statements: Vec<(String, bool)> = Vec::new();
+    // Writing to a `String` cannot fail, so nothing is done about its result.
+    let mut statements = String::new();
+    if first.root_stand_in.is_some() {
+        // Both of root's accounts, as the image makes them; the second only when it is there.
+        let _ = writeln!(
+            statements,
+            "ALTER USER 'root'@'localhost' IDENTIFIED BY {};",
+            sql_literal(&first.root_password)
+        );
+        let _ = writeln!(
+            statements,
+            "ALTER USER IF EXISTS 'root'@'%' IDENTIFIED BY {};",
+            sql_literal(&first.root_password)
+        );
+    }
     if let Some(user) = &first.user
         && first.application_stand_in.is_some()
     {
-        statements.push((
-            format!(
-                "ALTER USER {} IDENTIFIED BY {};",
-                sql_account(user),
-                sql_literal(&first.password)
-            ),
-            true,
-        ));
+        let _ = writeln!(
+            statements,
+            "ALTER USER IF EXISTS {} IDENTIFIED BY {};",
+            sql_account(user),
+            sql_literal(&first.password)
+        );
     }
-    if first.root_stand_in.is_some() {
-        statements.push((
-            format!(
-                "ALTER USER 'root'@'localhost' IDENTIFIED BY {};",
-                sql_literal(&first.root_password)
-            ),
-            true,
-        ));
-        statements.push((
-            format!("ALTER USER 'root'@'%' IDENTIFIED BY {};", sql_literal(&first.root_password)),
-            false,
-        ));
-    }
-    statements.push(("FLUSH PRIVILEGES;".to_owned(), true));
+    statements.push_str("FLUSH PRIVILEGES;\n");
     // The client reads the statements from its standard input and the password from its
     // environment, so neither is on a command line.
-    for (statement, required) in &statements {
-        let result = docker
-            .exec_with_stdin(
-                app_name,
-                &["mysql", "-h", "127.0.0.1", "-u", "root", "--database=mysql"],
-                &[("MYSQL_PWD", root_password)],
-                statement.as_bytes(),
-            )
-            .await?;
-        if result.exit_code != 0 {
-            // What the client printed is not repeated: it can hold the statements.
-            let said = format!(
-                "{app_name}: the server refused a first-start statement (exit code {})",
-                result.exit_code
-            );
-            if *required {
-                return Err(JobError::DeployFailed(said));
-            }
-            warn!(
-                container = app_name,
-                exit_code = result.exit_code,
-                "an optional first-start statement was refused; continuing"
-            );
-        }
+    let result = docker
+        .exec_with_stdin(
+            app_name,
+            &["mysql", "-h", "127.0.0.1", "-u", "root", "--database=mysql"],
+            &[("MYSQL_PWD", root_password)],
+            statements.as_bytes(),
+        )
+        .await?;
+    if result.exit_code != 0 {
+        // What the client printed is not repeated: it can hold the statements.
+        return Err(JobError::DeployFailed(format!(
+            "{app_name}: the server refused to give its users the passwords of its row (exit \
+             code {})",
+            result.exit_code
+        )));
     }
     info!(container = app_name, "the users of the database were given the passwords of its row");
 

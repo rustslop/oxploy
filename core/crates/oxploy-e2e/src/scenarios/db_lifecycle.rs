@@ -430,8 +430,16 @@ fn libsql_answer(answer: &str) -> Result<String, String> {
         let message = result["error"]["message"].as_str().unwrap_or("the statement was refused");
         return Err(format!("status {status}: {message}"));
     }
+    // A Hrana value is typed: `{"type": "integer", "value": "42"}` and its like, with
+    // `{"type": "null"}` for none. The row is the values, as text.
     let cell = |value: &Value| match value {
         Value::String(text) => text.clone(),
+        Value::Object(fields) if fields.contains_key("value") => match &fields["value"] {
+            Value::String(text) => text.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        },
+        Value::Object(_) => String::new(),
         other => other.to_string(),
     };
     let rows = result["response"]["result"]["rows"].as_array().map_or_default(|rows| {
@@ -519,7 +527,20 @@ async fn wait_done(
         let tail = std::fs::read_to_string(&log).unwrap_or_default();
         let tail: Vec<&str> =
             tail.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect();
-        format!("it ended error; the deployment log ends: {}", tail.join(" | "))
+        let container_tail = env
+            .container_logs(engine.name, 8)
+            .await
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .take(8)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        format!(
+            "it ended error; the deployment log ends: {} || container: {container_tail}",
+            tail.join(" | ")
+        )
     } else {
         format!("it ended {status}")
     };
@@ -784,6 +805,18 @@ async fn clickhouse_user_refused(
             &422,
         );
     }
+    // What the server itself holds: the env-form login the health probe uses, and the
+    // password length the container was given, beside the explicit form the lifecycle asks
+    // with. Together they say whether it is the credentials or the server that differs.
+    let env_form = env
+        .exec_in("lifecycle-clickhouse", &[], &["sh", "-c", "clickhouse-client --user \"$CLICKHOUSE_USER\" --password \"$CLICKHOUSE_PASSWORD\" --query 'SELECT 1'"])
+        .await
+        .unwrap_or_default();
+    env.is(
+        "clickhouse: the env-form login (the probe's form) answers",
+        env_form.succeeded(),
+        || env_form.output(),
+    );
     Ok(())
 }
 /// The LibSQL primary publishes its gRPC and admin ports, its admin API answers, and a replica of

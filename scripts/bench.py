@@ -108,14 +108,18 @@ def measure_deploys(count, timeout_s):
     accepted = []
 
     def fire(app_id):
-        try:
-            # The accept can be slow when twenty deploys land at once on a
-            # loaded host; polling below is the real completion check.
-            status, body, _ = request(f"applications/{app_id}/deploy", "POST", timeout=180)
-        except Exception:
-            return
-        if status in (200, 201, 202):
-            accepted.append(app_id)
+        # The accept can be slow, or rate-limited, when twenty deploys land
+        # at once; retry with backoff. Polling below is the real completion
+        # check, and an id that never accepts counts as not succeeded.
+        for attempt in range(8):
+            try:
+                status, body, _ = request(f"applications/{app_id}/deploy", "POST", timeout=180)
+            except Exception:
+                status = 0
+            if status in (200, 201, 202):
+                accepted.append(app_id)
+                return
+            time.sleep(2 * (attempt + 1))
 
     started = time.monotonic()
     threads = [threading.Thread(target=fire, args=(app_id,)) for app_id in chosen]

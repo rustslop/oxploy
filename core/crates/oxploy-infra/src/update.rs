@@ -32,12 +32,12 @@ use crate::error::InfraError;
 /// `OXPLOY_UPDATE_IMAGE_REPOSITORY` names a mirror (a fork's image).
 pub const IMAGE_REPOSITORY: &str = "ghcr.io/hmziqrs/oxploy";
 
-/// Where the releases are read for the version to update to and the changelog.
+/// Where the releases are read, for the version to update to and the changelog.
 ///
-/// `OXPLOY_RELEASES_URL` names a mirror (a fork's releases API); a fork
+/// Unless `OXPLOY_RELEASES_URL` names a mirror (a fork's releases API): a fork
 /// deployment that publishes its own releases and image sets both, so its
-/// update checks follow the fork instead of the default upstream (recorded
-/// for the fork-mirror proof, P16.S04).
+/// update checks follow the fork instead of the default upstream (recorded for
+/// the fork-mirror proof, P16.S04).
 pub const RELEASES_URL: &str = "https://api.github.com/repos/hmziqrs/oxploy/releases";
 
 /// The value `value` names, trimmed and without a trailing slash, or
@@ -53,6 +53,19 @@ fn from_env(value: Option<String>, default: &str) -> String {
 #[must_use]
 pub fn releases_url() -> String {
     from_env(std::env::var("OXPLOY_RELEASES_URL").ok(), RELEASES_URL)
+}
+
+/// The token `value` names for the releases API, trimmed, or `None` when
+/// it names none: unauthenticated GitHub API calls share the host IP's
+/// hourly allowance, which a busy NAT exhausts.
+fn token_from(value: Option<String>) -> Option<String> {
+    value.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
+}
+
+/// The GitHub token for the releases API, when `OXPLOY_GITHUB_TOKEN` names one.
+#[must_use]
+pub fn auth_token() -> Option<String> {
+    token_from(std::env::var("OXPLOY_GITHUB_TOKEN").ok())
 }
 
 /// The image repository panel updates pull from, honoring
@@ -197,6 +210,9 @@ pub struct Release {
     pub html_url: Option<String>,
     /// Whether it is a pre-release.
     pub prerelease: bool,
+    /// Whether it is a draft (only an authenticated read sees drafts).
+    #[serde(default)]
+    pub draft: bool,
 }
 
 /// A clock window, `HH:MM-HH:MM`, by the minutes since local midnight.
@@ -339,13 +355,32 @@ pub async fn releases(per_page: u8) -> Result<Vec<Release>, UpdateError> {
     get_json(&format!("{}?per_page={per_page}", releases_url())).await
 }
 
+/// The newest release, as the list states it: the first that is neither a draft
+/// nor a pre-release. `None` when the list holds none.
+fn newest_release(releases: Vec<Release>) -> Option<Release> {
+    releases.into_iter().find(|release| !release.prerelease && !release.draft)
+}
+
 /// The release GitHub marks as the latest.
+///
+/// When `/latest` cannot be read, the head of the list is the answer instead:
+/// for a repository that was transferred, GitHub redirects the named URL to
+/// the numeric one, under which `/latest` answers 404 while the named list
+/// still answers (found against the fork mirror, P16.S04).
 ///
 /// # Errors
 ///
-/// When it cannot be read.
+/// When neither read succeeds, or the list holds no release.
 pub async fn latest_release() -> Result<Release, UpdateError> {
-    get_json(&format!("{}/latest", releases_url())).await
+    match get_json(&format!("{}/latest", releases_url())).await {
+        Ok(release) => Ok(release),
+        Err(latest_error) => match releases(1).await {
+            Ok(list) => newest_release(list).ok_or_else(|| {
+                UpdateError::Failed(format!("the releases list holds no release: {latest_error}"))
+            }),
+            Err(_) => Err(latest_error),
+        },
+    }
 }
 
 async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, UpdateError> {
@@ -353,15 +388,14 @@ async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, Update
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| UpdateError::Failed(format!("no HTTP client: {e}")))?;
-    http.get(url)
+    let mut request = http
+        .get(url)
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .header(reqwest::header::USER_AGENT, concat!("oxploy/", env!("CARGO_PKG_VERSION")))
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<T>()
-        .await
-        .map_err(UpdateError::Releases)
+        .header(reqwest::header::USER_AGENT, concat!("oxploy/", env!("CARGO_PKG_VERSION")));
+    if let Some(token) = auth_token() {
+        request = request.bearer_auth(token);
+    }
+    request.send().await?.error_for_status()?.json::<T>().await.map_err(UpdateError::Releases)
 }
 
 /// The parts of a database URL, `postgres://user:password@host:port/database`.
@@ -1073,6 +1107,39 @@ mod tests {
         assert!(is_newer("1.0.0", "v0.99.99"));
         assert!(!is_newer("v0.2.0", "0.2.0"));
         assert!(!is_newer("0.1.0", "0.2.0"));
+    }
+
+    fn release(tag: &str, prerelease: bool, draft: bool) -> Release {
+        Release {
+            tag_name: tag.to_string(),
+            name: None,
+            body: None,
+            published_at: None,
+            html_url: None,
+            prerelease,
+            draft,
+        }
+    }
+
+    #[test]
+    fn newest_release_skips_drafts_and_pre_releases() {
+        let picked = newest_release(vec![
+            release("v9.9.9-draft", false, true),
+            release("v9.9.9-rc", true, false),
+            release("v1.2.3", false, false),
+        ])
+        .expect("a release is picked");
+        assert_eq!(picked.tag_name, "v1.2.3");
+        assert!(newest_release(Vec::new()).is_none());
+        assert!(newest_release(vec![release("v1-rc", true, false)]).is_none());
+    }
+
+    #[test]
+    fn env_token_is_trimmed_and_empty_means_none() {
+        assert_eq!(token_from(None), None);
+        assert_eq!(token_from(Some(String::new())), None);
+        assert_eq!(token_from(Some("  ".to_string())), None);
+        assert_eq!(token_from(Some(" ghp_example ".to_string())), Some("ghp_example".to_string()));
     }
 
     #[test]

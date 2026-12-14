@@ -26,6 +26,7 @@ pub mod app_stop_start_delete;
 pub mod app_zip_upload;
 pub mod backup_engines;
 pub mod backup_restore_postgres;
+pub mod cli_everyday;
 pub mod cli_login;
 pub mod compose_adopt;
 pub mod compose_cascade_magic;
@@ -375,6 +376,11 @@ pub fn all() -> Vec<Scenario> {
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
         ),
+        Scenario::runnable(
+            "cli_everyday",
+            "The everyday CLI commands answer against a real panel, signed in with oxploy login",
+            cli_everyday::run,
+        ),
         Scenario::two_nodes(
             "two_node_validate",
             "Server validate and prerequisites check the actual remote server over SSH: a healthy node passes, a stopped one fails, a missing server id is an error, and a key stored with its private half logs in",
@@ -666,6 +672,7 @@ mod tests {
         expected.push("pause_unpause");
         expected.push("two_node_multi_destination");
         expected.push("db_lifecycle");
+        expected.push("cli_everyday");
         expected.push("two_node_validate");
         expected.push("two_node_app_deploy");
         expected.push("two_node_compose_deploy");

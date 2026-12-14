@@ -194,6 +194,48 @@ jobs:
               backup_restore_postgres notification_on_deploy
           fi
 
+  # P16.S04/S11/S15 proof on the fork's signed release (workflow_dispatch
+  # only): the installer compose file on ghcr.io/hmziqagent/oxploy, the
+  # release check through OXPLOY_RELEASES_URL, a deliberately broken image
+  # rolling back with data intact, and the upgrade to the next signed
+  # release. The script is scripts/p16-update-proof.sh; this job exists so
+  # the proof can run on the runner's Docker while the test bed is busy.
+  panel-update-proof:
+    name: panel update proof (manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+      - name: Run the panel update proof
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/p16-update-proof.sh
+
   # P01.S05: the browser suite on every pull request. `bunx playwright test`
   # starts the E2E stack itself, through `just e2e --stack`: the same
   # throwaway Docker-in-Docker host as the scenarios, held up for the specs

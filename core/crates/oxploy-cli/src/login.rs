@@ -167,3 +167,139 @@ pub async fn run(args: LoginArgs) -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use sea_orm::{ActiveModelTrait, Set};
+
+    const TOKEN: &str = "login-test-session-token";
+    const USER_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    async fn make_state() -> oxploy_api::state::AppState {
+        let db = oxploy_test_support::db::create_test_db_core().await;
+        let now = chrono::Utc::now().naive_utc();
+        oxploy_infra::db::entities::user::ActiveModel {
+            id: Set(USER_ID.to_string()),
+            first_name: Set("Login".to_string()),
+            last_name: Set("Test".to_string()),
+            is_registered: Set(true),
+            expiration_date: Set("2099-12-31".to_string()),
+            created_at_text: Set(now.to_string()),
+            created_at_ts: Set(now),
+            two_factor_enabled: Set(None),
+            email: Set("login-test@test".to_string()),
+            email_verified: Set(true),
+            image: Set(None),
+            banned: Set(None),
+            ban_reason: Set(None),
+            ban_expires: Set(None),
+            updated_at: Set(now),
+            role: Set("admin".to_string()),
+            enable_paid_features: Set(false),
+            allow_impersonation: Set(false),
+            enable_enterprise_features: Set(false),
+            license_key: Set(None),
+            is_valid_enterprise_license: Set(false),
+            stripe_customer_id: Set(None),
+            stripe_subscription_id: Set(None),
+            servers_quantity: Set(0),
+            send_invoice_notifications: Set(false),
+            is_enterprise_cloud: Set(false),
+            bookmarked_templates: Set(None),
+            onboarding_completed_at: Set(None),
+            force_password_reset: Set(false),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::session::ActiveModel {
+            id: Set("login-test-session".to_string()),
+            user_id: Set(USER_ID.to_string()),
+            token: Set(oxploy_auth::hash_session_token(TOKEN)),
+            expires_at: Set(now + chrono::TimeDelta::try_days(1).unwrap()),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ip_address: Set(None),
+            user_agent: Set(None),
+            impersonated_by: Set(None),
+            active_organization_id: Set(None),
+            is_revoked: Set(false),
+            last_active_at: Set(Some(now)),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_api::state::AppState::new_test(db)
+    }
+
+    #[tokio::test]
+    async fn start_approve_poll_with_generated_client_hands_over_key() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        let state = make_state().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_url = format!("http://127.0.0.1:{port}");
+        let app = oxploy_api::app(state);
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let client = Client::anonymous(&server_url).unwrap();
+        let started: schemas::CliStartResponse = client
+            .call(
+                ops::PostAuthCliStart,
+                (),
+                (),
+                json!({"device_name":"test-device","scopes":["read","write","deploy"],"expires_in_days":30}),
+            )
+            .await
+            .unwrap();
+        let pending: Value = client
+            .call(
+                ops::PostAuthCliPoll,
+                (),
+                (),
+                schemas::CliPollRequest { device_code: started.device_code.clone() },
+            )
+            .await
+            .unwrap();
+        assert_eq!(pending["status"], json!("pending"), "{pending}");
+        let resp = reqwest::Client::new()
+            .post(format!("{server_url}/api/v1/auth/cli/approve"))
+            .header("cookie", format!("__Host-oxploy_session={TOKEN}"))
+            .json(&json!({"user_code": started.user_code}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "approve status");
+        let mut handed = Value::Null;
+        for _ in 0..10 {
+            handed = client
+                .call(
+                    ops::PostAuthCliPoll,
+                    (),
+                    (),
+                    schemas::CliPollRequest { device_code: started.device_code.clone() },
+                )
+                .await
+                .unwrap();
+            if handed["status"] == json!("approved") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(handed["status"], json!("approved"), "{handed}");
+        match serde_json::from_value::<Polled>(handed).unwrap() {
+            Polled::Approved { key, .. } => assert!(key.starts_with("oxploy_")),
+            Polled::Pending => panic!("still pending after approval"),
+        }
+    }
+}

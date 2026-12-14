@@ -125,6 +125,7 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | OXPLOY_TEMPLATES_DIR | {data_dir}/templates | Service-template catalog directory (templates router) |
 | OXPLOY_RELEASE_TAG | v{crate version} | Release tag reported by GET /settings/release-tag (settings router) |
 | OXPLOY_RELEASES_URL | https://api.github.com/repos/hmziqrs/oxploy/releases | Releases API read for update checks and the changelog (oxploy-infra update, via the settings update routers); point it at a fork mirror to follow that fork's releases |
+| OXPLOY_GITHUB_TOKEN | unset (unauthenticated; the host IP's hourly API allowance) | Token for the releases API in oxploy-infra update (Bearer), so a panel behind a busy NAT is not rate-limited; needs only read access to the releases API it points at |
 | OXPLOY_UPDATE_IMAGE_REPOSITORY | ghcr.io/hmziqrs/oxploy | Container image repository panel updates pull (oxploy-infra update::image_for); point it at a fork mirror together with OXPLOY_RELEASES_URL |
 | OXPLOY_WEBHOOK_ALLOW_UNSIGNED | unset (fail closed) | Emergency opt-in to unsigned git webhooks (git_provider router) |
 | OXPLOY_THRESHOLD_RECEIVER_TOKEN | unset | Shared secret for the monitoring threshold receiver (notification router) |

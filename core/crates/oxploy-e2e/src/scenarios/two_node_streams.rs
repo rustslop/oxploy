@@ -68,11 +68,14 @@ async fn running_on_b(env: &Env, service: &str) -> bool {
 }
 
 /// Ask whoami for a request through a throwaway client on node B's network,
-/// so its log gains the Hostname line the stream must deliver.
-async fn ping_whoami(env: &Env, service: &str) {
+/// so its log gains the request line the stream must deliver. Returns what
+/// the client printed, whose first line is whoami's own answer.
+async fn ping_whoami(env: &Env, service: &str) -> String {
     let b_container = env.remote_container().unwrap_or_default();
-    let cmd = format!("docker run --rm --network oxploy-network busybox:1.37 wget -qO- http://{service}/ >/dev/null 2>&1 || true");
-    let _ = env.host_exec(&b_container, &[], &["sh", "-c", &cmd]).await;
+    let cmd = format!("docker run --rm --network oxploy-network busybox:1.37 wget -qO- http://{service}/ 2>&1 || true");
+    env.host_exec(&b_container, &[], &["sh", "-c", &cmd])
+        .await
+        .map_or_else(|error| format!("ping could not run: {error}"), |result| result.output())
 }
 
 /// The scenario: tools and streams against containers on node B.
@@ -150,22 +153,24 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // ask it through a throwaway client on node B's own network.
 
         let logs_url = api.ws_url(&format!("ws/docker-container-logs/{container}?server_id={}", server.id))?;
-        ping_whoami(env, &service).await;
-        let logs = ws_until(&logs_url, &cookie, None, "Hostname:", Duration::from_secs(60)).await;
+        let pong = ping_whoami(env, &service).await;
+        env.is("a request to the application on node B answers", pong.contains("Hostname:"), || format!("the client printed {:?}", &pong[..pong.len().min(200)]));
+        let logs = ws_until(&logs_url, &cookie, None, "\"GET / HTTP/1.1\"", Duration::from_secs(60)).await;
         env.is(
             "container logs stream from node B",
-            logs.as_ref().is_ok_and(|text| text.contains("Hostname:")),
+            logs.as_ref().is_ok_and(|text| text.contains("\"GET / HTTP/1.1\"")),
             || match &logs {
                 Err(error) => error.clone(),
                 Ok(text) => format!("received {:?}", &text[..text.len().min(200)]),
             },
         );
         // Closing the first socket freed its tunnel: a second connection streams again.
-        ping_whoami(env, &service).await;
-        let again = ws_until(&logs_url, &cookie, None, "Hostname:", Duration::from_secs(60)).await;
+        let pong = ping_whoami(env, &service).await;
+        env.is("a request to the application on node B answers", pong.contains("Hostname:"), || format!("the client printed {:?}", &pong[..pong.len().min(200)]));
+        let again = ws_until(&logs_url, &cookie, None, "\"GET / HTTP/1.1\"", Duration::from_secs(60)).await;
         env.is(
             "logs stream again after the first socket closed",
-            again.as_ref().is_ok_and(|text| text.contains("Hostname:")),
+            again.as_ref().is_ok_and(|text| text.contains("\"GET / HTTP/1.1\"")),
             || match &again {
                 Err(error) => error.clone(),
                 Ok(text) => format!("received {:?}", &text[..text.len().min(200)]),

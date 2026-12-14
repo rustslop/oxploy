@@ -1474,21 +1474,22 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
     // hand the same address back on a restart, and oauth2-proxy's
     // discovery by container name hung where wget answered (its Go
     // resolver and this network's IPv6 answer).
-    let start_fake = |issuer: &str, static_ip: Option<&str>| -> crate::docker::Spec<'static> {
-        crate::docker::Spec {
+    let first = crate::docker::start(
+        docker,
+        &crate::docker::Spec {
             run_id: env.run_id().to_owned(),
             role: "oidcfake",
             image,
-            env: vec![format!("OIDC_ISSUER={issuer}")],
+            env: vec!["OIDC_ISSUER=http://127.0.0.1:8080".to_owned()],
             cmd: Vec::new(),
             privileged: false,
             binds: Vec::new(),
             ports: vec![8080],
             network: Some("oxploy-network"),
-            static_ip,
-        }
-    };
-    let first = crate::docker::start(docker, &start_fake("http://127.0.0.1:8080", None)).await?;
+            static_ip: None,
+        },
+    )
+    .await?;
     let probed =
         first.address.ok_or_else(|| Failure::new("the fake OIDC reported no network address"))?;
     let _ = docker
@@ -1508,7 +1509,22 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
     octets[3] = 50;
     let static_ip = std::net::Ipv4Addr::from(octets).to_string();
     let issuer = format!("http://{static_ip}:8080");
-    let started = crate::docker::start(docker, &start_fake(&issuer, Some(&static_ip))).await?;
+    let started = crate::docker::start(
+        docker,
+        &crate::docker::Spec {
+            run_id: env.run_id().to_owned(),
+            role: "oidcfake",
+            image,
+            env: vec![format!("OIDC_ISSUER={issuer}")],
+            cmd: Vec::new(),
+            privileged: false,
+            binds: Vec::new(),
+            ports: vec![8080],
+            network: Some("oxploy-network"),
+            static_ip: Some(&static_ip),
+        },
+    )
+    .await?;
     let published = started
         .ports
         .get(&8080)

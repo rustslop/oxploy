@@ -51,6 +51,9 @@ test("the Notifications page lists a channel and shows digest, routes and test-a
 	await expect(routesSection.getByText("E2E route", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
 	await expect(routesSection.getByText(/events reach a channel/)).toBeVisible();
 
+	// The alert history section is on this page (P17.S11).
+	await expect(page.getByRole("heading", { name: "Alert history" })).toBeVisible({ timeout: 30_000 });
+
 	// Test all channels answers with its tally, sent or failed per channel.
 	await page.getByRole("button", { name: "Test all channels" }).click();
 	await expect(page.getByText(/Sent to \d+ of \d+ channel\(s\); \d+ failed/)).toBeVisible({ timeout: 60_000 });

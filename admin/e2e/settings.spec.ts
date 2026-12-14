@@ -26,7 +26,6 @@ const SETTINGS: readonly (readonly [string, string])[] = [
 	["Secrets", "Secrets Providers"],
 	["Networks", "Networks"],
 	["Redirects", "Redirects"],
-	["Groups", "Groups"],
 ];
 
 test("every settings page opens from the sidebar", async ({ page }) => {

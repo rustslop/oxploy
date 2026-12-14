@@ -51,6 +51,7 @@ pub mod steps;
 pub mod task_history;
 pub mod two_node_agent_metrics;
 pub mod two_node_app_deploy;
+pub mod two_node_build_server;
 pub mod two_node_backup_restore;
 pub mod two_node_compose_deploy;
 pub mod two_node_db;
@@ -212,6 +213,11 @@ pub fn all() -> Vec<Scenario> {
             "two_node_domain",
             "A domain on node B answers through B's proxy and node A's config has no entry",
             two_node_domain::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_build_server",
+            "Build on node A, run on node B through a local registry, with login on the pushing and pulling servers",
+            two_node_build_server::run,
         ),
         Scenario::runnable(
             "queue_concurrency",
@@ -410,6 +416,7 @@ mod tests {
         expected.push("two_node_backup_restore");
         expected.push("two_node_streams");
         expected.push("two_node_domain");
+        expected.push("two_node_build_server");
         expected.push("queue_concurrency");
         expected.push("queue_api");
         expected.push("deploy_cancel");
@@ -493,6 +500,7 @@ mod tests {
                         | "two_node_backup_restore"
                         | "two_node_streams"
                         | "two_node_domain"
+                        | "two_node_build_server"
                         | "queue_concurrency"
                         | "queue_api"
                         | "deploy_cancel"

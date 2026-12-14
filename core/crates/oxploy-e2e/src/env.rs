@@ -963,6 +963,56 @@ impl Env {
         Ok(crate::docker::exec(self.host()?, container, env, cmd).await?)
     }
 
+    /// Start a plain-HTTP registry container on the test network and attach
+    /// node A's daemon container to that network, returning the registry's
+    /// `address:5000` as both daemons see it. Node B is on the test network
+    /// already; node A joins it for the run, so a build on A can push what a
+    /// deploy on B then pulls.
+    ///
+    /// # Errors
+    ///
+    /// When there is no node B, the registry cannot be started, or node A
+    /// cannot join its network.
+    pub async fn start_registry_on_network(&self) -> Result<String, Failure> {
+        let network = self.network.clone().ok_or_else(|| Failure::new(NOT_TWO_NODES))?;
+        let host = self.host()?.clone();
+        let started = crate::docker::start(
+            &host,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "registry",
+                image: "registry:2",
+                env: Vec::new(),
+                cmd: Vec::new(),
+                privileged: false,
+                binds: Vec::new(),
+                ports: Vec::new(),
+                network: Some(&network),
+            },
+        )
+        .await?;
+        self.note_started(&started);
+        let address = started
+            .address
+            .ok_or_else(|| Failure::new(format!("{} reported no address on {network}", started.name)))?;
+        // Node A's daemon lives in this container: put it on the test network
+        // too, or it could never reach the registry it is asked to push to.
+        let dind = format!("oxploy-e2e-{}-dind", self.run_id);
+        let request = bollard::models::NetworkConnectRequest {
+            container: dind.clone(),
+            endpoint_config: None,
+        };
+        // Already connected (a second registry in one run) is the state wanted, not an error to stop on.
+        match host.connect_network(&network, request).await {
+            Ok(_) => {}
+            Err(error) => {
+                if !error.to_string().contains("already exists") {
+                    return Err(Failure::new(format!("node A could not join {network}: {error}")));
+                }
+            }
+        }
+        Ok(format!("{address}:5000"))
+    }
     /// Node B's container name (`oxploy-e2e-<run id>-remote`), `None` on one node.
     #[must_use]
     pub fn remote_container(&self) -> Option<String> {
@@ -1118,7 +1168,16 @@ impl Env {
                 image: &self.options.image_dind,
                 // An empty value switches TLS off: the daemon answers on 2375, on loopback only.
                 env: vec!["DOCKER_TLS_CERTDIR=".to_owned()],
-                cmd: Vec::new(),
+                // Private bridge registries (the build-server scenario's local
+                // registry on a bridge network) are plain HTTP: a daemon that
+                // refuses them could never pull from a local registry at all.
+                cmd: vec![
+                    "/usr/local/bin/dockerd-entrypoint.sh".to_owned(),
+                    "--tls=false".to_owned(),
+                    "--insecure-registry=172.16.0.0/12".to_owned(),
+                    "--insecure-registry=10.0.0.0/8".to_owned(),
+                    "--insecure-registry=192.168.0.0/16".to_owned(),
+                ],
                 privileged: true,
                 binds: vec![format!("{data}:{data}")],
                 ports: vec![DIND_PORT, WEB_PORT],

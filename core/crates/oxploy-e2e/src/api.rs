@@ -127,6 +127,12 @@ pub struct CreateApplication {
     /// The image to run, for a Docker source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docker_image: Option<String>,
+    /// The server to build on, when it differs from the target server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_server_id: Option<String>,
+    /// The registry a build on another server is delivered through.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registry_id: Option<String>,
 }
 
 /// `POST /applications/{id}/save-git-provider`.

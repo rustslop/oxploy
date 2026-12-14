@@ -71,7 +71,7 @@ pub const NODE_B_COMMAND: &str = "set -eu
 ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 mkdir -p /root/.ssh && chmod 700 /root/.ssh
 /usr/sbin/sshd -E /var/log/sshd.log -o PermitRootLogin=prohibit-password -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowStreamLocalForwarding=yes -o AllowTcpForwarding=yes
-exec /usr/local/bin/dockerd-entrypoint.sh --tls=false";
+exec /usr/local/bin/dockerd-entrypoint.sh --tls=false --insecure-registry=172.16.0.0/12 --insecure-registry=10.0.0.0/8 --insecure-registry=192.168.0.0/16";
 
 /// Where node B writes what its `sshd` says.
 pub const SSHD_LOG: &str = "/var/log/sshd.log";
@@ -336,7 +336,8 @@ mod tests {
         assert!(sshd.contains("-o AllowTcpForwarding=yes"), "{sshd}");
         assert!(!sshd.contains(" -D"), "it goes to the background: {sshd}");
         assert_eq!(
-            steps[4], "exec /usr/local/bin/dockerd-entrypoint.sh --tls=false",
+            steps[4],
+            "exec /usr/local/bin/dockerd-entrypoint.sh --tls=false --insecure-registry=172.16.0.0/12 --insecure-registry=10.0.0.0/8 --insecure-registry=192.168.0.0/16",
             "the daemon is what the container is in the end, told on purpose that it has no TLS"
         );
         assert!(

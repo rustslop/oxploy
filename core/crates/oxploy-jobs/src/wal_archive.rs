@@ -1212,22 +1212,18 @@ pub(crate) async fn restore_to_moment(
     // (a stopped task is replaced at once, and the replacement would start
     // on the half-replaced data directory), a plain container is stopped.
     let service = swarm_service_of(docker, container).await;
-    let replicas = match &service {
-        Some(service) => {
-            let replicas = crate::backup::service_replicas(docker, service).await?;
-            log.say(format!("Scaling the Swarm service {service} from {replicas} to 0 replicas"))
-                .await;
-            docker.scale_service(service, 0).await.map_err(|e| {
-                JobError::Other(format!("failed to scale the Swarm service {service} to 0: {e}"))
-            })?;
-            crate::backup::wait_for_service_stopped(docker, service).await?;
-            replicas
-        }
-        None => {
-            log.say(format!("Stopping {container}")).await;
-            docker.stop_container(container, Some(STOP_TIMEOUT_SECS)).await?;
-            1
-        }
+    let replicas = if let Some(service) = &service {
+        let replicas = crate::backup::service_replicas(docker, service).await?;
+        log.say(format!("Scaling the Swarm service {service} from {replicas} to 0 replicas")).await;
+        docker.scale_service(service, 0).await.map_err(|e| {
+            JobError::Other(format!("failed to scale the Swarm service {service} to 0: {e}"))
+        })?;
+        crate::backup::wait_for_service_stopped(docker, service).await?;
+        replicas
+    } else {
+        log.say(format!("Stopping {container}")).await;
+        docker.stop_container(container, Some(STOP_TIMEOUT_SECS)).await?;
+        1
     };
 
     let outcome = replace_cluster(docker, s3, &mount, &owned, log).await;

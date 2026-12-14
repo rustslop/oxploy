@@ -763,7 +763,10 @@ async fn choose_moment(
             base.tar_key
         ));
     }
-    Ok((Moment { base, restore_to: time.format("%Y-%m-%d %H:%M:%S%:z").to_string(), wal }, time))
+    // The fractional seconds stay: truncating the moment to whole seconds
+    // puts the recovery target before a row committed inside that second.
+    let restore_to = time.format("%Y-%m-%d %H:%M:%S%.f%:z").to_string();
+    Ok((Moment { base, restore_to, wal }, time))
 }
 
 /// Find out what the restore of `request` into the database of `backup` would

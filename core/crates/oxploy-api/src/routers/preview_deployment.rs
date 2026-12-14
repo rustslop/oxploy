@@ -1015,8 +1015,22 @@ async fn remove_preview_images(ctx: &ServerContext, preview_app_name: &str) {
         }
     };
     for tag in tags {
-        if let Err(e) = ctx.docker().remove_image(&tag).await {
-            tracing::warn!(image = %tag, error = %e, "failed to remove the image of a preview");
+        // A removed Swarm service's tasks take a moment to go, stopped
+        // containers included: removing their image in that window is
+        // refused, so try again while they settle (the same span
+        // `wait_for_preview_containers` allows) instead of leaving the
+        // image behind for good.
+        for attempt in 0..PREVIEW_TASKS_GONE_TRIES {
+            match ctx.docker().remove_image(&tag).await {
+                Ok(_) => break,
+                Err(e) if attempt + 1 < PREVIEW_TASKS_GONE_TRIES => {
+                    tracing::debug!(image = %tag, error = %e, "the image of a preview is not removable yet");
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+                Err(e) => {
+                    tracing::warn!(image = %tag, error = %e, "failed to remove the image of a preview");
+                }
+            }
         }
     }
 }

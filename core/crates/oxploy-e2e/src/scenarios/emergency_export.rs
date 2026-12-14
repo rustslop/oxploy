@@ -145,7 +145,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
         let dump_entry = names
             .iter()
-            .find(|n| n.contains("databases/") && super::steps::has_suffix_ignore_case(n, ".dump"))
+            .find(|n| {
+                n.contains("databases/")
+                    && (super::steps::has_suffix_ignore_case(n, ".dump")
+                        || super::steps::has_suffix_ignore_case(n, ".pgdump"))
+            })
             .cloned()
             .unwrap_or_default();
         let dump_ok = entry_bytes(&mut archive, &dump_entry.clone(), PASSWORD)

@@ -265,26 +265,26 @@ impl RestorePlan {
                 Verdict::Ok,
                 format!("the backup was made on {of_backup} and the target runs {of_target}"),
             ),
-            VersionMatch::OlderTarget => self.note(
-                "version",
-                Verdict::Error,
-                format!(
+            VersionMatch::OlderTarget => {
+                let line = format!(
                     "the backup was made on {of_backup} and the target runs {of_target}: a backup \
                      of a newer major version is not restored into an older one. Restore it into \
                      a database of major version {} or newer",
                     self.version.backup_major.unwrap_or_default()
-                ),
-            ),
-            VersionMatch::NewerTarget if physical => self.note(
-                "version",
-                Verdict::Error,
-                format!(
+                );
+                self.note("version", Verdict::Error, &line);
+                self.refuse(line);
+            }
+            VersionMatch::NewerTarget if physical => {
+                let line = format!(
                     "the backup was made on {of_backup} and the target runs {of_target}: the data \
                      directory of one major version does not start on another. Restore it into a \
                      database of major version {}",
                     self.version.backup_major.unwrap_or_default()
-                ),
-            ),
+                );
+                self.note("version", Verdict::Error, &line);
+                self.refuse(line);
+            }
             VersionMatch::NewerTarget => self.note(
                 "version",
                 Verdict::Warning,

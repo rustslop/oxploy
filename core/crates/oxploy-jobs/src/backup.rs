@@ -1768,7 +1768,7 @@ async fn dump_clickhouse_to_s3(
              and '-' only"
         )));
     }
-    let archive = format!("oxploy-{}.backup", Utc::now().timestamp_millis());
+    let archive = format!("oxploy-{}.zip", Utc::now().timestamp_millis());
     let statement = format!("BACKUP DATABASE `{database}` TO File('{archive}')");
     log.say(format!("ClickHouse is writing the archive {archive}")).await;
     let made = docker

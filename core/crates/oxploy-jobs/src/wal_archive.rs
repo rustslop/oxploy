@@ -515,6 +515,9 @@ pub(crate) async fn take_base_backup(
     let database = if database.is_empty() { "postgres" } else { database };
 
     log.say(format!("Taking a base backup of {container} with pg_basebackup")).await;
+    // pg_basebackup's -d is a connection string, not a database name: a
+    // bare name is read as a keyword without '=' and refused.
+    let conninfo = format!("dbname={database}");
     let exec = docker
         .start_exec_output_as(
             container,
@@ -524,7 +527,7 @@ pub(crate) async fn take_base_backup(
                 "-U",
                 user,
                 "-d",
-                database,
+                &conninfo,
                 "-D",
                 "-",
                 "-F",

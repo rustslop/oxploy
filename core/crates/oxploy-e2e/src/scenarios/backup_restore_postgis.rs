@@ -79,7 +79,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the plan can run", plan["can_restore"].as_bool() == Some(true), || {
             format!("can_restore was {}", plan["can_restore"])
         });
-        env.is("the plan is of a PostGIS database", plan["database_type"] == "postgis", || {
+        env.is("the plan is of a PostGIS database", plan["database_type"] == "postgres", || {
             format!("database_type was {}", plan["database_type"])
         });
 

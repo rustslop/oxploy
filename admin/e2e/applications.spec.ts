@@ -236,19 +236,18 @@ test("an uploaded zip deploys the application made for it", async ({ page }) => 
 	expect(appId, "the application has an id").toBeTruthy();
 
 	const zip = zipStore("Dockerfile", new TextEncoder().encode("FROM traefik/whoami:v1.10\n"));
-	// Uploaded from the browser: the Source tab Upload picker takes the zip and
-	// Upload and deploy sends it, which queues the deployment asserted below.
+	// Uploaded from the browser: the source picker on the application page (it
+	// opens on the General tab) takes the zip on its Upload tab, and Upload and
+	// deploy sends it, which queues the deployment asserted below.
 	await openService(page, "e2e-upload-app");
-	await page.getByRole("tab", { name: "Source", exact: true }).click();
-	const sourcePanel = page.getByRole("tabpanel", { name: "Source" });
-	await sourcePanel.getByRole("button", { name: "Upload", exact: true }).click({ timeout: 30_000 });
-	await sourcePanel.locator('input[type="file"][accept=".zip"]').setInputFiles({
+	await page.getByRole("button", { name: "Upload", exact: true }).click({ timeout: 30_000 });
+	await page.locator('input[type="file"][accept=".zip"]').setInputFiles({
 		name: "app.zip",
 		mimeType: "application/zip",
 		buffer: zip,
 	});
-	await expect(sourcePanel.getByText("app.zip", { exact: true })).toBeVisible({ timeout: 30_000 });
-	await sourcePanel.getByRole("button", { name: "Upload and deploy" }).click({ timeout: 30_000 });
+	await expect(page.getByText("app.zip", { exact: true })).toBeVisible({ timeout: 30_000 });
+	await page.getByRole("button", { name: "Upload and deploy" }).click({ timeout: 30_000 });
 
 	let lastStatus = "";
 	await expect

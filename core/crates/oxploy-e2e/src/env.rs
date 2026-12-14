@@ -1195,6 +1195,7 @@ impl Env {
                     "KC_BOOTSTRAP_ADMIN_PASSWORD=keycloak-admin-p14".to_owned(),
                     "KC_HOSTNAME_STRICT=false".to_owned(),
                     "KC_HTTP_ENABLED=true".to_owned(),
+                    "KC_HEALTH_ENABLED=true".to_owned(),
                 ],
                 cmd: vec!["start-dev".to_owned()],
                 privileged: false,
@@ -1206,7 +1207,25 @@ impl Env {
         .await?;
         self.note_started(&container);
         let addr = required_port(&container, 8080)?;
-        Ok(format!("http://{addr}"))
+        let base = format!("http://{addr}");
+        // Wait until the realm endpoint answers (the health endpoints are
+        // not enabled by default); on timeout the container's own log tail
+        // is the failure message, which is how the 2026-12-14 CI run failed
+        // opaquely when Keycloak never came up.
+        for _ in 0..150 {
+            if let Ok(reply) = self.http.get(format!("{base}/realms/master")).send().await
+                && reply.status().is_success()
+            {
+                return Ok(base);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        let tail = crate::docker::logs(&docker, &container.name, 40)
+            .await
+            .unwrap_or_else(|e| format!("(no container log: {e})"));
+        Err(Failure::new(format!(
+            "keycloak never answered {base}/realms/master; last log lines:\n{tail}"
+        )))
     }
 
     /// Bring node B up on the test network: a second Docker-in-Docker host

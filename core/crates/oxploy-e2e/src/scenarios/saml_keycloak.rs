@@ -236,26 +236,6 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("Keycloak up");
         let kc = env.start_keycloak().await?;
-        let mut ready = false;
-        for _ in 0..90 {
-            if let Ok(reply) = send(
-                &http,
-                &mut kc_jar,
-                reqwest::Method::GET,
-                &format!("{kc}/health/ready"),
-                None,
-                None,
-            )
-            .await
-                && reply.status == 200
-            {
-                ready = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        }
-        env.is("keycloak reports ready", ready, || format!("{kc}/health/ready never answered 200"));
-
         let token_reply = send(
             &http,
             &mut kc_jar,

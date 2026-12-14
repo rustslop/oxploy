@@ -596,6 +596,53 @@ pub async fn pg_ready(env: &Env, name: &str) -> bool {
         .is_ok_and(|result| result.succeeded() && result.stdout.trim() == "1")
 }
 
+/// `psql` over TCP inside a database container on `node`, as its user: the
+/// same ask as [`psql`], on the node's own daemon rather than the local one.
+///
+/// # Errors
+///
+/// When there is no such container on that node, or it cannot be asked.
+pub async fn psql_on(
+    env: &Env,
+    node: crate::nodes::Node,
+    name: &str,
+    sql: &str,
+) -> Result<ExecResult, Failure> {
+    let docker = env.node(node)?.clone();
+    Ok(crate::docker::exec(
+        &docker,
+        name,
+        &[format!("PGPASSWORD={DB_PASSWORD}")],
+        &["psql", "-h", "127.0.0.1", "-U", "app", "-d", "app", "-Atc", sql],
+    )
+    .await?)
+}
+
+/// Whether the database `name` on `node` takes a connection and answers a query.
+pub async fn pg_ready_on(env: &Env, node: crate::nodes::Node, name: &str) -> bool {
+    psql_on(env, node, name, "select 1")
+        .await
+        .is_ok_and(|result| result.succeeded() && result.stdout.trim() == "1")
+}
+
+/// Write the row into the database `name` on `node`, and record whether it took it.
+pub async fn write_row_on(
+    env: &mut Env,
+    node: crate::nodes::Node,
+    name: &str,
+) -> Result<(), Failure> {
+    let written = env
+        .wait_for(10, Duration::from_secs(3), || async {
+            psql_on(env, node, name, WRITE_ROW).await.is_ok_and(|result| result.succeeded())
+        })
+        .await;
+    let last = psql_on(env, node, name, WRITE_ROW).await;
+    env.is("a row is written into the database", written, || match &last {
+        Err(error) => format!("psql could not be run: {error}"),
+        Ok(result) => format!("psql answered: {}", result.output().trim_end()),
+    });
+    Ok(())
+}
 /// Write the row, and record whether the database took it.
 pub async fn write_row(env: &mut Env, name: &str) -> Result<(), Failure> {
     // It is tried again for as long as the database refuses it, so one
@@ -699,6 +746,16 @@ pub async fn authorize_key_on_b(env: &Env, public: &str) -> Result<(), Failure> 
             installed.output().trim_end()
         )))
     }
+}
+/// The last lines of a deployment's log, for a check's failure detail: what
+/// the deploy said before it ended, without the whole file.
+#[must_use]
+pub fn log_tail(env: &Env, key: &str) -> String {
+    let log = env.deployment_log(key);
+    let tail: Vec<&str> = log.lines().rev().take(6).collect();
+    let mut text = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
+    text.truncate(400);
+    if text.is_empty() { String::from("<no deployment log>") } else { text }
 }
 /// Whether the S3 server answers yet.
 pub async fn s3_answers(http: &reqwest::Client, s3: &str) -> bool {

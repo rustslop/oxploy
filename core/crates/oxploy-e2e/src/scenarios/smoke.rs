@@ -401,6 +401,7 @@ async fn compose(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), Fa
             name: "stack1".to_owned(),
             project_id: state.project.clone(),
             compose_source_type: Some("raw".to_owned()),
+            ..CreateCompose::default()
         })
         .await
         .map(|answer| answer.id),

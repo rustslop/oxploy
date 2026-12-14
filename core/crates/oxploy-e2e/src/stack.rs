@@ -173,6 +173,7 @@ async fn seed(env: &mut Env) -> Result<(), Failure> {
             name: COMPOSE.to_owned(),
             project_id: project.clone(),
             compose_source_type: Some("raw".to_owned()),
+            ..CreateCompose::default()
         })
         .await
         .map(|answer| answer.id),

@@ -352,13 +352,30 @@ fn lists(field: Option<&str>, category: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// P17b: one entry whose port is written differently must not empty the
+    /// whole bundled catalog; the vendored meilisearch entry is the canary.
+    #[test]
+    fn the_bundled_catalog_decodes_and_carries_meilisearch() {
+        let all = bundled();
+        assert!(all.len() > 300, "bundled templates: {}", all.len());
+        let meilisearch = find_bundled("meilisearch").expect("meilisearch is bundled");
+        assert_eq!(meilisearch.port, Some(7700));
+        assert!(meilisearch.compose.contains("meilisearch"), "its compose is decoded");
+    }
+
     #[test]
     fn catalog_parses_all() {
         let all = bundled();
         assert_eq!(all.len(), 353);
         for template in all {
-            let document: serde_yaml::Value = serde_yaml::from_str(&template.compose)
-                .unwrap_or_else(|e| panic!("template {} does not parse: {e}", template.entry.id));
+            let parsed = serde_yaml::from_str::<serde_yaml::Value>(&template.compose);
+            assert!(
+                parsed.is_ok(),
+                "template {} does not parse: {:?}",
+                template.entry.id,
+                parsed.as_ref().err()
+            );
+            let document = parsed.unwrap_or_default();
             assert!(
                 document
                     .get("services")
@@ -388,6 +405,6 @@ mod tests {
             &entries,
             &CatalogQuery { category: Some("no-such-category".to_owned()), ..Default::default() },
         );
-        assert!(by_category.is_empty());
+        assert!(by_category.first().is_none(), "a category nothing declares matches nothing");
     }
 }

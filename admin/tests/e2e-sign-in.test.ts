@@ -82,8 +82,12 @@ async function runTheTestOf(file: string): Promise<void> {
 	runner.waits.length = 0;
 	runner.timeoutSetSoFar.ms = undefined;
 	await specModule[`../e2e/${file}`]!();
-	expect(runner.tests).toHaveLength(1);
-	await runner.tests[0].run({ page: runner.page });
+	// A file may carry more tests than its sign-in (auth.spec.ts gained the link tests of
+	// P17.S25): the sign-in is the one named for signing in, and setup.ts has only it.
+	// (identity.spec.ts is not run through here: it has no sign-in test of its own.)
+	const signIn = runner.tests.find((entry) => entry.title.includes("sign"));
+	expect(signIn, `${file} registers its sign-in test`).toBeTruthy();
+	await signIn!.run({ page: runner.page });
 }
 
 describe("a spec that types the stack's password", () => {
@@ -91,11 +95,21 @@ describe("a spec that types the stack's password", () => {
 		vi.unstubAllEnvs();
 	});
 
-	it("is one of the two that sign the admin in, and no other", () => {
-		expect(specsThatTypeThePassword()).toEqual(["auth.spec.ts", "setup.ts"]);
+	it("is one of the two that sign the admin in, plus the step-up spec, and no other", () => {
+		expect(specsThatTypeThePassword()).toEqual(["auth.spec.ts", "identity.spec.ts", "setup.ts"]);
 	});
 
-	describe.each(specsThatTypeThePassword())("%s", (file) => {
+	it("identity.spec.ts types the password only into the step-up prompt", () => {
+		const source = readFileSync(resolve(E2E, "identity.spec.ts"), "utf8");
+		expect(source.match(/stack\.password/g)).toHaveLength(1);
+		expect(source.indexOf('page.getByLabel("Password").fill(stack.password)')).toBeGreaterThan(
+			source.indexOf("Confirm it is you"),
+		);
+	});
+
+	// Only the sign-in specs wait for the dashboard: identity.spec.ts types the password
+	// into the step-up prompt and arrives already signed in (setup.ts storage state).
+	describe.each(["auth.spec.ts", "setup.ts"])("%s", (file) => {
 		it("waits 30 s for the dashboard, whole, besides the time any test gets for its page", async () => {
 			await runTheTestOf(file);
 			expect(runner.waits).toHaveLength(1);

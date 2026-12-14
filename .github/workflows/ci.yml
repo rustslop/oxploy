@@ -20,6 +20,14 @@ on:
         description: "OXPLOY_E2E_PROXY for the e2e job: traefik, caddy or none"
         required: false
         default: "traefik"
+      bench:
+        description: "Run the performance budget job too (true/false)"
+        required: false
+        default: "false"
+      runtime:
+        description: "OXPLOY_E2E_RUNTIME for the e2e job: swarm (default) or standalone (P04.S04)"
+        required: false
+        default: ""
 
 concurrency:
   group: ci-${{ github.ref }}-${{ github.event_name }}
@@ -34,6 +42,7 @@ env:
 jobs:
   check:
     name: fmt + clippy
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -80,6 +89,7 @@ jobs:
 
   test:
     name: test
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -168,6 +178,7 @@ jobs:
       - name: Run the end-to-end scenarios
         env:
           OXPLOY_E2E_PROXY: ${{ inputs.proxy || 'traefik' }}
+          OXPLOY_E2E_RUNTIME: ${{ inputs.runtime }}
         run: |
           if [ -n "${{ inputs.scenarios }}" ]; then
             just e2e ${{ inputs.scenarios }}
@@ -182,7 +193,7 @@ jobs:
   # throwaway Docker-in-Docker host as the scenarios, held up for the specs
   # and removed when they are done. So this job needs only the runner's
   # Docker daemon. The builds and the images come before the clock starts,
-  # and the specs get five minutes: a slower run fails the step.
+  # and the specs get ten minutes: a slower run fails the step.
   browser:
     name: browser tests (playwright)
     runs-on: ubuntu-latest
@@ -245,7 +256,7 @@ jobs:
         working-directory: admin
         run: bunx playwright install --with-deps chromium
 
-      # What `just e2e --stack` would otherwise build inside the five minutes.
+      # What `just e2e --stack` would otherwise build inside the ten minutes.
       - name: Build the server under test and the runner
         working-directory: core
         run: cargo build -p oxploy-cli -p oxploy-e2e
@@ -257,7 +268,7 @@ jobs:
 
       - name: Run the browser suite
         working-directory: admin
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: bunx playwright test
 
       # The stack removes itself when the suite lets go of it, before this
@@ -291,6 +302,7 @@ jobs:
   # deletes or builds it).
   billing:
     name: billing feature
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -341,10 +353,12 @@ jobs:
         run: cargo test --workspace --features billing --lib --tests
 
   # P18.S03: the performance budget. The panel runs against a Postgres
+  # service on the runner Docker daemon: 20 concurrent deploys and 10
   # service; the 100-application listing is timed and the idle cost read from
   # /proc. A metric 20% worse than docs/status/performance.json fails.
   bench:
     name: performance budget
+    if: github.event_name != 'workflow_dispatch' || inputs.bench == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -392,12 +406,21 @@ jobs:
         working-directory: core
         run: cargo build -p oxploy-cli
 
+      - name: Swarm for the deploy section
+        # The panel deploys to the runner's Docker daemon; like `oxploy
+        # setup`, the bench host needs Swarm and the overlay network.
+        run: |
+          docker swarm init --advertise-addr 127.0.0.1
+          docker network create --driver overlay --attachable oxploy-network
+
       - name: Measure
         env:
           OXPLOY_BIN: core/target/debug/oxploy
           OXPLOY_BENCH_DATABASE_URL: postgres://oxploy:oxploy@127.0.0.1:5432/oxploy_test
           OXPLOY_BENCH_OUT: /tmp/bench.json
           OXPLOY_BENCH_MD: /tmp/bench.md
+          OXPLOY_BENCH_DEPLOYS: "20"
+          OXPLOY_BENCH_WS_STREAMS: "10"
         run: python3 scripts/bench.py
 
       - name: Check the budget

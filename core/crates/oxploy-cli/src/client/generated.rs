@@ -1707,11 +1707,11 @@ pub mod schemas {
         #[doc = "An optional note."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub description: Option<String>,
-        #[doc = "What a run puts on the queue: `deploy`, `compose_deploy` or `database_deploy`."]
+        #[doc = "What a run puts on the queue: `deploy`, `compose_deploy`, `database_deploy`, `backup` or `restore`."]
         pub kind: String,
         #[doc = "What the user calls it. Not empty."]
         pub name: String,
-        #[doc = "The application, compose or database record the run deploys."]
+        #[doc = "The application, compose or database record the run deploys, or the backup a `backup` or `restore` template names."]
         pub target_id: String,
     }
 
@@ -20198,6 +20198,84 @@ pub mod operations {
         const METHOD: Method = Method::Get;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/health";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetInvitationsByToken`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetInvitationsByTokenParams {
+        pub token: String,
+    }
+
+    #[doc = "`GET /invitations/{token}` The invitation one token names, as the Accept Invitation page reads it before it offers Accept (UI-043). The token itself is the credential: whoever holds the emailed link may read who it invites, by whom and until when."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetInvitationsByToken;
+    impl Operation for GetInvitationsByToken {
+        type Params = GetInvitationsByTokenParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/invitations/{token}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostInvitationsByTokenAccept`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostInvitationsByTokenAcceptParams {
+        pub token: String,
+    }
+
+    #[doc = "`POST /invitations/{token}/accept` Accept the invitation one token names, for the account that already exists under the invited email (UI-043). An email with no account is refused: the page that calls this offers no password to create one with; registration with the token stays the way in for it."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostInvitationsByTokenAccept;
+    impl Operation for PostInvitationsByTokenAccept {
+        type Params = PostInvitationsByTokenAcceptParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/invitations/{token}/accept";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostInvitationsByTokenDecline`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostInvitationsByTokenDeclineParams {
+        pub token: String,
+    }
+
+    #[doc = "`POST /invitations/{token}/decline` Decline the invitation one token names (UI-043)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostInvitationsByTokenDecline;
+    impl Operation for PostInvitationsByTokenDecline {
+        type Params = PostInvitationsByTokenDeclineParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/invitations/{token}/decline";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);

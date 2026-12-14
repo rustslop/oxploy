@@ -6492,6 +6492,24 @@ async fn wait_for_standalone_container_ready(
             return Err(JobError::DeployFailed(diag));
         }
 
+        // Without a health check the start period is the readiness proof,
+        // and a container Docker already restarted in it has not stayed
+        // up: its restart policy (unless-stopped) would otherwise hide an
+        // immediate crash behind a fresh process at every poll, and the
+        // deploy would report done for a container that exits at once
+        // (P04.S03, the standalone twin of the Swarm stability monitor).
+        if !has_healthcheck && info.restart_count.unwrap_or(0) > 0 {
+            let diag = collect_standalone_failure_diagnostics(
+                docker,
+                container_id,
+                container_name,
+                "container exited and was restarted before becoming ready",
+                log_path,
+            )
+            .await;
+            return Err(JobError::DeployFailed(diag));
+        }
+
         if has_healthcheck
             && let Some(health_status) =
                 state.and_then(|s| s.health.as_ref()).and_then(|h| h.status)

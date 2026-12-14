@@ -737,7 +737,9 @@ mod tests {
     const FILE: &str = "services:\n  db:\n    image: postgres:16-alpine\n    environment:\n      - SERVICE_PASSWORD_DB\n      - SERVICE_USER_DB\n      - SERVICE_PASSWORD_64_API_KEY\n      - SERVICE_BASE64_TOKEN\n      - SERVICE_REALBASE64_64_SECRET\n      - SERVICE_HEX_64_HASH\n      - DATABASE_URL=postgres://$SERVICE_USER_DB:$SERVICE_PASSWORD_DB@db/app\n  web:\n    image: busybox\n    build:\n      args:\n        - SERVICE_PASSWORDWITHSYMBOLS_APP\n    environment:\n      - SERVICE_URL_MY_APP_3000=/v1\n      - SERVICE_FQDN_MY_APP_3000\n";
 
     fn by_key<'a>(scan: &'a MagicScan, key: &str) -> &'a MagicVariable {
-        scan.variables.iter().find(|v| v.key == key).unwrap_or_else(|| panic!("no variable {key}"))
+        let found = scan.variables.iter().find(|v| v.key == key);
+        assert!(found.is_some(), "no variable {key}");
+        found.expect("the assertion above guarantees the variable")
     }
 
     #[test]

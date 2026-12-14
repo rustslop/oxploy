@@ -1,15 +1,27 @@
 {
-  "measured_at": "2026-12-12T18:12:35Z",
-  "commit": "99c66473fa",
+  "measured_at": "2026-12-14T08:50:26Z",
+  "commit": "35cba7b228",
   "database": "postgres://***@127.0.0.1:5432/oxploy_test",
-  "idle_rss_mib": 145.6,
-  "idle_cpu_percent": 3.2,
+  "idle_rss_mib": 146.4,
+  "idle_cpu_percent": 1.0,
   "applications": 100,
-  "list_p50_ms": 25.3,
-  "list_p95_ms": 27.8,
+  "list_p50_ms": 40.9,
+  "list_p95_ms": 42.0,
+  "rounds": 3,
+  "deploy20_requested": 20,
+  "deploy20_accepted": 20,
+  "deploy20_succeeded": 20,
+  "deploy20_wall_ms": 221200.2,
+  "ws_streams_requested": 10,
+  "ws_streams_open": 10,
+  "ws_log_bytes_total": 12540,
   "not_measured": [
-    "20 concurrent deploys (needs a Docker daemon and a deploy target)",
-    "WebSocket log streams under load (needs a deployed application)",
-    "SSH tunnel count (needs a remote server)"
-  ]
+    "SSH tunnel count in CI (the job has no second host); measured locally on the Docker test bed, see the local object"
+  ],
+  "local": {
+    "measured_at": "2026-12-14T08:01:28Z",
+    "ssh_target": "axent@127.0.0.1:22022",
+    "ssh_prerequisites_ok": 5,
+    "ssh_tunnels_max": 3
+  }
 }

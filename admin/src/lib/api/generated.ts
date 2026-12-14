@@ -1084,11 +1084,11 @@ export interface components {
 		"CreateTaskTemplateRequest": {
 			/** An optional note. */
 			"description"?: string | null;
-			/** What a run puts on the queue: `deploy`, `compose_deploy` or `database_deploy`. */
+			/** What a run puts on the queue: `deploy`, `compose_deploy`, `database_deploy`, `backup` or `restore`. */
 			"kind": string;
 			/** What the user calls it. Not empty. */
 			"name": string;
-			/** The application, compose or database record the run deploys. */
+			/** The application, compose or database record the run deploys, or the backup a `backup` or `restore` template names. */
 			"target_id": string;
 		};
 		"CreateTokenRequest": {
@@ -5175,6 +5175,9 @@ export const operations: Record<string, Operation> = {
 	"get /gitlab/{id}/branches": { request: null, response: null },
 	"get /gitlab/{id}/file": { request: null, response: null },
 	"get /health": { request: null, response: null },
+	"get /invitations/{token}": { request: null, response: null },
+	"post /invitations/{token}/accept": { request: null, response: null },
+	"post /invitations/{token}/decline": { request: null, response: null },
 	"get /keydb": { request: null, response: "PaginatedResponse_DatabaseResponse" },
 	"post /keydb": { request: null, response: "DatabaseResponse" },
 	"get /keydb/search": { request: null, response: null },

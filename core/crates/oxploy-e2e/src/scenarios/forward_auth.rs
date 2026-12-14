@@ -180,6 +180,26 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         };
         let traefik_logs = env.container_logs("oxploy-traefik", 25).await.unwrap_or_default();
         let auth_logs2 = env.container_logs("oxploy-forward-auth", 25).await.unwrap_or_default();
+        let oidc_name = format!("oxploy-e2e-{}-oidcfake", env.run_id());
+        let discovery_url = format!("http://{oidc_name}:8080/.well-known/openid-configuration");
+        let from_traefik = env
+            .exec_in("oxploy-traefik", &[], &["wget", "-qO-", "-T", "5", &discovery_url])
+            .await
+            .map_or_else(|e| e.message, |r| format!("exit {:?}: {}", r.exit_code, r.output()));
+        let from_oidc = env
+            .exec_in(
+                "oidcfake",
+                &[],
+                &[
+                    "wget",
+                    "-qO-",
+                    "-T",
+                    "5",
+                    "http://127.0.0.1:8080/.well-known/openid-configuration",
+                ],
+            )
+            .await
+            .map_or_else(|e| e.message, |r| format!("exit {:?}: {}", r.exit_code, r.output()));
         let overview = api
             .get("servers/local/proxy/overview")
             .await
@@ -190,7 +210,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             matches!(first.status, 301 | 302) && first.location.contains("oauth2/start"),
             || {
                 format!(
-                    "status {} location {}; rendered {} has host={} forwardAuth={}: {}; traefik logs: {traefik_logs}; auth logs: {auth_logs2}; overview: {overview}",
+                    "status {} location {}; rendered {} has host={} forwardAuth={}: {}; traefik logs: {traefik_logs}; auth logs: {auth_logs2}; discovery via traefik: {from_traefik}; inside oidc: {from_oidc}; overview: {overview}",
                     first.status,
                     first.location,
                     rendered.len(),

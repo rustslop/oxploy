@@ -223,15 +223,26 @@ async fn kc_saml_response(
         .to_string();
     let after = follow(http, jar, reqwest::Method::POST, &action_url, Some(&fields)).await?;
     let response = input_value(&after.body, "SAMLResponse").ok_or_else(|| {
-        // The login page again (or an error page): quote the part a human
-        // would read — around the error banner — not the document head.
-        let lower = after.body.to_lowercase();
-        let at = ["kc-error-message", "invalid", "error"]
+        // The login page again (or an error page): quote the visible text
+        // around the failure, tags stripped, not the document head.
+        let mut text = String::with_capacity(after.body.len());
+        let mut rest = after.body.as_str();
+        while let Some(open) = rest.find('<') {
+            text.push_str(&rest[..open]);
+            text.push(' ');
+            match rest[open..].find('>') {
+                Some(close) => rest = &rest[open + close + 1..],
+                None => break,
+            }
+        }
+        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let lower = text.to_lowercase();
+        let at = ["invalid", "error", "required", "disabled"]
             .iter()
             .filter_map(|needle| lower.find(needle))
             .min()
             .unwrap_or(0);
-        let window = &after.body[at.saturating_sub(80)..(at + 320).min(after.body.len())];
+        let window = &text[at.saturating_sub(80)..(at + 320).min(text.len())];
         fail(format!(
             "no SAMLResponse after Keycloak login (status {}): ...{window}...",
             after.status

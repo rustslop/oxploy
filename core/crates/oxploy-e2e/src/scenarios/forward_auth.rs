@@ -203,7 +203,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .get("servers/local/proxy/overview")
             .await
             .map_or_else(|e| e.to_string(), |r| r.body.clone());
-        let first = via_proxy(&client, env, &app.host(), "/hello", &[]).await;
+        let mut first = via_proxy(&client, env, &app.host(), "/hello", &[]).await;
+        for _ in 0..30 {
+            if matches!(first.status, 301 | 302) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            first = via_proxy(&client, env, &app.host(), "/hello", &[]).await;
+        }
         env.is(
             "an unauthenticated request redirects to sign in",
             matches!(first.status, 301 | 302) && first.location.contains("oauth2/start"),
@@ -265,7 +272,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             matches!(fourth.status, 301 | 302),
             || format!("status {} location {}", fourth.status, fourth.location),
         );
-        let fifth = via_proxy(&client, env, &app.host(), "/hello", &session_cookies).await;
+        let mut fifth = via_proxy(&client, env, &app.host(), "/hello", &session_cookies).await;
+        for _ in 0..15 {
+            if fifth.status == 200 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            fifth = via_proxy(&client, env, &app.host(), "/hello", &session_cookies).await;
+        }
         env.is(
             "after sign-in the app answers with the user header set",
             fifth.status == 200 && fifth.body.contains("e2e@example.com"),

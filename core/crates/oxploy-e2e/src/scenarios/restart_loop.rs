@@ -52,7 +52,24 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("max_restart_count is set to 3", (200..300).contains(&settings.code()), || {
             settings.problem()
         });
-        let app = image_app(env, &api, &project, NAME, WHOAMI).await?;
+        // On standalone the app must be killed from inside: Docker treats
+        // an outside `kill` of an unless-stopped container as a manual
+        // stop and does not restart it, so its restart count never rises
+        // and no loop exists to limit. Killing PID 1 from inside is a
+        // crash, which Docker does restart (and count). WHOAMI has no
+        // shell to do that from, so standalone runs alpine sleeping.
+        let standalone = env.is_standalone();
+        let image = if standalone { "alpine:3" } else { WHOAMI };
+        let app = image_app(env, &api, &project, NAME, image).await?;
+        if standalone {
+            let saved = api
+                .patch_application_raw(
+                    &app.id,
+                    serde_json::json!({ "command": "sh", "args": "-c \"sleep 3600\"" }),
+                )
+                .await?;
+            env.eq("the sleeping command is saved", &saved.code(), &200);
+        }
 
         env.section("A container that will not stay up");
         let status = deploy(env, &api, &app).await?;
@@ -67,7 +84,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 break;
             }
             let _ = env.wait_service(&app.service(), "1/1", 10).await;
-            if env.kill_container_named(&app.service()).await.is_err() {
+            if standalone {
+                // The exec dies with PID 1, so its own result says
+                // nothing; what matters is that the container comes
+                // back with one more restart counted.
+                let _ = env.exec_in(&app.service(), &[], &["kill", "-9", "1"]).await;
+            } else if env.kill_container_named(&app.service()).await.is_err() {
                 break;
             }
             tokio::time::sleep(Duration::from_secs(35)).await;

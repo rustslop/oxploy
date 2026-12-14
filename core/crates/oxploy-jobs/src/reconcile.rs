@@ -666,6 +666,13 @@ async fn reconcile_resource(
             tracking.restart_limit_reached = true;
             stop = true;
             notify_limit = true;
+            warn!(
+                resource_type = resource.kind.as_str(),
+                resource_id = %resource.id,
+                restart_count = tracking.restart_count,
+                max_restart_count = max_restart,
+                "status poll: restart limit reached, stopping the resource and notifying"
+            );
         }
         if stop {
             status = Some(ApplicationStatus::Exited);

@@ -26,11 +26,10 @@ async fn ws_until(
     needle: &str,
     wait: Duration,
 ) -> Result<String, String> {
-    let request = http::Request::builder()
-        .uri(url)
-        .header("cookie", cookie)
-        .body(())
-        .map_err(|error| error.to_string())?;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+    let mut request = url.into_client_request().map_err(|error| error.to_string())?;
+    request.headers_mut().insert("cookie", http::HeaderValue::from_str(cookie).map_err(|error| error.to_string())?);
     let (mut socket, _response) = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(request))
         .await
         .map_err(|_| String::from("the WebSocket handshake timed out"))?

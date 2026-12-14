@@ -506,7 +506,8 @@ pub(crate) async fn take_base_backup(
         psql(docker, container, user, password, database, sql).await
     };
     let started_at = Utc::now();
-    let wal_from = ask("SELECT lsn FROM pg_control_checkpoint()").await.unwrap_or_default();
+    let wal_from =
+        ask("SELECT checkpoint_lsn FROM pg_control_checkpoint()").await.unwrap_or_default();
     let server_version = ask("SHOW server_version").await?;
     let version_num = ask("SHOW server_version_num").await?;
     let system_identifier =
@@ -747,10 +748,19 @@ pub async fn wal_from(
     prefix: &str,
     wal_from: &str,
 ) -> JobResult<Vec<WalObject>> {
-    let folder = wal_prefix(app_name, prefix);
+    wal_in_folder(s3, &wal_prefix(app_name, prefix), wal_from).await
+}
+
+/// Every archived WAL segment under `folder` from the segment of `wal_from`
+/// on, with every timeline history file, oldest first.
+pub(crate) async fn wal_in_folder(
+    s3: &S3Service,
+    folder: &str,
+    wal_from: &str,
+) -> JobResult<Vec<WalObject>> {
     let first = segment_of_lsn(wal_from);
     Ok(s3
-        .list_every_object_with_sizes(&folder)
+        .list_every_object_with_sizes(folder)
         .await?
         .into_iter()
         .filter_map(|object| {
@@ -1163,14 +1173,39 @@ pub(crate) async fn restore_to_moment(
 ) -> JobResult<u64> {
     log.say("Switching to a new WAL segment and shipping what the server archived, so the archive reaches this moment")
         .await;
+    // The segment the server is writing now: switching archives it, and the
+    // moment may lie in it, so the restore waits until the archive holds it.
+    let current = psql(docker, container, user, password, database, "SELECT pg_current_wal_lsn()")
+        .await
+        .ok()
+        .and_then(|lsn| segment_of_lsn(&lsn));
     if let Err(e) =
         psql(docker, container, user, password, database, "SELECT pg_switch_wal()").await
     {
         log.say(format!("The server could not be switched to a new WAL segment: {e}")).await;
     }
     let data = data_dir(docker, container).await?;
-    let shipped = ship_spool(docker, container, s3, &data, wal_folder).await?;
-    log.say(format!("{shipped} WAL segment(s) shipped before the stop")).await;
+    // Ship what the spool holds, then read the archive again: the moment was
+    // planned before this switch, so the segment switched away from may not
+    // stand in its list yet. The archiver works after the switch, so the
+    // shipping is retried until the archive holds that segment.
+    let mut owned = moment.clone();
+    let mut shipped_total = 0usize;
+    for _ in 0..15 {
+        shipped_total += ship_spool(docker, container, s3, &data, wal_folder).await?;
+        let listed = wal_in_folder(s3, wal_folder, &moment.base.manifest.wal_from).await?;
+        if !listed.is_empty() {
+            owned.wal = listed;
+        }
+        let reached = current.is_none_or(|segment| {
+            owned.wal.iter().any(|entry| segment_number(&entry.name) == Some(segment))
+        });
+        if reached {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    log.say(format!("{shipped_total} WAL segment(s) shipped before the stop")).await;
 
     let mount = data_mount(docker, container).await?;
     // Stop the server for the replace: a Swarm service is scaled to zero
@@ -1195,7 +1230,7 @@ pub(crate) async fn restore_to_moment(
         }
     };
 
-    let outcome = replace_cluster(docker, s3, &mount, moment, log).await;
+    let outcome = replace_cluster(docker, s3, &mount, &owned, log).await;
     if let Err(e) = &outcome {
         log.say(format!(
             "The restore did not finish: {e}. The server is started again with what the data \

@@ -28,7 +28,17 @@ async fn ch_query(env: &Env, sql: &str) -> Result<String, Failure> {
             .exec_in(
                 "chbak",
                 &[],
-                &["clickhouse-client", "--user", "app", "--password", DB_PASSWORD, "--query", sql],
+                &[
+                    "clickhouse-client",
+                    "--user",
+                    "app",
+                    "--password",
+                    DB_PASSWORD,
+                    "--database",
+                    "app",
+                    "--query",
+                    sql,
+                ],
             )
             .await;
         match result {

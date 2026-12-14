@@ -151,11 +151,10 @@ impl client::Handler for ClientHandler {
         exit_status: u32,
         _session: &mut client::Session,
     ) -> impl Future<Output = Result<(), Self::Error>> {
-        {
-            let mut statuses =
-                self.exit_statuses.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            statuses.insert(channel, exit_status as i32);
-        }
+        self.exit_statuses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(channel, exit_status as i32);
         ready(Ok(()))
     }
 }

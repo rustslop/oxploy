@@ -225,18 +225,18 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         );
 
         env.section("WebSocket stats from node B");
-        let stats_url = api.ws_url(&format!(
+        let stats_address = api.ws_url(&format!(
             "ws/listen-docker-stats-monitoring/{container}?server_id={}",
             server.id
         ))?;
-        let stats_frame =
-            ws_until(&stats_url, &cookie, None, "cpu_stats", Duration::from_secs(60)).await;
+        let stats_frames =
+            ws_until(&stats_address, &cookie, None, "cpu_stats", Duration::from_secs(60)).await;
         env.is(
             "container stats stream from node B",
-            stats_frame
+            stats_frames
                 .as_ref()
                 .is_ok_and(|text| text.contains("cpu_stats") || text.contains("memory_stats")),
-            || match &stats_frame {
+            || match &stats_frames {
                 Err(error) => error.clone(),
                 Ok(text) => format!("received {:?}", &text[..text.len().min(200)]),
             },

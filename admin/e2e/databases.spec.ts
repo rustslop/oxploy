@@ -39,7 +39,7 @@ test("a KeyDB created from the environment page opens on its database page", asy
 	await page.getByRole("heading", { name: stack.project, exact: true }).click();
 	await expect(page).toHaveURL(/\/environment\/[^/]+$/);
 
-	await page.getByRole("button", { name: /Create Service/ }).click();
+	await page.getByRole("button", { name: /Create Service/ }).first().click();
 	const databaseMenu = page.getByRole("menuitem", { name: /Database/ }).first();
 	await databaseMenu.hover();
 	await page.getByRole("menuitem", { name: "KeyDB", exact: true }).click();

@@ -57,8 +57,9 @@ test("Branding uploads and removes a logo, and a reset restores the panel look",
 	await page.locator("#brand-logo").setInputFiles({
 		name: "logo.svg",
 		mimeType: "image/svg+xml",
-		buffer: new TextEncoder().encode(
+		buffer: Buffer.from(
 			'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>',
+			"utf-8",
 		),
 	});
 	await page.getByRole("button", { name: "Upload logo" }).click();

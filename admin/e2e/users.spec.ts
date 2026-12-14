@@ -95,10 +95,15 @@ test("a user made through the API can be banned, unbanned and made an organizati
 		})
 		.toBe("admin");
 
-	const promoteAttempt = await asMember.context.patch(
+	// The promotion revoked the member's sessions (a role change does), so it signs in again
+	// before it uses its new powers.
+	await asMember.context.dispose();
+	const asAdmin = await signInAs(password);
+	expect(asAdmin.ok).toBe(true);
+	const promoteAttempt = await asAdmin.context.patch(
 		`/api/v1/organizations/${orgId}/members/${membership!.id}/role`,
 		{ data: { role: "admin" } },
 	);
 	expect(promoteAttempt.ok(), await promoteAttempt.text()).toBe(true);
-	await asMember.context.dispose();
+	await asAdmin.context.dispose();
 });

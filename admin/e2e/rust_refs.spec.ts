@@ -18,7 +18,7 @@ test("the Builds page of the stack environment and the Terminals page open", asy
 	expect(envId, "the project has an environment").toBeTruthy();
 
 	const executed = await page.request.post(`${stack.url}/api/v1/terminals/execute`, {
-		data: { command: "echo e2e-terminal-proof" },
+		data: { command: "echo e2e-terminal-proof", server_id: "local" },
 	});
 	expect(executed.ok(), await executed.text()).toBe(true);
 	const executedBody = (await executed.json()) as { stdout?: string; exit_code?: number | null };

@@ -30,7 +30,21 @@ test("the Notifications page lists a channel and shows digest, routes and test-a
 	const digestSwitch = page.getByRole("checkbox", { name: "Send the weekly digest" });
 	await expect(digestSwitch).toBeVisible({ timeout: 30_000 });
 	if (!(await digestSwitch.isChecked())) await digestSwitch.click();
-	await page.getByLabel("Cron expression").fill("15 3 * * 1");
+	// Fill, then re-fill until the input holds it: a re-render between focus and
+	// typing can splice the text into the value that was there.
+	const cronInput = page.getByLabel("Cron expression");
+	await cronInput.fill("15 3 * * 1", { timeout: 30_000 });
+	await expect
+		.poll(
+			async () => {
+				const value = await cronInput.inputValue();
+				if (value !== "15 3 * * 1")
+					await cronInput.fill("15 3 * * 1", { timeout: 5_000 }).catch(() => {});
+				return value;
+			},
+			{ timeout: 30_000 },
+		)
+		.toBe("15 3 * * 1");
 	await page.getByRole("button", { name: "Save digest settings" }).click();
 	await expect
 		.poll(

@@ -20,7 +20,7 @@ test("the Docker and Swarm pages show the throwaway host", async ({ page }) => {
 	});
 
 	await main.getByRole("button", { name: "Volumes", exact: true }).click();
-	await expect(main.getByRole("cell", { name: "Name", exact: true }).first()).toBeVisible({ timeout: 30_000 });
+	await expect(main.getByRole("columnheader", { name: "Name", exact: true }).first()).toBeVisible({ timeout: 30_000 });
 
 	await main.getByRole("button", { name: "Containers", exact: true }).click();
 	// `oxploy setup` started the proxy on this host: it is what the list shows.

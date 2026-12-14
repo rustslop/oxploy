@@ -956,8 +956,8 @@ fn static_build_files<'a>(
             } else {
                 let dockerfile = format!(
                     "FROM {static_image}\n\
-                     COPY {publish_dir} /usr/share/caddy\n\
-                     RUN rm -f /usr/share/caddy/{STATIC_DOCKERFILE_NAME} /usr/share/caddy/{STATIC_CADDYFILE_NAME}\n\
+                     COPY {publish_dir} /srv\n\
+                     RUN rm -f /srv/{STATIC_DOCKERFILE_NAME} /srv/{STATIC_CADDYFILE_NAME}\n\
                      EXPOSE 80\n"
                 );
                 (dockerfile, None)
@@ -1854,6 +1854,18 @@ mod tests {
             conf.contains("try_files $uri $uri/ /index.html;"),
             "spa config missing fallback: {conf}"
         );
+    }
+
+    #[test]
+    fn test_static_caddy_non_spa_copies_to_the_images_default_root() {
+        // No Caddyfile is written for a non-SPA Caddy site, so the base
+        // image's own site serves: its root is /srv, and the files must
+        // land there, not in /usr/share/caddy (the SPA root its Caddyfile
+        // names).
+        let (df, cfg) =
+            static_build_files(".", "caddy:2-alpine", StaticServerKind::Caddy, false, None);
+        assert!(cfg.is_none(), "non-SPA caddy writes no config: {df}");
+        assert!(df.contains("COPY . /srv"), "caddy files land in /srv: {df}");
     }
 
     #[test]

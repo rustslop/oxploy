@@ -61,6 +61,7 @@ pub mod two_node_domain;
 pub mod two_node_smoke;
 pub mod two_node_streams;
 pub mod two_node_validate;
+pub mod two_node_volume_copy;
 pub mod vault_secret_deploy;
 
 use crate::runner::Scenario;
@@ -230,6 +231,11 @@ pub fn all() -> Vec<Scenario> {
             "jump_host",
             "A server behind a jump host validates and deploys through it",
             jump_host::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_volume_copy",
+            "A 1 GB volume copies across nodes with matching checksums; an interrupted copy leaves the source untouched",
+            two_node_volume_copy::run,
         ),
         Scenario::runnable(
             "queue_concurrency",
@@ -431,6 +437,7 @@ mod tests {
         expected.push("two_node_build_server");
         expected.push("ssh_pool");
         expected.push("jump_host");
+        expected.push("two_node_volume_copy");
         expected.push("queue_concurrency");
         expected.push("queue_api");
         expected.push("deploy_cancel");
@@ -517,6 +524,7 @@ mod tests {
                         | "two_node_build_server"
                         | "ssh_pool"
                         | "jump_host"
+                        | "two_node_volume_copy"
                         | "queue_concurrency"
                         | "queue_api"
                         | "deploy_cancel"

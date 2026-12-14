@@ -1,21 +1,12 @@
 import { expect, test } from "@playwright/test";
-import { stack } from "./stack";
+import { open, stack } from "./stack";
 
 // P14.S08 / IAM-021: register a passkey with a virtual authenticator, sign
 // back in with it, and remove it. Sign-in is by email (the registration asks
 // for no resident key), so the login page's email is typed first.
-//
-// The stack URL is on 127.0.0.1, but the server's WebAuthn RP ID comes from
-// its admin_url (http://localhost:3000 by default), and credentials.create
-// refuses an RP ID that is not a suffix of the origin host. So this spec
-// signs in on the same server through its localhost name: same port, same
-// app, and an origin the RP ID matches (found on CI, 2026-12-14).
-
-const localUrl = stack.url.replace("127.0.0.1", "localhost");
 
 test("register and sign in with a virtual passkey", async ({ page }) => {
-	test.setTimeout(180_000);
-	const openLocal = (route: string) => page.goto(`${localUrl}/#/${route}`);
+	test.setTimeout(120_000);
 
 	// A virtual authenticator with user verification and automatic presence,
 	// the way Playwright's CDP WebAuthn domain offers one.
@@ -32,17 +23,8 @@ test("register and sign in with a virtual passkey", async ({ page }) => {
 		},
 	});
 
-	// Sign in on the localhost origin (the stored session is for 127.0.0.1
-	// and does not carry over, as cookies are host-only).
-	await page.context().clearCookies();
-	await openLocal("");
-	await page.getByLabel("Email").fill(stack.email);
-	await page.getByLabel("Password").fill(stack.password);
-	await page.getByRole("button", { name: "Login", exact: true }).click();
-	await expect(page).toHaveURL(/\/dashboard$/, { timeout: 30_000 });
-
 	// Passkeys on for the instance (the Authentication settings switch).
-	await openLocal("dashboard/settings/authentication");
+	await open(page, "dashboard/settings/authentication");
 	await page.getByRole("tab", { name: "Settings" }).click();
 	const passkeysSwitch = page.getByRole("switch", { name: "Passkeys" });
 	await expect(passkeysSwitch).toBeVisible();
@@ -52,7 +34,7 @@ test("register and sign in with a virtual passkey", async ({ page }) => {
 	}
 
 	// Register on the Profile page.
-	await openLocal("dashboard/settings/profile");
+	await open(page, "dashboard/settings/profile");
 	await page.getByRole("button", { name: "Add a passkey" }).click();
 	await page.getByLabel("Name", { exact: true }).fill("Virtual key");
 	await page.getByRole("button", { name: "Continue" }).click();
@@ -61,13 +43,13 @@ test("register and sign in with a virtual passkey", async ({ page }) => {
 	// Sign out by clearing the session, then sign in with the passkey: type
 	// the email, choose the passkey, land on the dashboard.
 	await page.context().clearCookies();
-	await openLocal("");
+	await open(page, "");
 	await page.getByLabel("Email").fill(stack.email);
 	await page.getByRole("button", { name: "Sign in with a passkey" }).click();
 	await expect(page).toHaveURL(/\/dashboard$/, { timeout: 30_000 });
 
 	// The passkey is listed for the account again.
-	await openLocal("dashboard/settings/profile");
+	await open(page, "dashboard/settings/profile");
 	await expect(page.getByText("Virtual key")).toBeVisible();
 
 	await cdp.send("WebAuthn.removeVirtualAuthenticator", {

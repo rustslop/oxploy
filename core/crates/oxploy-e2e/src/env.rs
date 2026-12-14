@@ -1653,6 +1653,10 @@ impl Env {
             ("OXPLOY_DATA_KEY".to_owned(), self.data_key.clone()),
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
+            // The panel's public URL is where it actually answers, so links
+            // it builds (invites, resets) and the WebAuthn RP origin
+            // (passkeys, P14.S08) match the origin browsers sign in at.
+            ("OXPLOY_ADMIN_URL".to_owned(), self.url()),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));

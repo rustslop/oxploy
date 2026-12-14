@@ -1026,7 +1026,7 @@ mod tests {
     }
 
     #[test]
-    fn test_create_volume_backup_request_validate_empty_destination_id() {
+    fn test_create_volume_backup_request_validate_empty_destination_id_is_local() {
         let req = CreateVolumeBackupRequest {
             name: "n".into(),
             volume_name: "v".into(),
@@ -1039,7 +1039,8 @@ mod tests {
             application_id: None,
             replica_destination_id: None,
         };
-        assert!(req.validate().is_err());
+        // An empty destination is a local-only volume backup (BAK-016).
+        assert!(req.validate().is_ok());
     }
 
     #[test]

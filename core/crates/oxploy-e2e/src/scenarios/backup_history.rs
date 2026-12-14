@@ -161,8 +161,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the log reports the bytes streamed", log.contains("bytes streamed"), || {
             format!("the log was: {log}")
         });
-        let grew = sizes.windows(2).any(|pair| pair[1] > pair[0] && pair[0] > 0)
-            || sizes.iter().filter(|size| **size > 0).count() > 1;
+        let grew = sizes.windows(2).any(|pair| pair[1] > pair[0]);
         env.is("the log grew while the restore ran", grew, || {
             format!("the sampled sizes were {sizes:?}")
         });

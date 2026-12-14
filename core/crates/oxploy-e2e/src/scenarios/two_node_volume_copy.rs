@@ -47,7 +47,7 @@ async fn source_checksum(env: &Env) -> Option<String> {
     let created = docker.create_container(None::<bollard::query_parameters::CreateContainerOptions>, config).await.ok()?;
     docker.start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>).await.ok()?;
     let mut logs =
-        docker.logs(&created.id, Some(bollard::query_parameters::LogsOptionsBuilder::default().stdout(true).stderr(true).build())).await.ok()?;
+        docker.logs(&created.id, Some(bollard::query_parameters::LogsOptionsBuilder::default().stdout(true).stderr(true).build()));
     let mut text = String::new();
     while let Some(Ok(log)) = logs.next().await {
         match log {

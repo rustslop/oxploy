@@ -277,7 +277,7 @@ struct DEnvironment {
     #[serde(default, rename = "isDefault")]
     is_default: bool,
     #[serde(default)]
-    applications: Vec<DStub>,
+    applications: Vec<DAppRef>,
     #[serde(default)]
     postgres: Vec<serde_json::Value>,
     #[serde(default)]
@@ -293,7 +293,7 @@ struct DEnvironment {
 }
 
 #[derive(Debug, Deserialize)]
-struct DStub {
+struct DAppRef {
     #[serde(rename = "applicationId")]
     application_id: String,
 }
@@ -389,10 +389,10 @@ async fn legacy_snapshot(client: &SourceClient) -> Result<Snapshot, ApiError> {
                     "this environment is merged into the imported project's default environment",
                 ));
             }
-            for stub in &env.applications {
-                let path = format!("{}/{env_name}/{}", project.name, stub.application_id);
+            for entry in &env.applications {
+                let path = format!("{}/{env_name}/{}", project.name, entry.application_id);
                 let app: DApplication = match client
-                    .get(&format!("/api/application.one?applicationId={}", stub.application_id))
+                    .get(&format!("/api/application.one?applicationId={}", entry.application_id))
                     .await
                 {
                     Ok(app) => app,
@@ -432,23 +432,23 @@ async fn legacy_snapshot(client: &SourceClient) -> Result<Snapshot, ApiError> {
                     domains,
                 });
             }
-            for (kind, stubs) in [
+            for (kind, entries) in [
                 (DbKind::Postgres, &env.postgres),
                 (DbKind::Mysql, &env.mysql),
                 (DbKind::Mariadb, &env.mariadb),
                 (DbKind::Mongo, &env.mongo),
                 (DbKind::Redis, &env.redis),
             ] {
-                for stub in stubs {
+                for entry in entries {
                     let id_key = format!("{}Id", kind.slug());
-                    let Some(id) = stub
+                    let Some(id) = entry
                         .get(&id_key)
                         .and_then(|v| v.as_str())
-                        .or_else(|| stub.get("id").and_then(|v| v.as_str()))
+                        .or_else(|| entry.get("id").and_then(|v| v.as_str()))
                     else {
                         snapshot.skipped.push(skip(
                             format!("{}/{env_name}/{}", project.name, kind.slug()),
-                            "the database stub carried no id",
+                            "the database entry carried no id",
                         ));
                         continue;
                     };

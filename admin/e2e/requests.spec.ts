@@ -61,10 +61,11 @@ test("with the access log on, a request to an application is listed", async ({ p
 	await expect
 		.poll(
 			async () => {
-				const answer = await page.request.get(`${stack.proxy}/`, {
-					headers: { Host: host },
-				});
-				return answer.status() === 200;
+				// The proxy can reset a connection while it reloads its configuration
+				return page
+					.request.get(`${stack.proxy}/`, { headers: { Host: host } })
+					.then((answer) => answer.status() === 200)
+					.catch(() => false);
 			},
 			{ timeout: 120_000 },
 		)

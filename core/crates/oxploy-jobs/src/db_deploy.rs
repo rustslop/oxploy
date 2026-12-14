@@ -148,7 +148,7 @@ fn decrypt_secret(value: &str) -> JobResult<String> {
     secrets::decrypt_stored(value).map_err(|e| JobError::DeployFailed(e.to_string()))
 }
 
-fn build_db_resources(
+pub(crate) fn build_db_resources(
     cpu_limit: Option<&str>,
     memory_limit: Option<&str>,
     memory_reservation: Option<&str>,
@@ -523,9 +523,7 @@ pub(crate) fn last_log_lines(log: &str) -> Vec<String> {
 const LIBSQL_GRPC_PORT: u16 = 5001;
 const LIBSQL_ADMIN_PORT: u16 = 5000;
 
-/// The health check of an engine's container, as Docker takes it. It speaks TLS where the server
-/// does (P07.S21).
-/// One second in the nanoseconds the Docker API takes its durations in.
+/// Nanoseconds in a second, as the Docker API takes health-check durations.
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
 
 /// The engine's own configuration arguments, passed only when its config file
@@ -539,6 +537,8 @@ fn config_args(engine: Engine, mounted: bool) -> Vec<String> {
     })
 }
 
+/// The health check of an engine's container, as Docker takes it. It speaks TLS where the server
+/// does (P07.S21).
 fn health_check(engine: Engine, tls: bool) -> HealthConfig {
     // Bollard's durations are nanoseconds, as the Docker API takes them: a
     // value below one millisecond is refused with "Interval in Healthcheck
@@ -1078,9 +1078,27 @@ async fn start_container(
 }
 
 #[cfg(test)]
-#[allow(clippy::print_stderr, clippy::unwrap_used)]
+#[allow(clippy::print_stderr, clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty)]
 mod extra_env_tests {
     use super::*;
+
+    #[test]
+    fn config_arguments_are_passed_only_when_the_file_is_mounted() {
+        // A database with no stored config must start on the image's own
+        // configuration; passing `-c config_file=...` without the mount
+        // stops Postgres before its first health check.
+        assert!(config_args(Engine::Postgres, false).is_empty());
+        assert_eq!(
+            config_args(Engine::Postgres, true),
+            ["-c".to_owned(), "config_file=/etc/postgresql/postgresql.conf".to_owned()]
+        );
+        // MySQL and MariaDB read a drop-in directory, so their config file
+        // needs no argument even when it is mounted.
+        assert!(config_args(Engine::Mysql, true).is_empty());
+        assert!(config_args(Engine::Mariadb, true).is_empty());
+        // An engine with no config file never gets one.
+        assert!(config_args(Engine::Sqlite, true).is_empty());
+    }
 
     #[test]
     fn the_database_health_check_uses_the_nanoseconds_the_docker_api_takes() {

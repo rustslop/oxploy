@@ -31,7 +31,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use base64::Engine;
-use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD};
+use base64::engine::general_purpose::{STANDARD as BASE64, STANDARD_NO_PAD};
 use oxploy_auth::{SigningKey, decrypt, encrypt, parse_key, verify_signature};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction,
@@ -1080,7 +1080,7 @@ pub async fn import_bundle(
 #[must_use]
 pub fn public_key_fingerprint(public_key: &str) -> Option<String> {
     let blob = BASE64.decode(public_key.split_whitespace().nth(1)?).ok()?;
-    Some(format!("SHA256:{}", URL_SAFE_NO_PAD.encode(Sha256::digest(blob))))
+    Some(format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(blob))))
 }
 
 /// Let the key `public_key` in on the server of `ctx`, once, for the user
@@ -1409,5 +1409,94 @@ impl Target {
                 "the answer of the other instance could not be read: {e}"
             ))
         })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_matches_ssh_keygen() {
+        // Generated with ssh-keygen -t ed25519; the expected value is
+        // `ssh-keygen -lf` on the public half.
+        let public = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMAd/tlwfA08if3YS7kA7ROTU6haAgx/bKb6fq3ciOmz axent@249013";
+        assert_eq!(
+            public_key_fingerprint(public).as_deref(),
+            Some("SHA256:3NtqPIajktXYSm+aGRFL2AncnOIcjMyR1RGzQdmGQSU")
+        );
+        assert_eq!(public_key_fingerprint("ssh-ed25519"), None);
+        assert_eq!(public_key_fingerprint("ssh-ed25519 !!!not-base64!!!"), None);
+        assert_eq!(public_key_fingerprint(""), None);
+    }
+
+    #[test]
+    fn instance_url_rules() {
+        assert_eq!(instance_url("https://example.com").unwrap(), "https://example.com");
+        assert_eq!(instance_url("https://example.com/").unwrap(), "https://example.com");
+        assert_eq!(instance_url("http://192.168.1.5:3000").unwrap(), "http://192.168.1.5:3000");
+        assert_eq!(instance_url("http://localhost:3000").unwrap(), "http://localhost:3000");
+        assert_eq!(instance_url("http://127.0.0.1:3000").unwrap(), "http://127.0.0.1:3000");
+        assert!(matches!(instance_url("http://8.8.8.8:3000"), Err(TransferError::Refused(_))));
+        assert!(matches!(instance_url("http://example.com"), Err(TransferError::Refused(_))));
+        assert!(matches!(instance_url("https://user@example.com"), Err(TransferError::Refused(_))));
+        assert!(matches!(instance_url("https://example.com/?x=1"), Err(TransferError::Refused(_))));
+        assert!(matches!(instance_url("not a url"), Err(TransferError::Refused(_))));
+    }
+
+    #[test]
+    fn sealed_envelope_round_trips_and_verifies() {
+        let pkcs8 = SigningKey::generate().unwrap();
+        let key = SigningKey::from_pkcs8(&pkcs8).unwrap();
+        let mut tables = BTreeMap::new();
+        tables.insert(
+            "server".to_owned(),
+            vec![serde_json::json!({"serverId": "srv_1", "name": "vp"})],
+        );
+        let bundle = Bundle {
+            schema_version: BUNDLE_SCHEMA_VERSION,
+            exported_at: 1_700_000_000,
+            server_id: "srv_1".to_owned(),
+            tables: tables.clone(),
+        };
+        let check = ImportCheck {
+            export_id: "exp_1".to_owned(),
+            import_key: oxploy_auth::generate_key(),
+            ssh_public_key: "ssh-ed25519 AAAAC3test".to_owned(),
+        };
+        let envelope = seal_envelope(&bundle, &check, "https://source.example.com", &key).unwrap();
+        assert_eq!(envelope.export_id, "exp_1");
+        assert_eq!(
+            envelope.signed_message(),
+            format!(
+                "oxploy-server-transfer:v{}:exp_1:{}",
+                BUNDLE_SCHEMA_VERSION, envelope.ciphertext
+            )
+            .into_bytes()
+        );
+        assert!(
+            verify_signature(&envelope.signer_key, &envelope.signed_message(), &envelope.signature)
+                .unwrap()
+        );
+        // A tampered ciphertext does not verify.
+        let mut tampered = envelope.clone();
+        tampered.ciphertext.push('x');
+        assert!(
+            !verify_signature(
+                &tampered.signer_key,
+                &tampered.signed_message(),
+                &tampered.signature
+            )
+            .unwrap()
+        );
+        // The one-time key opens the bundle back to the same rows.
+        let one_time = parse_key(&check.import_key).unwrap();
+        let plain = decrypt(&one_time, &envelope.ciphertext).unwrap();
+        let back: Bundle = serde_json::from_str(&plain).unwrap();
+        assert_eq!(back.server_id, "srv_1");
+        assert_eq!(back.tables, tables);
+        // The wrong one-time key does not.
+        let wrong = oxploy_auth::generate_key();
+        let wrong_key = parse_key(&wrong).unwrap();
+        assert!(decrypt(&wrong_key, &envelope.ciphertext).is_err());
     }
 }

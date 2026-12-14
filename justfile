@@ -59,6 +59,16 @@ test-core:
 test-admin:
     cd admin && bun run test
 
+# Measure the panel's idle cost and the 100-application listing (P18.S03).
+# Needs a Postgres the bench may write to; OXPLOY_BENCH_DATABASE_URL names it.
+bench:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd core && {{cargo}} build -p oxploy-cli)
+    target="$(cd core && {{cargo}} metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
+    if [ -z "$target" ]; then echo "bench: cannot find cargo's target directory" >&2; exit 2; fi
+    OXPLOY_BIN="$target/debug/oxploy" python3 scripts/bench.py
+
 # The clients of the OpenAPI document the panel builds from its handlers: the
 # TypeScript types of the admin (P16.S02) and the Rust client of the CLI
 # (P16.S07). CI runs this and fails when either file changes, so commit what
@@ -99,10 +109,10 @@ e2e *scenarios:
         export OXPLOY_E2E_ADMIN_DIR="$PWD/admin/dist"
     fi
     if [ -z "${OXPLOY_BIN:-}" ]; then
-        (cd core && {{cargo}} build -p oxploy-cli -p oxploy-e2e)
+        (cd core && {{cargo}} build -p oxploy-cli -p oxploy-e2e -p oxploy-agent)
         build_cli=1
     else
-        (cd core && {{cargo}} build -p oxploy-e2e)
+        (cd core && {{cargo}} build -p oxploy-e2e -p oxploy-agent)
         build_cli=0
     fi
     target="$(cd core && {{cargo}} metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
@@ -118,14 +128,17 @@ e2e *scenarios:
         # The runner's own settings travel with it, so a run over there is configured like one here.
         settings=" "
         quote="'"
-        for name in OXPLOY_E2E_WORK_ROOT OXPLOY_E2E_KEEP_WORK_DIR OXPLOY_E2E_IMAGE_DIND OXPLOY_E2E_IMAGE_POSTGRES OXPLOY_E2E_IMAGE_S3 OXPLOY_E2E_ADMIN_DIR OXPLOY_E2E_BIND; do
+        for name in OXPLOY_E2E_WORK_ROOT OXPLOY_E2E_KEEP_WORK_DIR OXPLOY_E2E_IMAGE_DIND OXPLOY_E2E_IMAGE_POSTGRES OXPLOY_E2E_IMAGE_S3 OXPLOY_E2E_ADMIN_DIR OXPLOY_E2E_BIND OXPLOY_E2E_PROXY; do
             if [ -n "${!name+x}" ]; then
                 case "${!name}" in *"$quote"*) echo "e2e: $name must not contain a single quote" >&2; exit 2 ;; esac
                 settings="$settings $name='${!name}'"
             fi
         done
         # Both binaries go to the same path over there, through a pipe: any ssh command prefix works, and no scp or rsync is needed.
-        for bin in "$OXPLOY_BIN" "$runner"; do
+        agent_bin="$(dirname "$OXPLOY_BIN")/oxploy-agent"
+        bins=("$OXPLOY_BIN" "$runner")
+        if [ -f "$agent_bin" ]; then bins+=("$agent_bin"); fi
+        for bin in "${bins[@]}"; do
             dir="$(dirname "$bin")"
             $OXPLOY_E2E_SSH "mkdir -p '$dir' && cat > '$bin.new' && chmod +x '$bin.new' && mv -f '$bin.new' '$bin'" < "$bin"
         done

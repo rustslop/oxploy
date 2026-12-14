@@ -1527,3 +1527,19 @@ pub async fn list_service_tasks(
     let items = tasks.iter().map(task_detail).collect();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn label_validation() {
+        assert!(check_label("com.docker.stack.namespace", "myapp").is_ok());
+        assert!(check_label("env", "prod").is_ok());
+        assert!(check_label("", "x").is_err());
+        assert!(check_label("bad key!", "x").is_err());
+        assert!(check_label("key", &"v".repeat(256)).is_err());
+        assert!(check_label("key", "a\0b").is_err());
+        assert!(check_label(&"k".repeat(256), "x").is_err());
+    }
+}

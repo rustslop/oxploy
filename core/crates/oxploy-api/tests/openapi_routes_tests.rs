@@ -362,6 +362,7 @@ fn openapi_every_route_has_an_annotation() {
             }
         }
     }
+
     let listed: Vec<&str> = ALLOW_LIST.iter().map(|(route, _)| *route).collect();
     let stale: Vec<&&str> =
         listed.iter().filter(|route| !missing.iter().any(|m| m.starts_with(**route))).collect();
@@ -395,4 +396,25 @@ fn handlers(args: &str) -> Vec<(String, String)> {
         from = close + 1;
     }
     out
+}
+
+#[test]
+fn openapi_every_response_has_a_description() {
+    let document = oxploy_api::docs::openapi_json().unwrap();
+    let mut problems = Vec::new();
+    for (path, item) in document["paths"].as_object().unwrap() {
+        for method in METHODS {
+            let Some(operation) = item.get(method).filter(|op| op.is_object()) else {
+                continue;
+            };
+            for (code, response) in operation["responses"].as_object().unwrap() {
+                let described = response["description"].as_str().is_some_and(|d| !d.is_empty())
+                    || response.as_str().is_some_and(|d| !d.is_empty());
+                if !described {
+                    problems.push(format!("{method} {path} response {code} has no description"));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "responses with no description:\n{}", problems.join("\n"));
 }

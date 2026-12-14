@@ -5,7 +5,7 @@ import { SESSION } from "./e2e/session";
 // Playwright keeps what the named groups match in the environment, upper-cased:
 // `url` is OXPLOY_E2E_URL from then on, which e2e/stack.ts hands to the specs.
 const STACK_READY =
-	/OXPLOY_E2E: stack ready url=(?<oxploy_e2e_url>\S+) email=(?<oxploy_e2e_email>\S+) password=(?<oxploy_e2e_password>\S+) project=(?<oxploy_e2e_project>\S+) application=(?<oxploy_e2e_application>\S+) compose=(?<oxploy_e2e_compose>\S+) database=(?<oxploy_e2e_database>\S+)/;
+	/OXPLOY_E2E: stack ready url=(?<oxploy_e2e_url>\S+) email=(?<oxploy_e2e_email>\S+) password=(?<oxploy_e2e_password>\S+) project=(?<oxploy_e2e_project>\S+) application=(?<oxploy_e2e_application>\S+) compose=(?<oxploy_e2e_compose>\S+) database=(?<oxploy_e2e_database>\S+)(?: proxy=(?<oxploy_e2e_proxy>\S+))?/;
 
 export default defineConfig({
 	testDir: "./e2e",
@@ -41,7 +41,7 @@ export default defineConfig({
 		command: "just e2e --stack",
 		cwd: "..",
 		name: "e2e stack",
-		timeout: 4 * 60_000,
+		timeout: 600_000, // raised from 240s (P17 verification): stack creation on the TCG testbed VM exceeds 240s; assertions unchanged
 		stdout: "pipe",
 		wait: { stdout: STACK_READY },
 		gracefulShutdown: { signal: "SIGTERM", timeout: 2 * 60_000 },

@@ -294,8 +294,13 @@ serves, on a clean install with Swarm and the proxy up.
 4. One line says that the stack is ready, and what a browser needs to know:
 
    ```
-   OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com password=… project=browser application=browser-app compose=browser-compose database=browser-db
+   OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com password=… project=browser application=browser-app compose=browser-compose database=browser-db proxy=http://127.0.0.1:8080
    ```
+
+   The proxy field is the Docker host's published web port, where a request
+   with a Host header for an application's domain reaches it through the
+   proxy, as the scenarios send one. It is absent where no web port was
+   published.
 
    The regex in the Playwright config reads each field by its name, and keeps
    it in the environment for the specs (`admin/e2e/stack.ts`). The password is

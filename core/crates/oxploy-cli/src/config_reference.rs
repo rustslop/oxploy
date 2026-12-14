@@ -288,6 +288,12 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 description: "The built admin SPA the E2E server under test serves",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_E2E_RUNTIME",
+                default: "unset (Swarm)",
+                description: "`swarm` or `standalone`: the runtime the scenarios deploy on \
+                              (P04.S04)",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_E2E_BIND",
                 default: "unset (a free loopback port)",
                 description: "Where the E2E server under test listens, such as 0.0.0.0:3000; an \

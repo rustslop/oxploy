@@ -82,6 +82,27 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let ask_unknown =
             env.anonymous()?.get("tls/ask?domain=not-a-domain.example.invalid").await?;
         env.eq("the TLS ask endpoint answers 404 for an unknown host", &ask_unknown.code(), &404);
+
+        env.section("Remove an old panel address");
+        let moved_again = api
+            .post("settings/panel-domain", json!({ "host": "panel2.e2e.test", "https": false }))
+            .await?;
+        env.is("moving the panel domain again is accepted", (200..300).contains(&moved_again.code()), || {
+            moved_again.problem()
+        });
+        let removed = api
+            .send(
+                reqwest::Method::DELETE,
+                "settings/panel-domain/panel.e2e.test",
+                None,
+                std::time::Duration::from_secs(30),
+            )
+            .await?;
+        env.is("removing the old panel address is accepted", (200..300).contains(&removed.code()), || {
+            removed.problem()
+        });
+        let ask_gone = env.anonymous()?.get("tls/ask?domain=panel.e2e.test").await?;
+        env.eq("the removed address is no longer known to the ask endpoint", &ask_gone.code(), &404);
         Ok(())
     })
 }

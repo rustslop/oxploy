@@ -130,8 +130,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
+        let auth_logs = match env.inner() {
+            Some(docker) => {
+                crate::docker::logs(docker, "oxploy-forward-auth", 15).await.unwrap_or_default()
+            }
+            None => String::new(),
+        };
         env.is("the auth service container is running", running, || {
-            "container_status never running".to_owned()
+            format!("container_status never running; oauth2-proxy logs: {auth_logs}")
         });
 
         env.section("Deploy the app and protect its domain");

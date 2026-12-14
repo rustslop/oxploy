@@ -1,4 +1,5 @@
 //! An application assigned to node B deploys on node B (P03.S02), a deploy to
+//!
 //! an unreachable server fails and creates nothing anywhere, and cancelling
 //! a remote git build stops it before its service exists.
 

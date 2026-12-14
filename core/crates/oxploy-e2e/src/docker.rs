@@ -1098,6 +1098,7 @@ pub async fn leftover_networks(docker: &Docker, run_id: &str) -> Result<Vec<Stri
 /// default allocation, so both daemons reach the network by IP directly.
 pub const TEST_NETWORK_SUBNET: &str = "172.30.0.0/16";
 
+/// Create the test network on the pinned subnet, falling back to a daemon-allocated one.
 pub async fn create_network(docker: &Docker, name: &str, run_id: &str) -> Result<(), E2eError> {
     let pinned = NetworkCreateRequest {
         name: name.to_owned(),

@@ -1,4 +1,5 @@
 //! Build on node A, run on node B, delivered through a local registry
+//!
 //! (P03.S06): differing build/target servers without a registry is refused
 //! at save time, and with one the image is pushed from A, pulled onto B
 //! with `docker login --password-stdin` on whichever server pulls or

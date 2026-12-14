@@ -368,8 +368,14 @@ mod tests {
         let all = bundled();
         assert_eq!(all.len(), 353);
         for template in all {
-            let document: serde_yaml::Value = serde_yaml::from_str(&template.compose)
-                .unwrap_or_else(|e| panic!("template {} does not parse: {e}", template.entry.id));
+            let parsed = serde_yaml::from_str::<serde_yaml::Value>(&template.compose);
+            assert!(
+                parsed.is_ok(),
+                "template {} does not parse: {:?}",
+                template.entry.id,
+                parsed.as_ref().err()
+            );
+            let document = parsed.unwrap_or_default();
             assert!(
                 document
                     .get("services")
@@ -399,6 +405,6 @@ mod tests {
             &entries,
             &CatalogQuery { category: Some("no-such-category".to_owned()), ..Default::default() },
         );
-        assert!(by_category.is_empty());
+        assert!(by_category.iter().next().is_none(), "a category nothing declares matches nothing");
     }
 }

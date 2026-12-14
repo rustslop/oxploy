@@ -239,7 +239,7 @@ async fn dokploy_preview_lists_without_values_or_token() {
     let (status, body) = post(
         state.clone(),
         "/imports/preview",
-        json!({"source_type": "dokploy", "base_url": base, "token": TOKEN}),
+        json!({"source_type": "legacy", "base_url": base, "token": TOKEN}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "preview failed: {body}");
@@ -273,7 +273,7 @@ async fn dokploy_import_creates_project_app_env_domain_and_database() {
     let (status, body) = post(
         state.clone(),
         "/imports",
-        json!({"source_type": "dokploy", "base_url": base, "token": TOKEN, "deploy": false}),
+        json!({"source_type": "legacy", "base_url": base, "token": TOKEN, "deploy": false}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "import failed: {body}");
@@ -350,7 +350,7 @@ async fn import_with_a_bad_source_token_fails_without_echoing_it() {
     let (status, body) = post(
         state.clone(),
         "/imports/preview",
-        json!({"source_type": "dokploy", "base_url": base, "token": "wrong-token-999"}),
+        json!({"source_type": "legacy", "base_url": base, "token": "wrong-token-999"}),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_GATEWAY, "status: {status} body: {body}");

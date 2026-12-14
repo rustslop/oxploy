@@ -1044,7 +1044,7 @@ impl Env {
             endpoint_config: None,
         };
         match host.connect_network(&network, request).await {
-            Ok(_) => {}
+            Ok(()) => {}
             Err(error) => {
                 if !error.to_string().contains("already exists") {
                     return Err(Failure::new(format!("node A could not join {network}: {error}")));

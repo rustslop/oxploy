@@ -1,4 +1,5 @@
 //! A 1 GB database volume copies from node A to node B by streaming tar
+//!
 //! over SSH with matching tree checksums, and an interrupted copy leaves
 //! the source untouched (P03.S09). The copy is the product's transfer
 //! clone with volume data, which streams source-to-target and verifies.
@@ -203,13 +204,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             steps::psql_on(env, Node::B, &clone_app, "select sum(length(data)) from bigdata").await;
         env.eq(
             "node B holds the full 1 GB",
-            total.map(|result| result.stdout.trim().to_owned()).unwrap_or_default().as_str(),
+            total.map_or_else(|_| String::new(), |result| result.stdout.trim().to_owned()).as_str(),
             "1000000000",
         );
         let kept = steps::psql_on(env, Node::B, &clone_app, READ_ROW).await;
         env.eq(
             "node B holds the row written before the copy",
-            kept.map(|result| result.stdout.trim().to_owned()).unwrap_or_default().as_str(),
+            kept.map_or_else(|_| String::new(), |result| result.stdout.trim().to_owned()).as_str(),
             "42",
         );
         env.assert_only_on(&clone_app, Node::B).await?;

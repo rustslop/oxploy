@@ -29,7 +29,7 @@ use tracing::instrument;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportSourceRequest {
-    /// `dokploy` or `coolify`.
+    /// `legacy` (the upstream Dokploy panel API) or `coolify`.
     pub source_type: String,
     pub base_url: String,
     /// The source API token. Sent to the source only; never stored.
@@ -165,11 +165,11 @@ struct SourceClient {
     http: reqwest::Client,
     base: String,
     token: String,
-    dokploy: bool,
+    api_key: bool,
 }
 
 impl SourceClient {
-    fn new(base: String, token: String, dokploy: bool) -> Result<Self, ApiError> {
+    fn new(base: String, token: String, api_key: bool) -> Result<Self, ApiError> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none())
@@ -177,13 +177,13 @@ impl SourceClient {
             .map_err(|error| {
                 ApiError::Upstream(format!("could not build the source client: {error}"))
             })?;
-        Ok(Self { http, base, token, dokploy })
+        Ok(Self { http, base, token, api_key })
     }
 
     async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
         let url = format!("{}{path}", self.base);
         let mut request = self.http.get(&url).header("Accept", "application/json");
-        request = if self.dokploy {
+        request = if self.api_key {
             request.header("x-api-key", &self.token)
         } else {
             request.bearer_auth(&self.token)
@@ -372,7 +372,7 @@ fn parse_env_block(block: Option<&str>) -> Vec<(String, String)> {
         .collect()
 }
 
-async fn dokploy_snapshot(client: &SourceClient) -> Result<Snapshot, ApiError> {
+async fn legacy_snapshot(client: &SourceClient) -> Result<Snapshot, ApiError> {
     let projects: Vec<DProject> = client.get("/api/project.all").await?;
     let mut snapshot = Snapshot { projects: Vec::new(), skipped: Vec::new() };
     for project in projects {
@@ -403,7 +403,7 @@ async fn dokploy_snapshot(client: &SourceClient) -> Result<Snapshot, ApiError> {
                         continue;
                     }
                 };
-                let source = match app_source_dokploy(&app) {
+                let source = match app_source_legacy(&app) {
                     Ok(source) => source,
                     Err(reason) => {
                         snapshot.skipped.push(skip(
@@ -497,7 +497,7 @@ async fn dokploy_snapshot(client: &SourceClient) -> Result<Snapshot, ApiError> {
     Ok(snapshot)
 }
 
-fn app_source_dokploy(app: &DApplication) -> Result<AppSource, String> {
+fn app_source_legacy(app: &DApplication) -> Result<AppSource, String> {
     match app.source_type.as_deref() {
         Some("docker") => app
             .docker_image
@@ -732,15 +732,15 @@ async fn fetch_snapshot(body: &ImportSourceRequest) -> Result<Snapshot, ApiError
     if body.token.trim().is_empty() {
         return Err(ApiError::BadRequest("token must not be empty".to_string()));
     }
-    let dokploy = match body.source_type.as_str() {
-        "dokploy" => true,
+    let api_key = match body.source_type.as_str() {
+        "legacy" => true,
         "coolify" => false,
         _ => {
-            return Err(ApiError::BadRequest("source_type must be dokploy or coolify".to_string()));
+            return Err(ApiError::BadRequest("source_type must be legacy or coolify".to_string()));
         }
     };
-    let client = SourceClient::new(base, body.token.clone(), dokploy)?;
-    if dokploy { dokploy_snapshot(&client).await } else { coolify_snapshot(&client).await }
+    let client = SourceClient::new(base, body.token.clone(), api_key)?;
+    if api_key { legacy_snapshot(&client).await } else { coolify_snapshot(&client).await }
 }
 
 // ---------------------------------------------------------------- preview

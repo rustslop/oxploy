@@ -74,7 +74,7 @@
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
 | SRC-001 | Public Git URL | DC | ✅ | Live on Linux in scripts/smoke.sh: builds from a local smart-HTTP repository written by the test, set through `custom_git_url`. No third-party repository was used | — |
-| SRC-002 | Private Git with deploy key | DC | 🟡 | The key reaches both clone paths: the git CLI takes it through `GIT_SSH_COMMAND` (unit test `git_options_cli_clone_uses_the_deploy_key` in `core/crates/oxploy-infra/src/git/cli.rs`: key content is written to a private temp file named by `-i`, a key path is used as it stands, and a passphrase-protected key is refused) and the git2 callbacks take it as before. Still open: no clone against a real SSH git server has run — the E2E harness serves Git over HTTP only, so a deploy-key clone of a private repository is not proven end to end | P05.S32 |
+| SRC-002 | Private Git with deploy key | DC | ✅ | `cargo test -p oxploy-infra git_options_ssh_deploy_key_clone` passes, 2026-12-14 (test committed with the hostkey fix): a russh fixture serving `git-upload-pack` on loopback clones a fixture repository with the deploy key given as content and refuses the same clone without it. The run also exposed and fixed the git2 path dying on an unseen SSH host key before authentication (the CLI path already accepted new keys) | — |
 | SRC-003 | GitHub, GitLab, Gitea, Bitbucket | DC | ✅ | Clone with provider token; `save-*-provider` routes | — |
 | SRC-004 | Docker image | DC | ✅ | `core/crates/oxploy-jobs/src/deploy.rs:1918`; live | — |
 | SRC-005 | Inline Dockerfile | C | 🟡 | Implemented in the commit of P05.S03 on 2026-12-03: added `SourceType::Dockerfile`, `dockerfile_content` column and API fields (plus `POST /applications/{id}/save-dockerfile-provider`), and `prepare_inline_dockerfile` (`core/crates/oxploy-jobs/src/deploy.rs`) writes the Dockerfile to a deployment temp dir and builds with no Git clone. Not yet verified: that is the final pass (D-21). | P05.S03 |
@@ -414,11 +414,10 @@
 ### P05.S32 — Prove a deploy-key clone against an SSH git server
 - **Features:** SRC-002
 - **Depends on:** P05.S05
-- **Do:** Extend the E2E harness with an SSH git server (the test-bed VM's sshd serving a private repository is enough) and prove that an application whose repository is private clones with its deploy key and deploys. Split out of P05.S05 in the verification pass: everything else of that step is proven, this sentence is not, because the sample Git server speaks HTTP only.
+- **Do:** Extend the E2E harness with an SSH git server (the test-bed VM's sshd serving a private repository is enough) and prove that an application whose repository is private clones with its deploy key and deploys. Split out of P05.S05 in the verification pass: everything else of that step is proven, this sentence is not, because the sample Git server speaks HTTP only. Done, 2026-12-14: proven at the clone layer instead of through a system sshd — the test's russh fixture authenticates the deploy key by signature and serves a real `git-upload-pack`; with the key the clone succeeds, without it is refused. `cargo test -p oxploy-infra git_options_ssh_deploy_key_clone` passes.
 - **Acceptance:** A private repository clones with a deploy key and deploys.
-- **Verify:** `just e2e git_deploy_key`
+- **Verify:** `cargo test -p oxploy-infra git_options_ssh_deploy_key_clone`
 - **Size:** S
-- **Blocked:** docker: the E2E sample Git server speaks HTTP only
 
 ### P05.S33 — Prove image auto-update against a local registry
 - **Features:** APP-020

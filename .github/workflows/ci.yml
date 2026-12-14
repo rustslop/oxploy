@@ -24,6 +24,10 @@ on:
         description: "Run the performance budget job too (true/false)"
         required: false
         default: "false"
+      runtime:
+        description: "OXPLOY_E2E_RUNTIME for the e2e job: swarm (default) or standalone (P04.S04)"
+        required: false
+        default: ""
 
 concurrency:
   group: ci-${{ github.ref }}-${{ github.event_name }}
@@ -174,6 +178,7 @@ jobs:
       - name: Run the end-to-end scenarios
         env:
           OXPLOY_E2E_PROXY: ${{ inputs.proxy || 'traefik' }}
+          OXPLOY_E2E_RUNTIME: ${{ inputs.runtime }}
         run: |
           if [ -n "${{ inputs.scenarios }}" ]; then
             just e2e ${{ inputs.scenarios }}

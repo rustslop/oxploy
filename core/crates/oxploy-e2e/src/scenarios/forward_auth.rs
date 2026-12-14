@@ -165,11 +165,39 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| Failure::new(e.to_string()))?;
+        let rendered = {
+            let mut text = String::new();
+            if let Ok(entries) = std::fs::read_dir(env.data_dir().join("traefik").join("dynamic")) {
+                for entry in entries.flatten() {
+                    if let Ok(t) = std::fs::read_to_string(entry.path()) {
+                        text.push_str(&t);
+                    }
+                }
+            }
+            if let Ok(entries) = std::fs::read_dir(env.data_dir().join("caddy").join("sites")) {
+                for entry in entries.flatten() {
+                    if let Ok(t) = std::fs::read_to_string(entry.path()) {
+                        text.push_str(&t);
+                    }
+                }
+            }
+            text
+        };
         let first = via_proxy(&client, env, &app.host(), "/hello", &[]).await;
         env.is(
             "an unauthenticated request redirects to sign in",
             matches!(first.status, 301 | 302) && first.location.contains("oauth2/start"),
-            || format!("status {} location {}", first.status, first.location),
+            || {
+                format!(
+                    "status {} location {}; rendered {} has host={} forwardAuth={}: {}",
+                    first.status,
+                    first.location,
+                    rendered.len(),
+                    rendered.contains(&app.host()),
+                    rendered.contains("forwardAuth") || rendered.contains("forward_auth"),
+                    rendered.lines().take(12).collect::<Vec<_>>().join(" | ")
+                )
+            },
         );
         let start_path = path_of(&first.location);
         let auth_host = if env.proxy() == "caddy" {

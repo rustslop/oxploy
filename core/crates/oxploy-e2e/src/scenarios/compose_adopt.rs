@@ -39,6 +39,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             file.display().to_string(),
         );
         let docker = env.inner().ok_or_else(|| Failure::new("no inner daemon"))?;
+        crate::docker::ensure_image(docker, "busybox:1.37")
+            .await
+            .map_err(|e| Failure::new(format!("pull busybox for the external container: {e}")))?;
         let created = docker
             .create_container(
                 Some(CreateContainerOptionsBuilder::default().name("adoptme-web-1").build()),

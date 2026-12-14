@@ -28,6 +28,11 @@ jsonwebtoken = "10"
 tokio = { workspace = true, features = ["sync"] }
 # The date a request to AWS Secrets Manager is signed with (src/vault/aws.rs, P15.S04).
 chrono = { workspace = true }
+# The process rustls provider (ring) octocrab's client build needs: the
+# workspace graph also brings aws-lc-rs in (saml-rs), so no provider is
+# chosen by default and the build panics without an installed one
+# (`ensure_crypto_provider` in src/github.rs, P06.S14).
+rustls = { workspace = true }
 
 [dev-dependencies]
 # `p10_github_app_tests` installs a process rustls provider (ring) before

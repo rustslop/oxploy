@@ -1192,7 +1192,7 @@ mod tar_header_tests {
         let block = tar_header("oxploy_wal/00000001000000000000000A", 16 * 1024 * 1024, false);
         assert_eq!(&block[100..108], b"0000600\0");
         assert_eq!(&block[124..136], b"00100000000\0");
-        assert_eq!(&block[156], b'0');
+        assert_eq!(block[156], b'0');
         assert_eq!(&block[257..263], b"ustar\0");
         let stored = std::str::from_utf8(&block[148..154]).unwrap_or_default();
         let mut sum: u32 = block.iter().enumerate().fold(0, |acc, (at, byte)| {
@@ -1201,6 +1201,6 @@ mod tar_header_tests {
         assert_eq!(format!("{sum:06o}"), stored);
         let dir = tar_header("oxploy_wal/", 0, true);
         assert_eq!(&dir[100..108], b"0000700\0");
-        assert_eq!(&dir[156], b'5');
+        assert_eq!(dir[156], b'5');
     }
 }

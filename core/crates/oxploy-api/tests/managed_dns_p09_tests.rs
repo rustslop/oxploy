@@ -386,3 +386,40 @@ async fn managed_dns_saved_domains_follow_the_server_address() {
         assert_eq!(got[0].get("content").and_then(Value::as_str), Some("1.2.3.9"), "{host}");
     }
 }
+
+#[tokio::test]
+async fn managed_dns_records_follow_an_applications_move() {
+    if common::skip_without_database().await {
+        return;
+    }
+    let fx = fixture().await;
+    let (status, answer) = create_domain(&fx, "moved.example.com").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(records_at(&fx.fake, "moved.example.com").len(), 1);
+
+    // Another server, at a different public address.
+    let db = &fx.state.db;
+    let other = oxploy_infra::db::services::core::create_server(
+        db,
+        "other-server".into(),
+        "1.2.3.20".into(),
+        22,
+        "root".into(),
+        "other-server".into(),
+        fx.org.clone(),
+    )
+    .await
+    .unwrap();
+    let (status, answer) = call(
+        &fx.state,
+        "PATCH",
+        &format!("/applications/{}", fx.app),
+        Some(&fx.token),
+        Some(&json!({ "server_id": other.server_id }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let got = records_at(&fx.fake, "moved.example.com");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].get("content").and_then(Value::as_str), Some("1.2.3.20"), "{got:?}");
+}

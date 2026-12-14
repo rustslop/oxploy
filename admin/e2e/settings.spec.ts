@@ -26,6 +26,7 @@ const SETTINGS: readonly (readonly [string, string])[] = [
 	["Secrets", "Secrets Providers"],
 	["Networks", "Networks"],
 	["Redirects", "Redirects"],
+	["Groups", "Groups"],
 ];
 
 test("every settings page opens from the sidebar", async ({ page }) => {
@@ -38,6 +39,10 @@ test("every settings page opens from the sidebar", async ({ page }) => {
 			page.getByRole("heading", { name: heading, exact: true }).first(),
 		).toBeVisible();
 	}
+
+	// The alert history section of the Notifications page (P17.S11).
+	await page.getByRole("button", { name: "Notifications", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Alert history" })).toBeVisible({ timeout: 30_000 });
 });
 
 // P17.S26: a logo uploaded from the Branding page is shown and removed from it, a name

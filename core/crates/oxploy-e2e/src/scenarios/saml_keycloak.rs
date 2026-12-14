@@ -293,6 +293,36 @@ fn visible_snippet(body: &str) -> String {
     text[at.saturating_sub(80)..(at + 320).min(text.len())].to_owned()
 }
 
+/// POST to the ACS, backing off on the auth rate limiter (429): the
+/// success, replay and tamper posts land within a second of each other.
+async fn acs_post(
+    http: &reqwest::Client,
+    jar: &mut Jar,
+    url: &str,
+    saml_response: &str,
+    relay: &str,
+) -> HResult<Reply> {
+    for _ in 0..15 {
+        let reply = send(
+            http,
+            jar,
+            reqwest::Method::POST,
+            url,
+            Some(&[
+                ("SAMLResponse".to_owned(), saml_response.to_owned()),
+                ("RelayState".to_owned(), relay.to_owned()),
+            ]),
+            None,
+        )
+        .await?;
+        if reply.status != 429 {
+            return Ok(reply);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    Err(fail("ACS still rate-limited after backoff"))
+}
+
 /// The scenario: a real Keycloak IdP signs this panel's user in.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
@@ -460,18 +490,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let (saml_response, relay) = kc_saml_response(&http, &mut kc_jar, &redirect_url).await?;
 
         let acs_url = format!("{}sso/keycloak/acs", env.api_base());
-        let posted = send(
-            &http,
-            &mut ox_jar,
-            reqwest::Method::POST,
-            &acs_url,
-            Some(&[
-                ("SAMLResponse".to_owned(), saml_response.clone()),
-                ("RelayState".to_owned(), relay.clone()),
-            ]),
-            None,
-        )
-        .await?;
+        let posted = acs_post(&http, &mut ox_jar, &acs_url, &saml_response, &relay).await?;
         env.eq("the ACS accepts the Keycloak assertion", &posted.status, &200);
 
         let me = send(
@@ -489,15 +508,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         env.section("Refused copies");
-        let replay_reply = send(
-            &http,
-            &mut ox_jar,
-            reqwest::Method::POST,
-            &acs_url,
-            Some(&[("SAMLResponse".to_owned(), saml_response), ("RelayState".to_owned(), relay)]),
-            None,
-        )
-        .await?;
+        let replay_reply = acs_post(&http, &mut ox_jar, &acs_url, &saml_response, &relay).await?;
         env.eq("the same response again is refused (replay)", &replay_reply.status, &400);
 
         let login2 = api.get("sso/keycloak/login").await?;
@@ -519,15 +530,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             use base64::Engine as _;
             base64::engine::general_purpose::STANDARD.encode(xml.as_bytes())
         };
-        let forged = send(
-            &http,
-            &mut ox_jar,
-            reqwest::Method::POST,
-            &acs_url,
-            Some(&[("SAMLResponse".to_owned(), tampered), ("RelayState".to_owned(), relay2)]),
-            None,
-        )
-        .await?;
+        let forged = acs_post(&http, &mut ox_jar, &acs_url, &tampered, &relay2).await?;
         env.eq("a tampered assertion is refused", &forged.status, &400);
         Ok(())
     })

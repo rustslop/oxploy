@@ -70,6 +70,13 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                               fork mirror to follow that fork's releases",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_GITHUB_TOKEN",
+                default: "unset (unauthenticated; the host IP's hourly API allowance)",
+                description: "Token for the releases API in oxploy-infra update (Bearer), so a \
+                              panel behind a busy NAT is not rate-limited; needs only read \
+                              access to the releases API it points at",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_UPDATE_IMAGE_REPOSITORY",
                 default: "ghcr.io/hmziqrs/oxploy",
                 description: "Container image repository panel updates pull (oxploy-infra \

@@ -54,6 +54,19 @@ pub fn releases_url() -> String {
     from_env(std::env::var("OXPLOY_RELEASES_URL").ok(), RELEASES_URL)
 }
 
+/// The token `value` names for the releases API, trimmed, or `None` when
+/// it names none: unauthenticated GitHub API calls share the host IP's
+/// hourly allowance, which a busy NAT exhausts.
+fn token_from(value: Option<String>) -> Option<String> {
+    value.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
+}
+
+/// The GitHub token for the releases API, when `OXPLOY_GITHUB_TOKEN` names one.
+#[must_use]
+pub fn auth_token() -> Option<String> {
+    token_from(std::env::var("OXPLOY_GITHUB_TOKEN").ok())
+}
+
 /// The image repository panel updates pull from, honoring
 /// `OXPLOY_UPDATE_IMAGE_REPOSITORY`.
 #[must_use]
@@ -352,10 +365,14 @@ async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, Update
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| UpdateError::Failed(format!("no HTTP client: {e}")))?;
-    http.get(url)
+    let mut request = http
+        .get(url)
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .header(reqwest::header::USER_AGENT, concat!("oxploy/", env!("CARGO_PKG_VERSION")))
-        .send()
+        .header(reqwest::header::USER_AGENT, concat!("oxploy/", env!("CARGO_PKG_VERSION")));
+    if let Some(token) = auth_token() {
+        request = request.bearer_auth(token);
+    }
+    request.send()
         .await?
         .error_for_status()?
         .json::<T>()
@@ -1059,6 +1076,14 @@ mod tests {
         assert!(is_newer("1.0.0", "v0.99.99"));
         assert!(!is_newer("v0.2.0", "0.2.0"));
         assert!(!is_newer("0.1.0", "0.2.0"));
+    }
+
+    #[test]
+    fn env_token_is_trimmed_and_empty_means_none() {
+        assert_eq!(token_from(None), None);
+        assert_eq!(token_from(Some(String::new())), None);
+        assert_eq!(token_from(Some("  ".to_string())), None);
+        assert_eq!(token_from(Some(" ghp_example ".to_string())), Some("ghp_example".to_string()));
     }
 
     #[test]

@@ -189,6 +189,8 @@ impl Placement {
         match node {
             Node::A => &self.a,
             Node::B => &self.b,
+            // Placement pairs are A/B; node C is asked about directly.
+            Node::C => &[],
         }
     }
 

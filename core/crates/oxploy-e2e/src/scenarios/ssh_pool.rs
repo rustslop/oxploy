@@ -62,7 +62,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await;
         env.is(
             "node B's sshd was restarted under the pool",
-            killed.is_ok_and(|result| result.succeeded()),
+            killed.as_ref().is_ok_and(|result| result.succeeded()),
             || match &killed {
                 Err(error) => format!("the restart could not run: {error}"),
                 Ok(result) => format!("exit {:?}: {}", result.exit_code, result.output()),

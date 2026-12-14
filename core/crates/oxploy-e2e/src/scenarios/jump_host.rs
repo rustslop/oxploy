@@ -57,7 +57,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await;
         env.is(
             "the generated public key is on node C",
-            installed.is_ok_and(|result| result.succeeded()),
+            installed.as_ref().is_ok_and(|result| result.succeeded()),
             || match &installed {
                 Err(error) => format!("the install could not run: {error}"),
                 Ok(result) => format!("exit {:?}: {}", result.exit_code, result.output()),

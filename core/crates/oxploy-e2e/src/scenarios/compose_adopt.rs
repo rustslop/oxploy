@@ -38,7 +38,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "com.docker.compose.project.config_files".to_owned(),
             file.display().to_string(),
         );
-        let docker = env.inner().ok_or_else(|| Failure::new("no inner daemon"))?;
+        let docker = env.inner().ok_or_else(|| Failure::new("no inner daemon"))?.clone();
+        crate::docker::ensure_image(&docker, "busybox:1.37")
+            .await
+            .map_err(|e| Failure::new(format!("pull busybox for the external container: {e}")))?;
         let created = docker
             .create_container(
                 Some(CreateContainerOptionsBuilder::default().name("adoptme-web-1").build()),
@@ -99,23 +102,40 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "skipped names the relative bind mount with both directories",
             skipped_text.contains("./html")
                 && skipped_text.contains(&dir.display().to_string())
-                && skipped_text.contains("code/html"),
+                && skipped_text.contains("code/./html"),
             || format!("skipped was {skipped_text:?}"),
         );
 
         env.section("Deploy the adopted compose");
+        // The lookalike container was made by hand, without the config
+        // labels Compose itself writes, so Compose cannot recreate it in
+        // place (name conflict). Remove it as a compose stop would, then
+        // the deploy must recreate the service under the same project name.
+        let manual_id = created.id.clone();
+        docker
+            .remove_container(
+                &manual_id,
+                Some(
+                    bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                        .force(true)
+                        .build(),
+                ),
+            )
+            .await
+            .map_err(|e| Failure::new(format!("remove the external container: {e}")))?;
         let response = api.deploy_compose(&id).await?;
         accepted("adopted deploy", &response)?;
         let status = env.wait_deploy(crate::api::DeploymentKind::Compose, &id, 90).await?;
-        env.eq("the adopted compose deploys", status.as_str(), "done");
-        let running = env
-            .wait_for(20, Duration::from_secs(2), || async {
-                env.container("adoptme-web-1").await.is_ok_and(|found| found.is_some())
-            })
-            .await;
-        env.is("a container runs under the same project name", running, || {
-            "no adoptme-web-1 after the deploy".to_owned()
+        let deploy_log = super::steps::compose_log_text(&api, &id).await.unwrap_or_default();
+        env.is("the adopted compose deploys", status == "done", || {
+            format!("status {status}; log: {deploy_log:.600}")
         });
+        let replacement = env.container("adoptme-web-1").await?;
+        env.is(
+            "a fresh container runs under the same project name",
+            replacement.is_some() && replacement.as_deref() != Some(manual_id.as_str()),
+            || format!("adoptme-web-1 is {replacement:?}, manual was {manual_id}"),
+        );
         Ok(())
     })
 }

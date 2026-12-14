@@ -1340,6 +1340,10 @@ pub struct ComposeService {
     /// Whether the compose deploys as a Swarm stack, whose services have no
     /// containers of their own.
     pub stack: bool,
+    /// Whether the compose randomizes service names. A suffix the deploy
+    /// generated (none stored) is not known here, so the service is then
+    /// matched by its unsuffixed name as a prefix.
+    pub randomized: bool,
 }
 
 /// The compose service the backup `backup_id` dumps, when it is a database
@@ -1378,6 +1382,7 @@ pub(crate) async fn recorded_service(
         project: compose.app_name,
         service,
         stack: compose.compose_type == ComposeType::Stack,
+        randomized: compose.randomize,
     }))
 }
 
@@ -1410,8 +1415,10 @@ pub async fn find_compose_service_container(
             let Some(labels) = container.labels.as_ref() else {
                 return false;
             };
-            labels.get("com.docker.compose.service").is_some_and(|found| found == &target.service)
-                && labels.get("com.docker.compose.oneoff").is_none_or(|found| found != "True")
+            labels.get("com.docker.compose.service").is_some_and(|found| {
+                found == &target.service
+                    || (target.randomized && found.starts_with(&format!("{}-", target.service)))
+            }) && labels.get("com.docker.compose.oneoff").is_none_or(|found| found != "True")
         })
         .and_then(|container| container.id)
         .ok_or_else(|| {

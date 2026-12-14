@@ -138,10 +138,26 @@ async fn delete_record(
 
 async fn tunnel_delete(
     AxumState(fake): AxumState<Fake>,
+    uri: axum::http::Uri,
     Path((account, rest)): Path<(String, String)>,
 ) -> Json<Value> {
-    fake.calls.lock().unwrap().push(format!("DELETE /accounts/{account}/cfd_tunnel/{rest}"));
+    let _ = (&account, &rest);
+    fake.calls.lock().unwrap().push(format!("DELETE {}", uri.path()));
     Json(json!({ "success": true, "result": { "id": rest } }))
+}
+
+async fn get_record(
+    AxumState(fake): AxumState<Fake>,
+    Path((_zone, id)): Path<(String, String)>,
+) -> (StatusCode, Json<Value>) {
+    let all = fake.records.lock().unwrap().clone();
+    match all.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str())) {
+        Some(found) => (StatusCode::OK, Json(json!({ "success": true, "result": found }))),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "success": false, "errors": [{ "message": "not found" }] })),
+        ),
+    }
 }
 
 async fn start_fake() -> (String, Fake) {
@@ -149,7 +165,10 @@ async fn start_fake() -> (String, Fake) {
     let app = Router::new()
         .route("/zones", get(zones))
         .route("/zones/{id}/dns_records", get(list_records).post(create_record))
-        .route("/zones/{id}/dns_records/{rid}", axum::routing::delete(delete_record))
+        .route(
+            "/zones/{id}/dns_records/{rid}",
+            axum::routing::get(get_record).delete(delete_record),
+        )
         .route("/accounts/{id}/cfd_tunnel", get(list_tunnels).post(create_tunnel))
         .route("/accounts/{id}/cfd_tunnel/{tid}/token", get(tunnel_action))
         .route("/accounts/{id}/cfd_tunnel/{tid}/configurations", axum::routing::put(put_config))

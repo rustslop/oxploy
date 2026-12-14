@@ -22,7 +22,9 @@ pub mod db_lifecycle;
 pub mod db_postgres_persistence;
 pub mod doctor;
 pub mod notification_on_deploy;
+pub mod postgres_pitr;
 pub mod rbac_denied;
+pub mod restore_plan;
 pub mod smoke;
 pub mod steps;
 pub mod two_node_smoke;
@@ -138,6 +140,16 @@ pub fn all() -> Vec<Scenario> {
             "A replica holds a copy; a blocked destination raises one alert and recovery clears it",
             backup_safety_net::run,
         ),
+        Scenario::runnable(
+            "restore_plan",
+            "The plan reports versions and refuses a newer-major dump for an older target before anything changes",
+            restore_plan::run,
+        ),
+        Scenario::runnable(
+            "postgres_pitr",
+            "A restore to a moment brings back the row written before it and not the one after",
+            postgres_pitr::run,
+        ),
     ]
 }
 
@@ -215,6 +227,8 @@ mod tests {
         expected.push("volume_backup_restore");
         expected.push("backup_options");
         expected.push("backup_safety_net");
+        expected.push("restore_plan");
+        expected.push("postgres_pitr");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -272,6 +286,8 @@ mod tests {
                         | "volume_backup_restore"
                         | "backup_options"
                         | "backup_safety_net"
+                        | "restore_plan"
+                        | "postgres_pitr"
                 )
             })
             .collect();

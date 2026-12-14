@@ -405,6 +405,6 @@ mod tests {
             &entries,
             &CatalogQuery { category: Some("no-such-category".to_owned()), ..Default::default() },
         );
-        assert!(by_category.iter().next().is_none(), "a category nothing declares matches nothing");
+        assert!(by_category.first().is_none(), "a category nothing declares matches nothing");
     }
 }

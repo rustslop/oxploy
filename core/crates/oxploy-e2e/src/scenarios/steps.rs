@@ -987,7 +987,9 @@ pub async fn authorize_key_on_b(env: &Env, public: &str) -> Result<(), Failure> 
 #[must_use]
 pub fn log_tail(env: &Env, key: &str) -> String {
     let log = env.deployment_log(key);
-    let mut text = log.lines().rev().take(6).rev().collect::<Vec<_>>().join(" | ");
+    let mut tail: Vec<&str> = log.lines().rev().take(6).collect();
+    tail.reverse();
+    let mut text = tail.join(" | ");
     text.truncate(400);
     if text.is_empty() { String::from("<no deployment log>") } else { text }
 }

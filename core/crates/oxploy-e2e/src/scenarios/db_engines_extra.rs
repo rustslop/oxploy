@@ -324,6 +324,94 @@ async fn rustfs(env: &mut Env, api: &ApiClient, environment: &str) -> Result<(),
     delete_database(env, api, DatabaseKind::Rustfs, &id, name).await
 }
 
+/// One CQL statement in `name` as the `cassandra` superuser with `password`.
+async fn cql(
+    env: &Env,
+    kind: DatabaseKind,
+    name: &str,
+    password: &str,
+    statement: &str,
+) -> Result<String, String> {
+    let mut argv = vec![
+        "cqlsh".to_owned(),
+        "-u".to_owned(),
+        "cassandra".to_owned(),
+        "-p".to_owned(),
+        password.to_owned(),
+    ];
+    if kind == DatabaseKind::Scylladb {
+        // ScyllaDB listens on its container address alone, not on loopback.
+        let ip = env.exec_in(name, &[], &["hostname", "-i"]).await.map_or_else(
+            |_| String::new(),
+            |result| result.stdout.split_whitespace().next().unwrap_or_default().to_owned(),
+        );
+        if !ip.is_empty() {
+            argv.push(ip);
+        }
+    }
+    argv.extend(["-e".to_owned(), statement.to_owned()]);
+    let cmd: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let result = env.exec_in(name, &[], &cmd).await.map_err(|error| error.message)?;
+    if result.succeeded() { Ok(result.stdout.trim().to_owned()) } else { Err(result.output()) }
+}
+
+/// Cassandra and ScyllaDB: enforced credentials from the first deploy, data across a
+/// rebuild, and a password change through the API (DBS-028). Neither image reads a password
+/// from its environment: the deploy changes the first superuser's password once it is up.
+async fn cassandra_and_scylla(
+    env: &mut Env,
+    api: &ApiClient,
+    environment: &str,
+    kind: DatabaseKind,
+    name: &str,
+) -> Result<(), Failure> {
+    let slug = kind.as_str();
+    env.section(&format!("{slug}: first superuser password"));
+    let id = deploy_database(env, api, kind, &request(kind, name, environment)).await?;
+    let done = wait_database_done(env, api, kind, &id).await;
+    env.is(&format!("{slug}: the deploy ends done"), done, || String::from("it did not end done"));
+    let unauthenticated = cql(env, kind, name, "", "DESCRIBE KEYSPACES").await;
+    env.is(
+        &format!("{slug}: a client with no password is refused"),
+        unauthenticated.is_err(),
+        || String::from("DESCRIBE KEYSPACES answered with no password"),
+    );
+    for statement in [
+        "CREATE KEYSPACE IF NOT EXISTS app WITH replication = {'class': 'SimpleStrategy', 'replication_factor': 1}",
+        "CREATE TABLE IF NOT EXISTS app.keeps (x int PRIMARY KEY)",
+        "INSERT INTO app.keeps (x) VALUES (42)",
+    ] {
+        let written = cql(env, kind, name, DB_PASSWORD, statement).await;
+        env.is(&format!("{slug}: {statement}"), written.is_ok(), || {
+            written.clone().err().unwrap_or_default()
+        });
+    }
+    let response = api.rebuild_database(kind, &id, Duration::from_mins(15)).await?;
+    accepted(&format!("the {slug} redeploy"), &response)?;
+    let done = wait_database_redeployed(env, api, kind, &id).await;
+    env.is(&format!("{slug}: the redeploy ends done"), done, || {
+        String::from("it did not end done")
+    });
+    let kept = cql(env, kind, name, DB_PASSWORD, "SELECT x FROM app.keeps").await;
+    env.is(
+        &format!("{slug}: the row is there after the rebuild"),
+        kept.as_ref().is_ok_and(|out| out.lines().any(|line| line.trim() == "42")),
+        || format!("it was {kept:?}"),
+    );
+    let changed = api.change_database_password(kind, &id, "N3wPassw0rd1").await?;
+    accepted(&format!("the {slug} password change"), &changed)?;
+    let fresh = cql(env, kind, name, "N3wPassw0rd1", "SELECT x FROM app.keeps").await;
+    env.is(
+        &format!("{slug}: the new password reads the row"),
+        fresh.as_ref().is_ok_and(|out| out.lines().any(|line| line.trim() == "42")),
+        || format!("it was {fresh:?}"),
+    );
+    let stale = cql(env, kind, name, DB_PASSWORD, "SELECT x FROM app.keeps").await;
+    env.is(&format!("{slug}: the old password is refused"), stale.is_err(), || {
+        String::from("the row was read with the password that was changed")
+    });
+    delete_database(env, api, kind, &id, name).await
+}
 /// The scenario.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
@@ -338,6 +426,23 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         }
         if let Err(failure) = rustfs(env, &api, &environment).await {
             env.fail("rustfs", &failure.message);
+        }
+        if let Err(failure) = cassandra_and_scylla(
+            env,
+            &api,
+            &environment,
+            DatabaseKind::Cassandra,
+            "extra-cassandra",
+        )
+        .await
+        {
+            env.fail("cassandra", &failure.message);
+        }
+        if let Err(failure) =
+            cassandra_and_scylla(env, &api, &environment, DatabaseKind::Scylladb, "extra-scylla")
+                .await
+        {
+            env.fail("scylla", &failure.message);
         }
         Ok(())
     })

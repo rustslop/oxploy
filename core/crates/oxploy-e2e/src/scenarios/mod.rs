@@ -35,6 +35,7 @@ pub mod db_config;
 pub mod db_engines_extra;
 pub mod db_import;
 pub mod db_lifecycle;
+pub mod db_major_upgrade;
 pub mod db_new_engines_everywhere;
 pub mod db_postgres_persistence;
 pub mod db_tls;
@@ -237,6 +238,11 @@ pub fn all() -> Vec<Scenario> {
             "db_new_engines_everywhere",
             "A ClickHouse and a Valkey database clone with their volume data, a ClickHouse deploy mounts its file, and a dependent application follows its Valkey",
             db_new_engines_everywhere::run,
+        ),
+        Scenario::runnable(
+            "db_major_upgrade",
+            "A PostgreSQL 15 database upgrades to 16 keeping its data, a nonexistent major fails untouched, and a mismatched image is refused by name",
+            db_major_upgrade::run,
         ),
         Scenario::runnable(
             "password_health",
@@ -448,6 +454,7 @@ mod tests {
         expected.push("db_admin");
         expected.push("db_engines_extra");
         expected.push("db_new_engines_everywhere");
+        expected.push("db_major_upgrade");
         expected.push("password_health");
         expected.push("two_node_validate");
         expected.push("queue_concurrency");
@@ -533,6 +540,7 @@ mod tests {
                         | "db_engines_extra"
                         | "db_new_engines_everywhere"
                         | "password_health"
+                        | "db_major_upgrade"
                         | "proxy_none"
                         | "domain_basic"
                         | "setup_token"

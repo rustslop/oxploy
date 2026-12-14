@@ -122,9 +122,9 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, patch, post, put};
 use oxploy_infra::databases::{
-    ClickhouseStore, DragonflyStore, KeydbStore, LibsqlStore, MariadbStore, MongoStore, MysqlStore,
-    PostgisStore, PostgresStore, RedisStore, RustfsStore, SqliteStore, TimescaledbStore,
-    ValkeyStore,
+    CassandraStore, ClickhouseStore, DragonflyStore, KeydbStore, LibsqlStore, MariadbStore,
+    MongoStore, MysqlStore, PostgisStore, PostgresStore, RedisStore, RustfsStore, ScylladbStore,
+    SqliteStore, TimescaledbStore, ValkeyStore,
 };
 
 /// Who starts a task from a request: the signed-in user, and whether they
@@ -220,6 +220,8 @@ fn database_import_routes(state: &AppState) -> Router<AppState> {
         .route("/postgis/{id}/import", post(database::import::<PostgisStore>))
         .route("/timescaledb/{id}/import", post(database::import::<TimescaledbStore>))
         .route("/rustfs/{id}/import", post(database::import::<RustfsStore>))
+        .route("/cassandra/{id}/import", post(database::import::<CassandraStore>))
+        .route("/scylla/{id}/import", post(database::import::<ScylladbStore>))
         // The limit the route checks as the dump is spooled, and room for the multipart envelope.
         .layer(DefaultBodyLimit::max(
             (oxploy_infra::databases::IMPORT_MAX_BYTES + 16 * MIB) as usize,
@@ -1677,6 +1679,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/timescaledb/{id}/move-server",
             post(transfer::move_engine_database_server::<TimescaledbStore>),
         )
+        .nest("/cassandra", database::routes::<CassandraStore>())
+        .nest("/scylla", database::routes::<ScylladbStore>())
         .nest("/rustfs", database::routes::<RustfsStore>())
         .route("/rustfs/{id}/clone", post(transfer::clone_engine_database::<RustfsStore>))
         .route(

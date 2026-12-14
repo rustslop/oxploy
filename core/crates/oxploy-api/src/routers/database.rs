@@ -70,7 +70,9 @@ fn service_kind(engine: Engine) -> Option<ServiceKind> {
         | Engine::Valkey
         | Engine::Postgis
         | Engine::Timescaledb
-        | Engine::Rustfs => engine.transfer_kind(),
+        | Engine::Rustfs
+        | Engine::Cassandra
+        | Engine::Scylladb => engine.transfer_kind(),
     }
 }
 
@@ -160,6 +162,7 @@ pub fn routes<S: EngineStore>() -> axum::Router<AppState> {
         .route("/search", get(search::<S>))
         .route("/{id}", get(get_database::<S>).delete(delete::<S>))
         .route("/{id}/deploy", post(deploy::<S>))
+        .route("/{id}/major-upgrade", post(major_upgrade::<S>))
         .route("/{id}/deploy-with-logs", post(deploy::<S>))
         .route("/{id}/stop", post(stop::<S>))
         .route("/{id}/start", post(start::<S>))
@@ -731,6 +734,7 @@ pub(crate) async fn enqueue_deploy(
     engine: Engine,
     item: &DatabaseRecord,
     actor: oxploy_jobs::queue::Actor,
+    upgrade_to: Option<String>,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     use sea_orm::TransactionTrait;
 
@@ -763,6 +767,7 @@ pub(crate) async fn enqueue_deploy(
         server_id: item.server_id.clone(),
         data_dir: state.config.data_dir.clone(),
         log_path,
+        upgrade_to,
     };
     // What depends on this database is redeployed once it is healthy.
     let cascade = match service_kind(engine) {
@@ -803,7 +808,7 @@ pub(crate) async fn enqueue_for<S: EngineStore>(
     actor: oxploy_jobs::queue::Actor,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     let item = load::<S>(&state.db, id).await?;
-    enqueue_deploy(state, S::ENGINE, &item, actor).await
+    enqueue_deploy(state, S::ENGINE, &item, actor, None).await
 }
 
 /// `POST /{engine}/{id}/deploy`: queue a deploy.
@@ -826,6 +831,71 @@ pub async fn deploy<S: EngineStore>(
     enqueue_for::<S>(&state, &id, crate::routers::actor_of(&auth)).await
 }
 
+/// The body of `POST /{engine}/{id}/major-upgrade`.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MajorUpgradeRequest {
+    /// The PostgreSQL major to upgrade the data directory to, as its number: `16`.
+    pub target_major: String,
+}
+
+/// `POST /{engine}/{id}/major-upgrade`: queue a major version upgrade with a forced backup
+/// first (DBS-031).
+///
+/// PostgreSQL only: its data directory names its major in `PG_VERSION`, and an image of
+/// another major refuses it. The job dumps the database, keeps a tar of the data directory,
+/// and only then touches the directory: it starts the target major fresh and restores the
+/// dump, and a failure after that point puts the tar back and starts the old major again.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/major-upgrade",
+    operation_id = "database_major_upgrade",
+    tag = "database",
+    params(("id" = String, Path)),
+    request_body = MajorUpgradeRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn major_upgrade<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<MajorUpgradeRequest>,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+    auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
+    if S::ENGINE != Engine::Postgres {
+        return Err(ApiError::BadRequest(format!(
+            "a major version upgrade is decided from `PG_VERSION`: only a PostgreSQL database \
+             has one, not a {} database",
+            S::ENGINE.label()
+        )));
+    }
+    let target = body.target_major.trim();
+    let major: u32 = target.parse().map_err(|_| {
+        super::field_validation_error(
+            "target_major",
+            format!("{target:?} is not a PostgreSQL major version number"),
+        )
+    })?;
+    if !(10..=99).contains(&major) {
+        return Err(super::field_validation_error(
+            "target_major",
+            format!(
+                "{major} is not a PostgreSQL major version this product upgrades to (10 to 99)"
+            ),
+        ));
+    }
+    let item = load::<S>(&state.db, &id).await?;
+    enqueue_deploy(
+        &state,
+        S::ENGINE,
+        &item,
+        crate::routers::actor_of(&auth),
+        Some(major.to_string()),
+    )
+    .await
+}
 /// The container of the TLS listener of a database that speaks TLS through one (P07.S22), or
 /// `None` where it does not: it goes with the container of the database wherever that is
 /// started or stopped by hand.
@@ -1655,7 +1725,9 @@ fn password_change(engine: Engine) -> PasswordChange {
         | Engine::Mongo
         | Engine::Clickhouse
         | Engine::Postgis
-        | Engine::Timescaledb => PasswordChange::InServer,
+        | Engine::Timescaledb
+        | Engine::Cassandra
+        | Engine::Scylladb => PasswordChange::InServer,
         Engine::Redis | Engine::Keydb | Engine::Dragonfly | Engine::Valkey => {
             PasswordChange::InServerBestEffort
         }
@@ -1727,8 +1799,11 @@ fn password_command(
                 super::sql_quote(&user()),
                 literal(Family::Sql, new_password)
             );
+            // Over TCP, as the first-start statements run: the socket's path is the image's,
+            // and the account it authenticates is the same `root'@'localhost'` either way.
+            let host = if engine == Engine::Mysql { "-h 127.0.0.1 " } else { "" };
             shell(format!(
-                "{client} -u root -p{} -e {}",
+                "{client} {host}-u root -p{} -e {}",
                 super::sh_quote(root.unwrap_or_default()),
                 super::sh_quote(&sql)
             ))
@@ -1783,6 +1858,21 @@ fn password_command(
                 ],
                 environment: vec![("CLICKHOUSE_PASSWORD".to_owned(), current.to_owned())],
             })
+        }
+        // Cassandra and ScyllaDB take the change as CQL, as the superuser the image made.
+        Engine::Cassandra | Engine::Scylladb => {
+            let alter = format!(
+                "ALTER USER cassandra WITH PASSWORD {}",
+                oxploy_infra::databases::cql_literal(new_password)
+            );
+            let host =
+                if engine == Engine::Scylladb { " \"$(hostname -i | cut -d' ' -f1)\"" } else { "" };
+            shell(format!(
+                "cqlsh -u cassandra -p {} {} -e {}",
+                super::sh_quote(current),
+                host,
+                super::sh_quote(&alter)
+            ))
         }
         Engine::Libsql | Engine::Rustfs | Engine::Sqlite => Err(ApiError::BadRequest(format!(
             "{} reads its password where it starts: there is nothing to change while it runs",

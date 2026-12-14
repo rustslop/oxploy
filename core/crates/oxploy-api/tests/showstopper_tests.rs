@@ -993,3 +993,100 @@ async fn a_database_only_member_is_refused_redis_transfers_and_tasks() {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "run the task with both rights: {body}");
 }
+
+/// DBS-028: a Cassandra or ScyllaDB row takes a password and no user or database name, as
+/// neither engine has either in its row.
+#[tokio::test]
+async fn cassandra_and_scylla_rows_take_a_password_only() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state_core().await;
+    let (_org, _project, environment) = org_project_env(&state).await;
+    for slug in ["cassandra", "scylla"] {
+        let (status, body) = call(
+            &state,
+            "POST",
+            &format!("/{slug}"),
+            Some(json!({
+                "name": format!("{slug}-db"),
+                "app_name": format!("{slug}-db"),
+                "database_password": "pw",
+                "environment_id": environment,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{slug}: {body}");
+        let (status, body) = call(
+            &state,
+            "POST",
+            &format!("/{slug}"),
+            Some(json!({
+                "name": format!("{slug}-bad"),
+                "app_name": format!("{slug}-bad"),
+                "database_password": "pw",
+                "environment_id": environment,
+                "database_user": "app",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{slug}: {body}");
+    }
+}
+
+/// DBS-031: the major-upgrade route is PostgreSQL's, takes a sane major, and queues a job.
+#[tokio::test]
+async fn major_upgrade_route_validates_its_engine_and_major() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state_core().await;
+    let (_org, _project, environment) = org_project_env(&state).await;
+    let mysql = create_database(
+        &state,
+        "mysql",
+        json!({
+            "name": "my-up", "app_name": "my-up", "database_password": "pw",
+            "environment_id": environment, "database_name": "app",
+            "database_user": "app", "database_root_password": "rootpw",
+        }),
+    )
+    .await;
+    let (status, body) = call(
+        &state,
+        "POST",
+        &format!("/mysql/{mysql}/major-upgrade"),
+        Some(json!({"target_major": "16"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let postgres = create_database(
+        &state,
+        "postgres",
+        json!({
+            "name": "pg-up", "app_name": "pg-up", "database_password": "pw",
+            "environment_id": environment, "database_name": "app", "database_user": "app",
+        }),
+    )
+    .await;
+    for target in ["abc", "5", ""] {
+        let (status, body) = call(
+            &state,
+            "POST",
+            &format!("/postgres/{postgres}/major-upgrade"),
+            Some(json!({"target_major": target})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{target}: {body}");
+    }
+    let (status, body) = call(
+        &state,
+        "POST",
+        &format!("/postgres/{postgres}/major-upgrade"),
+        Some(json!({"target_major": "16"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert!(body["job_id"].as_str().is_some_and(|id| !id.is_empty()), "{body}");
+}

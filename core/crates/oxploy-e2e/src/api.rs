@@ -107,6 +107,10 @@ pub enum DatabaseKind {
     Timescaledb,
     /// RustFS.
     Rustfs,
+    /// Cassandra.
+    Cassandra,
+    /// ScyllaDB.
+    Scylladb,
 }
 
 impl DatabaseKind {
@@ -128,6 +132,8 @@ impl DatabaseKind {
             Self::Postgis => "postgis",
             Self::Timescaledb => "timescaledb",
             Self::Rustfs => "rustfs",
+            Self::Cassandra => "cassandra",
+            Self::Scylladb => "scylla",
         }
     }
 }
@@ -264,6 +270,9 @@ pub struct CreateDatabase {
     /// The server to deploy on, when it is not the local one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_id: Option<String>,
+    /// The image to run, when not the engine's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub docker_image: Option<String>,
 }
 
 /// `POST /destinations`.

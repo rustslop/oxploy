@@ -395,7 +395,13 @@ async fn count_objects(
             .map_err(|e| {
                 JobError::RestoreFailed(format!("clickhouse-client could not run: {e}"))
             })?,
-        Engine::Redis | Engine::Keydb | Engine::Dragonfly | Engine::Valkey | Engine::Rustfs => {
+        Engine::Redis
+        | Engine::Keydb
+        | Engine::Dragonfly
+        | Engine::Valkey
+        | Engine::Rustfs
+        | Engine::Cassandra
+        | Engine::Scylladb => {
             return Err(JobError::RestoreFailed(format!(
                 "{} has no dump tool, so there is nothing to count",
                 engine.label()
@@ -717,7 +723,13 @@ async fn import_dump(
         Engine::Clickhouse => {
             return import_clickhouse(docker, container, database, reader, log).await;
         }
-        Engine::Redis | Engine::Keydb | Engine::Dragonfly | Engine::Valkey | Engine::Rustfs => {
+        Engine::Redis
+        | Engine::Keydb
+        | Engine::Dragonfly
+        | Engine::Valkey
+        | Engine::Rustfs
+        | Engine::Cassandra
+        | Engine::Scylladb => {
             return Err(JobError::RestoreFailed(format!(
                 "{} has no dump tool, so there is no dump of it to import",
                 engine.label()

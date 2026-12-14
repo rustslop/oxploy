@@ -21,10 +21,10 @@ use oxploy_infra::databases::{
 use oxploy_infra::db::entities::enums::{ApplicationStatus, MountType, ServiceType, SqldNode};
 use oxploy_infra::db::services::infra::find_mounts_by_service;
 use oxploy_infra::docker::{ContainerResourceLimits, ContainerRunConfig, DockerClient};
-use oxploy_infra::server::ServerContext;
+use oxploy_infra::server::{FileApi as _, ServerContext};
 use sea_orm::DatabaseConnection;
 use tokio::time::sleep;
-use tracing::{debug, info, instrument};
+use tracing::{debug, info, instrument, warn};
 
 use crate::job::DatabaseDeployJob;
 use crate::{JobError, JobResult, secrets};
@@ -50,6 +50,7 @@ pub async fn run_database_deploy(db: &DatabaseConnection, job: DatabaseDeployJob
         &job.database_id,
         job.server_id.as_deref(),
         &job.data_dir,
+        job.upgrade_to.as_deref(),
     )
     .await
 }
@@ -65,6 +66,7 @@ async fn deploy_database(
     id: &str,
     job_server_id: Option<&str>,
     data_dir: &str,
+    upgrade_to: Option<&str>,
 ) -> JobResult<()> {
     let item = find_database(db, engine, id).await?.ok_or_else(|| JobError::NotFound {
         resource_type: engine.slug().to_owned(),
@@ -81,7 +83,14 @@ async fn deploy_database(
 
     set_database_status(db, engine, id, ApplicationStatus::Running).await?;
 
-    let result = start_container(db, engine, &item, job_server_id, data_dir).await;
+    let result = match upgrade_to {
+        // Boxed: the upgrade path is a second deploy's worth of async state beside the
+        // ordinary one, and callers' futures (a transfer's) hold this one.
+        Some(target) => {
+            Box::pin(run_upgrade(db, engine, &item, job_server_id, data_dir, target)).await
+        }
+        None => Box::pin(start_container(db, engine, &item, job_server_id, data_dir)).await,
+    };
     let final_status =
         if result.is_ok() { ApplicationStatus::Done } else { ApplicationStatus::Error };
     let _ = set_database_status(db, engine, id, final_status).await;
@@ -286,7 +295,29 @@ async fn write_database_files(
             .map_err(failed)?;
         // The image reads the file as a user of its own, so everyone has to be able to read it.
         server_ctx.set_file_mode(&file, 0o644).await.map_err(failed)?;
-        binds.push(format!("{}:{}:ro", file.display(), where_to.path));
+        // Cassandra's entrypoint rewrites fields of its config file in place on every start,
+        // which a read-only mount refuses: its file is the one bind that stays writable.
+        if engine == Engine::Cassandra {
+            binds.push(format!("{}:{}", file.display(), where_to.path));
+        } else {
+            binds.push(format!("{}:{}:ro", file.display(), where_to.path));
+        }
+    } else if engine == Engine::Cassandra
+        && let Some(where_to) = engine.config()
+    {
+        // No stored config: mount the image's own file with password authentication on,
+        // writable for the same reason as above (DBS-028).
+        let generated = cassandra_auth_config(server_ctx.docker(), &item.docker_image).await?;
+        let file = dir.join("config").join(where_to.path.rsplit('/').next().unwrap_or("config"));
+        let failed = |e: oxploy_infra::error::InfraError| {
+            JobError::DeployFailed(format!(
+                "could not write the config file of {}: {e}",
+                item.app_name
+            ))
+        };
+        server_ctx.write_file_atomic(&file, generated.as_bytes()).await.map_err(failed)?;
+        server_ctx.set_file_mode(&file, 0o644).await.map_err(failed)?;
+        binds.push(format!("{}:{}", file.display(), where_to.path));
     }
 
     // A row is read again with the check a request gets, as its files end in a path.
@@ -338,7 +369,9 @@ const fn mount_service_type(engine: Engine) -> ServiceType {
         | Engine::Valkey
         | Engine::Postgis
         | Engine::Timescaledb
-        | Engine::Rustfs => ServiceType::EngineDatabase,
+        | Engine::Rustfs
+        | Engine::Cassandra
+        | Engine::Scylladb => ServiceType::EngineDatabase,
     }
 }
 
@@ -406,6 +439,55 @@ async fn database_mounts(
     Ok(binds)
 }
 
+/// The image's own `cassandra.yaml` with password authentication on (DBS-028).
+///
+/// The image starts its superuser with the password `cassandra` only under
+/// `PasswordAuthenticator`, and no variable of its entrypoint turns that authenticator on:
+/// the entrypoint only rewrites named fields of the file in place, so a copy of the file
+/// with the two lines changed keeps them across its rewrites. It is read from the image the
+/// database runs, so it tracks the image's own defaults.
+///
+/// # Errors
+///
+/// With [`JobError::DeployFailed`] where the image's file cannot be read.
+async fn cassandra_auth_config(docker: &DockerClient, image: &str) -> JobResult<String> {
+    let result = docker
+        .run_container_to_exit(
+            image,
+            None,
+            &["cat".to_owned(), "/etc/cassandra/cassandra.yaml".to_owned()],
+            Vec::new(),
+        )
+        .await
+        .map_err(|e| {
+            JobError::DeployFailed(format!(
+                "the config file of {image} could not be read to turn password authentication \
+                 on: {e}"
+            ))
+        })?;
+    if result.exit_code != 0 || result.stdout.is_empty() {
+        return Err(JobError::DeployFailed(format!(
+            "the config file of {image} could not be read to turn password authentication on \
+             (exit code {}): {}",
+            result.exit_code,
+            result.stderr.trim()
+        )));
+    }
+    Ok(result
+        .stdout
+        .lines()
+        .map(|line| {
+            if line.starts_with("authenticator:") {
+                "authenticator: PasswordAuthenticator".to_owned()
+            } else if line.starts_with("authorizer:") {
+                "authorizer: CassandraAuthorizer".to_owned()
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
 /// Run the check the engine offers for its config file, in a one-off container of the image
 /// with the file mounted where the server reads it. It runs before the container of the
 /// database is touched, so that a config the engine refuses costs nothing that runs.
@@ -483,6 +565,9 @@ struct ListenerSpec<'a> {
 /// made its users with that. A stand-in is `None` where the image keeps the password of the row.
 #[derive(Debug)]
 struct FirstStart {
+    /// The engine whose first-start passwords are set: MySQL's stand-ins, or the CQL
+    /// superuser of Cassandra and ScyllaDB (DBS-028).
+    engine: Engine,
     /// The application user of the row, which the image makes from any host when it makes one.
     user: Option<String>,
     /// The application user's password of the row.
@@ -711,6 +796,100 @@ async fn pull_start_and_wait_healthy(
     Ok(())
 }
 
+/// Give the first superuser of a Cassandra or ScyllaDB database the row's password, once its
+/// image has made that superuser as `cassandra` with the password `cassandra` (DBS-028).
+///
+/// Neither image reads a password from its environment. The deploy therefore starts the
+/// container as the image makes it, authenticates over CQL with the row's password (a later
+/// start, which keeps whatever the server took) or the image's first one, and runs the
+/// `ALTER USER` the image's own superuser can run. The row's password is then written where
+/// the health probe reads it, ahead of the first password in the container's environment,
+/// as for MySQL (P07.S14). ScyllaDB listens on its container address alone, so its client is
+/// asked there; Cassandra's native port answers on loopback too.
+///
+/// A container that stopped returns `Ok`, and the wait for its health that follows says how
+/// its first start failed.
+///
+/// # Errors
+///
+/// With [`JobError::DeployFailed`] when neither password authenticates before the container
+/// has run for [`START_TIMEOUT`], when the server refuses the statement, or when the probe
+/// password file was not written.
+async fn set_cql_passwords(
+    docker: &DockerClient,
+    app_name: &str,
+    first: &FirstStart,
+) -> JobResult<()> {
+    let host =
+        if first.engine == Engine::Scylladb { " \"$(hostname -i | cut -d' ' -f1)\"" } else { "" };
+    let login_line = format!(
+        "exec cqlsh -u cassandra -p \"$CQL_PW\"{host} -e 'DESCRIBE KEYSPACES' >/dev/null 2>&1"
+    );
+    let candidates = [first.password.as_str(), "cassandra"];
+    let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+    let mut answered: Option<String> = None;
+    while answered.is_none() {
+        let inspect = docker.inspect_container(app_name).await?;
+        let running = inspect.state.is_some_and(|state| state.running.unwrap_or(false));
+        if !running {
+            return Ok(());
+        }
+        for candidate in candidates {
+            let line = login_line.clone();
+            match docker.exec_output(app_name, &["sh", "-c", &line], &[("CQL_PW", candidate)]).await
+            {
+                Ok(output) if output.exit_code == 0 => {
+                    answered = Some(candidate.to_owned());
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if answered.is_none() {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(JobError::DeployFailed(format!(
+                    "{app_name}: the first superuser answered with neither the password of its \
+                     row nor the image's first password {} s after its container started",
+                    START_TIMEOUT.as_secs()
+                )));
+            }
+            sleep(HEALTH_POLL).await;
+        }
+    }
+    let current = answered.unwrap_or_default();
+    let alter = format!(
+        "ALTER USER cassandra WITH PASSWORD {};",
+        oxploy_infra::databases::cql_literal(&first.password)
+    );
+    let line = format!("exec cqlsh -u cassandra -p \"$CQL_PW\"{host}");
+    let result = docker
+        .exec_with_stdin(app_name, &["sh", "-c", &line], &[("CQL_PW", &current)], alter.as_bytes())
+        .await?;
+    if result.exit_code != 0 {
+        return Err(JobError::DeployFailed(format!(
+            "{app_name}: the server refused to give its first superuser the password of its \
+             row (exit code {})",
+            result.exit_code
+        )));
+    }
+    info!(container = app_name, "the first superuser was given the password of its row");
+    let line = probe_password_line();
+    let written = match docker
+        .exec_output(app_name, &["sh", "-c", &line], &[("OXPLOY_PASSWORD", &first.password)])
+        .await
+    {
+        Ok(output) => output.exit_code == 0,
+        Err(_) => false,
+    };
+    if !written {
+        return Err(JobError::DeployFailed(format!(
+            "{app_name}: its first superuser was given the password of its row, but the probe \
+             password file was not written, so its health check would go on reading the \
+             image's first password"
+        )));
+    }
+    Ok(())
+}
 /// Give the users of a MySQL database the passwords of its row, once its image has made them
 /// (DBS-042).
 ///
@@ -735,7 +914,9 @@ async fn set_first_start_passwords(
     app_name: &str,
     first: &FirstStart,
 ) -> JobResult<()> {
-    use std::fmt::Write as _;
+    if first.engine.sets_first_superuser_password() {
+        return set_cql_passwords(docker, app_name, first).await;
+    }
 
     let connect = [
         "mysql",
@@ -795,49 +976,62 @@ async fn set_first_start_passwords(
         sleep(HEALTH_POLL).await;
     };
 
-    // Writing to a `String` cannot fail, so nothing is done about its result.
-    let mut statements = String::new();
-    if first.root_stand_in.is_some() {
-        // Both of root's accounts, as the image makes them; the second only when it is there.
-        let _ = writeln!(
-            statements,
-            "ALTER USER 'root'@'localhost' IDENTIFIED BY {};",
-            sql_literal(&first.root_password)
-        );
-        let _ = writeln!(
-            statements,
-            "ALTER USER IF EXISTS 'root'@'%' IDENTIFIED BY {};",
-            sql_literal(&first.root_password)
-        );
-    }
+    // Each statement runs on its own, so one the server refuses (the `root'@'%'` account
+    // only where the image made it) cannot stop the application user's password being set,
+    // which is the one the row and every client use.
+    let mut statements: Vec<(String, bool)> = Vec::new();
     if let Some(user) = &first.user
         && first.application_stand_in.is_some()
     {
-        let _ = writeln!(
-            statements,
-            "ALTER USER IF EXISTS {} IDENTIFIED BY {};",
-            sql_account(user),
-            sql_literal(&first.password)
-        );
+        statements.push((
+            format!(
+                "ALTER USER {} IDENTIFIED BY {};",
+                sql_account(user),
+                sql_literal(&first.password)
+            ),
+            true,
+        ));
     }
-    statements.push_str("FLUSH PRIVILEGES;\n");
+    if first.root_stand_in.is_some() {
+        statements.push((
+            format!(
+                "ALTER USER 'root'@'localhost' IDENTIFIED BY {};",
+                sql_literal(&first.root_password)
+            ),
+            true,
+        ));
+        statements.push((
+            format!("ALTER USER 'root'@'%' IDENTIFIED BY {};", sql_literal(&first.root_password)),
+            false,
+        ));
+    }
+    statements.push(("FLUSH PRIVILEGES;".to_owned(), true));
     // The client reads the statements from its standard input and the password from its
     // environment, so neither is on a command line.
-    let result = docker
-        .exec_with_stdin(
-            app_name,
-            &["mysql", "-h", "127.0.0.1", "-u", "root", "--database=mysql"],
-            &[("MYSQL_PWD", root_password)],
-            statements.as_bytes(),
-        )
-        .await?;
-    if result.exit_code != 0 {
-        // What the client printed is not repeated: it can hold the statements.
-        return Err(JobError::DeployFailed(format!(
-            "{app_name}: the server refused to give its users the passwords of its row (exit \
-             code {})",
-            result.exit_code
-        )));
+    for (statement, required) in &statements {
+        let result = docker
+            .exec_with_stdin(
+                app_name,
+                &["mysql", "-h", "127.0.0.1", "-u", "root", "--database=mysql"],
+                &[("MYSQL_PWD", root_password)],
+                statement.as_bytes(),
+            )
+            .await?;
+        if result.exit_code != 0 {
+            // What the client printed is not repeated: it can hold the statements.
+            let said = format!(
+                "{app_name}: the server refused a first-start statement (exit code {})",
+                result.exit_code
+            );
+            if *required {
+                return Err(JobError::DeployFailed(said));
+            }
+            warn!(
+                container = app_name,
+                exit_code = result.exit_code,
+                "an optional first-start statement was refused; continuing"
+            );
+        }
     }
     info!(container = app_name, "the users of the database were given the passwords of its row");
 
@@ -865,6 +1059,283 @@ async fn set_first_start_passwords(
     Ok(())
 }
 
+/// The PostgreSQL major a `PG_VERSION` file names: its whole content, as a number.
+fn parse_pg_major(content: &str) -> Option<u32> {
+    content.trim().parse().ok()
+}
+
+/// The PostgreSQL major an image tag names: the first numeric segment of the tag, or the
+/// number of a `pgN` segment (`latest-pg16`).
+fn pg_image_major(image: &str) -> Option<u32> {
+    let tag = image.rsplit(':').next()?;
+    for part in tag.split(['-', '_', '.']) {
+        if !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return part.parse().ok();
+        }
+        if let Some(rest) = part.strip_prefix("pg")
+            && !rest.is_empty()
+            && rest.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return rest.parse().ok();
+        }
+    }
+    None
+}
+
+/// The major of the data directory on `item`'s volume, where one is there: `None` on a fresh
+/// volume (no `PG_VERSION` yet) or where the image cannot be read yet.
+async fn read_pg_major(
+    docker: &DockerClient,
+    item: &oxploy_infra::databases::DatabaseRecord,
+    engine: Engine,
+) -> Option<u32> {
+    let volume = format!("{}-data:{}", item.app_name, engine.volume_path());
+    let result = docker
+        .run_container_to_exit(
+            &item.docker_image,
+            None,
+            &["cat".to_owned(), format!("{}/PG_VERSION", engine.volume_path())],
+            vec![volume],
+        )
+        .await
+        .ok()?;
+    (result.exit_code == 0).then(|| parse_pg_major(&result.stdout)).flatten()
+}
+
+/// Run `script` with `sh -c` in a one-off container of `image` with `binds` mounted, where
+/// it ends where the script ends.
+async fn run_sh(
+    docker: &DockerClient,
+    image: &str,
+    binds: Vec<String>,
+    script: &str,
+) -> JobResult<()> {
+    let result = docker
+        .run_container_to_exit(
+            image,
+            None,
+            &["sh".to_owned(), "-c".to_owned(), script.to_owned()],
+            binds,
+        )
+        .await
+        .map_err(|e| {
+            JobError::DeployFailed(format!("the upgrade step {script:?} could not run: {e}"))
+        })?;
+    if result.exit_code != 0 {
+        return Err(JobError::DeployFailed(format!(
+            "the upgrade step {script:?} failed (exit code {}): {}",
+            result.exit_code,
+            result.stderr.trim()
+        )));
+    }
+    Ok(())
+}
+
+/// Upgrade the data directory of `item` to PostgreSQL `target_major` (DBS-031).
+///
+/// The target image is pulled first, so a major that does not exist fails before anything is
+/// touched. Then the database, as it runs, dumps itself; the container stops and its data
+/// directory is tarred beside the dump. Only then is the directory wiped: the target major
+/// starts fresh on it (its entrypoint makes the database and user from the row's
+/// environment, as any first start does) and the dump is restored into it. A failure after
+/// the wipe puts the tar back and starts the old major again, so the database is left as it
+/// was, on the old major, with the job failed and the reason naming why.
+async fn run_upgrade(
+    db: &DatabaseConnection,
+    engine: Engine,
+    item: &oxploy_infra::databases::DatabaseRecord,
+    job_server_id: Option<&str>,
+    data_dir: &str,
+    target_major: &str,
+) -> JobResult<()> {
+    if engine != Engine::Postgres {
+        return Err(JobError::DeployFailed(format!(
+            "a major version upgrade is decided from `PG_VERSION`: only a PostgreSQL database \
+             has one, not a {} database",
+            engine.label()
+        )));
+    }
+    let target: u32 = target_major.trim().parse().map_err(|_| {
+        JobError::DeployFailed(format!("{target_major:?} is not a PostgreSQL major version number"))
+    })?;
+    let server_ctx =
+        ServerContext::resolve(db, job_server_id.or(item.server_id.as_deref())).await?;
+    let docker = server_ctx.docker();
+    let target_image = format!("postgres:{target}-alpine");
+    docker.pull_image_blocking(&target_image).await?;
+    let current = read_pg_major(docker, item, engine).await.ok_or_else(|| {
+        JobError::DeployFailed(format!(
+            "{} has no data directory to upgrade: it has never been deployed",
+            item.app_name
+        ))
+    })?;
+    if current == target {
+        return Err(JobError::DeployFailed(format!(
+            "{} is already on PostgreSQL {target}",
+            item.app_name
+        )));
+    }
+    let dir = database_dir(data_dir, &item.app_name)?.join("upgrade");
+    server_ctx.create_dir_all(&dir).await.map_err(|e| {
+        JobError::DeployFailed(format!(
+            "could not make the upgrade backup directory of {}: {e}",
+            item.app_name
+        ))
+    })?;
+    let backup_bind = format!("{}:/oxploy-backup", dir.display());
+    let volume = format!("{}-data:{}", item.app_name, engine.volume_path());
+    let old_image = if pg_image_major(&item.docker_image) == Some(current) {
+        item.docker_image.clone()
+    } else {
+        format!("postgres:{current}-alpine")
+    };
+    let mut old_item = item.clone();
+    old_item.docker_image.clone_from(&old_image);
+    // The old server, running, dumps itself. A later start of it is the restore path, so it
+    // is started the ordinary way where it is not already up.
+    let running = match docker.inspect_container(&item.app_name).await {
+        Ok(inspect) => inspect.state.is_some_and(|state| state.running.unwrap_or(false)),
+        Err(_) => false,
+    };
+    if !running {
+        Box::pin(start_container(db, engine, &old_item, job_server_id, data_dir)).await?;
+    }
+    let dump_line = format!(
+        "PGPASSWORD=\"$POSTGRES_PASSWORD\" pg_dump -U \"${{POSTGRES_USER:-postgres}}\" \
+         -d \"${{POSTGRES_DB:-postgres}}\" -Fc > {}/oxploy-upgrade.dump",
+        engine.volume_path()
+    );
+    let dumped =
+        docker.exec_output(&item.app_name, &["sh", "-c", &dump_line], &[]).await.map_err(|e| {
+            JobError::DeployFailed(format!("pg_dump could not run in {}: {e}", item.app_name))
+        })?;
+    if dumped.exit_code != 0 {
+        return Err(JobError::DeployFailed(format!(
+            "pg_dump of {} failed (exit code {}): {}",
+            item.app_name,
+            dumped.exit_code,
+            dumped.stderr.trim()
+        )));
+    }
+    run_sh(
+        docker,
+        &old_image,
+        vec![volume.clone(), backup_bind.clone()],
+        &format!("cp {}/oxploy-upgrade.dump /oxploy-backup/upgrade.dump", engine.volume_path()),
+    )
+    .await?;
+    let _ = docker.stop_container(&item.app_name, Some(30)).await;
+    let _ = docker.remove_container(&item.app_name, true).await;
+    run_sh(
+        docker,
+        &old_image,
+        vec![volume.clone(), backup_bind.clone()],
+        &format!("tar -czf /oxploy-backup/data.tar.gz -C {} .", engine.volume_path()),
+    )
+    .await?;
+    let password = decrypt_secret(&item.database_password)?;
+    let user = item.database_user.clone().unwrap_or_else(|| "postgres".to_owned());
+    let database = item.database_name.clone().unwrap_or_else(|| user.clone());
+    let mut wiped = false;
+    let upgraded: JobResult<()> = (async {
+        run_sh(
+            docker,
+            &old_image,
+            vec![volume.clone()],
+            &format!("find {} -mindepth 1 -delete", engine.volume_path()),
+        )
+        .await?;
+        wiped = true;
+        let mut new_item = item.clone();
+        new_item.docker_image.clone_from(&target_image);
+        Box::pin(start_container(db, engine, &new_item, job_server_id, data_dir)).await?;
+        let dump = server_ctx.files().read(&dir.join("upgrade.dump")).await.map_err(|e| {
+            JobError::DeployFailed(format!("the upgrade dump could not be read back: {e}"))
+        })?;
+        let restored = docker
+            .exec_with_stdin(
+                &item.app_name,
+                &[
+                    "pg_restore",
+                    "-U",
+                    &user,
+                    "-d",
+                    &database,
+                    "--clean",
+                    "--if-exists",
+                    "--no-owner",
+                ],
+                &[("PGPASSWORD", &password)],
+                &dump,
+            )
+            .await
+            .map_err(|e| {
+                JobError::DeployFailed(format!(
+                    "pg_restore could not run in {}: {e}",
+                    item.app_name
+                ))
+            })?;
+        if restored.exit_code != 0 {
+            return Err(JobError::DeployFailed(format!(
+                "pg_restore into {} failed (exit code {}): {}",
+                item.app_name,
+                restored.exit_code,
+                restored.stderr.trim()
+            )));
+        }
+        Ok(())
+    })
+    .await;
+    match upgraded {
+        Ok(()) => {
+            oxploy_infra::databases::set_database_image(db, engine, &item.id, &target_image)
+                .await?;
+            info!(container = %item.app_name, "upgraded to PostgreSQL {target}");
+            Ok(())
+        }
+        Err(original) => {
+            if !wiped {
+                // Nothing was touched: put the old server back where it was stopped for the tar.
+                let _ =
+                    Box::pin(start_container(db, engine, &old_item, job_server_id, data_dir)).await;
+                return Err(original);
+            }
+            let _ = docker.stop_container(&item.app_name, Some(30)).await;
+            let _ = docker.remove_container(&item.app_name, true).await;
+            let restore = async {
+                run_sh(
+                    docker,
+                    &old_image,
+                    vec![volume.clone()],
+                    &format!("find {} -mindepth 1 -delete", engine.volume_path()),
+                )
+                .await?;
+                run_sh(
+                    docker,
+                    &old_image,
+                    vec![volume.clone(), backup_bind.clone()],
+                    &format!("tar -xzf /oxploy-backup/data.tar.gz -C {}", engine.volume_path()),
+                )
+                .await?;
+                Box::pin(start_container(db, engine, &old_item, job_server_id, data_dir)).await
+            }
+            .await;
+            match restore {
+                Ok(()) => Err(JobError::DeployFailed(format!(
+                    "the upgrade of {} to PostgreSQL {target} failed ({original}) and its backup \
+                     was restored: it is back on PostgreSQL {current}",
+                    item.app_name
+                ))),
+                Err(restore_error) => Err(JobError::DeployFailed(format!(
+                    "the upgrade of {} to PostgreSQL {target} failed ({original}) and restoring \
+                     its backup also failed ({restore_error}): the backup is under {} on the server",
+                    item.app_name,
+                    dir.display()
+                ))),
+            }
+        }
+    }
+}
 /// Build what the container of `item` runs with, start it, and wait until it is healthy.
 #[allow(clippy::too_many_lines)]
 async fn start_container(
@@ -877,6 +1348,20 @@ async fn start_container(
     let id = item.id.as_str();
     let target_server_id = job_server_id.or(item.server_id.as_deref());
     let server_ctx = ServerContext::resolve(db, target_server_id).await?;
+    // A data directory of another major than the image's is not a first start that merely
+    // failed: name it, so the upgrade route (DBS-031) is the way back, not a retry.
+    if engine.is_postgres() {
+        let _ = server_ctx.docker().pull_image_blocking(&item.docker_image).await;
+        if let Some(data_major) = read_pg_major(server_ctx.docker(), item, engine).await
+            && let Some(image_major) = pg_image_major(&item.docker_image)
+            && data_major != image_major
+        {
+            return Err(JobError::DeployFailed(format!(
+                "the data directory of {} is PostgreSQL {data_major} but its image {} is major                  {image_major}: upgrade it with POST /postgres/{{id}}/major-upgrade or restore                  the matching image",
+                item.app_name, item.docker_image
+            )));
+        }
+    }
     // A database that spoke TLS through a listener and no longer does loses it (P07.S22).
     if !item.enable_ssl {
         Box::pin(crate::db_tls::remove_listener(server_ctx.docker(), engine, &item.app_name)).await;
@@ -1021,20 +1506,32 @@ async fn start_container(
     // not there stops the first start (Postgres says "could not access the
     // server configuration file").
     let mut after = config_args(engine, config_bind.is_some());
+    after.extend(engine.default_args().iter().map(|part| part.to_string()));
     if let Some(tls) = &tls {
         after.extend(tls.args.iter().cloned());
     }
     after.extend(extra_args);
     let command = container_command(engine, stored_command, &password, after);
 
-    let first_start =
+    let first_start = if engine.sets_first_superuser_password() {
+        Some(FirstStart {
+            engine,
+            user: None,
+            password: password.clone(),
+            root_password: "cassandra".to_owned(),
+            application_stand_in: None,
+            root_stand_in: None,
+        })
+    } else {
         (application_stand_in.is_some() || root_stand_in.is_some()).then(|| FirstStart {
+            engine,
             user: item.database_user.clone(),
             password: password.clone(),
             root_password: root_password.clone().unwrap_or_default(),
             application_stand_in,
             root_stand_in,
-        });
+        })
+    };
 
     let target_network = crate::deploy::resolve_target_network_for_server(
         db,
@@ -1098,6 +1595,20 @@ mod extra_env_tests {
         assert!(config_args(Engine::Mariadb, true).is_empty());
         // An engine with no config file never gets one.
         assert!(config_args(Engine::Sqlite, true).is_empty());
+    }
+
+    #[test]
+    fn pg_major_reads_the_version_file_and_the_image_tag() {
+        assert_eq!(parse_pg_major("15\n"), Some(15));
+        assert_eq!(parse_pg_major("16"), Some(16));
+        assert_eq!(parse_pg_major(""), None);
+        assert_eq!(parse_pg_major("garbage"), None);
+        assert_eq!(pg_image_major("postgres:15-alpine"), Some(15));
+        assert_eq!(pg_image_major("postgres:16"), Some(16));
+        assert_eq!(pg_image_major("postgis/postgis:16-3.4"), Some(16));
+        assert_eq!(pg_image_major("timescale/timescaledb:latest-pg16"), Some(16));
+        assert_eq!(pg_image_major("postgres"), None);
+        assert_eq!(pg_image_major("postgres:latest"), None);
     }
 
     #[test]

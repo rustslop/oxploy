@@ -296,6 +296,10 @@ pub struct DatabaseDeployJob {
     pub data_dir: String,
     /// Log file path for streaming deploy logs.
     pub log_path: String,
+    /// The PostgreSQL major to upgrade the data directory to, image tag and all, where this
+    /// deploy is an upgrade and not a plain redeploy (DBS-031). `None` deploys as stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade_to: Option<String>,
 }
 
 // ---------------------------------------------------------------------------

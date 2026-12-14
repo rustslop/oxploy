@@ -230,7 +230,10 @@ impl Engine {
                 (Vec::new(), vec!["sqlite3".to_owned(), format!("/var/lib/sqlite/{DATABASE}")])
             }
             // The image has no client of its own: the statements go over HTTP, see [`libsql`].
-            DatabaseKind::Libsql | DatabaseKind::Rustfs => (Vec::new(), Vec::new()),
+            DatabaseKind::Libsql
+            | DatabaseKind::Rustfs
+            | DatabaseKind::Cassandra
+            | DatabaseKind::Scylladb => (Vec::new(), Vec::new()),
         }
     }
 
@@ -244,7 +247,9 @@ impl Engine {
             | DatabaseKind::Mariadb
             | DatabaseKind::Libsql
             | DatabaseKind::Sqlite
-            | DatabaseKind::Clickhouse => "select 1",
+            | DatabaseKind::Clickhouse
+            | DatabaseKind::Cassandra
+            | DatabaseKind::Scylladb => "select 1",
             DatabaseKind::Mongo => "if (db.adminCommand({ ping: 1 }).ok !== 1) { quit(1); }",
             DatabaseKind::Redis
             | DatabaseKind::Keydb
@@ -264,7 +269,9 @@ impl Engine {
             | DatabaseKind::Mariadb
             | DatabaseKind::Sqlite
             | DatabaseKind::Libsql
-            | DatabaseKind::Rustfs => (WRITE_SQL, READ_SQL),
+            | DatabaseKind::Rustfs
+            | DatabaseKind::Cassandra
+            | DatabaseKind::Scylladb => (WRITE_SQL, READ_SQL),
             DatabaseKind::Mongo => (
                 "db.keeps.drop(); db.keeps.insertOne({ x: 42 })",
                 "const row = db.keeps.findOne(); if (!row) { quit(2); } print(row.x)",
@@ -316,25 +323,38 @@ impl Engine {
             argv.push(statement.to_owned());
         }
         let cmd: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let result = env
-            .exec_in(self.name, &variables, &cmd)
-            .await
-            .map_err(|error| format!("the client could not be run: {error}"))?;
-        let printed = result.output();
-        // `redis-cli` exits 0 with the server's error on its output.
-        // `redis-cli` exits 0 with the server's error on its output, and not always as
-        // `(error)`: an auth refusal reads `AUTH failed: ...` then `NOAUTH ...`.
-        let refused = printed.contains("(error)")
-            || printed.contains("AUTH failed")
-            || printed.contains("NOAUTH");
-        if result.succeeded() && !refused {
-            Ok(result.stdout.trim_end().to_owned())
-        } else {
-            Err(last_line(&printed))
+        // ClickHouse's entrypoint restarts its server after its first start, and a client
+        // asked in that window is refused or told its user does not exist yet: ask again
+        // for a while, as a deploy's own health check is still running then.
+        let attempts = if self.kind == DatabaseKind::Clickhouse { 40 } else { 1 };
+        let mut last_err = String::new();
+        for attempt in 0..attempts {
+            let result = env
+                .exec_in(self.name, &variables, &cmd)
+                .await
+                .map_err(|error| format!("the client could not be run: {error}"))?;
+            let printed = result.output();
+            // `redis-cli` exits 0 with the server's error on its output, and not always as
+            // `(error)`: an auth refusal reads `AUTH failed: ...` then `NOAUTH ...`.
+            let refused = printed.contains("(error)")
+                || printed.contains("AUTH failed")
+                || printed.contains("NOAUTH");
+            let transient = printed.contains("Authentication failed")
+                || printed.contains("Cannot connect")
+                || printed.contains("Connection refused")
+                || printed.contains("NETWORK_ERROR");
+            if result.succeeded() && !refused && !transient {
+                return Ok(result.stdout.trim_end().to_owned());
+            }
+            last_err = last_line(&printed);
+            if !transient || attempt + 1 == attempts {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
         }
+        Err(last_err)
     }
 }
-
 /// The last line that says something, cut short: what a check reports.
 fn last_line(text: &str) -> String {
     text.lines()
@@ -350,6 +370,19 @@ fn last_line(text: &str) -> String {
 /// a Hrana pipeline in one POST. `Ok` holds what the statement returned, one line a row and `|`
 /// between its values. `Err` says what was answered instead.
 async fn libsql(env: &Env, host: &str, password: &str, sql: &str) -> Result<String, String> {
+    // One pipeline request carries one statement: a write goes statement by statement
+    // and the last one's answer is the result, as ClickHouse's client is asked.
+    if sql.contains(';') {
+        let mut last = String::new();
+        for part in sql.split(';') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            last = Box::pin(libsql(env, host, password, part)).await?;
+        }
+        return Ok(last);
+    }
     let body = json!({"requests": [{"type": "execute", "stmt": {"sql": sql}}, {"type": "close"}]});
     let cmd = [
         "wget".to_owned(),
@@ -474,6 +507,19 @@ async fn wait_done(
         && let Ok(ContainerExit::Stopped(code, line)) = env.container_exit(engine.name).await
     {
         format!("it ended error; the container exited with code {code}; last log line: {line}")
+    } else if status == "error" {
+        // The job's own log says why it gave up (a health wait that ran out, a refused
+        // start): name its tail so the failure can be read without the work directory.
+        let log = env
+            .work_dir()
+            .join("data")
+            .join("deployments")
+            .join(format!("{}-{id}", engine.kind.as_str()))
+            .join("log");
+        let tail = std::fs::read_to_string(&log).unwrap_or_default();
+        let tail: Vec<&str> =
+            tail.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect();
+        format!("it ended error; the deployment log ends: {}", tail.join(" | "))
     } else {
         format!("it ended {status}")
     };
@@ -684,8 +730,25 @@ async fn extra_env_refused(
     );
     if kind == DatabaseKind::Postgres {
         // Without its password a client is refused too: the refused line changed nothing.
-        let cmd =
-            ["psql", "-h", "127.0.0.1", "-w", "-U", USER, "-d", DATABASE, "-X", "-Atc", "select 1"];
+        // Asked on the network address, where the image's appended scram line applies:
+        // loopback is trust in `pg_hba.conf` however the password is set.
+        let host = env.exec_in(engine.name, &[], &["hostname", "-i"]).await.map_or_else(
+            |_| "127.0.0.1".to_owned(),
+            |result| result.stdout.split_whitespace().next().unwrap_or("127.0.0.1").to_owned(),
+        );
+        let cmd = [
+            "psql",
+            "-h",
+            host.as_str(),
+            "-w",
+            "-U",
+            USER,
+            "-d",
+            DATABASE,
+            "-X",
+            "-Atc",
+            "select 1",
+        ];
         let refused =
             env.exec_in(engine.name, &[], &cmd).await.is_ok_and(|result| !result.succeeded());
         env.is("postgres: a client with no password is refused", refused, || {

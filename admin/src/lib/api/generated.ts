@@ -5175,6 +5175,8 @@ export const operations: Record<string, Operation> = {
 	"get /gitlab/{id}/branches": { request: null, response: null },
 	"get /gitlab/{id}/file": { request: null, response: null },
 	"get /health": { request: null, response: null },
+	"post /imports": { request: null, response: null },
+	"post /imports/preview": { request: null, response: null },
 	"get /invitations/{token}": { request: null, response: null },
 	"post /invitations/{token}/accept": { request: null, response: null },
 	"post /invitations/{token}/decline": { request: null, response: null },

@@ -795,6 +795,15 @@ pub struct PreviewResponse {
 /// `POST /imports/preview`: read the source and show what an import would
 /// create. Env values and database passwords never leave the panel here.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/imports/preview",
+    operation_id = "imports_preview",
+    tag = "imports",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn preview(
     auth: AuthUser,
     State(_state): State<AppState>,
@@ -1091,6 +1100,15 @@ async fn create_database(
 /// showed. The source is never written to; a resource that fails to
 /// create is reported under `failures` and the rest still import.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/imports",
+    operation_id = "imports_create",
+    tag = "imports",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 pub async fn import(
     auth: AuthUser,
     State(state): State<AppState>,

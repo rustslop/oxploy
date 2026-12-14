@@ -20206,6 +20206,46 @@ pub mod operations {
         }
     }
 
+    #[doc = "`POST /imports` `POST /imports`: read the source again and create what the preview showed. The source is never written to; a resource that fails to create is reported under `failures` and the rest still import."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostImports;
+    impl Operation for PostImports {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/imports";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /imports/preview` `POST /imports/preview`: read the source and show what an import would create. Env values and database passwords never leave the panel here."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostImportsPreview;
+    impl Operation for PostImportsPreview {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/imports/preview";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetInvitationsByToken`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetInvitationsByTokenParams {

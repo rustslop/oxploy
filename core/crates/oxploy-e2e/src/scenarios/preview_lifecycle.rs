@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::steps::{
     PullEvent, accepted, add_domain, enable_previews, github_account, github_app, github_webhook,
-    preview_host, previews_of, project, pull_request_event, wait_preview,
+    preview_host, previews_of, project, pull_request_event, pull_request_number_of, wait_preview,
 };
 use crate::Failure;
 use crate::api::DeploymentKind;
@@ -201,6 +201,170 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
         let rows = previews_of(&api, &app.id).await;
         env.is("the preview row is gone", rows.is_empty(), || format!("{} rows left", rows.len()));
+
+        env.section("The preview limit and the preview URL template");
+        let patched = api
+            .patch(
+                &format!("applications/{}", app.id),
+                serde_json::json!({
+                    "preview_limit": 1,
+                    "preview_url_template": "{{pr_id}}-t.{{domain}}",
+                }),
+            )
+            .await?;
+        accepted("set the preview limit and URL template", &patched)?;
+        fake.add_pull(
+            "acme",
+            "api",
+            11,
+            PullConfig {
+                title: "Templated".to_owned(),
+                head_ref: "main".to_owned(),
+                head_sha: head_sha.clone(),
+                head_full_name: "acme/api".to_owned(),
+                base_ref: "main".to_owned(),
+                author: "dev1".to_owned(),
+            },
+        );
+        let queued = api
+            .post(
+                &format!("applications/{}/preview-deploy", app.id),
+                serde_json::json!({ "branch": "main", "commit_sha": head_sha.clone(), "pull_request_number": 11 }),
+            )
+            .await?;
+        env.eq("a manual preview under the limit is accepted", &queued.code(), &202);
+        let templated = wait_preview(env, &api, &app.id, 11).await;
+        env.is("the templated preview stands", !templated.is_null(), || {
+            "no preview row".to_owned()
+        });
+        let waited = env.wait_deploy(DeploymentKind::Application, &app.id, 200).await?;
+        env.eq("the templated preview deploys", waited.as_str(), "done");
+        let host11 = format!("11-t.{}", app.host());
+        let _ = env.wait_route(&host11, 200, 30).await;
+        let answer = env.fetch(&host11).await;
+        env.eq("the preview serves under the templated host", answer.body.as_str(), FIRST_PAGE);
+
+        let over = api
+            .post(
+                &format!("applications/{}/preview-deploy", app.id),
+                serde_json::json!({ "branch": "main", "commit_sha": head_sha.clone(), "pull_request_number": 12 }),
+            )
+            .await?;
+        env.eq("a manual preview over the limit answers 409", &over.code(), &409);
+
+        let payload = pull_request_event(PullEvent {
+            repo_base: &repo_base,
+            action: "opened",
+            number: 12,
+            title: "Over the limit",
+            head_ref: "main",
+            head_sha: &head_sha,
+            head_full_name: "acme/api",
+            base_ref: "main",
+            author: "dev1",
+            owner: "acme",
+            repo: "api",
+        });
+        let (status, _) = github_webhook(env, "pull_request", &payload).await?;
+        env.eq("the over-limit webhook answers 200", &status, &200);
+        let commented = env
+            .wait_for(20, std::time::Duration::from_secs(3), || async {
+                fake.comments()
+                    .iter()
+                    .any(|comment| comment.number == 12 && comment.body.contains("preview(s)"))
+            })
+            .await;
+        env.is("the webhook leaves the preview-limit comment", commented, || {
+            "no limit comment on pull request 12".to_owned()
+        });
+        let rows = previews_of(&api, &app.id).await;
+        env.is(
+            "the webhook queued no preview over the limit",
+            !rows.iter().any(|row| pull_request_number_of(row) == Some(12)),
+            || "a pull request 12 preview stands".to_owned(),
+        );
+
+        env.section("Public pull request deployments, turned on");
+        let patched = api
+            .patch(
+                &format!("applications/{}", app.id),
+                serde_json::json!({ "preview_limit": 10, "is_pr_deployments_public_enabled": false }),
+            )
+            .await?;
+        accepted("turn public previews off and raise the limit", &patched)?;
+        fake.set_permission("acme", "api", "outsider", "read");
+        fake.add_fork("acme", "api", 13, &repo);
+        fake.add_pull(
+            "acme",
+            "api",
+            13,
+            PullConfig {
+                title: "Stranger change".to_owned(),
+                head_ref: "feature".to_owned(),
+                head_sha: head_sha.clone(),
+                head_full_name: "outsider/api".to_owned(),
+                base_ref: "main".to_owned(),
+                author: "outsider".to_owned(),
+            },
+        );
+        let payload = pull_request_event(PullEvent {
+            repo_base: &repo_base,
+            action: "opened",
+            number: 13,
+            title: "Stranger change",
+            head_ref: "feature",
+            head_sha: &head_sha,
+            head_full_name: "outsider/api",
+            base_ref: "main",
+            author: "outsider",
+            owner: "acme",
+            repo: "api",
+        });
+        let (status, _) = github_webhook(env, "pull_request", &payload).await?;
+        env.eq("the stranger fork webhook answers 200", &status, &200);
+        let blocked = env
+            .wait_for(20, std::time::Duration::from_secs(3), || async {
+                fake.comments()
+                    .iter()
+                    .any(|comment| comment.number == 13 && comment.body.contains("blocked for"))
+            })
+            .await;
+        env.is("a stranger fork is blocked while public previews are off", blocked, || {
+            "no blocked comment on pull request 13".to_owned()
+        });
+
+        let patched = api
+            .patch(
+                &format!("applications/{}", app.id),
+                serde_json::json!({ "is_pr_deployments_public_enabled": true }),
+            )
+            .await?;
+        accepted("turn public previews on", &patched)?;
+        let payload = pull_request_event(PullEvent {
+            repo_base: &repo_base,
+            action: "synchronize",
+            number: 13,
+            title: "Stranger change",
+            head_ref: "feature",
+            head_sha: &head_sha,
+            head_full_name: "outsider/api",
+            base_ref: "main",
+            author: "outsider",
+            owner: "acme",
+            repo: "api",
+        });
+        let (status, _) = github_webhook(env, "pull_request", &payload).await?;
+        env.eq("the public fork webhook answers 200", &status, &200);
+        let preview13 = wait_preview(env, &api, &app.id, 13).await;
+        env.is("the public fork preview stands", !preview13.is_null(), || {
+            "no preview row".to_owned()
+        });
+        let waited = env.wait_deploy(DeploymentKind::Application, &app.id, 200).await?;
+        env.eq("the public fork preview deploys", waited.as_str(), "done");
+        let host13 = format!("13-t.{}", app.host());
+        let _ = env.wait_route(&host13, 200, 30).await;
+        let answer = env.fetch(&host13).await;
+        env.eq("what answers is the repository page", answer.body.as_str(), FIRST_PAGE);
         Ok(())
     })
 }

@@ -44,6 +44,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             github_app(&api, &project, "mountapp", "dockerfile", "acme", "api", Some(&github_id))
                 .await?;
         enable_previews(&api, &app.id).await?;
+        // A public preview is one the application allows: without the toggle
+        // a non-collaborator fork is blocked, not built (PRV-009).
+        let public = api
+            .patch(
+                &format!("applications/{}", app.id),
+                serde_json::json!({ "is_pr_deployments_public_enabled": true }),
+            )
+            .await?;
+        accepted("allow public pull request previews", &public)?;
         add_domain(&api, &app, &app.host()).await?;
         let mounted = api.post("mounts", serde_json::json!({ "mount_type": "volume", "service_type": "application", "mount_path": "/srv", "application_id": app.id, "volume_name": "mountapp-data" })).await?;
         accepted("mount the volume", &mounted)?;

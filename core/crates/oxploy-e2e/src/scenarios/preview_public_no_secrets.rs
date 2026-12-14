@@ -46,6 +46,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             github_app(&api, &project, "publicapp", "dockerfile", "acme", "api", Some(&github_id))
                 .await?;
         enable_previews(&api, &app.id).await?;
+        // A public preview is one the application allows: without the toggle
+        // a non-collaborator fork is blocked, not built (PRV-009).
+        let public = api
+            .patch(
+                &format!("applications/{}", app.id),
+                serde_json::json!({ "is_pr_deployments_public_enabled": true }),
+            )
+            .await?;
+        accepted("allow public pull request previews", &public)?;
         add_domain(&api, &app, &app.host()).await?;
         for (key, value, preview) in
             [("PROD_SECRET", "prod-value-123", false), ("PREVIEW_ONLY", "preview-value-456", true)]

@@ -145,7 +145,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("its task runs on node B", running, || String::from("no 1/1 task on node B within a minute"));
         env.assert_only_on(&service, Node::B).await?;
         let catalog = http.get(format!("http://{registry_addr}/v2/_catalog")).timeout(Duration::from_secs(10)).send().await;
-        let catalog_text = match &catalog {
+        let catalog_text = match catalog {
             Ok(response) => response.text().await.unwrap_or_default(),
             Err(error) => error.to_string(),
         };

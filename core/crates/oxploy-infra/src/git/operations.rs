@@ -625,6 +625,19 @@ fn make_callbacks(auth: &GitAuth, url: &str) -> Result<RemoteCallbacks<'static>,
 
     let mut callbacks = RemoteCallbacks::new();
 
+    // An SSH host key the server has not seen before is accepted, as the
+    // git CLI path accepts it (`StrictHostKeyChecking=accept-new` in
+    // cli.rs): without this, a deploy-key clone from a fresh host fails
+    // with "invalid or unknown remote ssh hostkey" before authentication
+    // is even offered. TLS certificates keep the usual verdict.
+    callbacks.certificate_check(|cert, _hostname| {
+        if cert.as_hostkey().is_some() {
+            Ok(git2::CertificateCheckStatus::CertificateOk)
+        } else {
+            Ok(git2::CertificateCheckStatus::CertificatePassthrough)
+        }
+    });
+
     callbacks.credentials(move |asked_url, username_from_url, _allowed_types| {
         let asked = Endpoint::parse(asked_url);
         if !clone
@@ -1225,4 +1238,147 @@ mod tests {
         assert!(result.is_err(), "clone with nonexistent branch should fail");
         let _ = std::fs::remove_dir_all(&target);
     }
+    /// A one-repository SSH server for the deploy-key test: publickey auth
+    /// against one authorized key, then `git-upload-pack` on the fixture
+    /// repository, piping channel data to and from the child process.
+    struct SshFixtureHandler {
+        expected: russh::keys::PublicKey,
+        repo: PathBuf,
+        channel: Option<russh::Channel<russh::server::Msg>>,
+    }
+
+    impl russh::server::Handler for SshFixtureHandler {
+        type Error = russh::Error;
+
+        async fn auth_publickey(
+            &mut self,
+            _user: &str,
+            key: russh::server::VerifiedPublicKey<'_>,
+        ) -> Result<russh::server::Auth, russh::Error> {
+            if key.public_key.key_data() == self.expected.key_data() {
+                Ok(russh::server::Auth::Accept)
+            } else {
+                Ok(russh::server::Auth::reject())
+            }
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            channel: russh::Channel<russh::server::Msg>,
+            reply: russh::server::ChannelOpenHandle,
+            _session: &mut russh::server::Session,
+        ) -> Result<(), russh::Error> {
+            reply.accept().await;
+            self.channel = Some(channel);
+            Ok(())
+        }
+
+        async fn exec_request(
+            &mut self,
+            channel: russh::ChannelId,
+            _data: &[u8],
+            session: &mut russh::server::Session,
+        ) -> Result<(), russh::Error> {
+            let _ = session.channel_success(channel);
+            let Some(mut channel) = self.channel.take() else { return Ok(()) };
+            let repo = self.repo.clone();
+            tokio::spawn(async move {
+                let mut child = match tokio::process::Command::new("git-upload-pack")
+                    .arg(&repo)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()
+                {
+                    Ok(child) => child,
+                    Err(_) => return,
+                };
+                let Some(mut stdin) = child.stdin.take() else { return };
+                let Some(mut stdout) = child.stdout.take() else { return };
+                let mut writer = channel.make_writer();
+                let mut reader = channel.make_reader();
+                use tokio::io::AsyncWriteExt as _;
+                let into_child = tokio::io::copy(&mut reader, &mut stdin);
+                let out_of_child = tokio::io::copy(&mut stdout, &mut writer);
+                let _ = futures_util::future::join(into_child, out_of_child).await;
+                let _ = writer.shutdown().await;
+                let _ = child.wait().await;
+            });
+            Ok(())
+        }
+    }
+
+    /// The server side of [`SshFixtureHandler`]: one handler per connection,
+    /// all serving the same repository to the same authorized key.
+    struct SshFixtureServer {
+        expected: russh::keys::PublicKey,
+        repo: PathBuf,
+    }
+
+    impl russh::server::Server for SshFixtureServer {
+        type Handler = SshFixtureHandler;
+
+        fn new_client(&mut self, _peer_addr: Option<std::net::SocketAddr>) -> Self::Handler {
+            SshFixtureHandler { expected: self.expected.clone(), repo: self.repo.clone(), channel: None }
+        }
+    }
+
+    #[tokio::test]
+    async fn git_options_ssh_deploy_key_clone() {
+        // P05.S32 (SRC-002): a private repository over SSH clones with a
+        // deploy key given as content, and refuses without it. The SSH
+        // server is russh in this process serving `git-upload-pack` on a
+        // fixture repository; no product code is stubbed.
+        let (source, _ids) = test_repo("sshkey", &["secret-content"]);
+        let dir = temp_target("sshd-fixture");
+        std::fs::create_dir_all(&dir).expect("fixture dir");
+        let run = |program: &str, args: &[&str]| {
+            let status = std::process::Command::new(program).args(args).status().expect("command runs");
+            assert!(status.success(), "{program} {args:?} failed");
+        };
+        run("ssh-keygen", &["-t", "ed25519", "-f", dir.join("hostkey").to_str().expect("path"), "-N", "", "-q"]);
+        run("ssh-keygen", &["-t", "ed25519", "-f", dir.join("deploy").to_str().expect("path"), "-N", "", "-q"]);
+        let host_key = russh::keys::PrivateKey::from_openssh(std::fs::read(dir.join("hostkey")).expect("host key")).expect("host key parses");
+        let expected = russh::keys::PublicKey::from_openssh(&std::fs::read_to_string(dir.join("deploy.pub")).expect("deploy pub")).expect("deploy pub parses");
+        let user = std::env::var("USER").unwrap_or_else(|_| "root".to_owned());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let config = std::sync::Arc::new(russh::server::Config { keys: vec![host_key], ..Default::default() });
+        let server = Box::leak(Box::new(SshFixtureServer { expected, repo: source.clone() }));
+        let listener = Box::leak(Box::new(listener));
+        use russh::server::Server as _;
+        let running = server.run_on_socket(config, listener);
+        let serve = tokio::spawn(running);
+        let url = format!("ssh://{user}@127.0.0.1:{port}{}", source.display());
+        let key_content = std::fs::read_to_string(dir.join("deploy")).expect("deploy key");
+        let target = temp_target("sshkey-clone");
+        let refused_target = temp_target("sshkey-refused");
+        let options = CloneOptions { branch: Some("main".to_owned()), ..CloneOptions::default() };
+        let cloned = {
+            let url = url.clone();
+            let target = target.clone();
+            let options = options.clone();
+            tokio::task::spawn_blocking(move || {
+                let auth = GitAuth { ssh_key_path: None, ssh_key_content: Some(key_content), username: None, password: None };
+                clone_repository(&url, &target, &auth, &options)
+            })
+            .await
+        };
+        let refused = {
+            let url = url.clone();
+            let refused_target = refused_target.clone();
+            let options = options.clone();
+            tokio::task::spawn_blocking(move || clone_repository(&url, &refused_target, &no_auth(), &options)).await
+        };
+        let content = std::fs::read_to_string(target.join("file.txt"));
+        serve.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&source);
+        let _ = std::fs::remove_dir_all(&target);
+        let _ = std::fs::remove_dir_all(&refused_target);
+        let cloned_result = cloned.expect("join");
+        assert!(cloned_result.is_ok(), "a deploy-key clone succeeds: {:?}", cloned_result.err());
+        assert_eq!(content.expect("cloned file"), "secret-content");
+        assert!(refused.expect("join").is_err(), "the same repository refuses without the key");
+    }
+
 }

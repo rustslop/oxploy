@@ -241,8 +241,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "oxploy ssh opens a shell in the container",
             shell.contains("hello-from-ssh"),
             || {
-                let tail: Vec<&str> =
-                    String::from_utf8_lossy(&ssh_output.stderr).lines().rev().take(12).collect();
+                let stderr_text = String::from_utf8_lossy(&ssh_output.stderr).into_owned();
+                let tail: Vec<&str> = stderr_text.lines().rev().take(12).collect();
                 format!(
                     "stdout: {shell} stderr tail: {}",
                     tail.into_iter().rev().collect::<Vec<_>>().join(" | ")

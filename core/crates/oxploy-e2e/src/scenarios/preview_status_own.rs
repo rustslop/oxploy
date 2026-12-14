@@ -50,6 +50,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         repo.commit(&[("Dockerfile", BROKEN_DOCKERFILE), (PAGE, FIRST_PAGE)], "Break the build")
             .map_err(Failure::from)?;
         let broken_sha = repo.head().to_string();
+        repo.add_branch("feature", repo.head());
         fake.add_pull(
             "acme",
             "api",

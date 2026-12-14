@@ -36,6 +36,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .map_err(Failure::from)?,
         );
         let head_sha = slow.head().to_string();
+        slow.add_branch("feature", slow.head());
         fake.add_repository("acme", "api", &slow);
         let github_id = github_account(env, &api, "slow-provider", "1001").await?;
         let project = project(env, &api, "slowpreview").await?;

@@ -29,6 +29,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let repo_base = fake.url();
         let repo = env.need("the dockerfile sample repository", env.git_repo(DOCKERFILE_REPO))?;
         let head_sha = repo.head().to_string();
+        repo.add_branch("feature", repo.head());
+        repo.add_branch("feature-two", repo.head());
         fake.add_repository("acme", "api", &repo);
         fake.add_pull(
             "acme",

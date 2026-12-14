@@ -48,7 +48,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let project = project(env, &api, "imageupdate").await?;
         let dir = env.work_dir().join("pageimg");
         let tag = format!("{}/pageapp:v1", registry_ref.gateway);
-        push_page(&dir, &tag, FIRST_PAGE)?;
+        // Pushed by the host daemon, which only allows plain HTTP on
+        // loopback: the same registry, reached at 127.0.0.1. The digest
+        // pushed is the one the gateway tag names for the DinD daemon.
+        let push_tag = format!("{}/pageapp:v1", registry_ref.loopback);
+        push_page(&dir, &push_tag, FIRST_PAGE)?;
 
         // The notification channel exists before anything registers, so the
         // notify-mode alert cannot be missed.
@@ -81,7 +85,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("the first page answers", answer.body.as_str(), FIRST_PAGE);
 
         env.section("Push a second digest under the same tag and run the check");
-        push_page(&dir, &tag, SECOND_PAGE)?;
+        push_page(&dir, &push_tag, SECOND_PAGE)?;
         let before_redeploy = deployment_count(&api, &redeploy_app.id).await;
         let before_notify = deployment_count(&api, &notify_app.id).await;
         let ran = api.post("applications/image-update/run", json!({})).await?;

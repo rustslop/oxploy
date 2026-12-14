@@ -70,6 +70,7 @@ struct FakeState {
     repos: HashMap<(String, String), Arc<GitRepo>>,
     forks: HashMap<(String, String, u64), Arc<GitRepo>>,
     clone_auths: Vec<String>,
+    private: HashSet<(String, String)>,
 }
 
 /// The fake GitHub of one run, on one loopback port.
@@ -138,6 +139,13 @@ impl FakeGitHub {
         self.lock()
             .permissions
             .insert((owner.to_owned(), repo.to_owned(), user.to_owned()), permission.to_owned());
+    }
+
+    /// Refuse clones of `owner/repo` that carry no installation token of
+    /// this fake, as GitHub refuses a private repository: the clone is
+    /// answered 401 and must send its credentials to get in.
+    pub fn require_clone_auth(&self, owner: &str, repo: &str) {
+        self.lock().private.insert((owner.to_owned(), repo.to_owned()));
     }
 
     /// Grant installation `installation` read access to `owner/repo`.
@@ -297,7 +305,7 @@ async fn serve(State(state): State<Arc<Mutex<FakeState>>>, request: Request) -> 
             }
         }
         [org, proj, "info", "refs"] if method == Method::GET => {
-            git_advertise(&state, org, repo_name(proj))
+            git_advertise(&state, &headers, org, repo_name(proj))
         }
         [org, proj, "git-upload-pack"] if method == Method::POST => {
             git_upload_pack(&state, &headers, org, repo_name(proj), request).await
@@ -311,12 +319,39 @@ fn repo_name(segment: &str) -> &str {
     segment.strip_suffix(".git").unwrap_or(segment)
 }
 
-fn git_advertise(state: &Arc<Mutex<FakeState>>, owner: &str, repo: &str) -> Response {
+/// Whether a clone request carries an installation token of this fake
+/// that may read `owner/repo`.
+fn clone_authorized(state: &FakeState, headers: &HeaderMap, owner: &str, repo: &str) -> bool {
+    if !state.private.contains(&(owner.to_owned(), repo.to_owned())) {
+        return true;
+    }
+    installation_of(headers).is_some_and(|inst| may_read(state, &inst, owner, repo))
+}
+
+fn unauthorized() -> Response {
+    Response::builder()
+        .status(StatusCode::UNAUTHORIZED)
+        .header(axum::http::header::WWW_AUTHENTICATE, "Basic realm=GitHub")
+        .body(Body::from("Authentication required"))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn git_advertise(
+    state: &Arc<Mutex<FakeState>>,
+    headers: &HeaderMap,
+    owner: &str,
+    repo: &str,
+) -> Response {
     let state = lock(state);
+    if !clone_authorized(&state, headers, owner, repo) {
+        drop(state);
+        return unauthorized();
+    }
     let Some(principal) = state.repos.get(&(owner.to_owned(), repo.to_owned())) else {
         return not_found();
     };
     let head = principal.head();
+    let branches = principal.branches();
     let forks: Vec<(u64, String)> = state
         .forks
         .iter()
@@ -327,9 +362,9 @@ fn git_advertise(state: &Arc<Mutex<FakeState>>, owner: &str, repo: &str) -> Resp
     let mut body = pkt_line(b"# service=git-upload-pack\n");
     body.extend_from_slice(crate::git::FLUSH_PKT);
     body.extend_from_slice(&pkt_line(format!("{head} HEAD\0{CAPABILITIES}\n").as_bytes()));
-    body.extend_from_slice(&pkt_line(
-        format!("{head} refs/heads/{}\n", crate::git::BRANCH).as_bytes(),
-    ));
+    for (name, oid) in &branches {
+        body.extend_from_slice(&pkt_line(format!("{oid} refs/heads/{name}\n").as_bytes()));
+    }
     for (number, fork_head) in &forks {
         body.extend_from_slice(&pkt_line(
             format!("{fork_head} refs/pull/{number}/head\n").as_bytes(),
@@ -356,6 +391,13 @@ async fn git_upload_pack(
         && let Ok(text) = String::from_utf8(decoded)
     {
         lock(state).clone_auths.push(text);
+    }
+    {
+        let state = lock(state);
+        if !clone_authorized(&state, headers, owner, repo) {
+            drop(state);
+            return unauthorized();
+        }
     }
     let body = axum::body::to_bytes(request.into_body(), 16 * 1024 * 1024).await;
     let Ok(body) = body else { return StatusCode::BAD_REQUEST.into_response() };

@@ -25,6 +25,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let repo = env.need("the dockerfile sample repository", env.git_repo(DOCKERFILE_REPO))?;
         let head_sha = repo.head().to_string();
         fake.add_repository("acme", "api", &repo);
+        fake.add_fork("acme", "api", 7, &repo);
         fake.set_permission("acme", "api", "outsider", "read");
         fake.add_pull(
             "acme",

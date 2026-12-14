@@ -17,6 +17,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             env.fake_github().ok_or_else(|| env.abort("the fake GitHub never started"))?.clone();
         let repo = env.need("the dockerfile sample repository", env.git_repo(DOCKERFILE_REPO))?;
         fake.add_repository("acme", "api", &repo);
+        fake.require_clone_auth("acme", "api");
         let github_id = github_account(env, &api, "patch-provider", "1001").await?;
         let project = project(env, &api, "patchrepo").await?;
         let app =
@@ -28,10 +29,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .post(&format!("applications/{}/patches/ensure-repo", app.id), serde_json::json!({}))
             .await?;
         env.is("ensure-repo answers 200", ensured.code() == 200, || ensured.problem());
+        let listed =
+            api.get(&format!("applications/{}/patches/repo-directories?path=", app.id)).await?;
         env.is(
             "its listing shows the repository's files",
-            ensured.body.contains("index.html"),
-            || ensured.problem(),
+            listed.code() == 200 && listed.body.contains("index.html"),
+            || listed.problem(),
         );
         let preset = api
             .post(&format!("applications/{}/detect-preset", app.id), serde_json::json!({}))

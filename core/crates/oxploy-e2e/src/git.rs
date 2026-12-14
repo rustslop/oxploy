@@ -193,6 +193,7 @@ pub fn upload_pack_response(pack: &[u8], side_band: bool) -> Vec<u8> {
 struct Served {
     head: Oid,
     pack: Arc<Vec<u8>>,
+    branches: Vec<(String, Oid)>,
 }
 
 /// A sample repository, its whole history already packed for serving.
@@ -228,7 +229,11 @@ impl GitRepo {
         let pack = pack_history(&repo, head)?;
         Ok(Self {
             path: path.to_owned(),
-            served: RwLock::new(Served { head, pack: Arc::new(pack) }),
+            served: RwLock::new(Served {
+                head,
+                pack: Arc::new(pack),
+                branches: vec![(BRANCH.to_owned(), head)],
+            }),
         })
     }
 
@@ -242,6 +247,23 @@ impl GitRepo {
     #[must_use]
     pub fn pack(&self) -> Arc<Vec<u8>> {
         self.served.read().unwrap_or_else(PoisonError::into_inner).pack.clone()
+    }
+
+    /// Point a branch name at a commit of this history, so a clone of
+    /// that branch gets it. The pack already holds such a commit.
+    pub fn add_branch(&self, name: &str, at: Oid) {
+        let mut served = self.served.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, oid)) = served.branches.iter_mut().find(|(n, _)| n == name) {
+            *oid = at;
+        } else {
+            served.branches.push((name.to_owned(), at));
+        }
+    }
+
+    /// The branches served, as (name, head) pairs.
+    #[must_use]
+    pub fn branches(&self) -> Vec<(String, Oid)> {
+        self.served.read().unwrap_or_else(PoisonError::into_inner).branches.clone()
     }
 
     /// Where the repository is.
@@ -262,8 +284,15 @@ impl GitRepo {
         let parent = repo.head()?.peel_to_commit()?;
         let head = commit_files(&repo, &author, files, message, &[&parent])?;
         let pack = pack_history(&repo, head)?;
-        *self.served.write().unwrap_or_else(PoisonError::into_inner) =
-            Served { head, pack: Arc::new(pack) };
+        let mut served = self.served.write().unwrap_or_else(PoisonError::into_inner);
+        served.head = head;
+        served.pack = Arc::new(pack);
+        for (name, oid) in &mut served.branches {
+            if name == BRANCH {
+                *oid = head;
+            }
+        }
+        drop(served);
         Ok(head)
     }
 }

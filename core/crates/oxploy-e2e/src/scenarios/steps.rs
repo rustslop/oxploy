@@ -934,6 +934,16 @@ pub async fn previews_of(api: &ApiClient, app_id: &str) -> Vec<serde_json::Value
     })
 }
 
+/// The pull request number a preview row names, as a number. The API
+/// writes it as a string (the column is text), so a row may carry
+/// either shape.
+#[must_use]
+pub fn pull_request_number_of(row: &serde_json::Value) -> Option<u64> {
+    row.get("pull_request_number").and_then(|value| {
+        value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse::<u64>().ok()))
+    })
+}
+
 /// Wait until a preview of `app_id` for pull request `number` stands, and
 /// return its row, or an empty object when the rounds ran out.
 pub async fn wait_preview(
@@ -943,9 +953,11 @@ pub async fn wait_preview(
     number: u64,
 ) -> serde_json::Value {
     for _ in 0..100 {
-        if let Some(row) = previews_of(api, app_id).await.into_iter().find(|row| {
-            row.get("pull_request_number").and_then(serde_json::Value::as_u64) == Some(number)
-        }) {
+        if let Some(row) = previews_of(api, app_id)
+            .await
+            .into_iter()
+            .find(|row| pull_request_number_of(row) == Some(number))
+        {
             return row;
         }
         sleep(std::time::Duration::from_secs(3)).await;

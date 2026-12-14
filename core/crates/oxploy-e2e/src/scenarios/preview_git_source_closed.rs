@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::steps::{
     PullEvent, accepted, add_domain, enable_previews, github_webhook_signed, previews_of, project,
-    pull_request_event, wait_preview,
+    pull_request_event, pull_request_number_of, wait_preview,
 };
 use crate::Failure;
 use crate::env::Env;
@@ -149,9 +149,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let emptied = env
             .wait_for(60, std::time::Duration::from_secs(3), || async {
                 for app in &apps {
-                    if previews_of(&api, &app.id).await.iter().any(|row| {
-                        row.get("pull_request_number").and_then(Value::as_u64) == Some(7)
-                    }) {
+                    if previews_of(&api, &app.id)
+                        .await
+                        .iter()
+                        .any(|row| pull_request_number_of(row) == Some(7))
+                    {
                         return false;
                     }
                 }
@@ -168,8 +170,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
             env.is(
                 "pull request 8's preview stands",
-                rows.iter()
-                    .any(|row| row.get("pull_request_number").and_then(Value::as_u64) == Some(8)),
+                rows.iter().any(|row| pull_request_number_of(row) == Some(8)),
                 || format!("{} keeps no pull request 8 preview", app.name),
             );
         }

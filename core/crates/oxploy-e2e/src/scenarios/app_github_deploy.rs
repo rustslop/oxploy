@@ -18,6 +18,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             env.fake_github().ok_or_else(|| env.abort("the fake GitHub never started"))?.clone();
         let repo = env.need("the dockerfile sample repository", env.git_repo(DOCKERFILE_REPO))?;
         fake.add_repository("acme", "api", &repo);
+        fake.require_clone_auth("acme", "api");
         let github_id = github_account(env, &api, "deploy-provider", "1001").await?;
         let project = project(env, &api, "ghdeploy").await?;
         let app = github_app(

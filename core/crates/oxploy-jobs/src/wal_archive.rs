@@ -441,15 +441,20 @@ pub(crate) async fn enable_archiving(
     let restart = archive_mode != "on" || wal_level == "minimal";
 
     let command = archive_command(data);
-    let mut sql = format!(
-        "ALTER SYSTEM SET archive_command = '{command}'; ALTER SYSTEM SET archive_timeout = \
-         '{ARCHIVE_TIMEOUT}'; ALTER SYSTEM SET archive_mode = 'on';"
-    );
+    // One statement per psql call: several statements in a single `-c` run
+    // in one transaction, and ALTER SYSTEM refuses to run inside one.
+    let mut statements = vec![
+        format!("ALTER SYSTEM SET archive_command = '{command}'"),
+        format!("ALTER SYSTEM SET archive_timeout = '{ARCHIVE_TIMEOUT}'"),
+        "ALTER SYSTEM SET archive_mode = 'on'".to_owned(),
+    ];
     if wal_level == "minimal" {
-        sql.push_str(" ALTER SYSTEM SET wal_level = 'replica';");
+        statements.push("ALTER SYSTEM SET wal_level = 'replica'".to_owned());
     }
-    sql.push_str(" SELECT pg_reload_conf();");
-    psql(docker, container, user, password, database, &sql).await?;
+    for statement in &statements {
+        psql(docker, container, user, password, database, statement).await?;
+    }
+    psql(docker, container, user, password, database, "SELECT pg_reload_conf()").await?;
     log.say(format!(
         "WAL archiving is on for {container}: a segment is archived within {ARCHIVE_TIMEOUT}"
     ))

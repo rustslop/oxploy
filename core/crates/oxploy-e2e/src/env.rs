@@ -1656,7 +1656,9 @@ impl Env {
             // The panel's public URL is where it actually answers, so links
             // it builds (invites, resets) and the WebAuthn RP origin
             // (passkeys, P14.S08) match the origin browsers sign in at.
-            ("OXPLOY_ADMIN_URL".to_owned(), self.url()),
+            // localhost, not 127.0.0.1: the WebAuthn RP ID is this host and
+            // an IP literal is not a registrable domain (register/start 500s).
+            ("OXPLOY_ADMIN_URL".to_owned(), format!("http://localhost:{}", self.api_port)),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));

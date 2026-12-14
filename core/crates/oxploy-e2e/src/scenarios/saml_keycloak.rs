@@ -219,10 +219,18 @@ async fn kc_saml_response(
         .to_string();
     let after = follow(http, jar, reqwest::Method::POST, &action_url, Some(&fields)).await?;
     let response = input_value(&after.body, "SAMLResponse").ok_or_else(|| {
+        // The login page again (or an error page): quote the part a human
+        // would read — around the error banner — not the document head.
+        let lower = after.body.to_lowercase();
+        let at = ["kc-error-message", "invalid", "error"]
+            .iter()
+            .filter_map(|needle| lower.find(needle))
+            .min()
+            .unwrap_or(0);
+        let window = &after.body[at.saturating_sub(80)..(at + 320).min(after.body.len())];
         fail(format!(
-            "no SAMLResponse after Keycloak login (status {}): {}",
-            after.status,
-            &after.body[..after.body.len().min(200)]
+            "no SAMLResponse after Keycloak login (status {}): ...{window}...",
+            after.status
         ))
     })?;
     let relay = input_value(&after.body, "RelayState").unwrap_or_default();

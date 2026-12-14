@@ -242,10 +242,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             shell.contains("hello-from-ssh"),
             || {
                 let stderr_text = String::from_utf8_lossy(&ssh_output.stderr).into_owned();
-                let tail: Vec<&str> = stderr_text.lines().rev().take(12).collect();
+                let tail: Vec<&str> = match stderr_text.lines().position(|line| line.contains("panicked")) {
+                    Some(at) => stderr_text.lines().skip(at).take(4).collect(),
+                    None => stderr_text.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect(),
+                };
                 format!(
-                    "stdout: {shell} stderr tail: {}",
-                    tail.into_iter().rev().collect::<Vec<_>>().join(" | ")
+                    "stdout: {shell} stderr: {}",
+                    tail.join(" | ")
                 )
             },
         );

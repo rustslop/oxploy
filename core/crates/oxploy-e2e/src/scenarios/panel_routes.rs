@@ -41,7 +41,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let ip1 = api.post("settings/server-ip", json!({ "server_ip": "1.2.3.4" })).await?;
         env.is(
             "POST /settings/server-ip answers without error",
-            !ip1.body.contains("\"error\""),
+            (200..300).contains(&ip1.code()) && !ip1.body.contains("\"error\""),
             || ip1.body.clone(),
         );
         // The panel routes are also written by the startup reconcile a

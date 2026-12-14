@@ -3225,15 +3225,32 @@ pub async fn update_server_ip(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?
-        .ok_or_else(|| ApiError::NotFound("Settings not found".into()))?;
-    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = existing.into();
+        .await?;
+    // Upsert, as `update_settings` does: a fresh install has no
+    // settings row yet, and POST /settings/server-ip is how its
+    // address is first stored (live on `panel_routes`: it answered
+    // 404 and the panel file was never written).
+    let creating = existing.is_none();
+    let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel = match existing {
+        Some(model) => model.into(),
+        None => oxploy_infra::db::entities::web_server_settings::ActiveModel {
+            id: Set("default".to_owned()),
+            ..Default::default()
+        },
+    };
     active.server_ip = Set(Some(body.server_ip));
     use sea_orm::ActiveModelTrait;
-    let updated = active
-        .update(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?;
+    let updated = if creating {
+        active
+            .insert(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?
+    } else {
+        active
+            .update(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(format!("Failed to update: {e}")))?
+    };
     // The record is seen to once the row is written and before the routes
     // are, as in `update_settings`.
     let managed_dns = match updated.host.as_deref() {

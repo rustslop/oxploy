@@ -54,6 +54,7 @@ pub mod two_node_app_deploy;
 pub mod two_node_backup_restore;
 pub mod two_node_compose_deploy;
 pub mod two_node_db;
+pub mod two_node_domain;
 pub mod two_node_smoke;
 pub mod two_node_streams;
 pub mod two_node_validate;
@@ -206,6 +207,11 @@ pub fn all() -> Vec<Scenario> {
             "two_node_streams",
             "Docker tools and WebSocket logs, stats and terminal stream from a container on node B",
             two_node_streams::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_domain",
+            "A domain on node B answers through B's proxy and node A's config has no entry",
+            two_node_domain::run,
         ),
         Scenario::runnable(
             "queue_concurrency",
@@ -403,6 +409,7 @@ mod tests {
         expected.push("two_node_db");
         expected.push("two_node_backup_restore");
         expected.push("two_node_streams");
+        expected.push("two_node_domain");
         expected.push("queue_concurrency");
         expected.push("queue_api");
         expected.push("deploy_cancel");
@@ -485,6 +492,7 @@ mod tests {
                         | "two_node_db"
                         | "two_node_backup_restore"
                         | "two_node_streams"
+                        | "two_node_domain"
                         | "queue_concurrency"
                         | "queue_api"
                         | "deploy_cancel"

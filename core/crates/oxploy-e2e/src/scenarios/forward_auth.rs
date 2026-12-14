@@ -178,12 +178,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             text
         };
-        let traefik_logs = match env.inner() {
-            Some(docker) => {
-                crate::docker::logs(docker, "oxploy-traefik", 25).await.unwrap_or_default()
-            }
-            None => String::new(),
-        };
+        let traefik_logs = env.container_logs("oxploy-traefik", 25).await.unwrap_or_default();
+        let auth_logs2 = env.container_logs("oxploy-forward-auth", 25).await.unwrap_or_default();
+        let overview = api
+            .get("servers/local/proxy/overview")
+            .await
+            .map_or_else(|e| e.to_string(), |r| r.body.clone());
         let first = via_proxy(&client, env, &app.host(), "/hello", &[]).await;
         env.is(
             "an unauthenticated request redirects to sign in",

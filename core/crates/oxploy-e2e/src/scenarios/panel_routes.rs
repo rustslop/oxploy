@@ -54,10 +54,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             text = read_panel(env, &initial_proxy);
         }
+        let dump_traefik = read_panel(env, "traefik");
+        let dump_caddy = read_panel(env, "caddy");
         env.is(
             "the panel file names the new nip.io address",
             text.contains("1.2.3.4.nip.io"),
-            || format!("panel file: {}", text.lines().take(6).collect::<Vec<_>>().join(" | ")),
+            || {
+                format!(
+                    "panel file: {}; traefik: {}; caddy: {}",
+                    text.lines().take(6).collect::<Vec<_>>().join(" | "),
+                    dump_traefik.lines().take(4).collect::<Vec<_>>().join(" / "),
+                    dump_caddy.lines().take(4).collect::<Vec<_>>().join(" / ")
+                )
+            },
         );
         let ip2 = api.patch("settings", json!({ "server_ip": "1.2.3.5" })).await?;
         env.is(

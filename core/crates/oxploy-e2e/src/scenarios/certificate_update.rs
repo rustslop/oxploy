@@ -69,8 +69,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         );
         let served = wait_fingerprint(env, &host, &fp_b, 15).await;
         let debug = served_debug(env);
+        let caddy_logs = env.container_logs("oxploy-caddy", 15).await.unwrap_or_default();
         env.is("the replaced certificate is now served", served == fp_b, || {
-            format!("expected {fp_b}, got {served}; s_client: {debug}")
+            format!("expected {fp_b}, got {served}; s_client: {debug}; caddy logs: {caddy_logs}")
         });
         let answer = https_get(env, &host, "/", false).await;
         env.is("the app still answers with the new certificate", answer.status == 200, || {

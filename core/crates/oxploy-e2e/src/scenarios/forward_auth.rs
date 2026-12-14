@@ -260,6 +260,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             first = via_proxy(&client, env, &app.host(), "/hello", &[]).await;
         }
         absorb(&first, &mut jar);
+        let app_lines: Vec<String> = rendered
+            .lines()
+            .filter(|l| l.contains("authapp") || l.contains("reverse_proxy") || l.contains("redir"))
+            .map(|l| l.trim().to_owned())
+            .collect();
         env.is(
             "an unauthenticated request redirects to sign in",
             matches!(first.status, 301 | 302 | 401)

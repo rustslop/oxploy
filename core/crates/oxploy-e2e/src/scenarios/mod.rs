@@ -45,6 +45,7 @@ pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
 pub mod restart_loop;
+pub mod saml_keycloak;
 pub mod service_dependencies;
 pub mod setup_token;
 pub mod smoke;
@@ -183,6 +184,11 @@ pub fn all() -> Vec<Scenario> {
             "cli_login",
             "A CLI sign-in completes through browser approval and hands its key over once",
             cli_login::run,
+        ),
+        Scenario::runnable(
+            "saml_keycloak",
+            "Sign-in works against a real Keycloak IdP; tampered and replayed assertions are refused",
+            saml_keycloak::run,
         ),
         Scenario::runnable(
             "db_lifecycle",
@@ -385,6 +391,7 @@ mod tests {
         expected.push("setup_token");
         expected.push("step_up");
         expected.push("cli_login");
+        expected.push("saml_keycloak");
         expected.push("db_lifecycle");
         expected.push("two_node_validate");
         expected.push("queue_concurrency");
@@ -465,7 +472,7 @@ mod tests {
                         | "setup_token"
                         | "step_up"
                         | "cli_login"
-                        | "db_lifecycle"
+                        | "saml_keycloak"
                         | "db_lifecycle"
                         | "two_node_validate"
                         | "queue_concurrency"

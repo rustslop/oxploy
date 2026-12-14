@@ -1172,6 +1172,43 @@ impl Env {
         Ok(())
     }
 
+    /// Start a Keycloak container on the host daemon (P14.S06), for the
+    /// `saml_keycloak` scenario: same published-port pattern as the
+    /// postgres and s3 containers, torn down with the run by label.
+    /// Returns the base URL the runner reaches it at (`http://127.0.0.1:<port>`).
+    ///
+    /// # Errors
+    ///
+    /// When the image cannot be pulled or the container cannot be started.
+    pub(crate) async fn start_keycloak(&self) -> Result<String, Failure> {
+        let docker = self.host()?.clone();
+        let image = std::env::var("OXPLOY_E2E_IMAGE_KEYCLOAK")
+            .unwrap_or_else(|_| "quay.io/keycloak/keycloak:26.3.2".to_owned());
+        let container = crate::docker::start(
+            &docker,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "keycloak",
+                image: &image,
+                env: vec![
+                    "KC_BOOTSTRAP_ADMIN_USERNAME=admin".to_owned(),
+                    "KC_BOOTSTRAP_ADMIN_PASSWORD=keycloak-admin-p14".to_owned(),
+                    "KC_HOSTNAME_STRICT=false".to_owned(),
+                    "KC_HTTP_ENABLED=true".to_owned(),
+                ],
+                cmd: vec!["start-dev".to_owned()],
+                privileged: false,
+                binds: Vec::new(),
+                ports: vec![8080],
+                network: None,
+            },
+        )
+        .await?;
+        self.note_started(&container);
+        let addr = required_port(&container, 8080)?;
+        Ok(format!("http://{addr}"))
+    }
+
     /// Bring node B up on the test network: a second Docker-in-Docker host
     /// that also runs `sshd`. It publishes no port, so that network is the
     /// only place it answers.

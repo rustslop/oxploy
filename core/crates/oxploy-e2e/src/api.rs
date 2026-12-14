@@ -689,7 +689,6 @@ impl ApiClient {
     /// # Errors
     ///
     /// When the server cannot be reached in time.
-
     pub async fn put(&self, path: &str, body: Value) -> Result<Response, E2eError> {
         self.send(Method::PUT, path, Some(body.to_string()), DEFAULT_TIMEOUT).await
     }
@@ -757,7 +756,6 @@ impl ApiClient {
             .map(str::to_owned);
         let body = response.text().await?;
         Ok(Response { status, body, set_cookie })
-
     }
 
     async fn change(

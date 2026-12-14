@@ -642,7 +642,7 @@ async fn clickhouse_facts(
             "--multiquery",
             "--query",
             &format!(
-                "SELECT version(); SELECT count(), sum(total_rows), sum(bytes_on_disk) FROM \
+                "SELECT version(); SELECT count(), sum(total_rows), sum(data_compressed_bytes) FROM \
                  system.tables WHERE database = '{}'",
                 target.database
             ),

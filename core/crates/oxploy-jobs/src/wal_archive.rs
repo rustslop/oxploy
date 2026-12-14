@@ -266,18 +266,19 @@ pub async fn data_mount(docker: &DockerClient, container: &str) -> JobResult<Dat
         if mount.destination.as_deref() != Some(data.as_str()) {
             continue;
         }
-        let source = match mount.typ {
-            Some(MountPointTypeEnum::VOLUME) => mount.name.as_deref(),
-            Some(MountPointTypeEnum::BIND) => mount.source.as_deref(),
-            _ => None,
-        }
-        .filter(|source| !source.is_empty())
-        .ok_or_else(|| {
-            JobError::Other(format!(
-                "the data directory of {container} is mounted in a way no helper container can reach"
-            ))
-        })?;
-        if !is_plain_path(source) {
+        let (source, plain_path) = match mount.typ {
+            Some(MountPointTypeEnum::VOLUME) => (mount.name.as_deref(), false),
+            Some(MountPointTypeEnum::BIND) => (mount.source.as_deref(), true),
+            _ => (None, false),
+        };
+        let source = source
+            .filter(|source| !source.is_empty())
+            .ok_or_else(|| {
+                JobError::Other(format!(
+                    "the data directory of {container} is mounted in a way no helper container can reach"
+                ))
+            })?;
+        if plain_path && !is_plain_path(source) {
             return Err(JobError::Other(format!(
                 "the data directory of {container} is mounted from '{source}', which is not a \
                  plain absolute path"

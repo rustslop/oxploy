@@ -26,8 +26,28 @@ test("the Proxy page opens with the rebuild, wildcard and checks controls", asyn
 	await page.waitForTimeout(2_000);
 	expect(certificateRequests.length).toBe(1);
 
-	await page.getByRole("button", { name: "Rebuild every route" }).click();
-	await expect(page.getByText(/Writing every route again is queued/)).toBeVisible({ timeout: 30_000 });
+	// A deploy before this spec may still be reconciling the routes, which the
+	// rebuild button answers 409 for; click again until ours is the one queued.
+	await expect
+		.poll(
+			async () => {
+				if (
+					await page
+						.getByText(/Writing every route again is queued/)
+						.isVisible()
+						.catch(() => false)
+				)
+					return true;
+				await page
+					.getByRole("button", { name: "Rebuild every route" })
+					.click({ timeout: 5_000 })
+					.catch(() => {});
+				await page.waitForTimeout(2_000);
+				return false;
+			},
+			{ timeout: 120_000 },
+		)
+		.toBe(true);
 
 	await page.getByRole("button", { name: "Run the certificate expiry check" }).click();
 	await expect(page.getByText(/Checked \d+ certificates:/)).toBeVisible({ timeout: 30_000 });

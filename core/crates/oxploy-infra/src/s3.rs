@@ -1056,7 +1056,7 @@ impl LocalStore {
         Ok(path)
     }
 
-    fn io_err(&self, key: &str, error: &std::io::Error) -> S3Error {
+    fn io_err(key: &str, error: &std::io::Error) -> S3Error {
         if error.kind() == std::io::ErrorKind::NotFound {
             Self::not_found(key)
         } else {
@@ -1100,7 +1100,7 @@ impl LocalStore {
     /// When the object is not there or cannot be read.
     pub async fn get_object_stream(&self, key: &str) -> Result<ObjectStream, S3Error> {
         let path = self.object_path(key)?;
-        let file = tokio::fs::File::open(&path).await.map_err(|e| self.io_err(key, &e))?;
+        let file = tokio::fs::File::open(&path).await.map_err(|e| Self::io_err(key, &e))?;
         Ok(ObjectStream::Local(file))
     }
 
@@ -1111,7 +1111,7 @@ impl LocalStore {
     /// When the object is not there or cannot be read.
     pub async fn get_object(&self, key: &str) -> Result<Vec<u8>, S3Error> {
         let path = self.object_path(key)?;
-        tokio::fs::read(&path).await.map_err(|e| self.io_err(key, &e))
+        tokio::fs::read(&path).await.map_err(|e| Self::io_err(key, &e))
     }
 
     /// Delete one object; a missing object is not an error.
@@ -1124,7 +1124,7 @@ impl LocalStore {
         match tokio::fs::remove_file(&path).await {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(self.io_err(key, &e)),
+            Err(e) => Err(Self::io_err(key, &e)),
         }
     }
 
@@ -1140,7 +1140,7 @@ impl LocalStore {
                 Ok(meta) if meta.is_file() => Ok(Some(meta.len())),
                 Ok(_) => Ok(None),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(self.io_err(key, &e)),
+                Err(e) => Err(Self::io_err(key, &e)),
             },
         }
     }
@@ -1189,7 +1189,7 @@ impl LocalStore {
             })),
             Ok(_) => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(self.io_err(key, &e)),
+            Err(e) => Err(Self::io_err(key, &e)),
         }
     }
 
@@ -1208,7 +1208,7 @@ impl LocalStore {
             Err(e) => return Err(e),
         };
         let mut buf = vec![0u8; take];
-        let read = file.read(&mut buf).await.map_err(|e| self.io_err(key, &e))?;
+        let read = file.read(&mut buf).await.map_err(|e| Self::io_err(key, &e))?;
         buf.truncate(read);
         Ok(Some(buf))
     }

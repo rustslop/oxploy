@@ -219,3 +219,27 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod serves_image_tests {
+    use super::*;
+
+    #[test]
+    fn registry_serves_image_matches_docker_rules() {
+        assert!(registry_serves_image(
+            "https://registry.example.com",
+            "registry.example.com/my/img:1"
+        ));
+        assert!(registry_serves_image("registry.example.com/", "registry.example.com/my/img"));
+        assert!(!registry_serves_image("registry.example.com", "docker.io/library/nginx"));
+        assert!(registry_serves_image("https://index.docker.io/v1/", "nginx:latest"));
+        assert!(registry_serves_image("docker.io", "myuser/app"));
+        assert!(registry_serves_image("ghcr.io", "ghcr.io/owner/app"));
+        assert!(!registry_serves_image("ghcr.io", "owner/app"));
+        assert!(registry_serves_image("localhost:5000", "localhost:5000/img"));
+        assert!(registry_serves_image("https://Registry.Example.COM", "registry.example.com/img"));
+        assert_eq!(registry_host("https://Registry.Example.COM/"), "registry.example.com");
+        assert_eq!(registry_of_image("nginx"), "docker.io");
+        assert_eq!(registry_of_image("quay.io/org/img"), "quay.io");
+    }
+}

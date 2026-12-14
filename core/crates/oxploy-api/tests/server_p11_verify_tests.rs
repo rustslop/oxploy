@@ -784,3 +784,31 @@ async fn swarm_and_image_routes_reach_the_daemon() {
     let (status, body) = call(&state, "GET", "/swarm/secrets?server_id=local").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
 }
+
+#[tokio::test]
+async fn build_cache_of_the_named_server() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    // The local server's build cache, read from its daemon by name: where
+    // the host's docker CLI has buildx it answers the daemon's records; a
+    // CLI without it (the testbed's) is a server error, never fabricated
+    // records.
+    let (status, body) = call(&state, "GET", "/docker/build-cache?server_id=local").await;
+    if status == StatusCode::OK {
+        assert!(body.is_array(), "{body}");
+    } else {
+        assert!(status.is_server_error(), "{body}");
+    }
+    // A dead remote server is an error, never the panel host's records.
+    insert_server(&state, "srv-cache-dead", "127.0.0.1", 1, &org).await;
+    let (status, body) = call(&state, "GET", "/docker/build-cache?server_id=srv-cache-dead").await;
+    assert_ne!(
+        status,
+        StatusCode::OK,
+        "a dead remote must not answer with the local cache: {body}"
+    );
+    assert!(status.is_server_error(), "{body}");
+}

@@ -8808,3 +8808,52 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod auth_for_image_tests {
+    use super::*;
+
+    #[test]
+    fn auth_for_image_prefers_the_applications_then_the_attached_match() {
+        let app_auth = RegistryAuth::new(
+            "https://app.example.com".to_owned(),
+            "appuser".to_owned(),
+            "apppass".to_owned(),
+        );
+        let attached_match = RegistryAuth::new(
+            "https://registry.example.com".to_owned(),
+            "bot".to_owned(),
+            "secret".to_owned(),
+        );
+        let attached_other =
+            RegistryAuth::new("https://ghcr.io".to_owned(), "bot".to_owned(), "secret".to_owned());
+        let attached_invalid = RegistryAuth::new(
+            "https://registry.example.com".to_owned(),
+            String::new(),
+            String::new(),
+        );
+        let image = "registry.example.com/my/img:1";
+        // The application's own registry wins over every attached one.
+        let app_picked =
+            auth_for_image(Some(&app_auth), std::slice::from_ref(&attached_match), image);
+        assert!(app_picked.is_some());
+        let Some(picked_app) = app_picked else {
+            return;
+        };
+        assert_eq!(picked_app.username, "appuser");
+        assert_eq!(picked_app.registry_url, "https://app.example.com");
+        // Without one, the attached registry that serves the image is picked,
+        // skipping registries that serve something else and invalid ones.
+        let attached = [attached_other, attached_invalid, attached_match];
+        let picked_opt = auth_for_image(None, &attached, image);
+        assert!(picked_opt.is_some());
+        let Some(picked) = picked_opt else {
+            return;
+        };
+        assert_eq!(picked.username, "bot");
+        assert_eq!(picked.registry_url, "https://registry.example.com");
+        // No registry serves the image: none.
+        assert!(auth_for_image(None, &attached[..1], image).is_none());
+        assert!(auth_for_image(None, &[], image).is_none());
+    }
+}

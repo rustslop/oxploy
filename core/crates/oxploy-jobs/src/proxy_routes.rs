@@ -949,6 +949,10 @@ pub async fn write_initial_config(
     data_dir: &str,
 ) -> Result<(), ProxyRouteError> {
     let config = proxy.initial_config();
+    // The paths are on the server the context names: the panel's own data
+    // directory where that is the panel host, and the tree provisioning
+    // makes (SRV-003) on any other server.
+    let data_dir = if ctx.is_local() { data_dir } else { "/etc/oxploy" };
     for directory in &config.directories {
         let path = Path::new(data_dir).join(directory);
         ctx.create_dir_all(&path)
@@ -1134,7 +1138,7 @@ async fn proxy_container_spec(
     data_dir: &str,
     proxy_type: ProxyType,
 ) -> Option<ProxyContainerSpec> {
-    let base = Path::new(data_dir);
+    let base = Path::new(if ctx.is_local() { data_dir } else { "/etc/oxploy" });
     let network = oxploy_domain::compose::OXPLOY_NETWORK;
     match proxy_type {
         ProxyType::Traefik => {

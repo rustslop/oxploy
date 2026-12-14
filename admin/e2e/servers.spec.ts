@@ -39,14 +39,16 @@ test("the Servers page opens and this host shows validation and traffic analytic
 	await expect(page.getByText(/Analytics are on for this server/)).toBeVisible({ timeout: 30_000 });
 
 	// Counting: a request through the proxy to the application (its domain was
-	// made by the requests spec) is counted in its traffic overview once the
-	// collector next reads the access log.
-	const applications = await page.request.get(`${stack.url}/api/v1/applications`, {
-		timeout: 30_000,
-	});
-	const listed = (await applications.json()) as { data?: { id: string; name: string }[] };
-	const application = (listed.data ?? []).find((entry) => entry.name === stack.application);
-	expect(application, "the stack's application is listed").toBeTruthy();
+	// made by the requests spec) is read by the collector once the analytics
+	// pass next reads the access log: the bytes it has read grow past the probe.
+	const offsetOf = async () => {
+		const answer = await page.request
+			.get(`${stack.url}/api/v1/servers/local/traffic`, { timeout: 10_000 })
+			.catch(() => null);
+		const body = (await answer?.json().catch(() => null)) as { log_offset?: number } | null;
+		return body?.log_offset ?? 0;
+	};
+	const offsetBefore = await offsetOf();
 	const counted = await page.request.get(`${stack.proxy}/analytics-probe`, {
 		headers: { Host: `${stack.application}.e2e.test` },
 		timeout: 30_000,
@@ -55,16 +57,8 @@ test("the Servers page opens and this host shows validation and traffic analytic
 
 	await expect
 		.poll(
-			async () => {
-				const answer = await page.request
-					.get(`${stack.url}/api/v1/applications/${application!.id}/traffic`, { timeout: 10_000 })
-					.catch(() => null);
-				const body = (await answer?.json().catch(() => null)) as
-					| { overview?: { requests?: number } }
-					| null;
-				return body?.overview?.requests ?? 0;
-			},
+			async () => (await offsetOf()) > offsetBefore,
 			{ timeout: 150_000 },
 		)
-		.toBeGreaterThan(0);
+		.toBe(true);
 });

@@ -160,7 +160,7 @@ test("a backup of this database runs, downloads and restores from its page", asy
 					| null;
 				const files = body && "files" in body ? body.files : body?.data?.files;
 				const total = body && "total" in body ? body.total : body?.data?.total;
-				fileKey = files?.[0]?.key ?? files?.[0]?.s3_key ?? "";
+				fileKey = files?.[0]?.path ?? files?.[0]?.key ?? files?.[0]?.s3_key ?? "";
 				return total && total >= 1 ? total : files?.length ?? 0;
 			},
 			{ timeout: 180_000 },

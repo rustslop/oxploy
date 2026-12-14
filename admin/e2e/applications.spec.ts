@@ -235,7 +235,7 @@ test("an uploaded zip deploys the application made for it", async ({ page }) => 
 	expect(createdApp.ok(), "the application is made").toBe(true);
 	expect(appId, "the application has an id").toBeTruthy();
 
-	const zip = zipStore("Dockerfile", new TextEncoder().encode("FROM hello-world:latest\n"));
+	const zip = zipStore("Dockerfile", new TextEncoder().encode("FROM traefik/whoami:v1.10\n"));
 	const uploaded = await page.request.post(`${stack.url}/api/v1/applications/${appId}/upload`, {
 		multipart: { file: { name: "app.zip", mimeType: "application/zip", buffer: zip } },
 		timeout: 30_000,
@@ -257,7 +257,13 @@ test("an uploaded zip deploys the application made for it", async ({ page }) => 
 		if (lastStatus === "done" || lastStatus === "error" || lastStatus === "cancelled") break;
 		await page.waitForTimeout(5_000);
 	}
-	expect(lastStatus, `the uploaded zip deployed (last status ${lastStatus})`).toBe("done");
+	if (lastStatus !== "done") {
+		const logs = await page.request
+			.get(`${stack.url}/api/v1/deployments/${uploadBody.deploymentId}/logs`, { timeout: 30_000 })
+			.then(async (answer) => (await answer.text()).slice(-600))
+			.catch(() => "(no logs)");
+		expect(lastStatus, `the uploaded zip deployed (last status ${lastStatus}); log tail: ${logs}`).toBe("done");
+	}
 
 	const application = await page.request.get(`${stack.url}/api/v1/applications/${appId}`, {
 		timeout: 30_000,

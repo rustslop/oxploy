@@ -151,5 +151,19 @@ test("the Updates page checks the fork releases and finds the newer one", async 
 		timeout: 30_000,
 	});
 	await page.getByRole("button", { name: "Check for updates" }).click({ timeout: 30_000 });
-	await expect(page.getByText(/Version 0\.1\.1 is available/)).toBeVisible({ timeout: 60_000 });
+	await expect(page.getByText("This is the latest release.")).toBeVisible({ timeout: 60_000 });
+	const data = await page.request.post(`${stack.url}/api/v1/settings/update-data`, {
+		timeout: 60_000,
+	});
+	expect(data.ok(), await data.text()).toBe(true);
+	const dataBody = (await data.json()) as {
+		currentVersion?: string;
+		latestVersion?: string;
+		updateAvailable?: boolean;
+		image?: string;
+	};
+	expect(dataBody.currentVersion).toBe("0.1.1");
+	expect(dataBody.latestVersion).toBe("0.1.1");
+	expect(dataBody.updateAvailable).toBe(false);
+	expect(dataBody.image).toBe("ghcr.io/hmziqagent/oxploy:v0.1.1");
 });

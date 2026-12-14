@@ -205,7 +205,11 @@ test("the Compose page lists its own backups alone", async ({ page }) => {
 		return id;
 	};
 	const composeBackupId = await makeBackup("compose", compose!.id, "0 3 * * *");
-	const applicationBackupId = await makeBackup("application", application!.id, "0 4 * * *");
+	const databases = await page.request.get(`${stack.url}/api/v1/postgres`, { timeout: 30_000 });
+	const dbBody = (await databases.json()) as { data?: { id: string; name: string }[] };
+	const database = (dbBody.data ?? []).find((entry) => entry.name === stack.database);
+	expect(database, "the stack's database is listed").toBeTruthy();
+	const applicationBackupId = await makeBackup("postgres", database!.id, "0 4 * * *");
 
 	const listed = await page.request.get(
 		`${stack.url}/api/v1/backups?app_name=${encodeURIComponent(compose!.app_name!)}`,

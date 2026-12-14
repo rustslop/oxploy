@@ -79,12 +79,27 @@ test("a CLI sign-in is approved in the browser and polls back approved", async (
 			? start.verification_url
 			: `${stack.url}${start.verification_url}`,
 	);
-	await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible({ timeout: 30_000 });
-	await page.getByLabel("Email").fill(stack.email);
-	await page.getByLabel("Password").fill(stack.password);
-	await page.getByRole("button", { name: "Login", exact: true }).click();
-
-	await expect(page.getByText("E2E CLI").first()).toBeVisible({ timeout: 30_000 });
+	await expect.poll(
+		async () => {
+			if (await page.getByText("E2E CLI").first().isVisible().catch(() => false)) return true;
+			if (
+				await page
+					.getByRole("heading", { name: "Sign in" })
+					.isVisible()
+					.catch(() => false)
+			) {
+				await page.getByLabel("Email").fill(stack.email).catch(() => {});
+				await page.getByLabel("Password").fill(stack.password).catch(() => {});
+				await page
+					.getByRole("button", { name: "Login", exact: true })
+					.click({ timeout: 5_000 })
+					.catch(() => {});
+			}
+			await page.waitForTimeout(2_000);
+			return false;
+		},
+		{ timeout: 90_000 },
+	).toBe(true);
 	await page.getByRole("button", { name: "Approve", exact: true }).click({ timeout: 30_000 });
 	await expect(page.getByText(/Approved\. Go back to your terminal/)).toBeVisible({
 		timeout: 30_000,

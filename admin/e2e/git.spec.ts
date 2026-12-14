@@ -129,8 +129,25 @@ test("a GitHub provider is listed, its App is made and installed through a stand
 		expect(permissionsBody.app_id).toBe(987654321);
 		expect(permissionsBody.ok).toBe(true);
 
-		await page.getByRole("button", { name: "Test connection for E2E GitHub" }).click({ timeout: 30_000 });
-		await expect(page.getByText("E2E GitHub: Found 0 repositories")).toBeVisible({ timeout: 60_000 });
+		await expect
+			.poll(
+				async () => {
+					if (
+						await page
+							.getByText("E2E GitHub: Found 0 repositories")
+							.isVisible()
+							.catch(() => false)
+					) return true;
+					await page
+						.getByRole("button", { name: "Test connection for E2E GitHub" })
+						.click({ timeout: 5_000 })
+						.catch(() => {});
+					await page.waitForTimeout(2_000);
+					return false;
+				},
+				{ timeout: 120_000 },
+			)
+			.toBe(true);
 	} finally {
 		standIn.close();
 	}

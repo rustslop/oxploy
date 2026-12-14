@@ -74,7 +74,7 @@ test("a destructive action asks for the step-up confirmation and then goes throu
 			timeout: 30_000,
 		});
 		await page.getByLabel("Password").fill(stack.password);
-		await page.getByRole("button", { name: "Confirm", exact: true }).click({ timeout: 30_000 });
+		await page.getByLabel("Password").press("Enter");
 
 		await expect(page.getByText("E2E_STEPUP", { exact: true }).first()).toBeHidden({
 			timeout: 30_000,

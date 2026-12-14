@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 #[derive(Clone, Default)]
 struct Fake {
     records: Arc<Mutex<Vec<Value>>>,
+    /// When set, the next record listing waits on it (S28 staging).
+    hold_list: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
 
 fn record_json(id: &str, zone: &str, body: &Value) -> Value {
@@ -50,6 +52,9 @@ async fn list_records(
     Path(zone): Path<String>,
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Json<Value> {
+    if let Some(hold) = fake.hold_list.lock().unwrap().take() {
+        hold.notified().await;
+    }
     let all = fake.records.lock().unwrap().clone();
     let name = query.get("name").cloned().unwrap_or_default();
     let of_type = query.get("type").cloned();
@@ -453,4 +458,73 @@ async fn dns_check_warning_on_domain_create() {
     let warning = answer.pointer("/dns_check/warning").and_then(Value::as_str).unwrap_or("");
     assert!(!warning.is_empty(), "{answer}");
     assert!(warning.contains("missing.example.invalid"), "{warning}");
+}
+
+#[tokio::test]
+async fn managed_dns_a_pass_begun_for_a_stale_address_never_puts_the_record_back() {
+    if common::skip_without_database().await {
+        return;
+    }
+    let fx = fixture().await;
+    // The panel record Oxploy made at the fixture address.
+    let (status, answer) = call(
+        &fx.state,
+        "PATCH",
+        "/settings",
+        Some(&fx.token),
+        Some(&json!({ "host": "panel.example.com" }).to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(records_at(&fx.fake, "panel.example.com").len(), 1);
+
+    // The next listing holds: a pass begun for 1.2.3.20 waits inside
+    // it, holding the host lock, while the address moves on to .30.
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *fx.fake.hold_list.lock().unwrap() = Some(hold.clone());
+    let state1 = fx.state.clone();
+    let token1 = fx.token.clone();
+    let first = tokio::spawn(async move {
+        call(
+            &state1,
+            "PATCH",
+            "/settings",
+            Some(&token1),
+            Some(&json!({ "server_ip": "1.2.3.20" }).to_string()),
+        )
+        .await
+    });
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let state2 = fx.state.clone();
+    let token2 = fx.token.clone();
+    let second = tokio::spawn(async move {
+        call(
+            &state2,
+            "PATCH",
+            "/settings",
+            Some(&token2),
+            Some(&json!({ "server_ip": "1.2.3.30" }).to_string()),
+        )
+        .await
+    });
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    hold.notify_one();
+    let (first, second) = tokio::join!(first, second);
+    let (_, first_answer) = first.expect("first pass task");
+    let (_, second_answer) = second.expect("second pass task");
+    assert_eq!(
+        first_answer.pointer("/managed_dns/status").and_then(Value::as_str),
+        Some("updated"),
+        "{first_answer}"
+    );
+    assert_eq!(
+        second_answer.pointer("/managed_dns/status").and_then(Value::as_str),
+        Some("updated"),
+        "{second_answer}"
+    );
+    // The record ends at the address the server has now, never back
+    // at the one the first pass began with.
+    let got = records_at(&fx.fake, "panel.example.com");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].get("content").and_then(Value::as_str), Some("1.2.3.30"), "{got:?}");
 }

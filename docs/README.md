@@ -25,13 +25,13 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 604 | 339 | 178 | 87 | 56% |
-| Dokploy | 314 | 249 | 60 | 5 | 79% |
-| Coolify | 344 | 224 | 111 | 9 | 65% |
+| **All reference features** | 604 | 343 | 174 | 87 | 57% |
+| Dokploy | 314 | 251 | 58 | 5 | 80% |
+| Coolify | 344 | 228 | 107 | 9 | 66% |
 | Komodo | 84 | 46 | 25 | 13 | 55% |
-| Pier | 108 | 72 | 17 | 19 | 67% |
+| Pier | 108 | 73 | 16 | 19 | 68% |
 | Temps | 129 | 53 | 18 | 58 | 41% |
-| Ployer | 38 | 27 | 11 | 0 | 71% |
+| Ployer | 38 | 28 | 10 | 0 | 74% |
 | Oxploy engineering (O) | 310 | 186 | 120 | 4 | 60% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
@@ -48,7 +48,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P05 | [Applications and builds](plans/05-applications.md) | 33 | 91 | 50 | 41 | 0 | 55% | 51 | P00, P01, P02, P03, P04, P10 |
 | P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 21 | 35 | 0 | 38% | 41 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 22 | 49 | 13 | 34 | 2 | 27% | 69 | P00, P01, P02, P03, P04, P09 |
-| P08 | [Backups and restore](plans/08-backups.md) | 12 | 30 | 8 | 20 | 2 | 27% | 33 | P00, P01, P02, P03, P07, P13 |
+| P08 | [Backups and restore](plans/08-backups.md) | 12 | 30 | 9 | 19 | 2 | 30% | 33 | P00, P01, P02, P03, P07, P13 |
 | P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 32 | 71 | 20 | 51 | 0 | 28% | 62 | P00, P01, P02, P03, P04, P11, P13 |
 | P10 | [Git providers and webhooks](plans/10-git-providers.md) | 60 | 76 | 76 | 0 | 0 | 100% | 0 | P00, P01 |
 | P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 17 | 59 | 22 | 37 | 0 | 37% | 70 | P00, P01, P02, P03, P13 |
@@ -56,7 +56,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P13 | [Notifications](plans/13-notifications.md) | 5 | 32 | 32 | 0 | 0 | 100% | 0 | P00, P01, P02 |
 | P14 | [Identity and access](plans/14-identity-access.md) | 12 | 40 | 38 | 2 | 0 | 95% | 11 | P00, P01, P13 |
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 9 | 24 | 24 | 0 | 0 | 100% | 0 | P00, P01, P02, P03 |
-| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 16 | 35 | 26 | 9 | 0 | 74% | 19 | P00, P01, P02, P03, P08, P14 |
+| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 16 | 35 | 29 | 6 | 0 | 83% | 19 | P00, P01, P02, P03, P08, P14 |
 | P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 28 | 46 | 16 | 30 | 0 | 35% | 53 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
 | P18 | [Release 1.0](plans/18-release.md) | 10 | 10 | 6 | 2 | 2 | 60% | 15 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |

@@ -783,10 +783,11 @@ impl S3Service {
 // ObjectStore: S3, or the server's own disk for a local-only backup (P08.S03)
 // ---------------------------------------------------------------------------
 
-/// The store a backup reads and writes: an S3 destination, or the local
-/// disk under the data directory for a backup with no destination
-/// (`destination_id` empty, BAK-016). The backup and restore jobs speak
-/// this one surface to either.
+/// The store a backup reads and writes (P08.S03).
+///
+/// An S3 destination, or the local disk under the data directory for a
+/// backup with no destination (`destination_id` empty, BAK-016). The
+/// backup and restore jobs speak this one surface to either.
 #[derive(Debug, Clone)]
 pub enum ObjectStore {
     /// An S3-compatible destination.
@@ -1031,7 +1032,7 @@ impl LocalStore {
         &self.root
     }
 
-    fn not_found(&self, key: &str) -> S3Error {
+    fn not_found(key: &str) -> S3Error {
         S3Error::NotFound { bucket: "local".to_owned(), key: key.to_owned() }
     }
 
@@ -1045,19 +1046,19 @@ impl LocalStore {
                 continue;
             }
             if segment == ".." || segment.contains('\\') {
-                return Err(self.not_found(key));
+                return Err(Self::not_found(key));
             }
             path.push(segment);
         }
         if path == self.root {
-            return Err(self.not_found(key));
+            return Err(Self::not_found(key));
         }
         Ok(path)
     }
 
     fn io_err(&self, key: &str, error: &std::io::Error) -> S3Error {
         if error.kind() == std::io::ErrorKind::NotFound {
-            self.not_found(key)
+            Self::not_found(key)
         } else {
             S3Error::BodyReadError(format!("local object {key}: {error}"))
         }
@@ -1164,7 +1165,7 @@ impl LocalStore {
             }
         };
         let mut found = Vec::new();
-        collect_objects(&self.root, &base, &mut found);
+        collect_objects(&self.root, &base, &mut found).await;
         found.retain(|object| object.key.starts_with(prefix));
         found.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(found)
@@ -1224,14 +1225,18 @@ impl LocalStore {
 }
 
 /// Every file under `dir`, as objects keyed from `root`.
-fn collect_objects(root: &std::path::Path, dir: &std::path::Path, found: &mut Vec<ObjectInfo>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
+async fn collect_objects(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    found: &mut Vec<ObjectInfo>,
+) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else { return };
+    while let Ok(Some(entry)) = entries.next_entry().await {
         let path = entry.path();
         if path.is_dir() {
-            collect_objects(root, &path, found);
+            Box::pin(collect_objects(root, &path, found)).await;
         } else if path.is_file()
-            && let Ok(meta) = entry.metadata()
+            && let Ok(meta) = entry.metadata().await
         {
             let key = path
                 .strip_prefix(root)

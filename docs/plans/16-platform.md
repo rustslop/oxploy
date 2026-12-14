@@ -75,7 +75,7 @@
 - **Size:** S
 
 ### P16.S04 — Safe updates
-- **Features:** PLT-003, PLT-004, PLT-005, PLT-020, BAK-018
+- **Features:** PLT-004
 - **Depends on:** P08.S01, P00.S08
 - **Refs:** `ref/coolify/app/Actions/Server/UpdateCoolify.php`, `ref/coolify/app/Jobs/UpdateCoolifyJob.php`, `ref/coolify/app/Jobs/CheckForUpdatesJob.php`, `ref/coolify/app/Services/ChangelogService.php`
 - **Do:** Panel updates run through a detached updater container, so the panel can restart itself safely. Sequence: back up the database, pull the pinned image, run migrations, health check, and on failure restore the image and the backup. Migrations stay forward-only, so restoring the backup is the rollback. Add a schedule toggle, a window, and a changelog view. Test upgrade from the previous release in CI.
@@ -83,6 +83,7 @@
 - **Verify:** `just e2e update_rollback update_from_previous`
 - **Size:** L
 - **Implemented:** 2026-12-09. Verification is deferred to the final pass (D-21). Not done: the sentence "Test upgrade from the previous release in CI", since the scenarios `update_rollback` and `update_from_previous` are not written and no CI job runs them, so `just e2e update_rollback update_from_previous` answers "unknown scenario"; and the changelog page, which is P17.S10's. Check first that an update to a deliberately broken image puts the previous panel back with its data.
+- **Done, 2026-12-14:** PLT-003, PLT-005, PLT-020 and BAK-018 are verified (see their rows; CI runs 49389787516 and 49393700551: a broken image rolls back with the dump restored and the marker project and file intact, the upgrade to signed v0.1.3 finishes healthy with its data intact, and release check + changelog follow the mirror overrides). PLT-004 stays 🟡: the settings, window and logic are proven, but a live scheduled auto-update firing has not been run.
 
 ### P16.S11 — A compose install keeps the panel's data dir
 - **Features:** PLT-029

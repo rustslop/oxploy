@@ -653,3 +653,80 @@ async fn check_volume_backups(
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use oxploy_infra::db::entities::enums::{BackupType, DatabaseType};
+    use oxploy_infra::db::services::infra::{create_backup, create_destination};
+    use oxploy_test_support::db::create_test_db;
+    use oxploy_test_support::skip_without_database;
+    use sea_orm::ActiveModelTrait;
+
+    /// One scheduled Postgres backup made `age` before now, with no run.
+    async fn overdue_backup(
+        db: &DatabaseConnection,
+        destination_id: &str,
+        app_name: &str,
+        age: time::Duration,
+    ) -> backup::Model {
+        let made = create_backup(
+            db,
+            app_name.to_owned(),
+            "* * * * *".to_owned(),
+            "app".to_owned(),
+            String::new(),
+            destination_id.to_owned(),
+            BackupType::Database,
+            DatabaseType::Postgres,
+        )
+        .await
+        .unwrap();
+        let mut active: backup::ActiveModel = made.clone().into();
+        active.created_at = Set(OffsetDateTime::now_utc() - age);
+        active.update(db).await.unwrap();
+        made
+    }
+
+    /// P08.S04, BAK-014: an enabled schedule with no success within 1.5
+    /// times its one-minute interval alerts once, a fresh schedule does
+    /// not, and the next pass does not alert again for the same miss.
+    #[tokio::test]
+    async fn a_missed_schedule_alerts_once_and_a_fresh_one_does_not() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db().await;
+        let destination = create_destination(
+            &db,
+            "s3".to_owned(),
+            "any".to_owned(),
+            "any".to_owned(),
+            "e2e-missed".to_owned(),
+            "us-east-1".to_owned(),
+            "http://127.0.0.1:9".to_owned(),
+            "org-1".to_owned(),
+        )
+        .await
+        .unwrap();
+        let overdue =
+            overdue_backup(&db, &destination.destination_id, "pgmissed", time::Duration::hours(1))
+                .await;
+        let fresh =
+            overdue_backup(&db, &destination.destination_id, "pgfresh", time::Duration::seconds(5))
+                .await;
+
+        let first = check_missing_backups(&db).await;
+        assert_eq!(first.alerted, 1, "one overdue schedule alerts: {first:?}");
+        let stored =
+            backup::Entity::find_by_id(overdue.backup_id.clone()).one(&db).await.unwrap().unwrap();
+        assert!(stored.missing_alert_sent_at.is_some(), "the alert is recorded on the row");
+        let stored_fresh =
+            backup::Entity::find_by_id(fresh.backup_id.clone()).one(&db).await.unwrap().unwrap();
+        assert!(stored_fresh.missing_alert_sent_at.is_none(), "the fresh schedule is not alerted");
+
+        let second = check_missing_backups(&db).await;
+        assert_eq!(second.alerted, 0, "the same miss never alerts twice: {second:?}");
+    }
+}

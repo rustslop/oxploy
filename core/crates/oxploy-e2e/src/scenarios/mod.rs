@@ -15,6 +15,7 @@ pub mod app_stop_start_delete;
 pub mod backup_history;
 pub mod backup_options;
 pub mod backup_restore_postgres;
+pub mod backup_safety_net;
 pub mod compose_raw_with_domain;
 pub mod crash_recovery;
 pub mod db_lifecycle;
@@ -132,6 +133,11 @@ pub fn all() -> Vec<Scenario> {
             "A signed download link works and then expires; a destination keeps only the S3 flags the client reads",
             backup_options::run,
         ),
+        Scenario::runnable(
+            "backup_safety_net",
+            "A replica holds a copy; a blocked destination raises one alert and recovery clears it",
+            backup_safety_net::run,
+        ),
     ]
 }
 
@@ -208,6 +214,7 @@ mod tests {
         expected.push("backup_history");
         expected.push("volume_backup_restore");
         expected.push("backup_options");
+        expected.push("backup_safety_net");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -264,6 +271,7 @@ mod tests {
                         | "backup_history"
                         | "volume_backup_restore"
                         | "backup_options"
+                        | "backup_safety_net"
                 )
             })
             .collect();

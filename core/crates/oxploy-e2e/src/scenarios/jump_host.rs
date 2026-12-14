@@ -1,6 +1,7 @@
-//! A server behind a jump host deploys successfully (P03.S07): node C is
-//! registered with node B as its `jump_server_id`, reached through B over
-//! SSH `direct-tcpip`, and an application assigned to it lands only there.
+//! A server behind a jump host deploys successfully (P03.S07).
+//!
+//! Node C is registered with node B as its `jump_server_id`, reached through
+//! B over SSH `direct-tcpip`, and an application assigned to it lands only there.
 
 use std::time::Duration;
 

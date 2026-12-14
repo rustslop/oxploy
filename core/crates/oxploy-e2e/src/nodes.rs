@@ -53,10 +53,9 @@ impl Node {
     #[must_use]
     pub const fn other(self) -> Self {
         match self {
-            Self::A => Self::B,
-            Self::B => Self::A,
             // Placement pairs are A/B; node C is asked about directly.
-            Self::C => Self::B,
+            Self::A | Self::C => Self::B,
+            Self::B => Self::A,
         }
     }
 }

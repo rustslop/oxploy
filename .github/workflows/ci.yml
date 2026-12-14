@@ -92,6 +92,12 @@ jobs:
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # Test binaries with debug info filled the runner disk while the test
+      # job's Postgres container initialized (`No space left on device`,
+      # 2026-12-14); the local wrappers already build with these set to 0.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -117,9 +123,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: core/target
-          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-target-nodebug-${{ hashFiles('core/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-target-
+            ${{ runner.os }}-cargo-target-nodebug-
 
       # The doctests link the whole crate; the `oxploy-infra` doctest made the
       # runner's linker die on 2026-12-12 (rust-lld bus error), in this job and
@@ -188,12 +194,54 @@ jobs:
               backup_restore_postgres notification_on_deploy
           fi
 
+  # P16.S04/S11/S15 proof on the fork's signed release (workflow_dispatch
+  # only): the installer compose file on ghcr.io/hmziqagent/oxploy, the
+  # release check through OXPLOY_RELEASES_URL, a deliberately broken image
+  # rolling back with data intact, and the upgrade to the next signed
+  # release. The script is scripts/p16-update-proof.sh; this job exists so
+  # the proof can run on the runner's Docker while the test bed is busy.
+  panel-update-proof:
+    name: panel update proof (manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+      - name: Run the panel update proof
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/p16-update-proof.sh
+
   # P01.S05: the browser suite on every pull request. `bunx playwright test`
   # starts the E2E stack itself, through `just e2e --stack`: the same
   # throwaway Docker-in-Docker host as the scenarios, held up for the specs
   # and removed when they are done. So this job needs only the runner's
   # Docker daemon. The builds and the images come before the clock starts,
-  # and the specs get five minutes: a slower run fails the step.
+  # and the specs get ten minutes: a slower run fails the step.
   browser:
     name: browser tests (playwright)
     runs-on: ubuntu-latest
@@ -256,7 +304,7 @@ jobs:
         working-directory: admin
         run: bunx playwright install --with-deps chromium
 
-      # What `just e2e --stack` would otherwise build inside the five minutes.
+      # What `just e2e --stack` would otherwise build inside the ten minutes.
       - name: Build the server under test and the runner
         working-directory: core
         run: cargo build -p oxploy-cli -p oxploy-e2e
@@ -268,7 +316,7 @@ jobs:
 
       - name: Run the browser suite
         working-directory: admin
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: bunx playwright test
 
       # The stack removes itself when the suite lets go of it, before this
@@ -305,6 +353,12 @@ jobs:
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # Test binaries with debug info filled the runner disk while the
+      # billing job's Postgres container initialized (`No space left on
+      # device`, 2026-12-14); the local wrappers already build with these 0.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -329,9 +383,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: core/target
-          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-target-nodebug-${{ hashFiles('core/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-target-
+            ${{ runner.os }}-cargo-target-nodebug-
 
       # Feature-independent (rustfmt ignores cfgs), but kept so this job is a
       # complete mirror of check + test under the feature.

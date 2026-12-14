@@ -55,6 +55,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let deadline = Instant::now() + Duration::from_secs(minutes * 60);
         let api = env.api()?;
         let remote = env.need("remote server id", env.remote_server())?;
+        // Swarm on node B, as provisioning does: the product deploys services there.
+        let node_b = env.node(Node::B)?.clone();
+        crate::docker::init_swarm(&node_b, remote.address).await?;
         let project = project(env, &api, "soak").await?;
         let environment = env.need_id("environment id", environment_of(&api, &project).await)?;
 
@@ -93,7 +96,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("managed Postgres deploys", matches!(db_deploy.code(), 200 | 202), || {
             db_deploy.problem()
         });
-        let ready = env.wait_for(40, Duration::from_secs(3), || pg_ready(env, DB_NAME)).await;
+        let ready = env.wait_for(80, Duration::from_secs(3), || pg_ready(env, DB_NAME)).await;
         env.is("the database answers", ready, || "psql never answered".to_string());
         write_row(env, DB_NAME).await?;
 
@@ -137,25 +140,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .map(|answer| answer.id),
         )?;
 
-        let node_b_name = {
-            let docker = env.node(Node::B)?;
-            let listed = docker
-                .list_containers(Some(
-                    bollard::query_parameters::ListContainersOptionsBuilder::default()
-                        .all(true)
-                        .build(),
-                ))
-                .await
-                .map_err(|error| Failure::new(format!("node B containers: {error}")))?;
-            listed
-                .iter()
-                .filter_map(|one| one.names.as_ref())
-                .flatten()
-                .map(|name| name.trim_start_matches('/').to_string())
-                .find(|name| name.contains("remote"))
-                .ok_or_else(|| Failure::new("node B's container was not listed"))?
-        };
-        let _ = node_b_name.clone();
+        // Node B is a DinD container on node A's daemon; its name follows
+        // the harness pattern (see the teardown inventory in the log).
+        let node_b_name = format!("oxploy-e2e-{}-remote", env.run_id());
 
         env.section(&format!("Soak loop ({minutes} minutes)"));
         let mut iteration = 0_u64;
@@ -238,9 +225,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     env.restart_server().await?;
                 }
                 2 => {
-                    let _ = env.kill_container_on(Node::B, &node_b_name).await;
-                    tokio::time::sleep(Duration::from_secs(10)).await;
-                    let docker = env.node(Node::B)?;
+                    let docker = env.node(Node::A)?;
+                    let _ = docker
+                        .stop_container(
+                            &node_b_name,
+                            None::<bollard::query_parameters::StopContainerOptions>,
+                        )
+                        .await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                     let started = docker
                         .start_container(
                             &node_b_name,

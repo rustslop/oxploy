@@ -1124,8 +1124,7 @@ mod tests {
             "oxploy-registry-dep-gone",
             "oxploy-git-key-dep-gone",
         ] {
-            let path =
-                if name.starts_with("oxploy-git-key") { temp.join(name) } else { temp.join(name) };
+            let path = temp.join(name);
             if name.starts_with("oxploy-git-key") {
                 std::fs::write(&path, "key").unwrap();
             } else {

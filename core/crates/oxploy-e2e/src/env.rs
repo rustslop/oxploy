@@ -26,6 +26,7 @@ use crate::docker::{ContainerExit, ExecResult, ServiceDetails, Throwaway};
 use crate::git::{GitRepo, GitServer};
 use crate::nodes::{Node, Placement, RemoteNode, RemoteServer, Topology};
 use crate::nodes::{REMOTE_ROLE, SSH_PORT, SSH_USER, SSHD_LOG};
+use crate::releases::Releases;
 use crate::report::Out;
 use crate::sink::Sink;
 use crate::{E2eError, Failure};
@@ -356,6 +357,7 @@ pub struct Env {
     postgres_port: Option<u16>,
     sink: Option<Sink>,
     git: Option<GitServer>,
+    releases: Option<Releases>,
     repos: HashMap<String, Arc<GitRepo>>,
     server: Option<Child>,
     admin: Option<ApiClient>,
@@ -406,6 +408,7 @@ impl Env {
             postgres_port: None,
             sink: None,
             git: None,
+            releases: None,
             repos: HashMap::new(),
             server: None,
             admin: None,
@@ -607,6 +610,16 @@ impl Env {
         format!("{}/api/v1/", self.url())
     }
 
+    /// The releases URL the panel is given: the stand-in's, or the fork's
+    /// own releases before the stand-in has started.
+    #[must_use]
+    pub fn releases_url(&self) -> String {
+        self.releases.as_ref().map_or_else(
+            || "https://api.github.com/repos/hmziqagent/oxploy/releases".to_owned(),
+            Releases::url,
+        )
+    }
+
     /// Where the server under test reaches the webhook sink.
     #[must_use]
     pub fn sink_url(&self) -> String {
@@ -685,6 +698,12 @@ impl Env {
     #[must_use]
     pub fn oidc_port(&self) -> Option<SocketAddr> {
         self.oidc_port
+    }
+
+    /// The S3 stand-in's address, where a destination under test points.
+    #[must_use]
+    pub fn s3(&self) -> Option<SocketAddr> {
+        self.s3
     }
 
     /// An HTTP client for requests of the scenario's own, such as the proxy.
@@ -1102,7 +1121,7 @@ impl Env {
             endpoint_config: None,
         };
         match host.connect_network(&network, request).await {
-            Ok(_) => {}
+            Ok(()) => {}
             Err(error) => {
                 if !error.to_string().contains("already exists") {
                     return Err(Failure::new(format!("node A could not join {network}: {error}")));
@@ -1856,6 +1875,7 @@ impl Env {
         self.repos = repos.iter().map(|(name, repo)| ((*name).to_owned(), repo.clone())).collect();
         self.git = Some(GitServer::start(&repos).await?);
         self.sink = Some(Sink::start().await?);
+        self.releases = Some(Releases::start().await?);
         Ok(())
     }
 
@@ -1876,6 +1896,13 @@ impl Env {
                 "OXPLOY_CLOUDFLARED_IMAGE".to_owned(),
                 "oxploy-e2e-fake-cloudflared:latest".to_owned(),
             ),
+            // The releases the panel checks against: the stack's stand-in,
+            // reached through the same OXPLOY_RELEASES_URL override a fork
+            // deployment uses for its own releases, so a run never waits on
+            // the real host's rate limits. Before the stand-in starts, the
+            // fork's releases are the fallback.
+            ("OXPLOY_RELEASES_URL".to_owned(), self.releases_url()),
+            ("OXPLOY_UPDATE_IMAGE_REPOSITORY".to_owned(), "ghcr.io/hmziqagent/oxploy".to_owned()),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));
@@ -1896,6 +1923,22 @@ impl Env {
             .envs(self.product_env())
             .output()
             .await?)
+    }
+
+    /// A command running the `oxploy` binary under test, with the environment's variables plus `envs`. A scenario that drives the CLI against the panel it brought up (`cli_everyday`) uses this; `envs` carries its `HOME`, so a saved login lands in the scenario's work dir.
+    pub(crate) fn product_command(&self, args: &[&str], envs: &[(&str, &str)]) -> Command {
+        let mut command = Command::new(&self.options.oxploy_bin);
+        command.args(args).envs(self.product_env()).envs(envs.iter().copied());
+        command
+    }
+
+    /// Run the `oxploy` binary under test to completion and collect its output.
+    pub(crate) async fn product_output(
+        &self,
+        args: &[&str],
+        envs: &[(&str, &str)],
+    ) -> Result<std::process::Output, Failure> {
+        Ok(self.product_command(args, envs).output().await?)
     }
 
     /// `text` with the database's password out of it: a command's error may
@@ -2291,6 +2334,9 @@ impl Env {
         }
         if let Some(sink) = self.sink.take() {
             sink.stop().await;
+        }
+        if let Some(releases) = self.releases.take() {
+            releases.stop().await;
         }
         match &self.host {
             None => self.out.line("== Teardown removed 0 container(s): no daemon was ever reached"),

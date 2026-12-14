@@ -58,6 +58,10 @@ pub struct Ready {
     /// application through the proxy, as the scenarios do. Absent where the
     /// host published no web port; the ready line then carries no proxy field.
     pub proxy: Option<String>,
+    /// Where the stack's S3 stand-in answers on this machine, for a
+    /// destination a browser spec makes. Absent where no S3 port was
+    /// published; the ready line then carries no s3 field.
+    pub s3: Option<String>,
 }
 
 impl Ready {
@@ -73,6 +77,7 @@ impl Ready {
             compose: COMPOSE.to_owned(),
             database: DATABASE.to_owned(),
             proxy: env.traefik().map(|addr| format!("http://{addr}")),
+            s3: env.s3().map(|addr| format!("http://{addr}")),
         }
     }
 
@@ -91,8 +96,12 @@ impl Ready {
             self.compose,
             self.database
         );
-        match &self.proxy {
+        let line = match &self.proxy {
             Some(proxy) => format!("{line} proxy={proxy}"),
+            None => line,
+        };
+        match &self.s3 {
+            Some(s3) => format!("{line} s3={s3}"),
             None => line,
         }
     }
@@ -161,6 +170,18 @@ async fn bring_up(env: &mut Env) -> Result<(), Failure> {
 /// pages have to render with nothing running.
 async fn seed(env: &mut Env) -> Result<(), Failure> {
     env.section("For the browser");
+    // A local template catalog, so the Templates page lists a template without a
+    // reachable registry (the listing refuses to serve the bundled catalog alone
+    // while the registry is down and no local catalog exists).
+    let templates_dir = env.data_dir().join("templates");
+    std::fs::create_dir_all(&templates_dir)
+        .map_err(|e| Failure::new(format!("local template catalog dir: {e}")))?;
+    std::fs::write(
+        templates_dir.join("meilisearch.json"),
+        r#"{"id":"meilisearch","name":"Meilisearch","description":"Search engine, from the local catalog the browser stack seeds so the Templates page lists it without a registry.","version":"0.1.0","logo":"","links":{"github":"https://github.com/meilisearch/meilisearch"},"tags":["search"]}"#,
+    )
+    .map_err(|e| Failure::new(format!("local template catalog file: {e}")))?;
+    env.pass("the stack has a local template catalog for its pages to list");
     let api = env.api()?;
     let project = project(env, &api, PROJECT).await?;
     env.pass("the stack has a project for its pages to list");
@@ -333,7 +354,7 @@ mod tests {
     /// this line is the one place it is written.
     const LINE: &str = "OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com \
                         password=made-up-for-this-line project=browser application=browser-app \
-                        compose=browser-compose database=browser-db proxy=http://127.0.0.1:8080";
+                        compose=browser-compose database=browser-db proxy=http://127.0.0.1:8080 s3=http://127.0.0.1:8333";
 
     fn stand_in(bind: Option<&str>, admin_dir: Option<&Path>) -> (Options, tempfile::TempDir) {
         let root = tempfile::tempdir().unwrap();
@@ -369,6 +390,7 @@ mod tests {
         // A stand-in environment never starts its Docker host, so it has no
         // published proxy port; the fixture's is the one a real stack carries.
         ready.proxy = Some("http://127.0.0.1:8080".to_owned());
+        ready.s3 = Some("http://127.0.0.1:8333".to_owned());
         // The password is the one this run made up, and the line carries it whole: the browser
         // suite has no other way to learn it.
         assert_eq!(ready.password, env.admin_password());

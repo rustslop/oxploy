@@ -1,6 +1,7 @@
-//! A domain on node B's application is written to node B's Traefik config
-//! and answered through node B's proxy, while node A's config has no entry
-//! (P03.S05). Provisioning node B through the API starts its proxy.
+//! A domain on node B answers through node B's proxy (P03.S05).
+//!
+//! The domain is written to node B's Traefik config while node A's config has
+//! no entry for it. Provisioning node B through the API starts its proxy.
 
 use std::time::Duration;
 

@@ -1,9 +1,9 @@
 //! P18.S07: the published upgrade path (REL-009).
 //!
 //! Brings the panel up as a container of the previous release image
-//! (`OXPLOY_E2E_PREVIOUS_IMAGE`, default the v0.1.0 image), seeds data
+//! (`OXPLOY_E2E_PREVIOUS_IMAGE`, default the v0.1.2 image), seeds data
 //! through its API, then runs `oxploy update --image
-//! OXPLOY_E2E_UPDATED_IMAGE` (default v0.1.1) inside it — the same swap
+//! OXPLOY_E2E_UPDATED_IMAGE` (default v0.1.3) inside it — the same swap
 //! the Settings page starts — and checks the panel answers again on the
 //! new image with the seeded data intact. Runs on the host daemon, not
 //! the harness's Docker-in-Docker: the swap recreates the panel

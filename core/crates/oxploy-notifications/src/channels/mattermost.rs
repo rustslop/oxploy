@@ -176,4 +176,52 @@ mod tests {
         .unwrap();
         assert!(sender.send(&message()).await.is_err());
     }
+
+    fn snapshot_message() -> NotificationMessage {
+        NotificationMessage::new("Deploy Finished", "app web deployed")
+            .severity(Severity::Warn)
+            .url("https://example.com/d/1")
+            .field("app", "web")
+            .field("status", "done")
+    }
+
+    #[test]
+    fn payload_snapshot_matches_documented_incoming_webhook_format() {
+        // Documented format: Markdown text with bold title, a pipe table
+        // (header + separator rows) for fields, a Markdown link, and the
+        // channel slug / username overrides (NTF-024).
+        let sender = MattermostSender::new(
+            reqwest::Client::new(),
+            "https://mm.example/hook",
+            Some("#ops-alerts"),
+            Some(" oxploy-bot "),
+        )
+        .unwrap();
+        assert_eq!(
+            sender.build_payload(&snapshot_message()),
+            serde_json::json!({
+                "text": "**⚠️ Deploy Finished**\n\napp web deployed\n\n| Field | Value |\n| --- | --- |\n| app | web |\n| status | done |\n\n[View Details](https://example.com/d/1)",
+                "channel": "ops-alerts",
+                "username": "oxploy-bot",
+            })
+        );
+    }
+
+    #[test]
+    fn payload_escapes_pipe_tables_and_omits_empty_overrides() {
+        let sender = MattermostSender::new(
+            reqwest::Client::new(),
+            "https://mm.example/hook",
+            Some("   "),
+            Some(""),
+        )
+        .unwrap();
+        let msg = NotificationMessage::new("T", "B").field("a|b", "x|y\nz");
+        let payload = sender.build_payload(&msg);
+        assert!(payload.get("channel").is_none());
+        assert!(payload.get("username").is_none());
+        let text = payload["text"].as_str().unwrap();
+        assert!(text.contains("a\\|b"), "pipe in a key is escaped: {text}");
+        assert!(text.contains("x\\|y<br>z"), "pipe and newline in a value are escaped: {text}");
+    }
 }

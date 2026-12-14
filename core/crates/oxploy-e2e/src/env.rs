@@ -36,6 +36,9 @@ const DIND_PORT: u16 = 2375;
 /// The port the proxy answers on inside the throwaway Docker host.
 const WEB_PORT: u16 = 80;
 
+/// The port the proxy answers TLS on inside the throwaway Docker host.
+const WEBSECURE_PORT: u16 = 443;
+
 /// The port Postgres listens on.
 const POSTGRES_PORT: u16 = 5432;
 
@@ -45,8 +48,11 @@ const S3_PORT: u16 = 8333;
 /// How many tries the throwaway containers get to answer, two seconds apart.
 const STARTUP_TRIES: usize = 90;
 
-/// How long the server gets to leave before it is killed.
-const SHUTDOWN: Duration = Duration::from_secs(20);
+/// How long the server gets to leave before it is killed. A server asked to
+/// stop while a job runs lets that job go only when its grace period (30 s)
+/// ends, and the pool then gets ten seconds more (P02.S06), so the wait must
+/// cover both.
+const SHUTDOWN: Duration = Duration::from_secs(60);
 
 /// How many lines of the server log a failed run prints.
 const LOG_LINES: usize = 80;
@@ -93,6 +99,9 @@ pub struct Options {
     /// of a privileged Docker host: the README says what that asks of the
     /// network it is on.
     pub bind: Option<SocketAddr>,
+    /// The proxy `oxploy setup` installs: `traefik` (the default), `caddy`
+    /// or `none`, from `OXPLOY_E2E_PROXY`.
+    pub proxy: String,
     /// Whether the product under test deploys to the standalone Docker
     /// runtime instead of Swarm (OXPLOY_E2E_RUNTIME=standalone, P04.S04).
     pub standalone: bool,
@@ -134,6 +143,7 @@ impl Options {
             keep_work_dir: std::env::var_os("OXPLOY_E2E_KEEP_WORK_DIR").is_some(),
             admin_dir: std::env::var_os("OXPLOY_E2E_ADMIN_DIR").map(PathBuf::from),
             bind: bind(std::env::var("OXPLOY_E2E_BIND").ok().as_deref())?,
+            proxy: proxy_from_env()?,
             standalone: standalone_runtime(std::env::var("OXPLOY_E2E_RUNTIME").ok().as_deref())?,
         })
     }
@@ -153,8 +163,19 @@ impl Options {
             keep_work_dir: false,
             admin_dir: None,
             bind: None,
+            proxy: "traefik".to_owned(),
             standalone: false,
         }
+    }
+}
+
+/// `OXPLOY_E2E_PROXY`: the proxy the environment is set up with.
+fn proxy_from_env() -> Result<String, E2eError> {
+    let proxy = env_or("OXPLOY_E2E_PROXY", "traefik");
+    if ["traefik", "caddy", "none"].contains(&proxy.as_str()) {
+        Ok(proxy)
+    } else {
+        Err(E2eError::Other(format!("OXPLOY_E2E_PROXY '{proxy}' is not traefik, caddy or none")))
     }
 }
 
@@ -389,6 +410,19 @@ impl Env {
         &self.work_dir
     }
 
+    /// Where the server under test keeps its files: the proxy's config,
+    /// certificates and logs live under it.
+    #[must_use]
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// The proxy this environment was set up with.
+    #[must_use]
+    pub fn proxy(&self) -> &str {
+        &self.options.proxy
+    }
+
     /// The number of checks that passed, failed and so on, in words.
     #[must_use]
     pub fn check_summary(&self) -> String {
@@ -564,6 +598,7 @@ impl Env {
 
     /// Where the server under test clones the repository `name` from.
     #[must_use]
+    /// Where the server under test clones the repository `name` from.
     pub fn git_url_of(&self, name: &str) -> String {
         self.git.as_ref().map_or_else(String::new, |git| git.url(name))
     }
@@ -944,6 +979,27 @@ impl Env {
         Ok(crate::docker::exec(self.dd()?, container, env, cmd).await?)
     }
 
+    /// `docker exec` in a container on the host daemon: node B's own container,
+    /// which lives there and not in the inner daemon [`Env::exec`] asks.
+    ///
+    /// # Errors
+    ///
+    /// When no host daemon was reached, or the command could not be run.
+    pub async fn host_exec(
+        &self,
+        container: &str,
+        env: &[String],
+        cmd: &[&str],
+    ) -> Result<ExecResult, Failure> {
+        Ok(crate::docker::exec(self.host()?, container, env, cmd).await?)
+    }
+
+    /// Node B's container name (`oxploy-e2e-<run id>-remote`), `None` on one node.
+    #[must_use]
+    pub fn remote_container(&self) -> Option<String> {
+        self.remote.as_ref().map(|remote| remote.node.name.clone())
+    }
+
     /// `docker run --rm --network NETWORK IMAGE CMD...`: what the container wrote.
     ///
     /// # Errors
@@ -1096,7 +1152,7 @@ impl Env {
                 cmd: Vec::new(),
                 privileged: true,
                 binds: vec![format!("{data}:{data}")],
-                ports: vec![DIND_PORT, WEB_PORT],
+                ports: vec![DIND_PORT, WEB_PORT, WEBSECURE_PORT],
                 network: None,
             },
         )
@@ -1286,8 +1342,7 @@ impl Env {
     /// does: the server generates a key pair, the public half goes onto node
     /// B, and the server's row for node B carries the key's id. It ends by
     /// asking the server to reach node B over SSH, which is what a
-    /// registration is for. That it cannot today is reported as a known bug
-    /// of P03.S01.
+    /// registration is for (P03.S01).
     ///
     /// # Errors
     ///
@@ -1371,19 +1426,20 @@ impl Env {
             self.checks.need("remote server id", (!server.id.is_empty()).then_some(server.id))?;
         self.node_b_mut()?.server_id = Some(server.clone());
 
-        // What the registration is for: the server logs in to node B with the key, and runs a command there. It cannot today, so a refusal is a known bug and not a failure: the rest of a two-node scenario does not depend on it. The answer is read raw, so that the line carries the server's own words.
+        // What the registration is for: the server logs in to node B with the key it
+        // generated and runs its prerequisites there over SSH (P03.S01). The answer
+        // is read raw, so that a refusal carries the server's own words, and a
+        // refusal fails every two-node scenario at registration, as it should: no
+        // remote deploy can work without it.
         let version =
             crate::docker::daemon_version(&self.node_b()?.docker).await.unwrap_or_default();
         let answer = api.get(&format!("servers/{server}/prerequisites")).await?;
         let accepted = (200..300).contains(&answer.code());
         let why = if accepted { String::new() } else { format!("; {}", self.why_no_login().await) };
         let said = answer.problem();
-        self.checks.known_bug(
-            || format!("the server cannot log in to node B with the key it generated: {said}{why}"),
-            "P03.S01",
-            if accepted { Bug::Gone } else { Bug::Present },
-            "the server's key",
-        );
+        self.checks.is("the server logs in to node B with the key it generated", accepted, || {
+            format!("{said}{why}")
+        });
         if accepted {
             let report: Prerequisites = answer.decode()?;
             self.checks.is(
@@ -1529,6 +1585,29 @@ impl Env {
                     &[(crate::git::PAGE, crate::git::FIRST_PAGE)],
                 )?),
             ),
+            (
+                crate::git::ENVFLAGS_REPO,
+                Arc::new(GitRepo::write(
+                    &self.work_dir.join(crate::git::ENVFLAGS_REPO),
+                    &[
+                        (crate::git::PAGE, crate::git::FIRST_PAGE),
+                        ("Dockerfile", crate::git::ENVFLAGS_DOCKERFILE),
+                        (".env.example", "# an example\nPREFILL_ME=from-example\n"),
+                    ],
+                )?),
+            ),
+            (
+                crate::git::PY_REPO,
+                Arc::new(GitRepo::write(
+                    &self.work_dir.join(crate::git::PY_REPO),
+                    &[
+                        (crate::git::PAGE, crate::git::FIRST_PAGE),
+                        ("server.py", crate::git::PY_SERVER),
+                        ("requirements.txt", "# no dependencies\n"),
+                        ("Procfile", crate::git::PY_PROCFILE),
+                    ],
+                )?),
+            ),
         ])
     }
 
@@ -1550,6 +1629,7 @@ impl Env {
             ("OXPLOY_DATA_KEY".to_owned(), self.data_key.clone()),
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
+            ("OXPLOY_PROXY".to_owned(), self.options.proxy.clone()),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));
@@ -1564,7 +1644,7 @@ impl Env {
         self.options.standalone
     }
 
-    async fn oxploy(&self, args: &[&str]) -> Result<std::process::Output, E2eError> {
+    pub(crate) async fn oxploy(&self, args: &[&str]) -> Result<std::process::Output, E2eError> {
         Ok(Command::new(&self.options.oxploy_bin)
             .args(args)
             .envs(self.product_env())
@@ -1606,9 +1686,10 @@ impl Env {
         self.product_check("migrations apply to an empty Postgres", &["migrate"]).await?;
         let data = self.data_dir.display().to_string();
         let url = self.postgres_url();
+        let proxy = self.options.proxy.clone();
         self.product_check(
             "setup works on a fresh host",
-            &["setup", "--proxy", "traefik", "--data-dir", &data, "--database-url", &url],
+            &["setup", "--proxy", &proxy, "--data-dir", &data, "--database-url", &url],
         )
         .await?;
         let state = self.swarm_state().await?;
@@ -1705,6 +1786,84 @@ impl Env {
             return false;
         };
         server.kill().await.is_ok()
+    }
+
+    /// Ask the server under test to stop gracefully, as `SIGTERM` does: it
+    /// stops claiming, lets the jobs it runs finish within its grace
+    /// period, and leaves the rest queued. Waits up to [`SHUTDOWN`] for it
+    /// to leave, then kills what is left. Returns whether it left on its
+    /// own.
+    pub async fn terminate_server(&mut self) -> bool {
+        let Some(mut server) = self.server.take() else {
+            return false;
+        };
+        if let Some(pid) = server.id() {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        if timeout(SHUTDOWN, server.wait()).await.is_ok() {
+            return true;
+        }
+        let _ = server.kill().await;
+        let _ = server.wait().await;
+        false
+    }
+
+    /// Whether a process on this host currently has `needle` in its command
+    /// line (`ps -eo args`). The server under test runs on this host, so a
+    /// secret handed to a host process would show here.
+    #[must_use]
+    pub fn host_ps_contains(&self, needle: &str) -> bool {
+        let Ok(output) = std::process::Command::new("ps").args(["-eo", "args"]).output() else {
+            return false;
+        };
+        String::from_utf8_lossy(&output.stdout).contains(needle)
+    }
+
+    /// A path under the temp directory of this host, where the server under
+    /// test (a child of the runner) leaves what a deploy made.
+    #[must_use]
+    pub fn temp_artifact(&self, prefix: &str, deployment_id: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("{prefix}{deployment_id}"))
+    }
+
+    /// Start a plain Docker registry on the host daemon, publishing a fixed
+    /// loopback port in the forwarded block, and return that port: where
+    /// the host reaches it, and so where the server under test logs into it
+    /// from this host.
+    ///
+    /// # Errors
+    ///
+    /// When no port in the block could be bound, or the daemon cannot be
+    /// asked. The container is labelled with the run, so teardown removes it.
+    pub async fn start_registry(&mut self) -> Result<u16, Failure> {
+        let host = self.host()?.clone();
+        // A port from the run id, so two runs rarely want the same one; a
+        // taken port (a crashed run's registry) is passed over.
+        let seed = self
+            .run_id
+            .bytes()
+            .fold(0_usize, |acc, byte| acc.wrapping_mul(31).wrapping_add(usize::from(byte)));
+        for offset in 0..16_usize {
+            let port = 20_000_u16 + u16::try_from((seed + offset) % 128).unwrap_or(0);
+            if crate::docker::start_fixed_port(
+                &host,
+                &self.run_id,
+                "registry",
+                "registry:2",
+                port,
+                5000,
+            )
+            .await
+            .is_ok()
+            {
+                return Ok(port);
+            }
+        }
+        Err(Failure::new("no port in the forwarded block could be bound for a registry"))
     }
 
     /// Start the server again after [`Env::kill_server`], on the same port,

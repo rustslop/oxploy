@@ -2012,3 +2012,36 @@ impl DeploymentEventBus {
         }
     }
 }
+
+#[cfg(test)]
+mod resize_tests {
+    use super::*;
+
+    #[test]
+    fn resize_messages_are_not_typed_input() {
+        assert_eq!(
+            read_terminal_input(r#"{"type":"resize","cols":120,"rows":40}"#),
+            TerminalInput::Resize { cols: 120, rows: 40 }
+        );
+        // A resize with no usable size asks nothing of the shell either.
+        assert_eq!(read_terminal_input(r#"{"type":"resize"}"#), TerminalInput::Nothing);
+        assert_eq!(read_terminal_input(r#"{"type":"resize","cols":80}"#), TerminalInput::Nothing);
+        assert_eq!(
+            read_terminal_input(r#"{"type":"resize","cols":0,"rows":24}"#),
+            TerminalInput::Nothing
+        );
+        assert_eq!(
+            read_terminal_input(r#"{"type":"resize","cols":"80","rows":24}"#),
+            TerminalInput::Nothing
+        );
+        assert_eq!(
+            read_terminal_input(r#"{"type":"resize","cols":70000,"rows":24}"#),
+            TerminalInput::Nothing
+        );
+        // Anything else is typed, exactly as it arrived.
+        assert_eq!(read_terminal_input("ls -la\n"), TerminalInput::Typed);
+        assert_eq!(read_terminal_input(r#"{"type":"input","data":"x"}"#), TerminalInput::Typed);
+        assert_eq!(read_terminal_input("[1,2,3]"), TerminalInput::Typed);
+        assert_eq!(read_terminal_input(""), TerminalInput::Typed);
+    }
+}

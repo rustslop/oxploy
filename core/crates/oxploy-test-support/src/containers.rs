@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use testcontainers::ContainerAsync;
+use testcontainers::ImageExt;
 use testcontainers::TestcontainersError;
 use testcontainers::runners::AsyncRunner;
 use testcontainers_modules::postgres::Postgres;
@@ -119,6 +120,25 @@ pub async fn skip_without_database() -> bool {
     true
 }
 
+/// End a test that needs a Docker daemon when this machine has none.
+///
+/// `true` means return at once. The harness lists such a test as passed
+/// without it having run; stderr says why, through the same inherited handle
+/// as above.
+pub async fn skip_without_docker() -> bool {
+    match daemon_answers().await {
+        Ok(()) => false,
+        Err(why) => {
+            let thread = std::thread::current();
+            say(&format!(
+                "SKIP {}: no Docker daemon on this machine ({why}), so it did not run",
+                thread.name().unwrap_or("<unnamed>")
+            ));
+            true
+        }
+    }
+}
+
 static SHARED: OnceCell<Verdict> = OnceCell::const_new();
 
 static NOTICE_GIVEN: AtomicBool = AtomicBool::new(false);
@@ -136,12 +156,17 @@ pub struct PostgresContainer {
 }
 
 impl PostgresContainer {
-    /// Start a new Postgres container: the default `postgres:16` image, on a random port.
+    /// Start a new Postgres container: `postgres:16-alpine`, on a random port.
+    ///
+    /// The image is named: `testcontainers-modules` 0.15 defaults to
+    /// `postgres:11-alpine`, and `recover_secrets` reads `pg_attribute.attgenerated`,
+    /// which Postgres 12 added (the CI test job found this on 2026-12-12).
     pub async fn start() -> Result<Self, TestcontainersError> {
         let container = Postgres::default()
             .with_db_name("oxploy_test")
             .with_user("oxploy")
             .with_password("oxploy_test_password")
+            .with_tag("16-alpine")
             .start()
             .await?;
 

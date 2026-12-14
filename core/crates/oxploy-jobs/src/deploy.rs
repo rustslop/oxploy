@@ -6994,7 +6994,7 @@ async fn sync_dir_to_remote(
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::elidable_lifetime_names, clippy::items_after_statements)]
 mod tests {
     use super::*;
     use crate::job::HostColumns;
@@ -8000,5 +8000,811 @@ mod tests {
         assert_eq!(standalone[0].capabilities, Some(vec![vec!["gpu".to_owned()]]));
         assert!(build_swarm_generic_resources(None).is_none());
         assert!(build_standalone_device_requests(None).is_none());
+    }
+    /// P10.S09 (GIT-025): a deploy clone of a private GitLab application
+    /// whose gitlab_id names an account on a fake instance clones
+    /// `{fake}/{owner}/{repo}.git` as `oauth2` with the account token,
+    /// refreshed exactly once however many clones start together; Gitea
+    /// clones as the owner with its token and Bitbucket with its API
+    /// token, and no token ever rides in the clone URL.
+    #[tokio::test]
+    async fn deploy_clone_token_gitlab_refreshes_once_and_clones_on_instance() {
+        use sea_orm::{ActiveModelTrait, Set};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+
+        // A recording fake token host: GitLab at /oauth/token, Gitea at
+        // /login/oauth/access_token.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let fake = format!("http://127.0.0.1:{port}");
+        let requests: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server_requests = std::sync::Arc::clone(&requests);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { return };
+                let server_requests = std::sync::Arc::clone(&server_requests);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    loop {
+                        let Ok(n) = stream.read(&mut chunk).await else { return };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let Some(header_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                            continue;
+                        };
+                        let headers = String::from_utf8_lossy(&buf[..header_end]).to_lowercase();
+                        let len = headers
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if buf.len() >= header_end + 4 + len {
+                            break;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&buf).into_owned();
+                    server_requests.lock().unwrap().push(text.clone());
+                    let body = if text.contains("/login/oauth/access_token") {
+                        r#"{"access_token":"gt-new-token","refresh_token":"gt-refresh-2","expires_in":7200}"#
+                    } else {
+                        r#"{"access_token":"gl-new-token","refresh_token":"gl-refresh-2","expires_in":7200}"#
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                    let _ = stream.flush().await;
+                });
+            }
+        });
+
+        let db = oxploy_test_support::db::create_test_db().await;
+        let now = chrono::Utc::now().naive_utc();
+        let past: i32 = (chrono::Utc::now().timestamp() - 3600).try_into().unwrap();
+        oxploy_infra::db::entities::user::ActiveModel {
+            id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            first_name: Set("Test".to_owned()),
+            last_name: Set("S09".to_owned()),
+            is_registered: Set(true),
+            expiration_date: Set("2099-12-31".to_owned()),
+            created_at_text: Set(now.to_string()),
+            created_at_ts: Set(now),
+            two_factor_enabled: Set(None),
+            email: Set("s09@jobs.test".to_owned()),
+            email_verified: Set(true),
+            image: Set(None),
+            banned: Set(None),
+            ban_expires: Set(None),
+            ban_reason: Set(None),
+            updated_at: Set(now),
+            role: Set("admin".to_owned()),
+            enable_paid_features: Set(false),
+            allow_impersonation: Set(false),
+            enable_enterprise_features: Set(false),
+            license_key: Set(None),
+            is_valid_enterprise_license: Set(false),
+            stripe_customer_id: Set(None),
+            stripe_subscription_id: Set(None),
+            servers_quantity: Set(0),
+            send_invoice_notifications: Set(false),
+            is_enterprise_cloud: Set(false),
+            bookmarked_templates: Set(None),
+            onboarding_completed_at: Set(None),
+            force_password_reset: Set(false),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::organization::ActiveModel {
+            id: Set("org-s09".to_owned()),
+            name: Set("S09 Org".to_owned()),
+            slug: Set(None),
+            logo: Set(None),
+            created_at: Set(now),
+            metadata: Set(None),
+            owner_id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            default_role: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::git_provider::ActiveModel {
+            git_provider_id: Set("gp-s09".to_owned()),
+            name: Set("gp-s09".to_owned()),
+            provider_type: Set(oxploy_infra::db::entities::enums::GitProviderType::Gitlab),
+            created_at: Set(now.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+            organization_id: Set("org-s09".to_owned()),
+            user_id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            shared_with_organization: Set(false),
+            broken_reason: Set(None),
+            broken_at: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::gitlab::ActiveModel {
+            gitlab_id: Set("gl-s09".to_owned()),
+            gitlab_url: Set(fake.clone()),
+            gitlab_internal_url: Set(None),
+            application_id: Set(Some("app-s09".to_owned())),
+            redirect_uri: Set(None),
+            secret: Set(Some("app-secret-s09".to_owned())),
+            access_token: Set(Some("gl-old-token".to_owned())),
+            refresh_token: Set(Some("gl-refresh-1".to_owned())),
+            group_name: Set(None),
+            expires_at: Set(Some(past)),
+            git_provider_id: Set("gp-s09".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::gitea::ActiveModel {
+            gitea_id: Set("gt-s09".to_owned()),
+            gitea_url: Set(fake.clone()),
+            gitea_internal_url: Set(None),
+            redirect_uri: Set(None),
+            client_id: Set(Some("cid-s09".to_owned())),
+            client_secret: Set(Some("gt-secret-s09".to_owned())),
+            git_provider_id: Set("gp-s09".to_owned()),
+            access_token: Set(Some("gt-old-token".to_owned())),
+            refresh_token: Set(Some("gt-refresh-1".to_owned())),
+            expires_at: Set(Some(past)),
+            scopes: Set(None),
+            last_authenticated_at: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::bitbucket::ActiveModel {
+            bitbucket_id: Set("bb-s09".to_owned()),
+            bitbucket_username: Set(Some("bbuser".to_owned())),
+            bitbucket_email: Set(None),
+            app_password: Set(Some("bb-app-pass".to_owned())),
+            api_token: Set(Some("bb-api-token-s09".to_owned())),
+            bitbucket_workspace_name: Set(None),
+            git_provider_id: Set("gp-s09".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        // Five clones starting together spend the one-use refresh once.
+        let mut handles = Vec::new();
+        for _ in 0..5 {
+            let db = db.clone();
+            handles.push(tokio::spawn(async move {
+                clone_through_account(
+                    &db,
+                    "gitlab",
+                    Some("gl-s09"),
+                    "https://gitlab.com/acme/api.git",
+                    Some("acme"),
+                    Some("api"),
+                )
+                .await
+                .unwrap()
+            }));
+        }
+        for handle in handles {
+            let source = handle.await.unwrap();
+            assert_eq!(source.repo_url, format!("{fake}/acme/api.git"));
+            assert_eq!(source.credentials, Some(("oauth2".to_owned(), "gl-new-token".to_owned())));
+            assert!(!source.repo_url.contains("gl-new-token"), "token rode in the clone URL");
+        }
+        let seen = requests.lock().unwrap().clone();
+        assert_eq!(
+            seen.iter().filter(|r| r.contains("/oauth/token")).count(),
+            1,
+            "expired token refreshed more than once: {seen:?}"
+        );
+
+        // Gitea: owner with the refreshed token, on the account instance.
+        let source = clone_through_account(
+            &db,
+            "gitea",
+            Some("gt-s09"),
+            "https://gitea.example.com/acme/api.git",
+            Some("acme"),
+            Some("api"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(source.repo_url, format!("{fake}/acme/api.git"));
+        assert_eq!(source.credentials, Some(("acme".to_owned(), "gt-new-token".to_owned())));
+
+        // Bitbucket: the API token prefers over the app password.
+        let source = clone_through_account(
+            &db,
+            "bitbucket",
+            Some("bb-s09"),
+            "https://bitbucket.org/acme/api.git",
+            Some("acme"),
+            Some("api"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(source.repo_url, "https://bitbucket.org/acme/api.git");
+        assert_eq!(
+            source.credentials,
+            Some(("x-bitbucket-api-token-auth".to_owned(), "bb-api-token-s09".to_owned()))
+        );
+    }
+
+    /// P10.S13 (GIT-029): a github job carrying github_host builds its clone
+    /// URL on that host and github.com for one carrying none; the
+    /// installation token is good only on the pages of its own GitHub.
+    #[test]
+    fn github_clone_host_and_token_scope() {
+        let mut job = make_deploy_job();
+        job.github_host = Some("https://ghe.example.com".to_owned());
+        assert_eq!(build_git_url(&job).unwrap(), "https://ghe.example.com/myorg/myrepo.git");
+        job.github_host = None;
+        assert_eq!(build_git_url(&job).unwrap(), "https://github.com/myorg/myrepo.git");
+
+        assert!(github_token_good_on(
+            "https://ghe.example.com/acme/api.git",
+            "https://ghe.example.com/api/v3"
+        ));
+        assert!(!github_token_good_on(
+            "https://github.com/acme/api.git",
+            "https://ghe.example.com/api/v3"
+        ));
+        assert!(github_token_good_on("https://github.com/acme/api.git", ""));
+        assert!(!github_token_good_on("https://ghe.example.com/acme/api.git", ""));
+        assert!(github_token_good_on("https://github.com/acme/api.git", "https://github.com"));
+    }
+
+    /// P10.S14 (GIT-030): a gitlab job whose shared owner and repository are
+    /// empty clones from the columns of its host, prefers them where the
+    /// shared ones are set too, and a github job still builds from the
+    /// shared ones.
+    #[test]
+    fn build_git_url_host_columns() {
+        let mut job = make_deploy_job();
+        job.source_type = "gitlab".to_owned();
+        job.owner = None;
+        job.repository = None;
+        job.host_columns = HostColumns {
+            owner: Some("acme".to_owned()),
+            repository: Some("api".to_owned()),
+            branch: Some("dev".to_owned()),
+            build_path: Some("app".to_owned()),
+        };
+        assert_eq!(build_git_url(&job).unwrap(), "https://gitlab.com/acme/api.git");
+        let columns = source_columns(&job);
+        assert_eq!(columns.branch, Some("dev"));
+        assert_eq!(columns.build_path, Some("app"));
+
+        job.owner = Some("shared-owner".to_owned());
+        job.repository = Some("shared-repo".to_owned());
+        assert_eq!(build_git_url(&job).unwrap(), "https://gitlab.com/acme/api.git");
+
+        job.source_type = "github".to_owned();
+        job.owner = Some("myorg".to_owned());
+        job.repository = Some("myrepo".to_owned());
+        assert_eq!(build_git_url(&job).unwrap(), "https://github.com/myorg/myrepo.git");
+    }
+
+    fn make_compose_model() -> oxploy_infra::db::entities::compose::Model {
+        use oxploy_infra::db::entities::enums::{
+            ApplicationStatus, ComposeType, SourceTypeCompose,
+        };
+        oxploy_infra::db::entities::compose::Model {
+            compose_id: "c_s18".to_string(),
+            name: "S18 Compose".to_string(),
+            app_name: "s18-compose".to_string(),
+            description: None,
+            env: None,
+            compose_file: "services:\\n  web:\\n    image: nginx".to_string(),
+            refresh_token: None,
+            source_type: SourceTypeCompose::Gitlab,
+            compose_type: ComposeType::DockerCompose,
+            repository: Some("api".to_string()),
+            owner: Some("acme".to_string()),
+            branch: Some("main".to_string()),
+            auto_deploy: None,
+            gitlab_project_id: None,
+            gitlab_repository: None,
+            gitlab_owner: None,
+            gitlab_branch: None,
+            gitlab_path_namespace: None,
+            bitbucket_repository: None,
+            bitbucket_repository_slug: None,
+            bitbucket_owner: None,
+            bitbucket_branch: None,
+            gitea_repository: None,
+            gitea_owner: None,
+            gitea_branch: None,
+            custom_git_url: None,
+            custom_git_branch: None,
+            custom_git_ssh_key_id: None,
+            command: String::new(),
+            enable_submodules: false,
+            compose_path: String::new(),
+            suffix: String::new(),
+            randomize: false,
+            isolated_deployment: false,
+            isolated_deployments_volume: false,
+            trigger_type: None,
+            compose_status: ApplicationStatus::Idle,
+            environment_id: "env_s18".to_string(),
+            created_at: "2025-01-01".to_string(),
+            updated_at: "2025-01-01".to_string(),
+            watch_paths: None,
+            github_id: None,
+            gitlab_id: None,
+            bitbucket_id: None,
+            gitea_id: None,
+            server_id: None,
+            network_id: None,
+            service_networks: None,
+            icon: None,
+            create_env_file: true,
+            build_command: String::new(),
+            raw_mode: false,
+            compose_files: None,
+            only_if_changed: false,
+            service_hashes: None,
+        }
+    }
+
+    /// P10.S18 (GIT-034): a gitlab compose naming owner, repository and
+    /// branch alone in the shared columns clones from them; a column of
+    /// its host holding something wins, a blank one does not, and the
+    /// branch read the same way is the clone branch.
+    #[test]
+    fn build_compose_git_url_shared_columns() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut compose = make_compose_model();
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://gitlab.com/acme/api.git"
+        );
+        assert_eq!(compose_clone_branch(&compose).as_deref(), Some("main"));
+
+        compose.gitlab_path_namespace = Some("group/sub".to_owned());
+        compose.gitlab_repository = Some("proj".to_owned());
+        compose.gitlab_branch = Some("dev".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://gitlab.com/group/sub/proj.git"
+        );
+        assert_eq!(compose_clone_branch(&compose).as_deref(), Some("dev"));
+
+        compose.gitlab_path_namespace = Some("  ".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://gitlab.com/acme/proj.git"
+        );
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Bitbucket;
+        compose.bitbucket_owner = Some("acme".to_owned());
+        compose.bitbucket_repository_slug = Some("api".to_owned());
+        compose.bitbucket_repository = Some("other".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://bitbucket.org/acme/api.git"
+        );
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Gitea;
+        compose.custom_git_url = Some("https://gitea.example.com".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://gitea.example.com/acme/api.git"
+        );
+    }
+
+    /// P10.S30 (GIT-046): a git compose with no custom_git_url clones from
+    /// the URL its shared repository holds; the custom URL wins where it
+    /// is not empty, and neither is refused with the same error as before.
+    #[test]
+    fn compose_git_url_of_repository() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Git;
+        compose.custom_git_url = None;
+        compose.repository = Some("https://git.example.com/group/project.git".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://git.example.com/group/project.git"
+        );
+
+        compose.custom_git_url = Some("https://git.example.com/custom/repo.git".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://git.example.com/custom/repo.git"
+        );
+
+        compose.custom_git_url = Some(String::new());
+        compose.repository = Some("project".to_owned());
+        let err = build_compose_git_url(&compose, None).unwrap_err().to_string();
+        assert!(err.contains("git-sourced compose has no custom git URL"), "{err}");
+    }
+
+    /// P10.S31 (GIT-047): a git compose whose custom_git_branch is an empty
+    /// string clones from its shared branch; one whose custom branch holds
+    /// something clones from that.
+    #[test]
+    fn compose_clone_branch_of_shared_branch() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Git;
+        compose.custom_git_branch = Some(String::new());
+        compose.branch = Some("main".to_owned());
+        assert_eq!(compose_clone_branch(&compose).as_deref(), Some("main"));
+
+        compose.custom_git_branch = Some("dev".to_owned());
+        assert_eq!(compose_clone_branch(&compose).as_deref(), Some("dev"));
+    }
+    async fn seed_git_application(
+        db: &DatabaseConnection,
+    ) -> oxploy_infra::db::entities::application::Model {
+        use oxploy_infra::db::entities::{
+            enums::{ApplicationStatus, BuildType, CertificateType, SourceType},
+            environment, organization, project,
+        };
+        use sea_orm::{ActiveModelTrait, Set};
+        let now = chrono::Utc::now();
+        let stamp = now.format("%Y-%m-%dT%H:%M:%S%.fZ").to_string();
+        organization::ActiveModel {
+            id: Set("org-cascade".to_owned()),
+            name: Set("Cascade Org".to_owned()),
+            slug: Set(None),
+            logo: Set(None),
+            created_at: Set(now.naive_utc()),
+            metadata: Set(None),
+            owner_id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+            default_role: Set(None),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        project::ActiveModel {
+            project_id: Set("prj-cascade".to_owned()),
+            name: Set("Cascade Project".to_owned()),
+            description: Set(None),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp.clone()),
+            organization_id: Set("org-cascade".to_owned()),
+            env: Set(String::new()),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        environment::ActiveModel {
+            environment_id: Set("env-cascade".to_owned()),
+            name: Set("production".to_owned()),
+            description: Set(None),
+            created_at: Set(stamp.clone()),
+            env: Set(String::new()),
+            project_id: Set("prj-cascade".to_owned()),
+            is_default: Set(true),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::application::ActiveModel {
+            application_id: Set("app-cascade".to_owned()),
+            name: Set("cascade-app".to_owned()),
+            app_name: Set("cascade-app".to_owned()),
+            source_type: Set(SourceType::Git),
+            build_type: Set(BuildType::Nixpacks),
+            application_status: Set(ApplicationStatus::Idle),
+            preview_certificate_type: Set(CertificateType::None),
+            replicas: Set(1),
+            enable_submodules: Set(false),
+            create_env_file: Set(false),
+            needs_redeploy: Set(false),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp),
+            environment_id: Set("env-cascade".to_owned()),
+            repository: Set(Some("https://git.example.com/group/project.git".to_owned())),
+            branch: Set(Some("main".to_owned())),
+            build_path: Set(Some("app".to_owned())),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap()
+    }
+
+    /// P10.S33 (GIT-049): the job build_application_deploy_job builds for a
+    /// git application carries the shared branch and repository, as the
+    /// API job does; apply_custom_git leaves the shared branch where the
+    /// custom one is empty and puts the custom one over it where set.
+    #[tokio::test]
+    async fn cascade_job_of_git_source() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        let db = oxploy_test_support::db::create_test_db().await;
+        // The user Cascade Org points at, for the FK chain.
+        {
+            use oxploy_infra::db::entities::user;
+            use sea_orm::{ActiveModelTrait, Set};
+            let now = chrono::Utc::now().naive_utc();
+            user::ActiveModel {
+                id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+                first_name: Set("Test".to_owned()),
+                last_name: Set("Cascade".to_owned()),
+                is_registered: Set(true),
+                expiration_date: Set("2099-12-31".to_owned()),
+                created_at_text: Set(now.to_string()),
+                created_at_ts: Set(now),
+                two_factor_enabled: Set(None),
+                email: Set("cascade@jobs.test".to_owned()),
+                email_verified: Set(true),
+                image: Set(None),
+                banned: Set(None),
+                ban_expires: Set(None),
+                ban_reason: Set(None),
+                updated_at: Set(now),
+                role: Set("admin".to_owned()),
+                enable_paid_features: Set(false),
+                allow_impersonation: Set(false),
+                enable_enterprise_features: Set(false),
+                license_key: Set(None),
+                is_valid_enterprise_license: Set(false),
+                stripe_customer_id: Set(None),
+                stripe_subscription_id: Set(None),
+                servers_quantity: Set(0),
+                send_invoice_notifications: Set(false),
+                is_enterprise_cloud: Set(false),
+                bookmarked_templates: Set(None),
+                onboarding_completed_at: Set(None),
+                force_password_reset: Set(false),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        let app = seed_git_application(&db).await;
+
+        let job = crate::transfer::build_application_deploy_job(
+            &db,
+            &app,
+            "dep-s33".into(),
+            "log".into(),
+            None,
+            "/data".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(job.branch.as_deref(), Some("main"), "cascade job lost the shared branch");
+        let job = apply_custom_git(job, None, None, None);
+        assert_eq!(job.branch.as_deref(), Some("main"));
+        assert_eq!(build_git_url(&job).unwrap(), "https://git.example.com/group/project.git");
+
+        let job = crate::transfer::build_application_deploy_job(
+            &db,
+            &app,
+            "dep-s33".into(),
+            "log".into(),
+            None,
+            "/data".into(),
+        )
+        .await
+        .unwrap();
+        let job = apply_custom_git(job, None, Some("dev"), None);
+        assert_eq!(job.branch.as_deref(), Some("dev"));
+    }
+
+    /// P10.S38 (GIT-054): a git application whose custom_git_url is an
+    /// ssh:// address is handed that URL by build_git_url after
+    /// apply_custom_git; one naming no address is still refused.
+    #[test]
+    fn git_url_of_ssh_custom_url() {
+        let mut job = make_deploy_job();
+        job.source_type = "git".to_owned();
+        job.repository = None;
+        job.owner = None;
+        let job =
+            apply_custom_git(job, Some("ssh://git@git.example.com/group/project.git"), None, None);
+        assert_eq!(build_git_url(&job).unwrap(), "ssh://git@git.example.com/group/project.git");
+
+        let mut job = make_deploy_job();
+        job.source_type = "git".to_owned();
+        job.repository = None;
+        let job = apply_custom_git(job, None, None, None);
+        let err = build_git_url(&job).unwrap_err().to_string();
+        assert!(err.contains("this application has no Git URL: set custom_git_url"), "{err}");
+    }
+
+    /// P10.S42 (GIT-058): the job build_application_deploy_job builds for a
+    /// git application carries the shared build_path, as the API job does;
+    /// apply_custom_git leaves it there where the custom build path is
+    /// empty and puts the custom one over it where set.
+    #[tokio::test]
+    async fn cascade_job_of_git_build_path() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        let db = oxploy_test_support::db::create_test_db().await;
+        {
+            use oxploy_infra::db::entities::user;
+            use sea_orm::{ActiveModelTrait, Set};
+            let now = chrono::Utc::now().naive_utc();
+            user::ActiveModel {
+                id: Set("01ARZ3NDEKTSV4RRFFQ69G5FAV".to_owned()),
+                first_name: Set("Test".to_owned()),
+                last_name: Set("Cascade".to_owned()),
+                is_registered: Set(true),
+                expiration_date: Set("2099-12-31".to_owned()),
+                created_at_text: Set(now.to_string()),
+                created_at_ts: Set(now),
+                two_factor_enabled: Set(None),
+                email: Set("cascade@jobs.test".to_owned()),
+                email_verified: Set(true),
+                image: Set(None),
+                banned: Set(None),
+                ban_expires: Set(None),
+                ban_reason: Set(None),
+                updated_at: Set(now),
+                role: Set("admin".to_owned()),
+                enable_paid_features: Set(false),
+                allow_impersonation: Set(false),
+                enable_enterprise_features: Set(false),
+                license_key: Set(None),
+                is_valid_enterprise_license: Set(false),
+                stripe_customer_id: Set(None),
+                stripe_subscription_id: Set(None),
+                servers_quantity: Set(0),
+                send_invoice_notifications: Set(false),
+                is_enterprise_cloud: Set(false),
+                bookmarked_templates: Set(None),
+                onboarding_completed_at: Set(None),
+                force_password_reset: Set(false),
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+        }
+        let app = seed_git_application(&db).await;
+
+        let job = crate::transfer::build_application_deploy_job(
+            &db,
+            &app,
+            "dep-s42".into(),
+            "log".into(),
+            None,
+            "/data".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            job.build_path.as_deref(),
+            Some("app"),
+            "cascade job lost the shared build_path"
+        );
+        let job = apply_custom_git(job, None, None, None);
+        assert_eq!(job.build_path.as_deref(), Some("app"));
+
+        let job = crate::transfer::build_application_deploy_job(
+            &db,
+            &app,
+            "dep-s42".into(),
+            "log".into(),
+            None,
+            "/data".into(),
+        )
+        .await
+        .unwrap();
+        let job = apply_custom_git(job, None, None, Some("svc"));
+        assert_eq!(job.build_path.as_deref(), Some("svc"));
+    }
+    /// P10.S51 (GIT-067): a git compose whose custom_git_url is a file://
+    /// address, or whose shared repository holds one, is refused by its
+    /// deploy with the no-custom-git-URL error; an ssh:// address is
+    /// still cloned from.
+    #[test]
+    fn compose_git_url_refuses_file_url() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Git;
+        compose.custom_git_url = Some("file:///srv/git/project.git".to_owned());
+        compose.repository = None;
+        let err = build_compose_git_url(&compose, None).unwrap_err().to_string();
+        assert!(err.contains("git-sourced compose has no custom git URL"), "{err}");
+
+        compose.custom_git_url = Some(String::new());
+        compose.repository = Some("file:///srv/git/project.git".to_owned());
+        let err = build_compose_git_url(&compose, None).unwrap_err().to_string();
+        assert!(err.contains("git-sourced compose has no custom git URL"), "{err}");
+
+        compose.custom_git_url = Some("ssh://git@git.example.com/group/project.git".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "ssh://git@git.example.com/group/project.git"
+        );
+    }
+
+    /// P10.S52 (GIT-068, worker half): a gitea compose naming no account
+    /// whose custom_git_url is a file:// base is refused by its deploy;
+    /// an https:// base is handed the address built on it.
+    #[test]
+    fn compose_git_url_refuses_file_gitea_base() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Gitea;
+        compose.custom_git_url = Some("file:///srv/git".to_owned());
+        let err = build_compose_git_url(&compose, None).unwrap_err().to_string();
+        assert!(err.contains("custom_git_url is not an http://"), "{err}");
+
+        compose.custom_git_url = Some("https://gitea.example.com".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://gitea.example.com/acme/api.git"
+        );
+    }
+    /// P10.S55 (GIT-071, worker half): a gitlab compose whose repository
+    /// is a URL of its own is cloned from it as written; a plain name
+    /// builds on gitlab.com where no account replaces the address.
+    #[test]
+    fn compose_git_url_own_repository() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Gitlab;
+        compose.gitlab_repository = Some("https://git.example.com/group/project.git".to_owned());
+        compose.gitlab_path_namespace = Some("group".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://git.example.com/group/project.git"
+        );
+
+        compose.gitlab_repository = Some("project".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://gitlab.com/group/project.git"
+        );
+    }
+
+    /// P10.S56 (GIT-072, worker half): a github application or compose
+    /// whose repository is a URL of its own is handed that address by
+    /// build_git_url and build_compose_git_url alike; a plain name
+    /// builds on the GitHub the job carries, github.com where none.
+    #[test]
+    fn github_own_repository_clone_url() {
+        use oxploy_infra::db::entities::enums::SourceTypeCompose;
+
+        let mut job = make_deploy_job();
+        job.repository = Some("https://github.com/acme/api.git".to_owned());
+        job.github_host = Some("https://ghe.example.com".to_owned());
+        assert_eq!(build_git_url(&job).unwrap(), "https://github.com/acme/api.git");
+
+        job.repository = Some("api".to_owned());
+        assert_eq!(build_git_url(&job).unwrap(), "https://ghe.example.com/myorg/api.git");
+        job.github_host = None;
+        assert_eq!(build_git_url(&job).unwrap(), "https://github.com/myorg/api.git");
+
+        let mut compose = make_compose_model();
+        compose.source_type = SourceTypeCompose::Github;
+        compose.owner = Some("acme".to_owned());
+        compose.repository = Some("https://github.com/acme/api.git".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, None).unwrap(),
+            "https://github.com/acme/api.git"
+        );
+        compose.repository = Some("api".to_owned());
+        assert_eq!(
+            build_compose_git_url(&compose, Some("https://ghe.example.com")).unwrap(),
+            "https://ghe.example.com/acme/api.git"
+        );
     }
 }

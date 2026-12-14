@@ -1477,3 +1477,50 @@ async fn evaluate_disk_reading(
 
     Ok(DiskEvalOutcome { row: updated, disk_alert_sent: should_alert_disk, cleanup_job_id })
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_df_percent_reads_gnu_and_busybox_output() {
+        let gnu = "Filesystem      1K-blocks     Used Available Use% Mounted on\n/dev/sda1        10000000  5000000   5000000  50% /\n";
+        assert_eq!(parse_df_percent(gnu), Some(50));
+        let busybox = "Filesystem           1K-blocks      Used Available Use% Mounted on\n/dev/root              1000000    880000   120000  88% /\n";
+        assert_eq!(parse_df_percent(busybox), Some(88));
+        assert_eq!(parse_df_percent(""), None);
+        assert_eq!(parse_df_percent("Filesystem 1K-blocks\n"), None);
+    }
+
+    #[test]
+    fn disk_recovery_uses_the_margin() {
+        assert!(disk_has_recovered(85, 90));
+        assert!(!disk_has_recovered(86, 90));
+        assert!(disk_has_recovered(4, 5));
+        assert!(!disk_has_recovered(5, 5));
+    }
+
+    #[test]
+    fn phase_and_backoff_are_bounded_and_stable() {
+        let a = stable_phase_secs("srv-1", "reachability", 300);
+        let b = stable_phase_secs("srv-1", "reachability", 300);
+        assert_eq!(a, b);
+        assert!((0..300).contains(&a));
+        assert_eq!(reachability_backoff_multiplier(1, 3), 1);
+        assert_eq!(reachability_backoff_multiplier(3, 3), 1);
+        assert_eq!(reachability_backoff_multiplier(4, 3), 2);
+        assert_eq!(reachability_backoff_multiplier(7, 3), 4);
+        assert_eq!(reachability_backoff_multiplier(20, 3), 8);
+        assert!(effective_reachability_interval(60, 20, 3) <= 3600);
+        assert_eq!(format_down_for(0), "0s");
+        assert_eq!(format_down_for(90), "1m 30s");
+        assert_eq!(format_down_for(3661), "1h 1m");
+        assert_eq!(canonical_server_id(None), "local");
+        assert_eq!(canonical_server_id(Some("local")), "local");
+        assert_eq!(canonical_server_id(Some("srv-9")), "srv-9");
+        assert!(validate_disk_mount("/").is_ok());
+        assert!(validate_disk_mount("/var/lib/docker").is_ok());
+        assert!(validate_disk_mount("relative").is_err());
+        assert!(validate_disk_mount("/a/../b").is_err());
+        assert!(validate_disk_mount("/a b").is_err());
+    }
+}

@@ -1773,8 +1773,8 @@ mod tests {
                 .is_err()
         );
         opts.gpu_count = Some("1");
-        let device_ids = serde_json::json!(["GPU-1"]);
-        opts.gpu_device_ids = Some(&device_ids);
+        let gpu_ids = serde_json::json!(["GPU-1"]);
+        opts.gpu_device_ids = Some(&gpu_ids);
         assert!(
             validate_container_options_for_runtime(RuntimeTarget::Standalone, &opts, false)
                 .is_err()

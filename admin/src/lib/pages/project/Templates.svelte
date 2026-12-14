@@ -13,6 +13,7 @@
 		domainsApi,
 		environmentsApi,
 		parseEnvLines,
+		serversApi,
 		templatesApi,
 		type CatalogTemplate,
 		type Domain,
@@ -21,24 +22,11 @@
 	type Values = {
 		name: string;
 		variables: string;
+		environment_id: string;
+		server_id: string;
 	};
 
-	const fields: Field<Values>[] = [
-		{
-			name: "name",
-			label: "Name of the compose",
-			kind: "text",
-			required: true,
-			help: "It names the project Docker deploys: use lowercase letters, digits, dashes and dots.",
-		},
-		{
-			name: "variables",
-			label: "Variables",
-			kind: "code",
-			placeholder: "KEY=value",
-			help: "One KEY=value a line, for each ${KEY} of the template you want to set. The SERVICE_* variables are made by the deploy.",
-		},
-	];
+	// The form's fields are built below, once the environments and servers are read.
 
 	const columns: Column<CatalogTemplate>[] = [
 		{
@@ -100,7 +88,8 @@
 	let search = $state("");
 	let category = $state("");
 	let selected = $state<CatalogTemplate | null>(null);
-	let values = $state<Values>({ name: "", variables: "" });
+	let values = $state<Values>({ name: "", variables: "", environment_id: "", server_id: "" });
+	let previewRows = $state<GeneratedValue[]>([]);
 	let deployed = $state<{ composeId: string; name: string } | null>(null);
 	let generated = $state<Generated | null>(null);
 	let formEl: HTMLDivElement | undefined = $state();
@@ -115,6 +104,38 @@
 	);
 
 	const environments = useQuery(() => environmentsApi.list(projectId));
+	const servers = useQuery(() => serversApi.list());
+
+	const fields = $derived<Field<Values>[]>([
+		{
+			name: "name",
+			label: "Name of the compose",
+			kind: "text",
+			required: true,
+			help: "It names the project Docker deploys: use lowercase letters, digits, dashes and dots.",
+		},
+		{
+			name: "environment_id",
+			label: "Environment",
+			kind: "select",
+			options: (environments.data ?? []).map((e) => ({ value: e.id, label: e.name })),
+			help: "The environment the compose is made in.",
+		},
+		{
+			name: "server_id",
+			label: "Server",
+			kind: "select",
+			options: [{ value: "", label: "The default server" }, ...(servers.data ?? []).map((s) => ({ value: s.id, label: s.name }))],
+			help: "The server the compose runs on.",
+		},
+		{
+			name: "variables",
+			label: "Variables",
+			kind: "code",
+			placeholder: "KEY=value",
+			help: "One KEY=value a line, for each ${KEY} of the template you want to set. Show the generated values to fill the SERVICE_* ones the deploy would make; change one here and the container gets the changed value.",
+		},
+	]);
 	// A template deploy names no environment, so the API takes the default one of the project.
 	const target = $derived(
 		(environments.data ?? []).find((environment) => environment.is_default) ??
@@ -160,12 +181,32 @@
 				template_id: selected.id,
 				format: selected.format,
 				variables: parseEnvLines(values.variables),
+				environment_id: values.environment_id || undefined,
+				server_id: values.server_id || undefined,
 			});
 		},
 		{
 			onSuccess: (result) => {
 				deployed = { composeId: result.composeId, name: values.name.trim() };
 				readGenerated(result.composeId);
+			},
+		},
+	);
+
+	const preview = useMutation(
+		() => {
+			if (!selected) throw new Error("No template is chosen.");
+			return templatesApi.generatedValues({
+				template_id: selected.id,
+				format: selected.format,
+				name: values.name.trim() || undefined,
+				variables: parseEnvLines(values.variables),
+				server_id: values.server_id || undefined,
+			});
+		},
+		{
+			onSuccess: (result) => {
+				previewRows = Object.entries(result.values).map(([key, value]) => ({ id: key, key, value }));
 			},
 		},
 	);
@@ -183,7 +224,9 @@
 		deployed = null;
 		generated = null;
 		deploy.reset();
-		values = { name: template.id, variables: "" };
+		previewRows = [];
+		preview.reset();
+		values = { name: template.id, variables: "", environment_id: envId, server_id: "" };
 		// The form is drawn now; it is brought into view once it is.
 		await tick();
 		formEl?.scrollIntoView({ block: "start" });
@@ -202,7 +245,7 @@
 		<div>
 			<h1 class="text-2xl font-bold tracking-tight">Templates</h1>
 			<p class="text-sm text-muted-foreground">
-				Deploy a template as a compose of {target ? target.name : "the default environment"}.
+				Deploy a template as a compose, in the environment and on the server the form chooses.
 			</p>
 		</div>
 	</div>
@@ -224,8 +267,26 @@
 					selected = null;
 					deployed = null;
 					generated = null;
+					previewRows = [];
 				}}
 			/>
+			<div class="flex flex-col gap-3">
+				<div class="flex flex-wrap items-center gap-2">
+					<Button variant="outline" size="sm" onclick={() => preview.mutate()} disabled={preview.isPending}>
+						{preview.isPending ? "Reading…" : "Show the values the deploy would generate"}
+					</Button>
+					{#if previewRows.length > 0}
+						<Button variant="outline" size="sm" onclick={() => { values.variables = previewRows.map((row) => `${row.key}=${row.value}`).join("\n"); }}>
+							Put these values in the form
+						</Button>
+					{/if}
+				</div>
+				{#if preview.error}<p role="alert" class="text-sm text-destructive">{preview.error}</p>{/if}
+				{#if previewRows.length > 0}
+					<ResourceTable columns={generatedColumns} rows={previewRows} emptyText="The template names no variable." />
+					<p class="text-xs text-muted-foreground">Change a value in the Variables box and deploy: the container gets the changed value.</p>
+				{/if}
+			</div>
 		</div>
 	{/if}
 
@@ -241,7 +302,7 @@
 					size="sm"
 					onclick={() =>
 						push(
-							`/dashboard/project/${projectId}/environment/${target?.id ?? envId}/compose/${made.composeId}`,
+							`/dashboard/project/${projectId}/environment/${values.environment_id || target?.id || envId}/compose/${made.composeId}`,
 						)}
 				>
 					Open the compose

@@ -1,0 +1,15 @@
+{
+  "measured_at": "2026-12-12T18:12:35Z",
+  "commit": "99c66473fa",
+  "database": "postgres://***@127.0.0.1:5432/oxploy_test",
+  "idle_rss_mib": 145.6,
+  "idle_cpu_percent": 3.2,
+  "applications": 100,
+  "list_p50_ms": 25.3,
+  "list_p95_ms": 27.8,
+  "not_measured": [
+    "20 concurrent deploys (needs a Docker daemon and a deploy target)",
+    "WebSocket log streams under load (needs a deployed application)",
+    "SSH tunnel count (needs a remote server)"
+  ]
+}

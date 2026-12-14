@@ -21,8 +21,9 @@ use bollard::models::{
 use bollard::query_parameters::{
     AttachContainerOptionsBuilder, BuildImageOptionsBuilder, CreateContainerOptionsBuilder,
     CreateImageOptionsBuilder, InspectContainerOptions, ListContainersOptionsBuilder,
-    ListNetworksOptionsBuilder, ListServicesOptionsBuilder, ListTasksOptionsBuilder,
-    ListVolumesOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
+    ListImagesOptionsBuilder, ListNetworksOptionsBuilder, ListServicesOptionsBuilder,
+    ListTasksOptionsBuilder, ListVolumesOptionsBuilder, LogsOptionsBuilder,
+    RemoveContainerOptionsBuilder,
 };
 use futures_util::StreamExt;
 
@@ -289,6 +290,47 @@ pub async fn start(docker: &Docker, spec: &Spec<'_>) -> Result<Throwaway, E2eErr
         .collect();
     let address = spec.network.and_then(|network| network_address(settings, network));
     Ok(Throwaway { name, ports, address })
+}
+
+/// Create and start one throwaway container publishing one fixed host port.
+///
+/// For a container the server under test must reach from the host it runs on
+/// (a registry it logs into): the port is chosen by the caller, so the
+/// runner host can address it at the same number.
+///
+/// # Errors
+///
+/// When the image cannot be pulled, the port is taken, or the daemon cannot
+/// create or start the container.
+pub async fn start_fixed_port(
+    docker: &Docker,
+    run_id: &str,
+    role: &str,
+    image: &str,
+    host_port: u16,
+    container_port: u16,
+) -> Result<Throwaway, E2eError> {
+    ensure_image(docker, image).await?;
+    let name = format!("oxploy-e2e-{run_id}-{role}");
+    let bindings: HashMap<String, Option<Vec<PortBinding>>> = HashMap::from([(
+        format!("{container_port}/tcp"),
+        Some(vec![PortBinding {
+            host_ip: Some("127.0.0.1".to_owned()),
+            host_port: Some(host_port.to_string()),
+        }]),
+    )]);
+    let config = ContainerCreateBody {
+        image: Some(image.to_owned()),
+        labels: Some(HashMap::from([(RUN_LABEL.to_owned(), run_id.to_owned())])),
+        host_config: Some(HostConfig { port_bindings: Some(bindings), ..HostConfig::default() }),
+        ..ContainerCreateBody::default()
+    };
+    let options = CreateContainerOptionsBuilder::default().name(&name).build();
+    let created = docker.create_container(Some(options), config).await?;
+    docker
+        .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
+        .await?;
+    Ok(Throwaway { name, ports: HashMap::new(), address: None })
 }
 
 /// Node B's image on a daemon.
@@ -631,6 +673,17 @@ pub async fn inventory(docker: &Docker) -> Result<Inventory, E2eError> {
             .collect(),
         networks: networks.into_iter().filter_map(|network| network.name).collect(),
     })
+}
+
+/// Every tag on the daemon's images.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn image_tags(docker: &Docker) -> Result<Vec<String>, E2eError> {
+    let images =
+        docker.list_images(Some(ListImagesOptionsBuilder::default().all(true).build())).await?;
+    Ok(images.into_iter().flat_map(|image| image.repo_tags).collect())
 }
 
 async fn tasks(docker: &Docker, service: &str) -> Result<Vec<bollard::models::Task>, E2eError> {

@@ -414,7 +414,7 @@ pub struct Environment {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Deployment {
     /// Identifier.
-    #[serde(alias = "deploymentId")]
+    #[serde(default, alias = "deploymentId", alias = "id")]
     pub deployment_id: Option<String>,
     /// `running`, `done`, `error`, `cancelled`, ...
     pub status: Option<String>,
@@ -627,11 +627,30 @@ impl ApiClient {
         body: Option<String>,
         timeout: Duration,
     ) -> Result<Response, E2eError> {
+        self.send_with_headers(method, path, body, timeout, &[]).await
+    }
+
+    /// Send one request with extra headers (a step-up grant, a bearer key).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn send_with_headers(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<String>,
+        timeout: Duration,
+        headers: &[(&str, &str)],
+    ) -> Result<Response, E2eError> {
         let url =
             self.base.join(path).map_err(|error| E2eError::Other(format!("{path}: {error}")))?;
         let mut request = self.http.request(method, url).timeout(timeout);
         if let Some(cookie) = &self.cookie {
             request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
         if let Some(body) = body {
             request = request.header(CONTENT_TYPE, "application/json").body(body);
@@ -663,6 +682,80 @@ impl ApiClient {
     /// When the server cannot be reached in time.
     pub async fn post(&self, path: &str, body: Value) -> Result<Response, E2eError> {
         self.send(Method::POST, path, Some(body.to_string()), DEFAULT_TIMEOUT).await
+    }
+
+    /// `POST path` with one file field, the way the zip upload route takes
+    /// it: the body is assembled here, byte for byte, so no multipart
+    /// feature has to be enabled for one route.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn post_multipart_file(
+        &self,
+        path: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<Response, E2eError> {
+        let boundary = format!("----oxploy-e2e-{}", ulid::Ulid::new());
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/zip\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let url =
+            self.base.join(path).map_err(|error| E2eError::Other(format!("{path}: {error}")))?;
+        let mut request = self
+            .http
+            .request(Method::POST, url)
+            .timeout(DEFAULT_TIMEOUT)
+            .header(CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+            .body(body);
+        if let Some(cookie) = &self.cookie {
+            request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        let set_cookie = response
+            .headers()
+            .get(SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = response.text().await?;
+        Ok(Response { status, body, set_cookie })
+    }
+
+    /// `PUT path` with a JSON body.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn put(&self, path: &str, body: Value) -> Result<Response, E2eError> {
+        self.send(Method::PUT, path, Some(body.to_string()), DEFAULT_TIMEOUT).await
+    }
+
+    /// `DELETE path`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn delete(&self, path: &str) -> Result<Response, E2eError> {
+        self.send(Method::DELETE, path, None, DEFAULT_TIMEOUT).await
+    }
+
+    /// `DELETE path` with one extra header (the step-up grant, P14.S11).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn delete_with_header(
+        &self,
+        path: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<Response, E2eError> {
+        self.send_with_headers(Method::DELETE, path, None, DEFAULT_TIMEOUT, &[(name, value)]).await
     }
 
     async fn change(

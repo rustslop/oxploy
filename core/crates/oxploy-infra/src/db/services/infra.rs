@@ -2278,6 +2278,10 @@ pub async fn create_engine_database(
     engine: &str,
     name: String,
     app_name: String,
+    database_name: Option<String>,
+    database_user: Option<String>,
+    /// The already-encrypted password, as the six dedicated stores receive it.
+    password: String,
     docker_image: String,
     environment_id: String,
 ) -> Result<engine_database::Model, DbErr> {
@@ -2286,9 +2290,9 @@ pub async fn create_engine_database(
         engine: Set(engine.to_owned()),
         name: Set(name),
         app_name: Set(app_name),
-        database_name: Set(None),
-        database_user: Set(None),
-        database_password: Set(String::new()),
+        database_name: Set(database_name),
+        database_user: Set(database_user),
+        database_password: Set(password),
         description: Set(None),
         docker_image: Set(docker_image),
         command: Set(None),

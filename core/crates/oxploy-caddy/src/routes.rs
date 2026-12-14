@@ -477,11 +477,14 @@ fn render_forward_auth(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
     let _ = writeln!(out, "\t\t\tforward_auth {} {{", token(upstream)?);
     let _ = writeln!(out, "\t\t\t\turi {}", token(&format!("/{path}"))?);
     let _ = writeln!(out, "\t\t\t\tcopy_headers {headers}");
-    out.push_str("\t\t\t\thandle_response {\n");
-    out.push_str("\t\t\t\t\t@oxploy_unauthorized status 401\n");
-    out.push_str("\t\t\t\t\thandle_response @oxploy_unauthorized {\n");
-    let _ = writeln!(out, "\t\t\t\t\t\tredir * {} 302", token(&redirect)?);
-    out.push_str("\t\t\t\t\t}\n");
+    // The denied-response matcher is defined inside the forward_auth
+    // block and its handler is a sibling: wrapping both in an outer
+    // handle_response made Caddy reject the whole file ("getting
+    // matcher module 'status'"), so no site of the app loaded at all
+    // (live on `forward_auth` with Caddy).
+    out.push_str("\t\t\t\t@oxploy_unauthorized status 401\n");
+    out.push_str("\t\t\t\thandle_response @oxploy_unauthorized {\n");
+    let _ = writeln!(out, "\t\t\t\t\tredir * {} 302", token(&redirect)?);
     out.push_str("\t\t\t\t}\n");
     out.push_str("\t\t\t}\n");
     Ok(out)

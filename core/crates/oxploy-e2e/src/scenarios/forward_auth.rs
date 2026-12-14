@@ -79,6 +79,40 @@ async fn via_proxy(
         .filter_map(|v| v.split(';').next())
         .map(|pair| pair.trim().to_owned())
         .collect();
+    // Caddy answers a plain-HTTP request for an HTTPS site with a
+    // 308 to the same address over HTTPS: follow it there, by SNI.
+    if status == 308 && location.starts_with("https://") && env.proxy() == "caddy" {
+        if let Ok(tls) = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .danger_accept_invalid_certs(true)
+            .resolve(host, env.traefik_secure().unwrap_or(proxy))
+            .build()
+        {
+            let mut retry = tls.get(&location);
+            if !cookies.is_empty() {
+                retry = retry.header(reqwest::header::COOKIE, cookies.join("; "));
+            }
+            if let Ok(second) = retry.send().await {
+                let status = second.status().as_u16();
+                let location = second
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_owned();
+                let cookies = second
+                    .headers()
+                    .get_all(reqwest::header::SET_COOKIE)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok())
+                    .filter_map(|v| v.split(';').next())
+                    .map(|pair| pair.trim().to_owned())
+                    .collect();
+                let body = second.text().await.unwrap_or_default();
+                return Answer { status, location, body, cookies };
+            }
+        }
+    }
     let body = response.text().await.unwrap_or_default();
     Answer { status, location, body, cookies }
 }
@@ -264,8 +298,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // from the runner host): wget there prints the redirect, and
         // following it fails on the callback host, which is fine --
         // the Location line of the first answer is what we need.
+        let proxy_container =
+            if env.proxy() == "caddy" { "oxploy-caddy" } else { "oxploy-traefik" };
         let authorize_out = env
-            .exec_in("oxploy-traefik", &[], &["wget", "-S", "-O", "/dev/null", &authorize_url])
+            .exec_in(proxy_container, &[], &["wget", "-S", "-O", "/dev/null", &authorize_url])
             .await
             .map_or_else(|e| e.message, |r| r.output());
         let third_location = authorize_out

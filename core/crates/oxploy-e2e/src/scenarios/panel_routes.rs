@@ -47,7 +47,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // The panel routes are also written by the startup reconcile a
         // minute after boot; poll for the file to name the address.
         let mut text = read_panel(env, &initial_proxy);
-        for _ in 0..30 {
+        for _ in 0..90 {
             if text.contains("1.2.3.4.nip.io") {
                 break;
             }

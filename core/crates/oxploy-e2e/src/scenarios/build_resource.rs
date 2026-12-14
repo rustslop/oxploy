@@ -63,33 +63,24 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let build_id = created.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
         env.is("the build stands", !build_id.is_empty(), || format!("no build id: {created}"));
 
-        env.section("Arm64 emulation in the DinD daemon");
+        env.section("Arm64 emulation on the host kernel");
         // A buildx build for linux/arm64 on an amd64 kernel needs qemu
-        // registered in binfmt_misc first; the DinD daemon is privileged,
-        // so registering from inside it reaches the shared kernel.
+        // registered in binfmt_misc first. Registration is kernel-global,
+        // so running the registrar privileged on the host daemon reaches
+        // the kernel the DinD daemon builds on.
         let registered = match env.inner().cloned() {
             Some(docker) => {
-                let dind = crate::docker::container_id(&docker, "-dind")
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default();
-                crate::docker::exec(
+                crate::docker::run_privileged_once(
                     &docker,
-                    &dind,
-                    &[],
-                    &[
-                        "sh",
-                        "-c",
-                        "docker run --privileged --rm tonistiigi/binfmt:qemu-v8.0.0 --install arm64",
-                    ],
+                    "tonistiigi/binfmt:qemu-v8.0.0",
+                    &["--install", "arm64"],
                 )
                 .await
             }
             None => Err(crate::E2eError::Other("no host docker".to_owned())),
         };
         let (registered_ok, registered_out) = match registered {
-            Ok(result) => (result.succeeded(), result.output()),
+            Ok((ok, out)) => (ok, out),
             Err(error) => (false, format!("{error:?}")),
         };
         env.is("arm64 binfmt is registered for the daemon", registered_ok, || {

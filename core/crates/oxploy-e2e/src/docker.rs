@@ -23,7 +23,7 @@ use bollard::query_parameters::{
     CreateImageOptionsBuilder, InspectContainerOptions, InspectNetworkOptions,
     ListContainersOptionsBuilder, ListImagesOptionsBuilder, ListNetworksOptionsBuilder,
     ListServicesOptionsBuilder, ListTasksOptionsBuilder, ListVolumesOptionsBuilder,
-    LogsOptionsBuilder, RemoveContainerOptionsBuilder,
+    LogsOptionsBuilder, RemoveContainerOptionsBuilder, WaitContainerOptionsBuilder,
 };
 use futures_util::StreamExt;
 
@@ -521,6 +521,66 @@ pub async fn run_once(
     run
 }
 
+/// Run a privileged one-off container and report whether it exited 0.
+///
+/// For registrations that must reach the kernel a daemon shares with
+/// its containers (binfmt registration is kernel-global).
+///
+/// # Errors
+///
+/// When the image cannot be pulled, or the container cannot run.
+pub async fn run_privileged_once(
+    docker: &Docker,
+    image: &str,
+    cmd: &[&str],
+) -> Result<(bool, String), E2eError> {
+    ensure_image(docker, image).await?;
+    let config = ContainerCreateBody {
+        image: Some(image.to_owned()),
+        cmd: Some(cmd.iter().map(|arg| (*arg).to_owned()).collect()),
+        host_config: Some(HostConfig { privileged: Some(true), ..HostConfig::default() }),
+        ..ContainerCreateBody::default()
+    };
+    let created = docker.create_container(None, config).await?;
+    let attached = docker
+        .attach_container(
+            &created.id,
+            Some(
+                AttachContainerOptionsBuilder::default()
+                    .stdout(true)
+                    .stderr(true)
+                    .stream(true)
+                    .logs(true)
+                    .build(),
+            ),
+        )
+        .await;
+    let run: Result<(i64, String), E2eError> = async {
+        let mut stream = attached?.output;
+        docker
+            .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
+            .await?;
+        let mut output = String::new();
+        while let Some(chunk) = stream.next().await {
+            output.push_str(&chunk?.to_string());
+        }
+        let options = WaitContainerOptionsBuilder::default().condition("not-running").build();
+        let mut wait_stream = docker.wait_container(&created.id, Some(options));
+        let exit_code = match wait_stream.next().await {
+            Some(Ok(resp)) => resp.status_code,
+            _ => -1,
+        };
+        Ok((exit_code, output))
+    }
+    .await;
+    let _ = docker
+        .remove_container(
+            &created.id,
+            Some(RemoveContainerOptionsBuilder::default().force(true).build()),
+        )
+        .await;
+    run.map(|(code, output)| (code == 0, output))
+}
 /// One task of a service, as `docker service ps` lists it.
 #[derive(Debug, Clone)]
 pub struct TaskLine {

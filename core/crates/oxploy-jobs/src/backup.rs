@@ -2543,10 +2543,8 @@ async fn list_compose_volumes(
         let mut owned: Vec<String> = Vec::new();
         for summary in &containers {
             let labels = summary.labels.as_ref();
-            let service = labels
-                .and_then(|l| l.get("com.docker.compose.service"))
-                .cloned()
-                .or_else(|| {
+            let service =
+                labels.and_then(|l| l.get("com.docker.compose.service")).cloned().or_else(|| {
                     labels
                         .and_then(|l| l.get("com.docker.swarm.service.name"))
                         .and_then(|name| name.rsplit('_').next())

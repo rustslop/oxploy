@@ -6,8 +6,8 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
-pub mod ai_suggest_bundled;
 pub mod adopt_container;
+pub mod ai_suggest_bundled;
 pub mod app_bad_healthcheck_keeps_old;
 pub mod app_container_options;
 pub mod app_crash_reports_error;
@@ -26,6 +26,7 @@ pub mod app_stop_start_delete;
 pub mod app_zip_upload;
 pub mod backup_engines;
 pub mod backup_restore_postgres;
+pub mod cli_login;
 pub mod compose_adopt;
 pub mod compose_cascade_magic;
 pub mod compose_content_default_raw;
@@ -43,7 +44,6 @@ pub mod compose_implicit_volumes;
 pub mod compose_move;
 pub mod compose_options;
 pub mod compose_policy;
-pub mod cli_login;
 pub mod compose_raw_with_domain;
 pub mod compose_remote_stop_start;
 pub mod compose_service_ops;
@@ -68,17 +68,17 @@ pub mod proxy_none;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
-pub mod service_db_backup;
 pub mod restart_loop;
+pub mod service_db_backup;
 pub mod service_dependencies;
 pub mod setup_token;
 pub mod smoke;
 pub mod status_reconcile;
 pub mod step_up;
 pub mod steps;
+pub mod task_history;
 pub mod template_bundled_deploy;
 pub mod template_coolify_uptime_kuma;
-pub mod task_history;
 pub mod two_node_agent_metrics;
 pub mod two_node_smoke;
 pub mod two_node_validate;
@@ -599,7 +599,7 @@ mod tests {
         expected.push("two_node_agent_metrics");
         expected.push("provision_matrix");
         expected.push("container_metrics_history");
-assert_eq!(names, expected);
+        assert_eq!(names, expected);
         for scenario in &all {
             assert!(
                 scenario.name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),

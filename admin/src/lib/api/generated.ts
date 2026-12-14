@@ -645,6 +645,7 @@ export interface components {
 			"compose_files": string[];
 			"compose_source_type": string;
 			"compose_status": string;
+			"compose_type": string;
 			"created_at": string;
 			"description"?: string | null;
 			"environment_id": string;
@@ -796,12 +797,16 @@ export interface components {
 			"compose_files"?: string[] | null;
 			"compose_path"?: string | null;
 			"compose_source_type"?: string | null;
+			/** `docker-compose` (the default) or `stack` for a Swarm stack (CMP-004). */
+			"compose_type"?: string | null;
 			"custom_git_branch"?: string | null;
 			"custom_git_url"?: string | null;
 			"description"?: string | null;
 			"enable_submodules"?: boolean | null;
 			/** Explicit environment to parent the compose to. When absent the project's default (or first) environment is used — the project id is never stored as the environment id (run-2 finding 8). */
 			"environment_id"?: string | null;
+			/** The GitHub account (for its App) a `github` compose clones with (CMP-028, CMP-036). */
+			"github_id"?: string | null;
 			"name": string;
 			"network_id"?: string | null;
 			/** Start nothing on a deploy where no service changed since the last one, and only the services that did (CMP-018). */
@@ -2557,7 +2562,7 @@ export interface components {
 		};
 		"PaginatedResponse_ComposeResponse": {
 			/** The items on this page. */
-			"data": ({ "app_name": string; "branch"?: string | null; "build_command": string; "compose_content"?: string | null; "compose_files": string[]; "compose_source_type": string; "compose_status": string; "created_at": string; "description"?: string | null; "environment_id": string; "id": string; "name": string; "network_id"?: string | null; "only_if_changed": boolean; "raw_mode": boolean; "repo_url"?: string | null; "server_id"?: string | null; "updated_at": string })[];
+			"data": ({ "app_name": string; "branch"?: string | null; "build_command": string; "compose_content"?: string | null; "compose_files": string[]; "compose_source_type": string; "compose_status": string; "compose_type": string; "created_at": string; "description"?: string | null; "environment_id": string; "id": string; "name": string; "network_id"?: string | null; "only_if_changed": boolean; "raw_mode": boolean; "repo_url"?: string | null; "server_id"?: string | null; "updated_at": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */

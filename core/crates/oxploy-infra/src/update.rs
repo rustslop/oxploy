@@ -32,11 +32,12 @@ use crate::error::InfraError;
 /// `OXPLOY_UPDATE_IMAGE_REPOSITORY` names a mirror (a fork's image).
 pub const IMAGE_REPOSITORY: &str = "ghcr.io/hmziqrs/oxploy";
 
-/// Where the releases are read, for the version to update to and the
-/// changelog, unless `OXPLOY_RELEASES_URL` names a mirror (a fork's releases
-/// API). A fork deployment that publishes its own releases and image sets
-/// both, so its update checks follow the fork instead of the default
-/// upstream (recorded for the fork-mirror proof, P16.S04).
+/// Where the releases are read, for the version to update to and the changelog.
+///
+/// Unless `OXPLOY_RELEASES_URL` names a mirror (a fork's releases API): a fork
+/// deployment that publishes its own releases and image sets both, so its
+/// update checks follow the fork instead of the default upstream (recorded for
+/// the fork-mirror proof, P16.S04).
 pub const RELEASES_URL: &str = "https://api.github.com/repos/hmziqrs/oxploy/releases";
 
 /// The value `value` names, trimmed and without a trailing slash, or

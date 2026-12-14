@@ -68,15 +68,6 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             || patched.problem(),
         );
         let served = wait_fingerprint(env, &host, &fp_b, 15).await;
-        let manual_reload = env
-            .exec_in(
-                "oxploy-caddy",
-                &[],
-                &["caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"],
-            )
-            .await
-            .map_or_else(|e| e.message, |r| format!("exit {:?}: {}", r.exit_code, r.output()));
-        let served_after_manual = wait_fingerprint(env, &host, &fp_b, 10).await;
         let debug = served_debug(env);
         let caddy_logs = env.container_logs("oxploy-caddy", 15).await.unwrap_or_default();
         let on_disk = super::steps::cert_fingerprint(
@@ -84,7 +75,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         )
         .unwrap_or_default();
         env.is("the replaced certificate is now served", served == fp_b, || {
-            format!("expected {fp_b}, got {served} (fp_a {fp_a}, on-disk {on_disk}) (after manual reload: {served_after_manual}; reload exec: {manual_reload}); caddy logs: {caddy_logs}")
+            format!("expected {fp_b}, got {served} (fp_a {fp_a}, on-disk {on_disk}); caddy logs: {caddy_logs}")
         });
         let answer = https_get(env, &host, "/", false).await;
         env.is("the app still answers with the new certificate", answer.status == 200, || {

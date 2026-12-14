@@ -58,7 +58,12 @@ pub const CONTAINER_CADDYFILE: &str = "/etc/caddy/Caddyfile";
 /// The command that makes the running Caddy read its files again. It goes
 /// through the admin API, which the main Caddyfile keeps on the container's
 /// own loopback.
-pub const RELOAD_COMMAND: &str = "caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile";
+/// `--force`: a plain reload with an unchanged configuration keeps
+/// the certificates already loaded, so a replaced uploaded
+/// certificate (same paths, new contents) would keep being served
+/// (live on `certificate_update`).
+pub const RELOAD_COMMAND: &str =
+    "caddy reload --force --config /etc/caddy/Caddyfile --adapter caddyfile";
 
 /// The name of the file a site writes its access log to (OBS-025), in the
 /// directory the container mounts at [`CONTAINER_CONFIG_DIR`]: on the host it

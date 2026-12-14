@@ -260,17 +260,28 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             first = via_proxy(&client, env, &app.host(), "/hello", &[]).await;
         }
         absorb(&first, &mut jar);
+        let caddy_logs = env.container_logs("oxploy-caddy", 20).await.unwrap_or_default();
+        let caddy_adapt = env
+            .exec_in(
+                "oxploy-caddy",
+                &[],
+                &["caddy", "adapt", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"],
+            )
+            .await
+            .map_or_else(|e| e.message, |r| r.output());
         let app_lines: Vec<String> = rendered
             .lines()
             .filter(|l| l.contains("authapp") || l.contains("reverse_proxy") || l.contains("redir"))
             .map(|l| l.trim().to_owned())
             .collect();
+        let adapt_tail: String =
+            caddy_adapt.chars().rev().take(700).collect::<String>().chars().rev().collect();
         env.is(
             "an unauthenticated request redirects to sign in",
             matches!(first.status, 301 | 302 | 401)
                 && (first.location.contains("oauth2/start")
                     || first.location.contains("/authorize")),
-            || format!("lines={app_lines:?} status {} location {}", first.status, first.location,),
+            || format!("lines={app_lines:?} status {} location {}; caddy logs: {caddy_logs}; adapt tail: {adapt_tail}", first.status, first.location,),
         );
         // The auth service either sends the browser to /oauth2/start
         // (Traefik's errors page, Caddy's handle_response) or, for the

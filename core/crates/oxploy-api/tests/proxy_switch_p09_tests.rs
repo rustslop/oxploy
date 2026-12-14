@@ -48,7 +48,7 @@ async fn regenerate_writes_preview_and_auth_routes_for_the_new_proxy() {
         server_id: Set(None),
         auth_domain: Set("auth.e2e.test".to_owned()),
         base_domain: Set("e2e.test".to_owned()),
-        provider_id: Set(Some("fake-idp".to_owned())),
+        provider_id: Set(None),
         https: Set(false),
         certificate_type: Set(oxploy_infra::db::entities::enums::CertificateType::None),
         certificate_id: Set(None),

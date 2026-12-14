@@ -68,6 +68,14 @@ async fn running_on_b(env: &Env, service: &str) -> bool {
         .is_some_and(|service| service.replicas() == "1/1")
 }
 
+/// Ask whoami for a request through a throwaway client on node B's network,
+/// so its log gains the Hostname line the stream must deliver.
+async fn ping_whoami(env: &Env, service: &str) {
+    let b_container = env.remote_container().unwrap_or_default();
+    let cmd = format!("docker run --rm --network oxploy-network busybox:1.37 wget -qO- http://{service}/ >/dev/null 2>&1 || true");
+    let _ = env.host_exec(&b_container, &[], &["sh", "-c", &cmd]).await;
+}
+
 /// The scenario: tools and streams against containers on node B.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
@@ -141,15 +149,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("WebSocket logs from node B");
         // whoami logs each request, and its image has no shell to make one with:
         // ask it through a throwaway client on node B's own network.
-        // Ask whoami for a request through a throwaway client on node B's network,
-        // so its log gains the Hostname line the stream must deliver.
-        let ping = |env: &Env| async move {
-            let b_container = env.remote_container().unwrap_or_default();
-            let cmd = format!("docker run --rm --network oxploy-network busybox:1.37 wget -qO- http://{service}/ >/dev/null 2>&1 || true");
-            env.host_exec(&b_container, &[], &["sh", "-c", &cmd]).await
-        };
+
         let logs_url = api.ws_url(&format!("ws/docker-container-logs/{container}?server_id={}", server.id))?;
-        let _ = ping(env).await;
+        ping_whoami(env, &service).await;
         let logs = ws_until(&logs_url, &cookie, None, "Hostname:", Duration::from_secs(60)).await;
         env.is(
             "container logs stream from node B",
@@ -160,7 +162,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             },
         );
         // Closing the first socket freed its tunnel: a second connection streams again.
-        let _ = ping(env).await;
+        ping_whoami(env, &service).await;
         let again = ws_until(&logs_url, &cookie, None, "Hostname:", Duration::from_secs(60)).await;
         env.is(
             "logs stream again after the first socket closed",

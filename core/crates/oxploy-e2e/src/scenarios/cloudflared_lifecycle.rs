@@ -48,7 +48,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "connector never reported running".to_owned()
         });
         // The container carries the token in its environment.
-        let inspected = node_b.inspect_container("oxploy-cloudflared").await;
+        let inspected = node_b
+            .inspect_container(
+                "oxploy-cloudflared",
+                None::<bollard::query_parameters::InspectContainerOptions>,
+            )
+            .await;
         let env_ok = inspected.map_or(false, |c| {
             c.config
                 .and_then(|cfg| cfg.env)
@@ -65,7 +70,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("update is accepted", update_ok, || "update refused".to_owned());
         let mut still = false;
         for _ in 0..30 {
-            if node_b.inspect_container("oxploy-cloudflared").await.is_ok() {
+            if node_b
+                .inspect_container(
+                    "oxploy-cloudflared",
+                    None::<bollard::query_parameters::InspectContainerOptions>,
+                )
+                .await
+                .is_ok()
+            {
                 still = true;
                 break;
             }
@@ -86,7 +98,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("disable is accepted", disable_ok, || {
             disabled.map_or_else(|e| e.to_string(), |r| r.problem())
         });
-        let gone = node_b.inspect_container("oxploy-cloudflared").await.is_err();
+        let gone = node_b
+            .inspect_container(
+                "oxploy-cloudflared",
+                None::<bollard::query_parameters::InspectContainerOptions>,
+            )
+            .await
+            .is_err();
         env.is("the connector container is removed", gone, || "still there".to_owned());
         let status = api.get(&format!("servers/{server_id}/cloudflare-tunnel")).await?;
         env.is(

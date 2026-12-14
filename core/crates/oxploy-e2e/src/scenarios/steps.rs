@@ -1463,9 +1463,8 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
             .build();
         let body = bollard::body_full(axum::body::Bytes::from(context));
         let mut stream = docker.build_image(options, None, Some(body));
-        while let Some(event) = futures_util::StreamExt::next(&mut stream).await.transpose()? {
-            let _ = event;
-        }
+        while let Some(Ok(_event)) = futures_util::StreamExt::next(&mut stream).await {}
+        // A build that failed is caught by the inspect below.
         if docker.inspect_image(image).await.is_err() {
             return Err(Failure::new("building the fake OIDC image failed"));
         }

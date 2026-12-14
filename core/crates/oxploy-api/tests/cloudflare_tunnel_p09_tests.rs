@@ -16,10 +16,10 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State as AxumState},
     http::StatusCode,
-    routing::{get, post},
+    routing::get,
 };
 use common::{call, cast};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde_json::{Value, json};
 
 #[derive(Clone, Default)]
@@ -92,7 +92,6 @@ async fn put_config(
     Json(json!({ "success": true, "result": {} }))
 }
 
-#[axum::debug_handler]
 async fn list_records(
     Path(zone): Path<String>,
     Query(query): Query<std::collections::HashMap<String, String>>,

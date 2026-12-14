@@ -47,7 +47,6 @@ async fn zones() -> Json<Value> {
     }))
 }
 
-#[axum::debug_handler]
 async fn list_records(
     Path(zone): Path<String>,
     Query(query): Query<std::collections::HashMap<String, String>>,

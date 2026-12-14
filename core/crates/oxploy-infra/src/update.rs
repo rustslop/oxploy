@@ -986,14 +986,27 @@ async fn run_migrations(
         let running = state.state.as_ref().and_then(|state| state.running).unwrap_or(false);
         let code = state.state.and_then(|state| state.exit_code).unwrap_or(-1);
         if !running {
+            if code == 0 {
+                let _ = docker.remove_container(&id, true).await;
+                return Ok(());
+            }
+            // The container is gone in a moment; its log tail is the only
+            // record of why the migrations ended (P18.S07).
+            let tail = docker.container_log_tail(&id, 30).await.unwrap_or_default();
+            let last_lines = tail
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .rev()
+                .take(5)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" | ");
             let _ = docker.remove_container(&id, true).await;
-            return if code == 0 {
-                Ok(())
-            } else {
-                Err(UpdateError::Failed(format!(
-                    "the migrations of the new image ended with code {code}"
-                )))
-            };
+            return Err(UpdateError::Failed(format!(
+                "the migrations of the new image ended with code {code}: {last_lines}"
+            )));
         }
         if Instant::now() >= deadline {
             let _ = docker.remove_container(&id, true).await;

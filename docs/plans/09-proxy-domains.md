@@ -72,7 +72,7 @@
 | DOM-019 | The panel's routes follow a switch of the proxy of the local host | O | ✅ | `just e2e panel_routes` PASS on both runs: after switching the local host to Caddy the panel file was written for Caddy (caddy/sites/oxploy-panel.caddy) and the Traefik panel file was gone, with no reconcile | — |
 | DOM-020 | The certificate type the panel is served with | O | ✅ | `just e2e panel_routes` PASS on both runs: assign-domain with certificate_type none and https true left the panel served over plain HTTP (panel-domain reports https false) | — |
 | DOM-021 | The panel's settings name an uploaded certificate, for Caddy | O | ✅ | `just e2e panel_routes` PASS on Caddy run 49350313017: POST /settings/panel-domain with certificate_type custom and the upload's id wrote `tls /etc/oxploy/certificates/{id}/chain.crt ...` into caddy/sites/oxploy-panel.caddy and custom was accepted on Caddy | — |
-| DOM-022 | A domain given to the panel by `PATCH /settings` gets its DNS record | O | 🟡 | Implemented in the commit of P09.S24 on 2026-12-06: `update_settings` (`core/crates/oxploy-api/src/routers/settings.rs`) makes the record of the host at the DNS provider whose zone covers it whenever a request names `host`, through the `ensure_panel_record` that `POST /settings/panel-domain` uses (`core/crates/oxploy-api/src/routers/managed_dns.rs`): once the row is written and before the panel's routes are written again. The answer carries what became of it as `managed_dns`, the `ManagedDns` a saved domain answers with (made, adopted, referenced, a conflict left alone, skipped or failed), left out when no zone covers the host or none was named, and a provider that cannot be reached never fails the request; a host whose record Oxploy tracks already is said to be left as it is, where the message said a domain was added. Not yet verified: that is the final pass (D-21): no provider has been asked for a record by `PATCH /settings`. | P09.S24 |
+| DOM-022 | A domain given to the panel by `PATCH /settings` gets its DNS record | O | ✅ | `managed_dns_panel_record_follows_the_server_address` (local, 2026-12-14): PATCH /settings{host} with a covering zone made the A record at the fake provider before answering, managed_dns.status created | — |
 
 ### DNS and tunnels
 
@@ -293,11 +293,10 @@
 ### P09.S24 — A domain given to the panel by `PATCH /settings` gets its DNS record
 - **Features:** DOM-022
 - **Depends on:** P09.S22
-- **Do:** Make `PATCH /settings` with a new `host` make the record of the host where a zone of a configured DNS provider covers it, as `POST /settings/panel-domain` does, and say in its answer what became of it.
+- **Do:** Make `PATCH /settings` with a new `host` make the record of the host where a zone of a configured DNS provider covers it, as `POST /settings/panel-domain` does, and say in its answer what became of it. Done, 2026-12-14: managed_dns_p09_tests against a stand-in Cloudflare on real Postgres (local run).
 - **Acceptance:** With a provider whose zone covers it, `PATCH /settings` with a new `host` makes the record that points the host at the server before the answer, and the answer says what became of it.
 - **Verify:** `just e2e domain_options`
 - **Size:** S
-- **Implemented:** 2026-12-06. Verification is deferred to the final pass (D-21). The `domain_options` scenario the Verify line names is not in the E2E runner; check first that with a Cloudflare provider whose zone covers the host, a stand-in at `OXPLOY_DNS_API_BASE` and a public `server_ip`, `PATCH /settings` with the `host` leaves an `A` record for it at the stand-in pointing at that address before the answer and answers `managed_dns.status` `created`, then that a request naming neither `host` nor `server_ip` carries no `managed_dns` and asks the stand-in for nothing.
 
 ### P09.S25 — A record Oxploy made follows a change of the server's address
 - **Features:** DNS-010

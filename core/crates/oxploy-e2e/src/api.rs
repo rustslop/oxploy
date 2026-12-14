@@ -127,6 +127,12 @@ pub struct CreateApplication {
     /// The image to run, for a Docker source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docker_image: Option<String>,
+    /// The server to build on, when it differs from the target server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_server_id: Option<String>,
+    /// The registry a build on another server is delivered through.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registry_id: Option<String>,
 }
 
 /// `POST /applications/{id}/save-git-provider`.
@@ -182,6 +188,9 @@ pub struct CreateCompose {
     pub project_id: String,
     /// `raw` for compose text kept by Oxploy, `git` for a repository.
     pub compose_source_type: Option<String>,
+    /// The server to deploy on, when it is not the local one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
 }
 
 /// `PATCH /compose/{id}`.
@@ -212,6 +221,9 @@ pub struct CreateDatabase {
     pub database_root_password: Option<String>,
     /// The environment it belongs to.
     pub environment_id: String,
+    /// The server to deploy on, when it is not the local one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
     /// LibSQL: `primary` (what an image starts by default) or `replica`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sqld_node: Option<String>,
@@ -278,6 +290,9 @@ pub struct CreateServer {
     pub ssh_key_id: Option<String>,
     /// The organization that owns it.
     pub organization_id: String,
+    /// The jump server to tunnel SSH through, when this one sits behind it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jump_server_id: Option<String>,
 }
 
 /// `POST /ssh-keys/generate`: the server makes a key pair with `ssh-keygen`
@@ -664,6 +679,30 @@ impl ApiClient {
             .map(str::to_owned);
         let body = response.text().await?;
         Ok(Response { status, body, set_cookie })
+    }
+
+    /// The `Cookie` header this client sends, for a WebSocket handshake the
+    /// session cookie authenticates the same way a request does.
+    #[must_use]
+    pub fn cookie_header(&self) -> Option<String> {
+        self.cookie.as_ref().map(|cookie| format!("{SESSION_COOKIE}={cookie}"))
+    }
+
+    /// The WebSocket URL for `path` at the server root (the `/ws/...` routes
+    /// live beside `/api/v1`, not under it), on this client's origin.
+    ///
+    /// # Errors
+    ///
+    /// When the origin cannot be turned into a WebSocket URL.
+    pub fn ws_url(&self, path: &str) -> Result<String, E2eError> {
+        let mut url = self.base.clone();
+        url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
+            .map_err(|()| E2eError::Other("the API origin has no host".to_owned()))?;
+        let (route, query) =
+            path.split_once('?').map_or((path, None), |(route, query)| (route, Some(query)));
+        url.set_path(route.trim_start_matches('/'));
+        url.set_query(query);
+        Ok(url.to_string())
     }
 
     /// `GET path`.
@@ -1676,6 +1715,7 @@ mod tests {
                     username: "root".to_owned(),
                     ssh_key_id: Some(key.id.clone()),
                     organization_id: "o1".to_owned(),
+                    jump_server_id: None,
                 },
             )
             .await
@@ -1693,6 +1733,7 @@ mod tests {
                 username: "root".to_owned(),
                 ssh_key_id: None,
                 organization_id: "o1".to_owned(),
+                jump_server_id: None,
             })
             .await
             .unwrap();

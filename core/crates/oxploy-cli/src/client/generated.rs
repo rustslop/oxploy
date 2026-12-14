@@ -1700,11 +1700,11 @@ pub mod schemas {
         #[doc = "An optional note."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub description: Option<String>,
-        #[doc = "What a run puts on the queue: `deploy`, `compose_deploy` or `database_deploy`."]
+        #[doc = "What a run puts on the queue: `deploy`, `compose_deploy`, `database_deploy`, `backup` or `restore`."]
         pub kind: String,
         #[doc = "What the user calls it. Not empty."]
         pub name: String,
-        #[doc = "The application, compose or database record the run deploys."]
+        #[doc = "The application, compose or database record the run deploys, or the backup a `backup` or `restore` template names."]
         pub target_id: String,
     }
 

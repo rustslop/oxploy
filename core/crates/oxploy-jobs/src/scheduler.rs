@@ -2754,4 +2754,30 @@ mod tests {
         assert_eq!(parts[0], "50");
         assert_eq!(parts[1], "23");
     }
+
+    /// P02.S13 (JOB-024): the cleanup cron puts a `cleanup` job on the
+    /// queue, started by its schedule, instead of running where it stands.
+    #[tokio::test]
+    async fn scheduled_cleanup_is_put_on_the_queue() {
+        use oxploy_infra::db::entities::enums::{JobActor, JobKind, JobStatus};
+        use oxploy_infra::db::entities::job;
+        use oxploy_test_support::db::create_test_db;
+        use oxploy_test_support::skip_without_database;
+        use sea_orm::EntityTrait;
+
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db().await;
+        fire_cleanup(&db, "local").await;
+        let jobs = job::Entity::find().all(&db).await.unwrap();
+        assert_eq!(jobs.len(), 1, "one cleanup job is queued");
+        let job = &jobs[0];
+        assert_eq!(job.kind, JobKind::Cleanup);
+        assert_eq!(job.status, JobStatus::Queued);
+        assert_eq!(job.actor_type, Some(JobActor::Schedule));
+        assert_eq!(job.actor_id.as_deref(), Some("local"));
+        assert_eq!(job.target.as_deref(), Some("cleanup:schedule"));
+        assert_eq!(job.server_id.as_deref(), Some("local"));
+    }
 }

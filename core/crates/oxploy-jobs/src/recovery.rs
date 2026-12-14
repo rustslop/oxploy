@@ -1048,3 +1048,178 @@ async fn end_leftover_cloud_instances(db: &DatabaseConnection) -> usize {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use oxploy_test_support::db::create_test_db;
+    use oxploy_test_support::skip_without_database;
+    use sea_orm::EntityTrait;
+    use serde_json::json;
+
+    use super::*;
+    use crate::queue::{Actor, NewJob};
+
+    /// Lets the heartbeat of the claimed job go stale ([`STALE_AFTER`]),
+    /// as a dead worker's job looks. Writing the heartbeat from here would
+    /// trip the queue guard (`queue_status_is_written_by_the_transition_
+    /// function_alone`), which only `queue.rs` may write the job table in.
+    async fn age_heartbeat() {
+        tokio::time::sleep(std::time::Duration::from_secs(35)).await;
+    }
+
+    async fn stored(db: &DatabaseConnection, id: &str) -> job::Model {
+        job::Entity::find_by_id(id.to_owned()).one(db).await.unwrap().expect("the job row")
+    }
+
+    /// P02.S15/P02.S18 (JOB-026, JOB-029): the sweeper removes the clone, the
+    /// git key and the registry login of a deploy no worker holds, and keeps
+    /// them while a worker runs that deploy.
+    #[tokio::test]
+    async fn unheld_clones_are_removed_and_held_ones_kept() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db().await;
+        let deploy = |server: &str, deployment: &str| {
+            NewJob::new(
+                JobKind::Deploy,
+                json!({ "application_id": "app-1", "deployment_id": deployment, "app_name": "app" }),
+                Some(server),
+                Actor::System,
+            )
+            .unwrap()
+        };
+        let held = crate::queue::enqueue(&db, deploy("srv-held", "dep-held")).await.unwrap();
+        let cancelled = crate::queue::enqueue(&db, deploy("srv-gone", "dep-gone")).await.unwrap();
+        crate::queue::claim(&db, "worker-a").await.unwrap().expect("held claimed");
+        crate::queue::claim(&db, "worker-b").await.unwrap().expect("gone claimed");
+        crate::queue::transition(
+            &db,
+            &cancelled.id,
+            JobStatus::Running,
+            JobStatus::CancelRequested,
+            crate::queue::Holder::Anyone,
+            None,
+        )
+        .await
+        .unwrap();
+        crate::queue::transition(
+            &db,
+            &cancelled.id,
+            JobStatus::CancelRequested,
+            JobStatus::Cancelled,
+            crate::queue::Holder::Worker("worker-b"),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored(&db, &held.id).await.status, JobStatus::Running);
+
+        let temp = std::env::temp_dir();
+        let mut made: Vec<std::path::PathBuf> = Vec::new();
+        for name in [
+            "oxploy-build-dep-held",
+            "oxploy-build-dep-gone",
+            "oxploy-registry-dep-gone",
+            "oxploy-git-key-dep-gone",
+        ] {
+            let path =
+                if name.starts_with("oxploy-git-key") { temp.join(name) } else { temp.join(name) };
+            if name.starts_with("oxploy-git-key") {
+                std::fs::write(&path, "key").unwrap();
+            } else {
+                std::fs::create_dir_all(&path).unwrap();
+                std::fs::write(path.join("marker"), "x").unwrap();
+            }
+            made.push(path);
+        }
+        remove_unheld_clones(&db).await.unwrap();
+        for name in ["oxploy-build-dep-gone", "oxploy-registry-dep-gone", "oxploy-git-key-dep-gone"]
+        {
+            assert!(!temp.join(name).exists(), "{name} was swept");
+            made.retain(|p| p.file_name().unwrap().to_string_lossy() != name);
+        }
+        assert!(temp.join("oxploy-build-dep-held").exists(), "the held deploy keeps its clone");
+        for path in &made {
+            let _ = std::fs::remove_dir_all(path);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// P02.S13 (JOB-024): a cleanup whose worker died goes back on the
+    /// queue once; a second death fails it.
+    #[tokio::test]
+    async fn interrupted_cleanup_requeues_once_then_fails() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db().await;
+        let job = crate::queue::enqueue(
+            &db,
+            NewJob::new(
+                JobKind::Cleanup,
+                json!({ "server_id": "local", "prune_dangling": true, "min_age_hours": 24 }),
+                Some("local"),
+                Actor::Schedule("local".to_owned()),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let claimed = crate::queue::claim(&db, "worker-a").await.unwrap().expect("claimed");
+        assert_eq!(claimed.id, job.id);
+        age_heartbeat().await;
+        let recovered = recover_stale(&db).await.unwrap();
+        assert_eq!(recovered.requeued.len(), 1, "back on the queue once");
+        assert_eq!(recovered.failed.len(), 0);
+        assert_eq!(stored(&db, &job.id).await.status, JobStatus::Queued);
+
+        let claimed = crate::queue::claim(&db, "worker-a").await.unwrap().expect("claimed again");
+        assert_eq!(claimed.attempt, 2);
+        age_heartbeat().await;
+        let recovered = recover_stale(&db).await.unwrap();
+        assert_eq!(recovered.failed.len(), 1, "a second death fails it");
+        let row = stored(&db, &job.id).await;
+        assert_eq!(row.status, JobStatus::Failed);
+        assert!(
+            row.error.as_deref().unwrap_or_default().starts_with("interrupted"),
+            "error: {:?}",
+            row.error
+        );
+    }
+
+    /// P02.S12 (JOB-023): a backup whose worker died is failed with the
+    /// interrupted reason, never requeued.
+    #[tokio::test]
+    async fn interrupted_backup_fails_with_the_reason() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db().await;
+        let job = crate::queue::enqueue(
+            &db,
+            NewJob::new(
+                JobKind::Backup,
+                json!({ "backup_id": "bk-1", "app_name": "app-1", "database_type": "postgres", "backup_type": "database", "destination_id": "dest-1", "service_name": "pg1", "database": "app" }),
+                None,
+                Actor::Schedule("bk-1".to_owned()),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        crate::queue::claim(&db, "worker-a").await.unwrap().expect("claimed");
+        age_heartbeat().await;
+        let recovered = recover_stale(&db).await.unwrap();
+        assert_eq!(recovered.requeued.len(), 0, "a backup never runs again");
+        assert_eq!(recovered.failed.len(), 1);
+        let row = stored(&db, &job.id).await;
+        assert_eq!(row.status, JobStatus::Failed);
+        assert!(
+            row.error.as_deref().unwrap_or_default().starts_with("interrupted:"),
+            "error: {:?}",
+            row.error
+        );
+    }
+}

@@ -52,7 +52,26 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("max_restart_count is set to 3", (200..300).contains(&settings.code()), || {
             settings.problem()
         });
-        let app = image_app(env, &api, &project, NAME, WHOAMI).await?;
+        // On standalone nothing outside the process can start the loop:
+        // Docker treats an outside `kill` of an unless-stopped container
+        // as a manual stop and does not restart it, and PID 1 of a PID
+        // namespace ignores signals sent from inside the namespace, so
+        // an exec'd `kill -9 1` changes nothing (both verified against a
+        // Docker daemon: RestartCount stays 0). The loop must be
+        // intrinsic: a command that stays up past deploy readiness,
+        // then exits, so Docker restarts it and counts each restart.
+        let standalone = env.is_standalone();
+        let image = if standalone { "alpine:3" } else { WHOAMI };
+        let app = image_app(env, &api, &project, NAME, image).await?;
+        if standalone {
+            let saved = api
+                .patch_application_raw(
+                    &app.id,
+                    serde_json::json!({ "command": "sh", "args": "-c \"sleep 15; exit 1\"" }),
+                )
+                .await?;
+            env.eq("the self-crashing command is saved", &saved.code(), &200);
+        }
 
         env.section("A container that will not stay up");
         let status = deploy(env, &api, &app).await?;
@@ -66,6 +85,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 stopped = true;
                 break;
             }
+            if standalone {
+                // No kills on standalone (see above): the container
+                // crashes on its own schedule and the wait below gives
+                // the poller time to count three restarts and stop it.
+                break;
+            }
             let _ = env.wait_service(&app.service(), "1/1", 10).await;
             if env.kill_container_named(&app.service()).await.is_err() {
                 break;
@@ -74,7 +99,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         }
         if !stopped {
             stopped = env
-                .wait_for(20, Duration::from_secs(2), || async {
+                .wait_for(if standalone { 75 } else { 20 }, Duration::from_secs(2), || async {
                     app_status(&api, &app.id).await == "exited"
                 })
                 .await;

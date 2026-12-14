@@ -1079,11 +1079,11 @@ export interface components {
 		"CreateTaskTemplateRequest": {
 			/** An optional note. */
 			"description"?: string | null;
-			/** What a run puts on the queue: `deploy`, `compose_deploy` or `database_deploy`. */
+			/** What a run puts on the queue: `deploy`, `compose_deploy`, `database_deploy`, `backup` or `restore`. */
 			"kind": string;
 			/** What the user calls it. Not empty. */
 			"name": string;
-			/** The application, compose or database record the run deploys. */
+			/** The application, compose or database record the run deploys, or the backup a `backup` or `restore` template names. */
 			"target_id": string;
 		};
 		"CreateTokenRequest": {

@@ -47,10 +47,12 @@ pub mod env_flags;
 pub mod forward_auth;
 pub mod git_options;
 pub mod global_variables;
+pub mod jump_host;
 pub mod network_isolation;
 pub mod notification_on_deploy;
 pub mod panel_routes;
 pub mod patch_workflow;
+pub mod pause_unpause;
 pub mod provision_matrix;
 pub mod proxy_container_name;
 pub mod proxy_none;
@@ -62,18 +64,31 @@ pub mod proxy_watchdog;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
+pub mod registry_cleanup;
 pub mod restart_loop;
 pub mod service_dependencies;
 pub mod setup_token;
 pub mod smoke;
+pub mod soak;
+pub mod ssh_pool;
 pub mod status_reconcile;
 pub mod step_up;
 pub mod steps;
 pub mod task_history;
 pub mod traefik_discovery;
 pub mod two_node_agent_metrics;
+pub mod two_node_app_deploy;
+pub mod two_node_backup_restore;
+pub mod two_node_build_server;
+pub mod two_node_compose_deploy;
+pub mod two_node_db;
+pub mod two_node_domain;
+pub mod two_node_multi_destination;
 pub mod two_node_smoke;
+pub mod two_node_streams;
 pub mod two_node_validate;
+pub mod two_node_volume_copy;
+pub mod update_from_previous;
 pub mod vault_secret_deploy;
 
 use crate::runner::Scenario;
@@ -142,10 +157,9 @@ pub fn all() -> Vec<Scenario> {
             "A deploy reaches the webhook sink",
             notification_on_deploy::run,
         ),
-        Scenario::waiting(
+        Scenario::runnable(
             "crash_recovery",
             "Killing the server mid-deploy leaves no stuck state and the queue resumes",
-            "P02.S06",
             crash_recovery::run,
         ),
         Scenario::runnable(
@@ -214,6 +228,16 @@ pub fn all() -> Vec<Scenario> {
             app_git_railpack::run,
         ),
         Scenario::runnable(
+            "pause_unpause",
+            "Pause freezes a standalone app and stack, Swarm answers 422",
+            pause_unpause::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_multi_destination",
+            "One app deploys to two nodes under one deployment, partial failure named, lifecycle scoped by server",
+            two_node_multi_destination::run,
+        ),
+        Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
@@ -222,6 +246,56 @@ pub fn all() -> Vec<Scenario> {
             "two_node_validate",
             "Server validate and prerequisites check the actual remote server over SSH: a healthy node passes, a stopped one fails, a missing server id is an error, and a key stored with its private half logs in",
             two_node_validate::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_app_deploy",
+            "An application assigned to node B deploys on B and not on A, a deploy to an unreachable server fails creating nothing, and cancelling a remote build stops it",
+            two_node_app_deploy::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_compose_deploy",
+            "A compose stack assigned to node B deploys on B and not on A, and a stack on an unreachable server fails creating nothing",
+            two_node_compose_deploy::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_db",
+            "A Postgres on node B deploys, stops, starts and keeps its data only on B",
+            two_node_db::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_backup_restore",
+            "A Postgres on node B is backed up to S3 from B and restored there",
+            two_node_backup_restore::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_streams",
+            "Docker tools and WebSocket logs, stats and terminal stream from a container on node B",
+            two_node_streams::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_domain",
+            "A domain on node B answers through B's proxy and node A's config has no entry",
+            two_node_domain::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_build_server",
+            "Build on node A, run on node B through a local registry, with login on the pushing and pulling servers",
+            two_node_build_server::run,
+        ),
+        Scenario::two_nodes(
+            "ssh_pool",
+            "100 sequential commands reuse one pooled SSH connection; a dead pooled connection is evicted and re-dialed",
+            ssh_pool::run,
+        ),
+        Scenario::three_nodes(
+            "jump_host",
+            "A server behind a jump host validates and deploys through it",
+            jump_host::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_volume_copy",
+            "A 1 GB volume copies across nodes with matching checksums; an interrupted copy leaves the source untouched",
+            two_node_volume_copy::run,
         ),
         Scenario::runnable(
             "queue_concurrency",
@@ -423,6 +497,21 @@ pub fn all() -> Vec<Scenario> {
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
             container_metrics_history::run,
         ),
+        Scenario::two_nodes(
+            "soak",
+            "Deploys, backups and restores loop while the panel and node B are killed at random; nothing sticks and no data is lost (P18.S04)",
+            soak::run,
+        ),
+        Scenario::runnable(
+            "update_from_previous",
+            "A panel on the previous release image updates to the next image in place, healthy, with its data intact (P18.S07)",
+            update_from_previous::run,
+        ),
+        Scenario::runnable(
+            "registry_cleanup",
+            "A deploy with a registry login and an SSH key leaves neither behind, by graceful stop or by kill and cancel",
+            registry_cleanup::run,
+        ),
     ]
 }
 
@@ -449,7 +538,7 @@ mod tests {
     ];
 
     /// The step each scenario waits for. Every other one must pass today.
-    const WAITS_FOR: [(&str, &str); 1] = [("crash_recovery", "P02.S06")];
+    const WAITS_FOR: [(&str, &str); 0] = [];
 
     fn repo_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -501,8 +590,20 @@ mod tests {
         expected.push("network_isolation");
         expected.push("app_container_options");
         expected.push("app_git_railpack");
+        expected.push("pause_unpause");
+        expected.push("two_node_multi_destination");
         expected.push("db_lifecycle");
         expected.push("two_node_validate");
+        expected.push("two_node_app_deploy");
+        expected.push("two_node_compose_deploy");
+        expected.push("two_node_db");
+        expected.push("two_node_backup_restore");
+        expected.push("two_node_streams");
+        expected.push("two_node_domain");
+        expected.push("two_node_build_server");
+        expected.push("ssh_pool");
+        expected.push("jump_host");
+        expected.push("two_node_volume_copy");
         expected.push("queue_concurrency");
         expected.push("queue_api");
         expected.push("deploy_cancel");
@@ -543,6 +644,9 @@ mod tests {
         expected.push("proxy_switch_routes");
         expected.push("cloudflared_lifecycle");
         expected.push("container_metrics_history");
+        expected.push("soak");
+        expected.push("update_from_previous");
+        expected.push("registry_cleanup");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -602,6 +706,16 @@ mod tests {
                         | "cli_login"
                         | "db_lifecycle"
                         | "two_node_validate"
+                        | "two_node_app_deploy"
+                        | "two_node_compose_deploy"
+                        | "two_node_db"
+                        | "two_node_backup_restore"
+                        | "two_node_streams"
+                        | "two_node_domain"
+                        | "two_node_build_server"
+                        | "ssh_pool"
+                        | "jump_host"
+                        | "two_node_volume_copy"
                         | "queue_concurrency"
                         | "queue_api"
                         | "deploy_cancel"
@@ -623,6 +737,8 @@ mod tests {
                         | "service_dependencies"
                         | "status_reconcile"
                         | "restart_loop"
+                        | "pause_unpause"
+                        | "two_node_multi_destination"
                         | "app_git_heroku"
                         | "app_git_paketo"
                         | "two_node_agent_metrics"
@@ -645,9 +761,12 @@ mod tests {
                         | "proxy_reconcile"
                         | "proxy_watchdog"
                         | "traefik_discovery"
+                        | "update_from_previous"
+                        | "soak"
                         | "env_flags"
                         | "global_variables"
                         | "vault_secret_deploy"
+                        | "registry_cleanup"
                 )
             })
             .collect();

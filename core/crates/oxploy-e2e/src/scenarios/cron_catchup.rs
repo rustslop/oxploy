@@ -142,7 +142,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         )?;
         let _ = api.create_custom_notification("sink", &format!("{}/hook", env.sink_url())).await;
         let schedule = api
-            .post("schedules", json!({ "name": "catchup-command", "cron_expression": cron, "command": "true", "schedule_type": "local-server", "service_id": "local", "enabled": true }))
+            .post("schedules", json!({ "name": "catchup-command", "cron_expression": cron, "command": "true", "schedule_type": "local-server", "service_id": "", "enabled": true }))
             .await?;
         env.eq("a scheduled command is saved for the missed window", &schedule.code(), &200);
         let before = tasks_of(&api, "backup", &backup).await.len();

@@ -7,6 +7,9 @@ on:
     branches: [master]
   # Verification can ask for named scenarios on GitHub's native Docker, in
   # parallel with the serialized test bed: `gh workflow run ci.yml -f scenarios=db_lifecycle`.
+  # Monthly (P18.S08): report new upstream units against the coverage map.
+  schedule:
+    - cron: '17 6 1 * *'
   workflow_dispatch:
     inputs:
       scenarios:
@@ -17,6 +20,14 @@ on:
         description: "OXPLOY_E2E_PROXY for the e2e job: traefik, caddy or none"
         required: false
         default: "traefik"
+      bench:
+        description: "Run the performance budget job too (true/false)"
+        required: false
+        default: "false"
+      runtime:
+        description: "OXPLOY_E2E_RUNTIME for the e2e job: swarm (default) or standalone (P04.S04)"
+        required: false
+        default: ""
 
 concurrency:
   group: ci-${{ github.ref }}-${{ github.event_name }}
@@ -31,6 +42,7 @@ env:
 jobs:
   check:
     name: fmt + clippy
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -77,6 +89,7 @@ jobs:
 
   test:
     name: test
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -165,6 +178,7 @@ jobs:
       - name: Run the end-to-end scenarios
         env:
           OXPLOY_E2E_PROXY: ${{ inputs.proxy || 'traefik' }}
+          OXPLOY_E2E_RUNTIME: ${{ inputs.runtime }}
         run: |
           if [ -n "${{ inputs.scenarios }}" ]; then
             just e2e ${{ inputs.scenarios }}
@@ -288,6 +302,7 @@ jobs:
   # deletes or builds it).
   billing:
     name: billing feature
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -338,10 +353,12 @@ jobs:
         run: cargo test --workspace --features billing --lib --tests
 
   # P18.S03: the performance budget. The panel runs against a Postgres
+  # service on the runner Docker daemon: 20 concurrent deploys and 10
   # service; the 100-application listing is timed and the idle cost read from
   # /proc. A metric 20% worse than docs/status/performance.json fails.
   bench:
     name: performance budget
+    if: github.event_name != 'workflow_dispatch' || inputs.bench == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -389,12 +406,21 @@ jobs:
         working-directory: core
         run: cargo build -p oxploy-cli
 
+      - name: Swarm for the deploy section
+        # The panel deploys to the runner's Docker daemon; like `oxploy
+        # setup`, the bench host needs Swarm and the overlay network.
+        run: |
+          docker swarm init --advertise-addr 127.0.0.1
+          docker network create --driver overlay --attachable oxploy-network
+
       - name: Measure
         env:
           OXPLOY_BIN: core/target/debug/oxploy
           OXPLOY_BENCH_DATABASE_URL: postgres://oxploy:oxploy@127.0.0.1:5432/oxploy_test
           OXPLOY_BENCH_OUT: /tmp/bench.json
           OXPLOY_BENCH_MD: /tmp/bench.md
+          OXPLOY_BENCH_DEPLOYS: "20"
+          OXPLOY_BENCH_WS_STREAMS: "10"
         run: python3 scripts/bench.py
 
       - name: Check the budget
@@ -576,3 +602,27 @@ jobs:
 
       - name: Validate plan docs (chain, links, reference coverage)
         run: python3 scripts/check_plan.py
+
+  # P18.S08: once a month, sync the references to their latest commits and
+  # report every upstream unit the coverage map does not map yet. Runs only
+  # on the schedule, so a red here is a report to act on, not a blocked PR.
+  upstream:
+    name: upstream re-check (monthly)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Sync reference repos to their latest commits
+        run: scripts/sync_refs.sh --latest
+      - name: Report unmapped upstream units
+        run: |
+          gaps="$(python3 scripts/check_plan.py --gaps 2>/dev/null | grep -E '^(dokploy|coolify|komodo|pier|temps|ployer):' || true)"
+          if [ -n "$gaps" ]; then
+            echo '## New upstream units not in docs/status/upstream-coverage.md' >> "$GITHUB_STEP_SUMMARY"
+            echo "$gaps" | sed 's/^/- `/' | sed 's/$/`/' >> "$GITHUB_STEP_SUMMARY"
+            echo "$gaps"
+            exit 1
+          fi
+          echo 'No unmapped upstream units.' >> "$GITHUB_STEP_SUMMARY"

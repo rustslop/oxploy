@@ -38,7 +38,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .map_or_else(String::new, |org| org.id);
 
         env.section("The nip.io address follows the server IP (S23)");
-        let ip1 = api.post("settings/server-ip", json!({ "server_ip": "203.0.113.10" })).await?;
+        let ip1 = api.post("settings/server-ip", json!({ "server_ip": "1.2.3.4" })).await?;
         env.is(
             "POST /settings/server-ip answers without error",
             !ip1.body.contains("\"error\""),
@@ -48,7 +48,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // minute after boot; poll for the file to name the address.
         let mut text = read_panel(env, &initial_proxy);
         for _ in 0..30 {
-            if text.contains("203.0.113.10.nip.io") {
+            if text.contains("1.2.3.4.nip.io") {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -56,10 +56,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         }
         env.is(
             "the panel file names the new nip.io address",
-            text.contains("203.0.113.10.nip.io"),
+            text.contains("1.2.3.4.nip.io"),
             || format!("panel file: {}", text.lines().take(6).collect::<Vec<_>>().join(" | ")),
         );
-        let ip2 = api.patch("settings", json!({ "server_ip": "203.0.113.11" })).await?;
+        let ip2 = api.patch("settings", json!({ "server_ip": "1.2.3.5" })).await?;
         env.is(
             "PATCH /settings with server_ip answers without error",
             !ip2.body.contains("\"error\""),
@@ -68,7 +68,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let text = read_panel(env, &initial_proxy);
         env.is(
             "the panel file now names the second nip.io address alone",
-            text.contains("203.0.113.11.nip.io") && !text.contains("203.0.113.10.nip.io"),
+            text.contains("1.2.3.5.nip.io") && !text.contains("1.2.3.4.nip.io"),
             || text.lines().take(8).collect::<Vec<_>>().join(" | "),
         );
 

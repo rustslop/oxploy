@@ -6,6 +6,7 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
+pub mod acme_management;
 pub mod adopt_container;
 pub mod app_bad_healthcheck_keeps_old;
 pub mod app_container_options;
@@ -388,6 +389,11 @@ pub fn all() -> Vec<Scenario> {
             "A primary domain receives the others with path and query kept, the panel domain moves, and the TLS ask endpoint knows its hosts",
             domain_options::run,
         ),
+        Scenario::runnable(
+            "acme_management",
+            "ACME certificates are listed without keys, snapshotted, restored after corruption, deleted singly, and expiry-checked",
+            acme_management::run,
+        ),
         Scenario::two_nodes(
             "container_metrics_history",
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
@@ -507,6 +513,7 @@ mod tests {
         expected.push("domain_certificate");
         expected.push("panel_routes");
         expected.push("domain_options");
+        expected.push("acme_management");
         expected.push("container_metrics_history");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -593,6 +600,7 @@ mod tests {
                         | "two_node_agent_metrics"
                         | "provision_matrix"
                         | "container_metrics_history"
+                        | "acme_management"
                         | "domain_custom_plain_http"
                         | "domain_certificate"
                         | "panel_routes"

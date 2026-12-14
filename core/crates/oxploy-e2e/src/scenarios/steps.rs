@@ -296,9 +296,9 @@ pub fn served_fingerprint(env: &Env, host: &str) -> Option<String> {
         .ok()?;
     let output = child.wait_with_output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
-    let _debug_dir = env.work_dir().join("certs").join("served");
-    let _ = std::fs::create_dir_all(&_debug_dir);
-    let _ = std::fs::write(_debug_dir.join("s_client.txt"), text.as_bytes());
+    let debug_dir = env.work_dir().join("certs").join("served");
+    let _ = std::fs::create_dir_all(&debug_dir);
+    let _ = std::fs::write(debug_dir.join("s_client.txt"), text.as_bytes());
     let start = text.find("BEGIN CERTIFICATE")?;
     let end = text.find("END CERTIFICATE")? + "END CERTIFICATE".len();
     let dir = env.work_dir().join("certs").join("served");
@@ -308,6 +308,13 @@ pub fn served_fingerprint(env: &Env, host: &str) -> Option<String> {
     cert_fingerprint(&path).ok()
 }
 
+/// The tail of the last `openssl s_client` probe, for a failure line.
+pub fn served_debug(env: &Env) -> String {
+    let path = env.work_dir().join("certs").join("served").join("s_client.txt");
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let tail: String = text.chars().rev().take(600).collect::<String>().chars().rev().collect();
+    format!("{} chars: {tail}", text.len())
+}
 /// What one request through the proxy answered.
 #[derive(Debug, Default, Clone)]
 pub struct ProxyAnswer {

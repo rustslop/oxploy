@@ -180,10 +180,10 @@ async fn fixture() -> Fixture {
         "PATCH",
         "/settings",
         Some(&cast.owner1_token),
-        Some(&json!({ "server_ip": "203.0.113.7" }).to_string()),
+        Some(&json!({ "server_ip": "1.2.3.4" }).to_string()),
     )
     .await;
-    assert_eq!(patched.get("server_ip").and_then(Value::as_str), Some("203.0.113.7"), "{patched}");
+    assert_eq!(patched.get("server_ip").and_then(Value::as_str), Some("1.2.3.4"), "{patched}");
     let (status, provider) = call(
         &state,
         "POST",
@@ -260,7 +260,7 @@ async fn managed_dns_makes_references_and_releases_records() {
     // A handmade record at the same address is referenced, not replaced.
     fx.fake.records.lock().unwrap().push(json!({
         "id": "rec-hand", "zone_id": "zone1", "type": "A", "name": "hand.example.com",
-        "content": "203.0.113.7", "ttl": 1, "proxied": false, "comment": "",
+        "content": "1.2.3.4", "ttl": 1, "proxied": false, "comment": "",
     }));
     let (status, answer) = create_domain(&fx, "hand.example.com").await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -278,7 +278,7 @@ async fn managed_dns_makes_references_and_releases_records() {
     );
     let made = records_at(&fx.fake, "app.example.com");
     assert_eq!(made.len(), 1, "{made:?}");
-    assert_eq!(made[0].get("content").and_then(Value::as_str), Some("203.0.113.7"));
+    assert_eq!(made[0].get("content").and_then(Value::as_str), Some("1.2.3.4"));
     let comment = made[0].get("comment").and_then(Value::as_str).unwrap_or("");
     assert!(comment.starts_with("managed-by: oxploy"), "{comment}");
     let app_domain_id = answer.get("id").and_then(Value::as_str).unwrap().to_owned();
@@ -325,7 +325,7 @@ async fn managed_dns_panel_record_follows_the_server_address() {
         "PATCH",
         "/settings",
         Some(&fx.token),
-        Some(&json!({ "server_ip": "203.0.113.99" }).to_string()),
+        Some(&json!({ "server_ip": "1.2.3.5" }).to_string()),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -336,7 +336,7 @@ async fn managed_dns_panel_record_follows_the_server_address() {
     );
     let panel = records_at(&fx.fake, "panel.example.com");
     assert_eq!(panel.len(), 1);
-    assert_eq!(panel[0].get("content").and_then(Value::as_str), Some("203.0.113.99"));
+    assert_eq!(panel[0].get("content").and_then(Value::as_str), Some("1.2.3.5"));
 
     // S27: an address-family change deletes the A and makes an AAAA.
     let (status, answer) = call(
@@ -376,13 +376,13 @@ async fn managed_dns_saved_domains_follow_the_server_address() {
         "POST",
         "/settings/server-ip",
         Some(&fx.token),
-        Some(&json!({ "server_ip": "203.0.113.55" }).to_string()),
+        Some(&json!({ "server_ip": "1.2.3.9" }).to_string()),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     for host in ["one.example.com", "two.example.com"] {
         let got = records_at(&fx.fake, host);
         assert_eq!(got.len(), 1, "{host}: {got:?}");
-        assert_eq!(got[0].get("content").and_then(Value::as_str), Some("203.0.113.55"), "{host}");
+        assert_eq!(got[0].get("content").and_then(Value::as_str), Some("1.2.3.9"), "{host}");
     }
 }

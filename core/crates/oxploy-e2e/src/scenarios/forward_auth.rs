@@ -183,19 +183,25 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             text
         };
+        let traefik_logs = match env.inner() {
+            Some(docker) => {
+                crate::docker::logs(docker, "oxploy-traefik", 25).await.unwrap_or_default()
+            }
+            None => String::new(),
+        };
         let first = via_proxy(&client, env, &app.host(), "/hello", &[]).await;
         env.is(
             "an unauthenticated request redirects to sign in",
             matches!(first.status, 301 | 302) && first.location.contains("oauth2/start"),
             || {
                 format!(
-                    "status {} location {}; rendered {} has host={} forwardAuth={}: {}",
+                    "status {} location {}; rendered {} has host={} forwardAuth={}: {}; traefik logs: {traefik_logs}",
                     first.status,
                     first.location,
                     rendered.len(),
                     rendered.contains(&app.host()),
                     rendered.contains("forwardAuth") || rendered.contains("forward_auth"),
-                    rendered.lines().take(12).collect::<Vec<_>>().join(" | ")
+                    rendered.lines().take(12).collect::<Vec<_>>().join(" | "),
                 )
             },
         );

@@ -241,6 +241,7 @@ test("an uploaded zip deploys the application made for it", async ({ page }) => 
 	await openService(page, "e2e-upload-app");
 	await page.getByRole("tab", { name: "Source", exact: true }).click();
 	const sourcePanel = page.getByRole("tabpanel", { name: "Source" });
+	await sourcePanel.getByRole("button", { name: "Upload", exact: true }).click({ timeout: 30_000 });
 	await sourcePanel.locator('input[type="file"][accept=".zip"]').setInputFiles({
 		name: "app.zip",
 		mimeType: "application/zip",

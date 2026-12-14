@@ -25,9 +25,9 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 604 | 372 | 145 | 87 | 62% |
+| **All reference features** | 604 | 373 | 144 | 87 | 62% |
 | Dokploy | 314 | 262 | 47 | 5 | 83% |
-| Coolify | 344 | 244 | 91 | 9 | 71% |
+| Coolify | 344 | 245 | 90 | 9 | 71% |
 | Komodo | 84 | 48 | 23 | 13 | 57% |
 | Pier | 108 | 79 | 10 | 19 | 73% |
 | Temps | 129 | 59 | 12 | 58 | 46% |
@@ -49,7 +49,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 21 | 35 | 0 | 38% | 41 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 22 | 49 | 13 | 34 | 2 | 27% | 69 | P00, P01, P02, P03, P04, P09 |
 | P08 | [Backups and restore](plans/08-backups.md) | 12 | 30 | 9 | 19 | 2 | 30% | 33 | P00, P01, P02, P03, P07, P13 |
-| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 32 | 71 | 46 | 25 | 0 | 65% | 36 | P00, P01, P02, P03, P04, P11, P13 |
+| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 32 | 71 | 47 | 24 | 0 | 66% | 33 | P00, P01, P02, P03, P04, P11, P13 |
 | P10 | [Git providers and webhooks](plans/10-git-providers.md) | 60 | 76 | 76 | 0 | 0 | 100% | 0 | P00, P01 |
 | P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 17 | 59 | 23 | 36 | 0 | 39% | 62 | P00, P01, P02, P03, P13 |
 | P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 26 | 42 | 10 | 32 | 0 | 24% | 47 | P00, P01, P02, P03, P13 |
@@ -70,7 +70,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **2017 of 2017** (708 Dokploy procedures; 311 Coolify route groups, actions, jobs and models; 341 Komodo API requests; 296 Pier routes and modules; 302 Temps crates and route groups; 59 Ployer routes and services). 67 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 437 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 434 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

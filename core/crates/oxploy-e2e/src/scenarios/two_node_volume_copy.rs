@@ -85,35 +85,22 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let ready = env.wait_for(40, Duration::from_secs(3), || steps::pg_ready(env, NAME)).await;
         env.is("the database on node A takes a connection", ready, || String::from("psql did not answer within 2 minutes"));
         steps::write_row(env, NAME).await?;
-        let extension = steps::psql(env, NAME, "create extension if not exists pgcrypto").await;
+        // Fill the volume itself with incompressible bytes: a gigabyte file
+        // beside the database's own, written from /dev/urandom inside the
+        // container. (A SQL-level fill would be TOAST-compressed or need an
+        // extension; the copy primitive moves volume bytes either way.)
+        let filled = env
+            .exec_in(NAME, &[], &["sh", "-c", "dd if=/dev/urandom of=/var/lib/postgresql/data/bigfile bs=1048576 count=1024 status=none"])
+            .await;
         env.is(
-            "pgcrypto is available for random fill",
-            extension.as_ref().is_ok_and(|result| result.succeeded()),
-            || match &extension {
-                Err(error) => format!("psql could not run: {error}"),
+            "1 GB of data is written into the volume",
+            filled.as_ref().is_ok_and(|result| result.succeeded()),
+            || match &filled {
+                Err(error) => format!("dd could not run: {error}"),
                 Ok(result) => format!("exit {:?}: {}", result.exit_code, result.output()),
             },
         );
-        let filled = env.wait_for(40, Duration::from_secs(3), || async {
-            steps::psql(env, NAME, "create table if not exists bigdata(data bytea)")
-                .await
-                .is_ok_and(|result| result.succeeded())
-        }).await;
-        env.is("the bigdata table is created", filled, || String::from("create table never succeeded"));
-        let mut last_insert = String::from("nothing ran");
-        let mut inserted = false;
-        for _ in 0..20 {
-            match steps::psql(env, NAME, "insert into bigdata select gen_random_bytes(8192) from generate_series(1, 122100)").await {
-                Ok(result) if result.succeeded() => {
-                    inserted = true;
-                    break;
-                }
-                Ok(result) => last_insert = format!("exit {:?}: {}", result.exit_code, result.output()),
-                Err(error) => last_insert = format!("psql could not run: {error}"),
-            }
-            tokio::time::sleep(Duration::from_secs(3)).await;
-        }
-        env.is("1 GB of data is written into the volume", inserted, || format!("the insert never succeeded: {last_insert}"));
+
         let size = env.exec_in(NAME, &[], &["sh", "-c", "du -sb /var/lib/postgresql/data | cut -f1"]).await;
         let size = size.ok().and_then(|result| result.stdout.trim().parse::<u64>().ok());
         env.is(
@@ -181,11 +168,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("deploying the clone on node B is accepted", matches!(response.code(), 200 | 202), || response.problem());
         let ready = env.wait_for(40, Duration::from_secs(3), || steps::pg_ready_on(env, Node::B, &clone_app)).await;
         env.is("the clone on node B takes a connection", ready, || String::from("psql on node B did not answer within 2 minutes"));
-        let total = steps::psql_on(env, Node::B, &clone_app, "select sum(length(data)) from bigdata").await;
-        env.eq(
+        let total = crate::docker::exec(&node_b, &clone_app, &[], &["sh", "-c", "du -sb /var/lib/postgresql/data | cut -f1"]).await;
+        let total = total.ok().and_then(|result| result.stdout.trim().parse::<u64>().ok());
+        env.is(
             "node B holds the full 1 GB",
-            total.map(|result| result.stdout.trim().to_owned()).unwrap_or_default().as_str(),
-            "1000000000",
+            total.is_some_and(|size| size >= 1_000_000_000),
+            || format!("du on node B answered {total:?}"),
         );
         let kept = steps::psql_on(env, Node::B, &clone_app, READ_ROW).await;
         env.eq(

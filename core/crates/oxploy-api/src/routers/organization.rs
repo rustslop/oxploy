@@ -175,6 +175,28 @@ pub async fn list_organizations(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<OrganizationResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Organization)?;
+    // A platform admin sees every organization; anyone else only the ones
+    // it belongs to (P14.S01: lists filter by membership, never leak).
+    if !auth.is_platform_admin() {
+        use oxploy_infra::db::entities::{member, organization};
+        let memberships = member::Entity::find()
+            .filter(member::Column::UserId.eq(auth.user_id()))
+            .all(&state.db)
+            .await?;
+        let org_ids: Vec<String> = memberships.iter().map(|m| m.organization_id.clone()).collect();
+        let orgs = if org_ids.is_empty() {
+            Vec::new()
+        } else {
+            organization::Entity::find()
+                .filter(organization::Column::Id.is_in(org_ids))
+                .all(&state.db)
+                .await?
+        };
+        let total = orgs.len();
+        let items: Vec<OrganizationResponse> =
+            orgs.into_iter().map(OrganizationResponse::from).collect();
+        return Ok(Json(PaginatedResponse::from_slice(items, &params, total)));
+    }
     let result = oxploy_infra::db::services::infra::paginate::<
         oxploy_infra::db::entities::organization::Entity,
     >(&state.db, params.page as u64, params.limit())

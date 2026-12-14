@@ -32,6 +32,7 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `dokploy:application.saveDockerProvider` | SRC-004 |
 | `dokploy:application.saveGitProvider` | SRC-001 SRC-002 |
 | `dokploy:application.markRunning` | RUN-034 |
+| `dokploy:application.highAvailabilityReplicas` `dokploy:application.highAvailabilityStatus` `dokploy:application.rebalanceHighAvailability` `dokploy:application.setHighAvailability` | RUN-025 |
 | `dokploy:application.refreshToken` | APP-011 |
 | `dokploy:application.cleanQueues` `dokploy:application.clearDeployments` | JOB-009 |
 | `dokploy:application.killBuild` | JOB-007 |
@@ -53,6 +54,7 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `dokploy:certificate.create` `dokploy:certificate.one` `dokploy:certificate.remove` `dokploy:certificate.all` | DOM-004 |
 | `dokploy:certificate.update` | DOM-005 |
 | `dokploy:cluster.*` | DCK-013 |
+| `dokploy:cloud-server.creditBalance` `dokploy:cloud-server.delete` `dokploy:cloud-server.disableFirewall` `dokploy:cloud-server.firewall` `dokploy:cloud-server.getDataCenters` `dokploy:cloud-server.getPlans` `dokploy:cloud-server.list` `dokploy:cloud-server.one` `dokploy:cloud-server.powerAction` `dokploy:cloud-server.powerActionStatus` `dokploy:cloud-server.purchase` `dokploy:cloud-server.reconnect` `dokploy:cloud-server.updateFirewall` `dokploy:cloud-server.upgrade` `dokploy:cloud-server.upgradeOptions` `dokploy:cloud-server.upgradePreview` `dokploy:cloud-server.vmInfo` | N/A: Dokploy Cloud, its hosted VM sales and billing. Oxploy is self-hosted; servers are added over SSH (SRV-001) and no VM is bought or billed through the panel. |
 | `dokploy:compose.create` `dokploy:compose.one` `dokploy:compose.update` `dokploy:compose.delete` | CMP-001 |
 | `dokploy:compose.saveEnvironment` | REP-013 ENV-001 |
 | `dokploy:compose.cleanQueues` `dokploy:compose.clearDeployments` | JOB-009 |
@@ -90,6 +92,7 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `dokploy:domain.generateDomain` `dokploy:domain.canGenerateTraefikMeDomains` | DOM-006 |
 | `dokploy:domain.toggleEnable` | DOM-007 |
 | `dokploy:domain.validateDomain` | DOM-008 |
+| `dokploy:domain.restriction` | N/A: Dokploy's mode for restricting which domains an application may use. Oxploy has no equivalent; it waits beyond 1.0. |
 | `dokploy:environment.*` | PLT-012 |
 | `dokploy:libsql.create` `dokploy:libsql.one` `dokploy:libsql.remove` | DBS-006 |
 | `dokploy:libsql.saveExternalPorts` | DBS-015 |
@@ -122,6 +125,9 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `dokploy:organization.create` `dokploy:organization.all` `dokploy:organization.one` `dokploy:organization.update` `dokploy:organization.delete` `dokploy:organization.setDefault` `dokploy:organization.active` | IAM-005 |
 | `dokploy:organization.inviteMember` `dokploy:organization.allInvitations` `dokploy:organization.removeInvitation` | IAM-006 |
 | `dokploy:organization.updateMemberRole` | IAM-007 |
+| `dokploy:organization.signInCompliance` `dokploy:organization.updateSignInRequirement` `dokploy:user.signInRequirementOrgs` `dokploy:user.signInRequirementStatus` | IAM-018 |
+| `dokploy:organization.updateSensitiveActionVerification` `dokploy:sensitive-action.ensureVerified` `dokploy:sensitive-action.methods` `dokploy:sensitive-action.verifyPassword` | IAM-035 |
+| `dokploy:ownership-transfer.accept` `dokploy:ownership-transfer.cancel` `dokploy:ownership-transfer.create` `dokploy:ownership-transfer.decline` `dokploy:ownership-transfer.incoming` `dokploy:ownership-transfer.recipients` `dokploy:ownership-transfer.status` | IAM-005 IAM-007 |
 | `dokploy:overview.*` | OBS-020 |
 | `dokploy:patch.create` `dokploy:patch.one` `dokploy:patch.byEntityId` `dokploy:patch.update` `dokploy:patch.delete` `dokploy:patch.toggleEnabled` | APP-014 |
 | `dokploy:patch.ensureRepo` `dokploy:patch.readRepoDirectories` `dokploy:patch.readRepoFile` `dokploy:patch.saveFileAsPatch` `dokploy:patch.markFileForDeletion` `dokploy:patch.cleanPatchRepos` | APP-015 |
@@ -129,9 +135,11 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `dokploy:preview-deployment.all` `dokploy:preview-deployment.one` | PRV-001 |
 | `dokploy:preview-deployment.delete` | PRV-004 |
 | `dokploy:preview-deployment.redeploy` | PRV-005 |
-| `dokploy:project.create` `dokploy:project.one` `dokploy:project.all` `dokploy:project.allForPermissions` `dokploy:project.homeStats` `dokploy:project.remove` `dokploy:project.update` `dokploy:project.duplicate` | PLT-012 |
-| `dokploy:project.onboardingStatus` `dokploy:project.completeOnboarding` | PLT-011 |
+| `dokploy:project.create` `dokploy:project.one` `dokploy:project.all` `dokploy:project.allForPermissions` `dokploy:project.homeStats` `dokploy:project.remove` `dokploy:project.update` `dokploy:project.duplicate` `dokploy:project.reassign` | PLT-012 |
+| `dokploy:project.onboardingStatus` `dokploy:project.completeOnboarding` `dokploy:project.saveOnboardingStep` `dokploy:settings.isAdminPresent` | PLT-011 |
 | `dokploy:project.search` | PLT-013 |
+| `dokploy:project-export-import.export` | AUT-008 |
+| `dokploy:project-export-import.import` `dokploy:project-export-import.importPreview` | REL-007 REL-008 |
 | `dokploy:audit-log.*` | IAM-024 |
 | `dokploy:custom-role.*` | IAM-010 |
 | `dokploy:forward-auth.*` | PRX-018 |
@@ -154,13 +162,14 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `dokploy:server.create` `dokploy:server.one` `dokploy:server.getServices` `dokploy:server.all` `dokploy:server.allForPermissions` `dokploy:server.count` `dokploy:server.withSSHKey` `dokploy:server.update` | SRV-001 |
 | `dokploy:server.remove` | SRV-001 SRV-015 |
 | `dokploy:server.buildServers` | SRV-016 |
-| `dokploy:server.setup` `dokploy:server.setupWithLogs` | SRV-003 |
+| `dokploy:server.setup` `dokploy:server.setupWithLogs` `dokploy:server.connectFailure` `dokploy:server.connectStatus` `dokploy:server.generateConnectCommand` `dokploy:server.setupLog` | SRV-003 |
 | `dokploy:server.validate` | SRV-004 EXE-012 |
 | `dokploy:server.security` | SRV-005 |
 | `dokploy:server.setupMonitoring` `dokploy:admin.setupMonitoring` | OBS-007 |
 | `dokploy:server.updateBuildsConcurrency` | JOB-004 |
 | `dokploy:server.publicIp` `dokploy:server.getServerTime` `dokploy:server.getDefaultCommand` | SRV-021 |
 | `dokploy:server.getServerMetrics` | OBS-006 |
+| `dokploy:sandbox.create` `dokploy:sandbox.exec` `dokploy:sandbox.kill` `dokploy:sandbox.list` `dokploy:sandbox.listFiles` `dokploy:sandbox.one` `dokploy:sandbox.readFile` `dokploy:sandbox.remove` `dokploy:sandbox.setTimeout` `dokploy:sandbox.templates` `dokploy:sandbox.writeFile` | AIX-004 |
 | `dokploy:settings.getWebServerSettings` `dokploy:settings.assignDomainServer` `dokploy:settings.saveSSHPrivateKey` `dokploy:settings.cleanSSHPrivateKey` `dokploy:settings.getIp` `dokploy:settings.updateServerIp` | PLT-018 |
 | `dokploy:settings.updateRemoteServersOnly` | SRV-024 |
 | `dokploy:settings.reloadServer` `dokploy:settings.reloadTraefik` | PRX-005 |
@@ -174,6 +183,7 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `dokploy:settings.updateEnforceSSO` | IAM-018 |
 | `dokploy:settings.readTraefikConfig` `dokploy:settings.updateTraefikConfig` `dokploy:settings.readWebServerTraefikConfig` `dokploy:settings.updateWebServerTraefikConfig` `dokploy:settings.readMiddlewareTraefikConfig` `dokploy:settings.updateMiddlewareTraefikConfig` `dokploy:settings.readDirectories` `dokploy:settings.updateTraefikFile` `dokploy:settings.readTraefikFile` `dokploy:settings.readTraefikEnv` `dokploy:settings.writeTraefikEnv` `dokploy:settings.updateTraefikPorts` `dokploy:settings.getTraefikPorts` | PRX-003 |
 | `dokploy:settings.getUpdateData` `dokploy:settings.updateServer` | PLT-003 |
+| `dokploy:settings.certificateConflicts` `dokploy:settings.fixCertificateConflicts` | DOM-004 |
 | `dokploy:settings.getDokployVersion` `dokploy:settings.health` `dokploy:settings.checkInfrastructureHealth` | PLT-008 |
 | `dokploy:settings.getReleaseTag` | PLT-020 |
 | `dokploy:settings.getOpenApiDocument` | PLT-007 |
@@ -226,7 +236,8 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `coolify:api:digitalocean` | CLD-004 |
 | `coolify:api:hostinger` | CLD-005 |
 | `coolify:api:dns` | DNS-006 |
-| `coolify:api:github-apps` `coolify:api:gitlab-apps` | GIT-001 GIT-002 GIT-009 |
+| `coolify:api:github-apps` `coolify:api:gitlab-apps` `coolify:api:gitea-apps` | GIT-001 GIT-002 GIT-009 |
+| `coolify:api:vulnerabilities` | DEV-007 |
 | `coolify:api:health` `coolify:api:version` | PLT-008 |
 | `coolify:api:mcp` | PLT-017 |
 | `coolify:api:notifications` | NTF-001 NTF-002 NTF-005 |
@@ -277,7 +288,9 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `coolify:action:Proxy/StartProxy` `coolify:action:Proxy/StopProxy` `coolify:action:Proxy/CheckProxy` `coolify:action:Proxy/GetProxyConfiguration` `coolify:action:Proxy/SaveProxyConfiguration` | PRX-001 PRX-003 PRX-005 PRX-009 |
 | `coolify:action:Proxy/GetTraefikCertificates` `coolify:action:Proxy/DeleteTraefikCertificate` `coolify:action:Proxy/SaveTraefikAcmeFile` | DOM-010 |
 | `coolify:action:Proxy/ListTraefikAcmeBackups` `coolify:action:Proxy/RestoreTraefikAcmeBackup` `coolify:action:Proxy/DeleteTraefikAcmeBackup` | DOM-011 |
-| `coolify:action:Server/CheckUpdates` `coolify:action:Server/UpdatePackage` | SRV-010 |
+| `coolify:action:Server/CheckUpdates` `coolify:action:Server/UpdatePackage` `coolify:action:Server/RemoveUnusedPackages` `coolify:action:ImageScan/ScanHostPackages` `coolify:job:ScanHostPackagesJob` `coolify:model:ServerHostScan` | SRV-010 |
+| `coolify:action:Server/AuthorizedKeys` | SRV-008 |
+| `coolify:action:ImageScan/RefreshCandidates` `coolify:action:ImageScan/ScanImage` `coolify:action:ImageScan/SetServerImageScanning` `coolify:action:ImageScan/UpdateResourceImage` | DEV-007 |
 | `coolify:action:Server/ConfigureAutomaticSecurityUpdates` | SRV-011 |
 | `coolify:action:Server/RebootServer` | SRV-012 |
 | `coolify:action:Server/CleanupDocker` | SRV-017 SRV-018 |
@@ -319,11 +332,14 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `coolify:job:CheckTransferFinishStepsJob` `coolify:job:MigrateServerToInstanceJob` | SRV-022 |
 | `coolify:job:CleanupGithubRunnerJob` `coolify:job:DeregisterGithubRunnerJob` `coolify:job:ProvisionGithubRunnerJob` `coolify:job:ReconcileGithubRunnersJob` | OPT-005 |
 | `coolify:job:CleanupHelperContainersJob` | N/A: same helper-image design as above. |
+| `coolify:job:CleanupLivewireTemporaryUploads` | N/A: cleans up Coolify's own Livewire file uploads. Oxploy's admin has no Livewire. |
+| `coolify:job:SyncGithubDeploymentJob` | GIT-009 |
 | `coolify:job:CleanupInstanceStuffsJob` `coolify:job:CleanupOrphanedPreviewContainersJob` | PRV-004 SRV-017 |
 | `coolify:job:CleanupStaleMultiplexedConnections` | EXE-013 |
 | `coolify:job:ConfigureDnsRecordJob` | DNS-004 |
 | `coolify:job:CoolifyTask` | N/A: see the `CoolifyTask` action above. |
 | `coolify:job:DatabaseBackupJob` | BAK-002 BAK-003 |
+| `coolify:job:ImageRescanJob` `coolify:job:ImageScanAlertCheckJob` `coolify:job:ImageScanDigestJob` `coolify:job:PrepareImageScannerJob` `coolify:job:RefreshCandidatesJob` `coolify:job:RefreshImageScanSummariesJob` `coolify:job:ScanResourceImagesJob` | DEV-007 |
 | `coolify:job:DatabaseStartJob` | DBS-012 |
 | `coolify:job:DeleteFileDownloadJob` `coolify:job:PrepareFileDownloadJob` | BAK-011 |
 | `coolify:job:DeleteResourceJob` | APP-001 |
@@ -380,9 +396,13 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `coolify:model:OauthIdentity` `coolify:model:OauthSetting` | IAM-015 |
 | `coolify:model:PersonalAccessToken` | IAM-011 IAM-012 |
 | `coolify:model:PrivateKey` | SRV-002 |
+| `coolify:job:CleanupUnusedSshKeys` `coolify:job:RemoveRotatedAuthorizedKeyJob` `coolify:job:RotatePrivateKeyJob` | SRV-002 |
 | `coolify:model:ResourceLink` | OPT-003 |
 | `coolify:model:S3Storage` | BAK-001 |
 | `coolify:model:ScheduledDatabaseBackup` `coolify:model:ScheduledDatabaseBackupExecution` | BAK-003 BAK-012 |
+| `coolify:action:Database/DeleteScheduledDatabaseBackup` | BAK-003 BAK-004 |
+| `coolify:model:ImageSbom` `coolify:model:ImageScan` `coolify:model:ImageScanIgnore` `coolify:model:ImageScanNotificationState` `coolify:model:ImageScanPolicy` | DEV-007 |
+| `coolify:model:Star` | N/A: starring a resource in Coolify's UI. A favourite marker the simple frontend rule leaves out, like the recently-viewed lists above. |
 | `coolify:model:ScheduledJobDelivery` `coolify:model:ScheduledJobState` | JOB-015 |
 | `coolify:model:ScheduledTask` `coolify:model:ScheduledTaskExecution` | OBS-021 OBS-022 |
 | `coolify:model:ScheduledVolumeBackup` `coolify:model:ScheduledVolumeBackupExecution` | BAK-009 BAK-012 |
@@ -419,10 +439,12 @@ Komodo is GPL-3.0, so these rows map features only. See [D-11](../decisions.md#l
 | `komodo:execute:alerter.TestAlerter` `komodo:execute:alerter.SendAlert` | NTF-003 |
 | `komodo:execute:build.RunBuild` `komodo:execute:build.CancelBuild` | BLD-021 |
 | `komodo:execute:deployment.Deploy` `komodo:execute:deployment.PullDeployment` `komodo:execute:deployment.StartDeployment` `komodo:execute:deployment.RestartDeployment` `komodo:execute:deployment.StopDeployment` `komodo:execute:deployment.DestroyDeployment` | APP-002 |
+| `komodo:execute:deployment.CancelDeploy` `komodo:execute:stack.CancelStackDeploy` | JOB-006 |
 | `komodo:execute:deployment.PauseDeployment` `komodo:execute:deployment.UnpauseDeployment` `komodo:execute:server.PauseContainer` `komodo:execute:server.UnpauseContainer` `komodo:execute:stack.PauseStack` `komodo:execute:stack.UnpauseStack` | RUN-036 |
 | `komodo:execute:maintenance.ClearRepoCache` | AUT-009 |
 | `komodo:execute:maintenance.BackupCoreDatabase` | BAK-008 |
 | `komodo:execute:maintenance.GlobalAutoUpdate` | APP-020 |
+| `komodo:execute:maintenance.RotateEncryptionKey` | SEC-002 |
 | `komodo:execute:maintenance.RotateAllServerKeys` `komodo:execute:maintenance.RotateCoreKeys` | MSH-002 |
 | `komodo:execute:procedure.RunProcedure` `komodo:execute:procedure.CancelProcedure` | AUT-001 |
 | `komodo:execute:repo.CloneRepo` `komodo:execute:repo.PullRepo` `komodo:execute:repo.BuildRepo` `komodo:execute:repo.CancelRepoBuild` | AUT-009 |
@@ -442,7 +464,7 @@ Komodo is GPL-3.0, so these rows map features only. See [D-11](../decisions.md#l
 | `komodo:write:action.*` `komodo:read:action.*` | AUT-003 |
 | `komodo:write:alert.CloseAlert` `komodo:read:alert.*` | NTF-029 |
 | `komodo:write:alerter.*` `komodo:read:alerter.*` | NTF-003 |
-| `komodo:write:api_key.*` `komodo:read:user.ListApiKeysForServiceUser` `komodo:write:user.CreateServiceUser` `komodo:write:user.UpdateServiceUserDescription` | IAM-034 |
+| `komodo:write:api_key.*` `komodo:read:user.ListApiKeysForServiceUser` `komodo:write:user.CreateServiceUser` `komodo:write:user.UpdateServiceUserDescription` `komodo:read:user.ListSigningKeys` `komodo:read:user.ListSigningKeysForServiceUser` `komodo:write:signing_key.CreateSigningKeyForServiceUser` `komodo:write:signing_key.DeleteSigningKeyForServiceUser` `komodo:write:signing_key.UpdateSigningKey` | IAM-034 |
 | `komodo:write:build.*` `komodo:read:build.GetBuild` `komodo:read:build.ListBuilds` `komodo:read:build.ListFullBuilds` `komodo:read:build.GetBuildActionState` `komodo:read:build.GetBuildsSummary` | BLD-021 |
 | `komodo:read:build.GetBuildMonthlyStats` | BLD-023 |
 | `komodo:read:build.ListBuildVersions` | BLD-020 |
@@ -462,6 +484,9 @@ Komodo is GPL-3.0, so these rows map features only. See [D-11](../decisions.md#l
 | `komodo:write:repo.*` `komodo:read:repo.*` | AUT-009 |
 | `komodo:write:resource.UpdateResourceMeta` `komodo:write:tags.*` `komodo:read:tag.*` | PLT-010 |
 | `komodo:write:server.CreateServer` `komodo:write:server.DeleteServer` `komodo:write:server.UpdateServer` `komodo:write:server.RenameServer` `komodo:read:server.GetServer` `komodo:read:server.ListServers` `komodo:read:server.ListFullServers` `komodo:read:server.GetServerState` `komodo:read:server.GetServerActionState` `komodo:read:server.GetServersSummary` | SRV-001 |
+| `komodo:read:server.GetServerResourceCounts` | OBS-006 |
+| `komodo:read:user.ListLoginRecords` | SRV-009 |
+| `komodo:write:user.EndUserSessions` | IAM-004 |
 | `komodo:write:server.CopyServer` `komodo:write:stack.CopyStack` `komodo:write:swarm.CopySwarm` `komodo:write:action.CopyAction` `komodo:write:alerter.CopyAlerter` `komodo:write:build.CopyBuild` `komodo:write:builder.CopyBuilder` `komodo:write:procedure.CopyProcedure` `komodo:write:repo.CopyRepo` `komodo:write:sync.CopyResourceSync` | AUT-011 |
 | `komodo:write:server.CreateNetwork` | DCK-010 |
 | `komodo:read:server.GetPeripheryInformation` | MSH-001 |
@@ -518,6 +543,8 @@ Pier is AGPL-3.0, so these rows map features only. See [D-11](../decisions.md#lo
 | `pier:api:/backups/{backup_id}` | BAK-010 |
 | `pier:api:/backups/{backup_id}/download` | BAK-011 |
 | `pier:api:/backups/{backup_id}/restore` | BAK-005 |
+| `pier:api:/backups` | BAK-002 BAK-010 |
+| `pier:api:/backup-schedules` | BAK-003 |
 | `pier:api:/canvas*` | OPT-003 |
 | `pier:api:/catalog*` | TPL-003 |
 | `pier:api:/containers` `pier:api:/containers/{id}` `pier:api:/containers/{id}/start` `pier:api:/containers/{id}/stop` `pier:api:/containers/{id}/restart` | DCK-001 |
@@ -527,7 +554,7 @@ Pier is AGPL-3.0, so these rows map features only. See [D-11](../decisions.md#lo
 | `pier:api:/domains/dns-check` | DOM-008 |
 | `pier:api:/domains/{id}/activate` `pier:api:/domains/{id}/deactivate` | DOM-007 |
 | `pier:api:/events/ws` | DCK-009 |
-| `pier:api:/export` `pier:api:/projects/{id}/export` `pier:api:/resources/{id}/export` `pier:api:/servers/{id}/export` | BAK-024 |
+| `pier:api:/export` `pier:api:/projects/{id}/export` `pier:api:/resources/{id}/export` `pier:api:/servers/{id}/export` `pier:api:/export-runs` `pier:api:/export-runs/{id}` `pier:api:/export-runs/{id}/download` `pier:api:/export-schedules` `pier:api:/export-schedules/{id}` `pier:api:/export-schedules/{id}/run` | BAK-024 |
 | `pier:api:/federation-tokens*` `pier:api:/federation/projects` `pier:api:/federation/stacks` `pier:api:/federation/status` `pier:api:/federation/sync` `pier:api:/grants*` `pier:api:/peers/*` `pier:api:/servers/{id}/federation-token` | MSH-008 |
 | `pier:api:/federation/peer/*` `pier:api:/release/{stack_id}` `pier:api:/rotate-token` | MSH-009 |
 | `pier:api:/health` | PLT-008 |
@@ -566,7 +593,8 @@ Pier is AGPL-3.0, so these rows map features only. See [D-11](../decisions.md#lo
 | `pier:api:/resources/{id}/load-balance` `pier:api:/resources/{id}/nodes` | MSH-006 |
 | `pier:api:/resources/{id}/network` | RUN-006 |
 | `pier:api:/resources/{id}/pgdata-repair` `pier:api:/resources/{id}/pgdata-status` | DBS-031 |
-| `pier:api:/resources/{id}/port-public` | RUN-004 |
+| `pier:api:/resources/{id}/port-public` `pier:api:/resources/{id}/port-protocol` | RUN-004 |
+| `pier:api:/resources/{id}/pgvector` | DBS-029 |
 | `pier:api:/resources/{id}/rollback` | APP-009 |
 | `pier:api:/resources/{id}/scale` | RUN-003 |
 | `pier:api:/s3*` | BAK-001 |
@@ -648,9 +676,16 @@ Temps is MIT or Apache-2.0, so its code may be reused with attribution. A crate 
 | `temps:crate:temps-cli` `temps:api:temps-cli:*` | PLT-024 |
 | `temps:crate:temps-clickhouse` | APM-008 |
 | `temps:crate:temps-cloud` `temps:api:temps-cloud:*` `temps:crate:temps-cloud-client` `temps:crate:temps-cloud-protocol` | N/A: client for Temps' own paid hosted service. There is no equivalent service to connect to |
+| `temps:api:temps-insights:projects` `temps:crate:temps-insights` | APM-001 |
+| `temps:api:temps-service-access:access-services` `temps:api:temps-service-access:access-sessions` `temps:api:temps-service-access:access-vaults` `temps:api:temps-service-access:projects` `temps:api:temps-service-access:service-access` `temps:crate:temps-service-access` `temps:crate:temps-service-access-runtime` | EDG-005 |
+| `temps:api:temps-service-access:sandboxes` `temps:crate:temps-workload-egress` | AIX-004 |
+| `temps:api:temps-surveys:_temps` `temps:api:temps-surveys:projects` `temps:crate:temps-surveys` | N/A: Temps surveys its own users. Not a product feature to port. |
+| `temps:api:temps-workflows:projects` `temps:api:temps-workflows:workflow-runs` `temps:api:temps-workflows:workflows` `temps:crate:temps-workflows` `temps:crate:temps-workflows-sdk` | AIX-003 |
+| `temps:crate:temps-connector-pins` | EDG-008 |
+| `temps:crate:temps-uptime-probe` | APM-012 |
 | `temps:crate:temps-config` `temps:crate:temps-config-handlers` `temps:api:temps-config-handlers:settings` | PLT-018 MSH-007 |
 | `temps:api:temps-config-handlers:platform` | PLT-026 |
-| `temps:crate:temps-core` `temps:api:temps-core:*` `temps:crate:temps-database` `temps:crate:temps-docker-capture` `temps:crate:temps-docker-util` `temps:crate:temps-entities` `temps:crate:temps-file-store` `temps:crate:temps-migrations` `temps:crate:temps-schema` `temps:crate:temps-service-protocol` `temps:crate:temps-test-utils` | N/A: internal library or test tool with no user-facing feature of its own |
+| `temps:crate:temps-core` `temps:api:temps-core:*` `temps:crate:temps-database` `temps:crate:temps-docker-capture` `temps:crate:temps-docker-util` `temps:crate:temps-entities` `temps:crate:temps-file-store` `temps:crate:temps-migrations` `temps:crate:temps-schema` `temps:crate:temps-service-protocol` `temps:crate:temps-test-utils` `temps:crate:temps-test-containers` | N/A: internal library or test tool with no user-facing feature of its own |
 | `temps:crate:temps-credential-checks` | DEV-010 |
 | `temps:crate:temps-deployer` `temps:crate:temps-deployments` `temps:api:temps-deployments:*` | APP-002 RUN-002 |
 | `temps:crate:temps-deployment-logs` | JOB-012 |

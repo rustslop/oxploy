@@ -51,7 +51,9 @@ test("a queued deployment leaves the queue page after Clean queues, and a runnin
 
 	await open(page, "dashboard/deployments/queue");
 	await expect(page.getByRole("heading", { name: "Deployment queue", exact: true })).toBeVisible();
-	await expect(page.getByText(stack.application, { exact: true }).first()).toBeVisible();
+	await expect(
+		page.locator("table").getByRole("cell", { name: stack.application, exact: true }).first(),
+	).toBeVisible();
 
 	await page
 		.getByRole("button", { name: `Clean queues for ${stack.application}` })

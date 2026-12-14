@@ -6,7 +6,7 @@ import { open } from "./stack";
 test("the Proxy page opens with the rebuild, wildcard and checks controls", async ({ page }) => {
 	test.setTimeout(120_000);
 	await open(page, "dashboard/settings/proxy");
-	await expect(page.getByRole("heading", { name: "Proxy", exact: true })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "Proxy", exact: true, level: 1 })).toBeVisible();
 	await expect(page.getByRole("button", { name: "Rebuild every route" })).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByRole("heading", { name: "Wildcard domain" })).toBeVisible();
 	await expect(page.getByRole("button", { name: "Run the certificate expiry check" })).toBeVisible();

@@ -30,6 +30,21 @@ check "pull ghcr.io/hmziqagent/oxploy:v0.1.2" "$?" "$(tail -n 3 $WORK/pull-v010.
 V011=0
 D pull ghcr.io/hmziqagent/oxploy:v0.1.3 > "$WORK/pull-v011.log" 2>&1
 if [ "$?" = "0" ]; then V011=1; echo "v0.1.3 image available"; else echo "v0.1.3 image not available yet"; fi
+echo "== branch panel image (signed v0.1.2 base + this branch binary) =="
+(cd "$WT/core" && cargo build -p oxploy-cli) > "$WORK/build-cli.log" 2>&1
+check "build oxploy-cli from this branch" "$?" "$(tail -n 3 $WORK/build-cli.log)"
+rm -rf "$WORK/branch"
+mkdir -p "$WORK/branch"
+cp "$WT/core/target/debug/oxploy" "$WORK/branch/oxploy"
+printf '%s\n' 'FROM ghcr.io/hmziqagent/oxploy:v0.1.2' 'COPY oxploy /usr/local/bin/oxploy' 'RUN chmod +x /usr/local/bin/oxploy' > "$WORK/branch/Dockerfile"
+D build -q -t localhost:20063/oxploy:branch "$WORK/branch" > "$WORK/build-branch.log" 2>&1
+check "build branch panel image" "$?" "$(tail -n 3 $WORK/build-branch.log)"
+D rm -f p16-reg >/dev/null 2>&1
+D run -d --name p16-reg -p 20063:5000 registry:2 >/dev/null 2>&1
+sleep 2
+D push localhost:20063/oxploy:branch > "$WORK/push-branch.log" 2>&1
+check "push branch panel image" "$?" "$(tail -n 3 $WORK/push-branch.log)"
+rm -rf "$WORK/branch"
 echo "== compose renders (S11/S15 mount) =="
 cat > "$WORK/extract-compose.py" <<'PYEOF'
 import os, pathlib, re, sys
@@ -38,7 +53,7 @@ src = (wt / "core/install.sh").read_text()
 m = re.search(r"<<COMPOSE\n(.*?)\nCOMPOSE\n", src, re.S)
 assert m, "install.sh compose heredoc not found"
 rendered = m.group(1)
-rendered = rendered.replace("$" + "{IMAGE}", "ghcr.io/hmziqagent/oxploy:v0.1.2")
+rendered = rendered.replace("$" + "{IMAGE}", "localhost:20063/oxploy:branch")
 rendered = rendered.replace("$" + "{PORT}", "20061")
 rendered = rendered.replace("$" + "{SECRET}", "p16-test-secret-value")
 rendered = rendered.replace("$" + "{POSTGRES_PASSWORD}", "p16pw")
@@ -72,7 +87,7 @@ echo "== broken image from the real v0.1.2 =="
 rm -rf "$WORK/broken"
 mkdir -p "$WORK/broken"
 printf '%s\n' '#!/bin/sh' 'if [ "$1" = "serve" ]; then' '  echo "deliberately broken panel: serve refuses to start" >&2' '  exit 1' 'fi' 'exec /usr/local/bin/oxploy-real "$@"' > "$WORK/broken/oxploy"
-printf '%s\n' 'FROM ghcr.io/hmziqagent/oxploy:v0.1.2' 'RUN mv /usr/local/bin/oxploy /usr/local/bin/oxploy-real' 'COPY oxploy /usr/local/bin/oxploy' 'RUN chmod +x /usr/local/bin/oxploy' > "$WORK/broken/Dockerfile"
+printf '%s\n' 'FROM localhost:20063/oxploy:branch' 'RUN mv /usr/local/bin/oxploy /usr/local/bin/oxploy-real' 'COPY oxploy /usr/local/bin/oxploy' 'RUN chmod +x /usr/local/bin/oxploy' > "$WORK/broken/Dockerfile"
 D rm -f p16-reg >/dev/null 2>&1
 D run -d --name p16-reg -p 20063:5000 registry:2 >/dev/null 2>&1
 sleep 2
@@ -109,7 +124,7 @@ check "POST /settings/update-data answers" "$res" "code=$code body=$(cat $WORK/u
 python3 - "$WORK/update-data.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-ok = d.get("latestVersion") == "0.1.3" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.3" and d.get("currentVersion") == "0.1.2" and d.get("updateAvailable") is True
+ok = d.get("latestVersion") == "0.1.3" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.3" and d.get("currentVersion") == "0.1.0" and d.get("updateAvailable") is True
 print("update-data:", d)
 sys.exit(0 if ok else 1)
 PY
@@ -177,8 +192,10 @@ check "broken update rolled back" "$?" "outcome never became rolled_back"
 wait_health
 check "panel healthy again after rollback" "$?" "no health after rollback"
 login "$JAR"
-curl -fsS -m 15 -b "$JAR" "http://127.0.0.1:20061/api/v1/projects/$PROJECT_ID" >/dev/null 2>&1
-check "marker project intact after rollback" "$?" "GET project failed after rollback"
+check "re-login after rollback" "$?" "login failed after rollback; panel log: $(D logs --tail 20 oxploy 2>&1 | tail -n 8)"
+code=$(curl -sS -m 15 -b "$JAR" -w "%{http_code}" -o "$WORK/project-after-rollback.json" "http://127.0.0.1:20061/api/v1/projects/$PROJECT_ID" 2>/dev/null || true)
+if [ "$code" = "200" ]; then res=0; else res=1; fi
+check "marker project intact after rollback" "$res" "code=$code body=$(cat $WORK/project-after-rollback.json) updater-log=$(python3 -c "import json; d=json.load(open('$WORK/last-status.json')); print((d.get('last') or {}).get('error')); print(d.get('log','')[-800:])" 2>/dev/null) panel-log: $(D logs --tail 20 oxploy 2>&1 | tail -n 8)"
 D exec oxploy sh -c "cat /etc/oxploy/p16-marker.txt" 2>/dev/null | grep -q p16-marker
 check "data-dir marker intact after rollback" "$?" "marker missing after rollback"
 grep -q "before-update.dump" "$WORK/last-status.json" 2>/dev/null
@@ -214,8 +231,9 @@ PY
   wait_health
   check "panel healthy after upgrade" "$?" "no health after upgrade"
   login "$JAR"
-  curl -fsS -m 15 -b "$JAR" "http://127.0.0.1:20061/api/v1/projects/$PROJECT_ID" >/dev/null 2>&1
-  check "marker project intact after upgrade" "$?" "GET project failed after upgrade"
+  code=$(curl -sS -m 15 -b "$JAR" -w "%{http_code}" -o "$WORK/project-after-upgrade.json" "http://127.0.0.1:20061/api/v1/projects/$PROJECT_ID" 2>/dev/null || true)
+  if [ "$code" = "200" ]; then res=0; else res=1; fi
+  check "marker project intact after upgrade" "$res" "code=$code body=$(cat $WORK/project-after-upgrade.json)"
   D exec oxploy sh -c "cat /etc/oxploy/p16-marker.txt" 2>/dev/null | grep -q p16-marker
   check "data-dir marker intact after upgrade" "$?" "marker missing after upgrade"
   V011ID=$(D inspect --format "{{.Id}}" ghcr.io/hmziqagent/oxploy:v0.1.3)

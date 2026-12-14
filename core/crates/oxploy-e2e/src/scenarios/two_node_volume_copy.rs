@@ -17,14 +17,48 @@ use crate::nodes::Node;
 /// The source database's name on node A.
 const NAME: &str = "pgcopy";
 
-/// The tree-checksum script over the database data directory, as the copy
-/// primitive hashes a volume tree.
-const TREE_SCRIPT: &str = "cd /var/lib/postgresql/data && find . -type f | LC_ALL=C sort | while IFS= read -r f; do sha256sum \"$f\"; done | sha256sum | awk '{print $1}'";
+/// The tree-checksum script over a mounted volume tree, as the copy
+/// primitive hashes it.
+const TREE_SCRIPT: &str = "cd /data && find . -type f | LC_ALL=C sort | while IFS= read -r f; do sha256sum \"$f\"; done | sha256sum | awk '{print $1}'";
 
-/// The tree checksum of the source volume, read inside its container.
+/// The tree checksum of the source volume, read from a throwaway container
+/// mounting it read-only - the database container itself is stopped by the
+/// time this runs, so it cannot exec the question.
 async fn source_checksum(env: &Env) -> Option<String> {
-    let result = env.exec_in(NAME, &[], &["sh", "-c", TREE_SCRIPT]).await.ok()?;
-    result.succeeded().then(|| result.stdout.trim().to_owned())
+    use futures_util::StreamExt as _;
+
+    let docker = env.inner()?;
+    let info = docker.inspect_container(NAME, None::<bollard::query_parameters::InspectContainerOptions>).await.ok()?;
+    let volume = info
+        .mounts?
+        .into_iter()
+        .find(|mount| mount.destination.as_deref() == Some("/var/lib/postgresql/data"))?
+        .name?;
+    let config = bollard::models::ContainerCreateBody {
+        image: Some("alpine:latest".to_owned()),
+        cmd: Some(vec!["sh".to_owned(), "-c".to_owned(), TREE_SCRIPT.to_owned()]),
+        host_config: Some(bollard::models::HostConfig {
+            binds: Some(vec![format!("{volume}:/data:ro")]),
+            auto_remove: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let created = docker.create_container(None::<bollard::query_parameters::CreateContainerOptions>, config).await.ok()?;
+    docker.start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>).await.ok()?;
+    let mut logs =
+        docker.logs(&created.id, Some(bollard::query_parameters::LogsOptionsBuilder::default().stdout(true).stderr(true).build())).await.ok()?;
+    let mut text = String::new();
+    while let Some(Ok(log)) = logs.next().await {
+        match log {
+            bollard::container::LogOutput::StdOut { message } | bollard::container::LogOutput::StdErr { message } => {
+                text.push_str(&String::from_utf8_lossy(&message));
+            }
+            _ => {}
+        }
+    }
+    let digest = text.trim().to_owned();
+    (digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit())).then_some(digest)
 }
 
 /// Poll a transfer until its status leaves queued/running, or time runs out.

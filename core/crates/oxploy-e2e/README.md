@@ -301,9 +301,14 @@ serves, on a clean install with Swarm and the proxy up.
 5. The stack stays up until the suite lets go of it, and is then removed as
    after a scenario. The exit code is 0 when nothing was left behind.
    Playwright that is done sends SIGTERM to the stack's process group, which
-   ends the stack on the machine it runs on. Over `OXPLOY_E2E_SSH` the same
-   signal ends the ssh session, and what reaches the stack is the end of its
-   standard input: that ends it too. By hand, Ctrl-C does.
+   ends the stack on the machine it runs on. Over `OXPLOY_E2E_SSH` the
+   recipe owns that wait instead (`scripts/e2e-ssh-stack.sh`): ssh runs in
+   its own process group, out of the group's reach, fed by a feeder copying
+   the recipe's standard input, and a signal to the recipe stops the feeder
+   and closes ssh's stdin, so the remote stack sees the end of its standard
+   input, prints its last lines through ssh, and the recipe exits with the
+   remote stack's own status. By hand, Ctrl-C does the same, and closing the
+   standard input does too.
 
 The server under test listens on a free loopback port, and the stack's line
 says so. When the browser is on another machine from the stack, as it is
@@ -428,7 +433,7 @@ A work root under `/tmp` is not used: the run moves to `~/.cache/oxploy-e2e`.
 cd core && cargo test -p oxploy-e2e
 ```
 
-121 tests need no Docker: the check log, the runner's selection, outcome
+125 tests need no Docker: the check log, the runner's selection, outcome
 handling and topologies, the scenario registry against the plan, the smoke
 script the runner replaced staying deleted, with no file of the repository
 citing it as a file or a command again (P01.S07 and TST-026: a test finds
@@ -436,34 +441,36 @@ each line where a Markdown file shows the script or the test of its helpers
 as code or as an address, which is a code span, a code block, the
 destination of a link or HTML, and each line of any other file that names
 either; tests of the reader hold each of those, the prose that stays prose,
-and the walk that reads a directory whatever its name begins with),
-the documents that sent people to that script sending them to the runner, the
+and the walk that reads a directory whatever its name begins with), the
+documents that sent people to that script sending them to the runner, the
 placement helper (a service on node B and not on node A, and the three ways
 that is not so), what node B runs when it starts, the image it runs and the
 build context that makes it, a container's reachability from what the daemon
 reports, a daemon that is in no Swarm, the API client against a stand-in
 server on loopback (including the backup file list in the shape the server
 answers it, a remote server registered with a key the server generated, and
-an organization listed or made), the Git server against a real libgit2 client (two
-repositories by name, a commit that moves the branch, the history in every
-pack), the sink, the request loop, how a redeploy under one is judged (one
-the server refused, never answered, or that did not end `done` fails the
-check, and so do too few requests and a failed one), how each probe for a
-known bug of `smoke` is judged (the bug there, gone, or not judged: a deploy
-the server refused or that never ended, an application the admin cannot read,
-an answer that is neither the application nor a refusal, a service or a
-document that is not there fail the check and never print `FIXED`), how the
-smoke's stop and start are judged (a stop the server refused or never
-answered fails its check with that answer, and so does a start after a stop
-that did not scale the service), what a
-request through
+an organization listed or made), the Git server against a real libgit2
+client (two repositories by name, a commit that moves the branch, the
+history in every pack), the sink, the request loop, how a redeploy under one
+is judged (one the server refused, never answered, or that did not end
+`done` fails the check, and so do too few requests and a failed one), how
+each probe for a known bug of `smoke` is judged (the bug there, gone, or not
+judged: a deploy the server refused or that never ended, an application the
+admin cannot read, an answer that is neither the application nor a refusal,
+a service or a document that is not there fail the check and never print
+`FIXED`), how the smoke's stop and start are judged (a stop the server
+refused or never answered fails its check with that answer, and so does a
+start after a stop that did not scale the service), what a request through
 the proxy brings back, what a failed `oxploy` command repeats of its error,
 the units of the resource limits, the admin's password (made up for each
 run, and within what the product takes of one), and the stack for the
 browser suite: its ready line, with the run's password whole in it, the
 address the server under test is started with, the SPA's page told from the
-product's notice that there is none, and a stack that cannot come up. The
-runner's command line has its own two.
+product's notice that there is none, a stack that cannot come up, and a
+remote stack over ssh ending with its last lines and exit 0 when its group
+is sent SIGTERM, when the recipe alone is sent SIGTERM, and when the
+recipe's stdin closes (stand-ins for ssh and the remote runner, so no
+Docker). The runner's command line has its own two.
 
 One test needs a Docker daemon and pulls three images, so it is ignored by
 default. It is the acceptance line "containers are removed afterwards, even

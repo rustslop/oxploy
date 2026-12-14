@@ -93,9 +93,9 @@ async fn put_config(
 }
 
 async fn list_records(
-    AxumState(fake): AxumState<Fake>,
     Path(zone): Path<String>,
     Query(query): Query<std::collections::HashMap<String, String>>,
+    AxumState(fake): AxumState<Fake>,
 ) -> Json<Value> {
     let name = query.get("name").cloned().unwrap_or_default();
     let all = fake.records.lock().unwrap().clone();

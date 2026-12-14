@@ -48,9 +48,9 @@ async fn zones() -> Json<Value> {
 }
 
 async fn list_records(
-    AxumState(fake): AxumState<Fake>,
     Path(zone): Path<String>,
     Query(query): Query<std::collections::HashMap<String, String>>,
+    AxumState(fake): AxumState<Fake>,
 ) -> Json<Value> {
     if let Some(hold) = fake.hold_list.lock().unwrap().take() {
         hold.notified().await;

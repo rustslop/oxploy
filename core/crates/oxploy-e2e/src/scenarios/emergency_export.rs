@@ -121,12 +121,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
             .map_err(|e| Failure::new(format!("the export is no zip: {e}")))?;
         let names: Vec<String> = (0..archive.len())
-            .filter_map(|i| {
-                archive
-                    .by_index(i)
-                    .ok()
-                    .and_then(|entry| entry.name().ok().map(|name| name.into_owned()))
-            })
+            .filter_map(|i| archive.by_index_data(i).ok().map(|entry| entry.name().to_owned()))
             .collect();
         env.is("the archive holds entries", !names.is_empty(), || String::from("it was empty"));
         let manifest = entry_text(&mut archive, "manifest.json", PASSWORD).unwrap_or_default();

@@ -27,6 +27,14 @@ async fn ch_query(env: &Env, sql: &str) -> Result<String, Failure> {
             &["clickhouse-client", "--user", "app", "--password", DB_PASSWORD, "--query", sql],
         )
         .await?;
+    if !result.succeeded() {
+        return Err(Failure::new(format!(
+            "clickhouse-client '{}' exited {:?}: {}",
+            sql,
+            result.exit_code,
+            result.output()
+        )));
+    }
     Ok(result.stdout.trim_end().to_owned())
 }
 
@@ -73,7 +81,18 @@ async fn backed_up(
             api.backup_files(&backup).await.is_ok_and(|f| f.total >= 1)
         })
         .await;
-    env.is("the backup reached S3", listed, || String::from("no file was listed"));
+    let backup_log = if listed {
+        String::new()
+    } else {
+        let deployment = response.decode::<serde_json::Value>().map_or_else(
+            |_| String::new(),
+            |v| v["deployment_id"].as_str().unwrap_or_default().to_owned(),
+        );
+        deployment_logs(api, &deployment).await.unwrap_or_default()
+    };
+    env.is("the backup reached S3", listed, || {
+        format!("no file was listed; the backup log was: {backup_log}")
+    });
     Ok(backup)
 }
 
@@ -114,11 +133,21 @@ async fn clickhouse(env: &mut Env, api: &ApiClient, environment: &str) -> Result
         }),
     )
     .await?;
-    let ready =
-        until(env, || async { ch_query(env, "SELECT 1").await.is_ok_and(|out| out.trim() == "1") })
-            .await;
+    let mut last = String::new();
+    let mut ready = false;
+    for _ in 0..40 {
+        match ch_query(env, "SELECT 1").await {
+            Ok(out) if out.trim() == "1" => {
+                ready = true;
+                break;
+            }
+            Ok(out) => last = format!("answered '{out}'"),
+            Err(e) => last = e.to_string(),
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
     env.is("ClickHouse answers a query", ready, || {
-        String::from("clickhouse-client never answered")
+        format!("clickhouse-client never answered: {last}")
     });
     let destination = s3_destination(env, api, "s3", "e2e-clickhouse", None).await?;
     ch_query(env, "CREATE TABLE keeps (x Int32) ENGINE = Memory").await?;

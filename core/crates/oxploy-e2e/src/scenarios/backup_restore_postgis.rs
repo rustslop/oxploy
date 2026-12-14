@@ -39,8 +39,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         )
         .await?;
         let ready = env.wait_for(120, Duration::from_secs(3), || pg_ready(env, NAME)).await;
+        let exit = env.container_exit(NAME).await;
         env.is("PostGIS takes a connection and answers a query", ready, || {
-            String::from("psql did not answer 'select 1' within 6 minutes")
+            format!("psql did not answer 'select 1' within 6 minutes; the container was {exit:?}")
         });
         write_row(env, NAME).await?;
 

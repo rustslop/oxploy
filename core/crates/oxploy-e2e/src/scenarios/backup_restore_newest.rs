@@ -11,7 +11,8 @@ use futures_util::future::BoxFuture;
 use serde_json::json;
 
 use super::steps::{
-    compose_with_volume, project, put_object, s3_destination, volume_file_sha, wait_deployment,
+    compose_with_volume, deployment_logs, project, put_object, s3_destination, volume_file_sha,
+    wait_deployment,
 };
 use crate::Failure;
 use crate::api::{ApiClient, CreateBackup};
@@ -49,7 +50,18 @@ async fn backed_up(
             api.backup_files(&backup).await.is_ok_and(|f| f.total >= 1)
         })
         .await;
-    env.is("the archive reached S3", listed, || String::from("no file was listed"));
+    let backup_log = if listed {
+        String::new()
+    } else {
+        let deployment = response.decode::<serde_json::Value>().map_or_else(
+            |_| String::new(),
+            |v| v["deployment_id"].as_str().unwrap_or_default().to_owned(),
+        );
+        deployment_logs(api, &deployment).await.unwrap_or_default()
+    };
+    env.is("the archive reached S3", listed, || {
+        format!("no file was listed; the backup log was: {backup_log}")
+    });
     Ok(backup)
 }
 

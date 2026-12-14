@@ -85,12 +85,35 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let ready = env.wait_for(40, Duration::from_secs(3), || steps::pg_ready(env, NAME)).await;
         env.is("the database on node A takes a connection", ready, || String::from("psql did not answer within 2 minutes"));
         steps::write_row(env, NAME).await?;
+        let extension = steps::psql(env, NAME, "create extension if not exists pgcrypto").await;
+        env.is(
+            "pgcrypto is available for random fill",
+            extension.as_ref().is_ok_and(|result| result.succeeded()),
+            || match &extension {
+                Err(error) => format!("psql could not run: {error}"),
+                Ok(result) => format!("exit {:?}: {}", result.exit_code, result.output()),
+            },
+        );
         let filled = env.wait_for(40, Duration::from_secs(3), || async {
-            steps::psql(env, NAME, "create extension if not exists pgcrypto; create table if not exists bigdata(data bytea); insert into bigdata select gen_random_bytes(10000000) from generate_series(1, 100)")
+            steps::psql(env, NAME, "create table if not exists bigdata(data bytea)")
                 .await
                 .is_ok_and(|result| result.succeeded())
         }).await;
-        env.is("1 GB of data is written into the volume", filled, || String::from("the insert never succeeded"));
+        env.is("the bigdata table is created", filled, || String::from("create table never succeeded"));
+        let mut last_insert = String::from("nothing ran");
+        let mut inserted = false;
+        for _ in 0..20 {
+            match steps::psql(env, NAME, "insert into bigdata select gen_random_bytes(10000000) from generate_series(1, 100)").await {
+                Ok(result) if result.succeeded() => {
+                    inserted = true;
+                    break;
+                }
+                Ok(result) => last_insert = format!("exit {:?}: {}", result.exit_code, result.output()),
+                Err(error) => last_insert = format!("psql could not run: {error}"),
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        env.is("1 GB of data is written into the volume", inserted, || format!("the insert never succeeded: {last_insert}"));
         let size = env.exec_in(NAME, &[], &["sh", "-c", "du -sb /var/lib/postgresql/data | cut -f1"]).await;
         let size = size.ok().and_then(|result| result.stdout.trim().parse::<u64>().ok());
         env.is(

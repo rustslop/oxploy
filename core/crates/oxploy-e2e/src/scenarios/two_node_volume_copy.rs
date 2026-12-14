@@ -1,0 +1,218 @@
+//! A 1 GB database volume copies from node A to node B by streaming tar
+//! over SSH with matching tree checksums, and an interrupted copy leaves
+//! the source untouched (P03.S09). The copy is the product's transfer
+//! clone with volume data, which streams source-to-target and verifies.
+
+use std::time::Duration;
+
+use futures_util::future::BoxFuture;
+use serde_json::{Value, json};
+
+use super::steps::{self, DB_PASSWORD, READ_ROW, project};
+use crate::Failure;
+use crate::api::{CreateDatabase, DatabaseKind};
+use crate::env::Env;
+use crate::nodes::Node;
+
+/// The source database's name on node A.
+const NAME: &str = "pgcopy";
+
+/// The tree-checksum script over the database data directory, as the copy
+/// primitive hashes a volume tree.
+const TREE_SCRIPT: &str = "cd /var/lib/postgresql/data && find . -type f | LC_ALL=C sort | while IFS= read -r f; do sha256sum \"$f\"; done | sha256sum | awk '{print $1}'";
+
+/// The tree checksum of the source volume, read inside its container.
+async fn source_checksum(env: &Env) -> Option<String> {
+    let result = env.exec_in(NAME, &[], &["sh", "-c", TREE_SCRIPT]).await.ok()?;
+    result.succeeded().then(|| result.stdout.trim().to_owned())
+}
+
+/// Poll a transfer until its status leaves queued/running, or time runs out.
+async fn wait_transfer(api: &crate::api::ApiClient, id: &str) -> Option<Value> {
+    let mut last = None;
+    for _ in 0..200 {
+        match api.get(&format!("transfers/{id}")).await {
+            Ok(response) if response.code() == 200 => {
+                if let Ok(value) = response.decode::<Value>() {
+                    let status = value["status"].as_str().unwrap_or_default().to_owned();
+                    last = Some(value);
+                    if !matches!(status.as_str(), "queued" | "running") {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    last
+}
+
+/// The scenario: 1 GB onto A, an interrupted copy, then the real copy to B.
+pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
+    Box::pin(async move {
+        let api = env.api()?;
+        let server = env.need("remote server id", env.remote_server())?;
+        let node_b = env.node(Node::B)?.clone();
+        crate::docker::init_swarm(&node_b, server.address).await?;
+        let project = project(env, &api, "two-node-volume").await?;
+        let environment = env.need_id(
+            "environment id",
+            async {
+                Ok::<_, crate::E2eError>(
+                    api.environments(&project)
+                        .await?
+                        .data
+                        .into_iter()
+                        .next()
+                        .map_or_default(|e| e.id),
+                )
+            }
+            .await,
+        )?;
+
+        env.section("A database volume holding 1 GB on node A");
+        let postgres = steps::deploy_database(
+            env,
+            &api,
+            DatabaseKind::Postgres,
+            &CreateDatabase {
+                name: NAME.to_owned(),
+                app_name: NAME.to_owned(),
+                database_name: Some("app".to_owned()),
+                database_user: Some("app".to_owned()),
+                database_password: DB_PASSWORD.to_owned(),
+                environment_id: environment,
+                ..CreateDatabase::default()
+            },
+        )
+        .await?;
+        let ready = env.wait_for(40, Duration::from_secs(3), || steps::pg_ready(env, NAME)).await;
+        env.is("the database on node A takes a connection", ready, || {
+            String::from("psql did not answer within 2 minutes")
+        });
+        steps::write_row(env, NAME).await?;
+        let filled = env.wait_for(40, Duration::from_secs(3), || async {
+            steps::psql(env, NAME, "create table if not exists bigdata(data bytea); insert into bigdata select repeat('x', 10000000)::bytea from generate_series(1, 100)")
+                .await
+                .is_ok_and(|result| result.succeeded())
+        }).await;
+        env.is("1 GB of data is written into the volume", filled, || {
+            String::from("the insert never succeeded")
+        });
+        let size = env
+            .exec_in(NAME, &[], &["sh", "-c", "du -sb /var/lib/postgresql/data | cut -f1"])
+            .await;
+        let size = size.ok().and_then(|result| result.stdout.trim().parse::<u64>().ok());
+        env.is(
+            "the source volume holds at least 1 GB",
+            size.is_some_and(|size| size >= 1_000_000_000),
+            || format!("du answered {size:?}"),
+        );
+        let before = source_checksum(env).await;
+        env.is("the source tree checksum is read", before.is_some(), || {
+            String::from("no checksum")
+        });
+
+        env.section("An interrupted copy leaves the source untouched");
+        let interrupted = api
+            .post(&format!("postgres/{postgres}/clone"), json!({ "name": "pgcopyint", "target_server_id": server.id, "copy_volume_data": true }))
+            .await?;
+        env.is(
+            "the interrupted clone is accepted",
+            matches!(interrupted.code(), 200 | 202),
+            || interrupted.problem(),
+        );
+        let transfer_id = interrupted
+            .decode::<Value>()
+            .ok()
+            .and_then(|value| value["transfer_id"].as_str().map(str::to_owned));
+        let transfer_id = env.need("the interrupted transfer id", transfer_id)?;
+        let cancelled = api.post(&format!("transfers/{transfer_id}/cancel"), json!({})).await?;
+        env.is("cancelling the copy is accepted", matches!(cancelled.code(), 200 | 202), || {
+            cancelled.problem()
+        });
+        let settled = wait_transfer(&api, &transfer_id).await;
+        let status = settled
+            .as_ref()
+            .and_then(|value| value["status"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        env.is(
+            "the interrupted copy does not complete",
+            !status.is_empty() && status != "completed",
+            || format!("the transfer settled as {status:?} ({settled:?})"),
+        );
+        let after = source_checksum(env).await;
+        env.is(
+            "the source checksum is unchanged by the interrupted copy",
+            before.is_some() && after == before,
+            || format!("before {before:?}, after {after:?}"),
+        );
+
+        env.section("The 1 GB volume copies to node B");
+        let clone = api
+            .post(&format!("postgres/{postgres}/clone"), json!({ "name": "pgcopyb", "target_server_id": server.id, "copy_volume_data": true }))
+            .await?;
+        env.is("the clone to node B is accepted", matches!(clone.code(), 200 | 202), || {
+            clone.problem()
+        });
+        let clone_body: Value = clone.decode()?;
+        let clone_id = clone_body["id"].as_str().unwrap_or_default().to_owned();
+        let clone_app = clone_body["app_name"].as_str().unwrap_or_default().to_owned();
+        let transfer_id = clone_body["transfer_id"].as_str().unwrap_or_default().to_owned();
+        let done = wait_transfer(&api, &transfer_id).await;
+        let status =
+            done.as_ref().and_then(|value| value["status"].as_str()).unwrap_or_default().to_owned();
+        env.is("the copy transfer completes", status == "completed", || {
+            format!("the transfer settled as {status:?}: {done:?}")
+        });
+        let copied = done
+            .as_ref()
+            .and_then(|value| value["copied_volumes"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        let checksums_match = copied.iter().any(|record| {
+            record["source_checksum"] == record["target_checksum"]
+                && record["source_checksum"].as_str().is_some_and(|text| text.len() == 64)
+        });
+        env.is("source and target tree checksums match", checksums_match, || {
+            format!("copied_volumes: {copied:?}")
+        });
+        let transferred =
+            copied.iter().filter_map(|record| record["bytes_transferred"].as_u64()).sum::<u64>();
+        env.is("the copy streamed data between the nodes", transferred > 0, || {
+            format!("bytes_transferred sum is {transferred}")
+        });
+
+        env.section("The copy on node B holds the data");
+        let response =
+            api.deploy_database(DatabaseKind::Postgres, &clone_id, steps::DATABASE_DEPLOY).await?;
+        env.is(
+            "deploying the clone on node B is accepted",
+            matches!(response.code(), 200 | 202),
+            || response.problem(),
+        );
+        let ready = env
+            .wait_for(40, Duration::from_secs(3), || steps::pg_ready_on(env, Node::B, &clone_app))
+            .await;
+        env.is("the clone on node B takes a connection", ready, || {
+            String::from("psql on node B did not answer within 2 minutes")
+        });
+        let total =
+            steps::psql_on(env, Node::B, &clone_app, "select sum(length(data)) from bigdata").await;
+        env.eq(
+            "node B holds the full 1 GB",
+            total.map(|result| result.stdout.trim().to_owned()).unwrap_or_default().as_str(),
+            "1000000000",
+        );
+        let kept = steps::psql_on(env, Node::B, &clone_app, READ_ROW).await;
+        env.eq(
+            "node B holds the row written before the copy",
+            kept.map(|result| result.stdout.trim().to_owned()).unwrap_or_default().as_str(),
+            "42",
+        );
+        env.assert_only_on(&clone_app, Node::B).await?;
+        Ok(())
+    })
+}

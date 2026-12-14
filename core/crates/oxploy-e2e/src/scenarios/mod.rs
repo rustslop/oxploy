@@ -38,6 +38,7 @@ pub mod domain_basic;
 pub mod env_flags;
 pub mod git_options;
 pub mod global_variables;
+pub mod jump_host;
 pub mod network_isolation;
 pub mod notification_on_deploy;
 pub mod patch_workflow;
@@ -53,6 +54,7 @@ pub mod service_dependencies;
 pub mod setup_token;
 pub mod smoke;
 pub mod soak;
+pub mod ssh_pool;
 pub mod status_reconcile;
 pub mod step_up;
 pub mod steps;
@@ -60,11 +62,15 @@ pub mod task_history;
 pub mod two_node_agent_metrics;
 pub mod two_node_app_deploy;
 pub mod two_node_backup_restore;
+pub mod two_node_build_server;
 pub mod two_node_compose_deploy;
 pub mod two_node_db;
+pub mod two_node_domain;
 pub mod two_node_multi_destination;
 pub mod two_node_smoke;
+pub mod two_node_streams;
 pub mod two_node_validate;
+pub mod two_node_volume_copy;
 pub mod update_from_previous;
 pub mod vault_secret_deploy;
 
@@ -243,6 +249,36 @@ pub fn all() -> Vec<Scenario> {
             "two_node_backup_restore",
             "A Postgres on node B is backed up to S3 from B and restored there",
             two_node_backup_restore::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_streams",
+            "Docker tools and WebSocket logs, stats and terminal stream from a container on node B",
+            two_node_streams::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_domain",
+            "A domain on node B answers through B's proxy and node A's config has no entry",
+            two_node_domain::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_build_server",
+            "Build on node A, run on node B through a local registry, with login on the pushing and pulling servers",
+            two_node_build_server::run,
+        ),
+        Scenario::two_nodes(
+            "ssh_pool",
+            "100 sequential commands reuse one pooled SSH connection; a dead pooled connection is evicted and re-dialed",
+            ssh_pool::run,
+        ),
+        Scenario::three_nodes(
+            "jump_host",
+            "A server behind a jump host validates and deploys through it",
+            jump_host::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_volume_copy",
+            "A 1 GB volume copies across nodes with matching checksums; an interrupted copy leaves the source untouched",
+            two_node_volume_copy::run,
         ),
         Scenario::runnable(
             "queue_concurrency",
@@ -460,6 +496,12 @@ mod tests {
         expected.push("two_node_compose_deploy");
         expected.push("two_node_db");
         expected.push("two_node_backup_restore");
+        expected.push("two_node_streams");
+        expected.push("two_node_domain");
+        expected.push("two_node_build_server");
+        expected.push("ssh_pool");
+        expected.push("jump_host");
+        expected.push("two_node_volume_copy");
         expected.push("queue_concurrency");
         expected.push("queue_api");
         expected.push("deploy_cancel");
@@ -549,6 +591,12 @@ mod tests {
                         | "two_node_compose_deploy"
                         | "two_node_db"
                         | "two_node_backup_restore"
+                        | "two_node_streams"
+                        | "two_node_domain"
+                        | "two_node_build_server"
+                        | "ssh_pool"
+                        | "jump_host"
+                        | "two_node_volume_copy"
                         | "queue_concurrency"
                         | "queue_api"
                         | "deploy_cancel"

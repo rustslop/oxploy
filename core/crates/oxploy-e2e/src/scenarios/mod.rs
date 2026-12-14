@@ -24,6 +24,7 @@ pub mod db_postgres_persistence;
 pub mod doctor;
 pub mod network_isolation;
 pub mod notification_on_deploy;
+pub mod pause_unpause;
 pub mod rbac_denied;
 pub mod restart_loop;
 pub mod smoke;
@@ -151,6 +152,11 @@ pub fn all() -> Vec<Scenario> {
             restart_loop::run,
         ),
         Scenario::runnable(
+            "pause_unpause",
+            "Pause freezes a standalone app and stack, Swarm answers 422",
+            pause_unpause::run,
+        ),
+        Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
@@ -233,6 +239,7 @@ mod tests {
         expected.push("app_container_options");
         expected.push("status_reconcile");
         expected.push("restart_loop");
+        expected.push("pause_unpause");
         expected.push("db_lifecycle");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -294,6 +301,7 @@ mod tests {
                         | "app_container_options"
                         | "status_reconcile"
                         | "restart_loop"
+                        | "pause_unpause"
                 )
             })
             .collect();

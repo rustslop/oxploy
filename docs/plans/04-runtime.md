@@ -47,7 +47,7 @@
 | RUN-033 | Restart-loop detection | C | ✅ | Verified 2026-12-11: `just e2e restart_loop` PASS (15 checks: crash-looping app stopped at max_restart_count=3, ends exited, exactly one restart_limit_reached notification) | — |
 | RUN-034 | Mark running manually | D | ✅ | `POST /applications/{id}/mark-running` | — |
 | RUN-035 | Deployment success means the container is running | DC | ✅ | Verified 2026-12-11: `just e2e app_bad_healthcheck_keeps_old` PASS (18 checks, rollback keeps old version serving) and `just e2e app_crash_reports_error` PASS (14 checks, exit code and log tail); health_check unit tests in oxploy-domain; PATCH validation test on real Postgres | — |
-| RUN-036 | Pause and unpause containers and stacks | K | 🟡 | Implemented on 2026-12-03 in the commit of P04.S09: `POST /applications/{id}/pause` and `/unpause` (`?server_id=` acts on one server), `POST /compose/{id}/pause` and `/unpause`, and `POST /docker/containers/{id}/pause` and `/unpause` freeze and resume the containers of a Standalone server through `ServerContext`, write the new `paused` status (`m20261203_000008_add_paused_status.rs`) to the application or compose, and the status poller keeps a paused resource `paused`. A Swarm server, and a Swarm stack, answer `422` saying a Swarm service has no paused state. Not yet verified: that is the final pass (D-21). | P04.S09 |
+| RUN-036 | Pause and unpause containers and stacks | K | ✅ | Verified 2026-12-11/12: `just e2e pause_unpause` PASS on Swarm (20 checks, 422s) and on standalone via OXPLOY_E2E_RUNTIME=standalone (25 checks: app freezes, reads paused across a poll, resumes; compose stack likewise) | — |
 | RUN-037 | Saved CPU and memory limits are returned by the API | DC | ✅ | Verified 2026-12-11: `just e2e app_limits_applied` PASS (16 checks, limits on the running task); snapshot tests for full and empty apps on `build_service_spec` in oxploy-jobs; `patch_application_rejects_bad_limits_and_malformed_swarm_json_with_422` on real Postgres | — |
 | RUN-038 | Live status of preview deployments | C | ✅ | Verified 2026-12-11: `just e2e status_reconcile` PASS includes the preview (18 checks: preview reads running after deploy, docker kill flips preview_status to exited within a poll or two on Swarm) | — |
 | RUN-039 | A deploy no longer overflows the server's worker stack | O | ✅ | Found on the Docker test bed 2026-12-10: the first `just e2e smoke` on a clean VM deployed the Docker-image application, and the server aborted with `thread 'tokio-rt-worker' has overflowed its stack`; the `app_image_deploy` scenario passed when the worker stack was raised to 32 MiB in the environment, so the async state machine of a deploy is deeper than the 2 MiB default. The CLI now builds its runtime with `thread_stack_size(16 MiB)` (`WORKER_STACK_BYTES` in `core/crates/oxploy-cli/src/main.rs`), and `just e2e app_image_deploy` passes on the VM with no environment override. | — |
@@ -131,10 +131,9 @@
 - **Features:** RUN-036
 - **Depends on:** P04.S04
 - **Do:** Add pause and unpause for apps, compose stacks and single containers on Standalone. On Swarm, return `422` with a clear message, because Swarm has no paused service state.
-- **Acceptance:** A paused app stops answering and resumes when unpaused. Status shows `paused`. A Swarm app gets `422`.
+- **Acceptance:** A paused app stops answering and resumes when unpaused. Status shows `paused`. A Swarm app gets `422`. Done, 2026-12-12: `just e2e pause_unpause` PASS on Swarm (422s) and standalone (app and stack freeze, read paused across a poll, and resume).
 - **Verify:** `just e2e pause_unpause`
 - **Size:** S
-- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first with a `pause_unpause` scenario, which the runner does not have yet: on Standalone an app answers through Traefik, stops after `POST /applications/{id}/pause`, reads `paused` right away and after a status poll, and answers again after `unpause`; a compose stack pauses and unpauses the same way; a Swarm app, a Swarm stack and a container on a Swarm server get `422`.
 
 ### P04.S10 — Status of preview deployments
 - **Features:** RUN-038

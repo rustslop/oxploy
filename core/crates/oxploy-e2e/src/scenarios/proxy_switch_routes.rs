@@ -199,13 +199,17 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
+        let auth_site = std::fs::read_to_string(
+            env.data_dir().join("caddy").join("sites").join("oxploy-forward-auth.caddy"),
+        )
+        .unwrap_or_default();
         let caddy_logs = env.container_logs("oxploy-caddy", 20).await.unwrap_or_default();
         let auth_logs = env.container_logs("oxploy-forward-auth", 15).await.unwrap_or_default();
         env.is(
             "the auth domain answers at the auth service through Caddy",
             matches!(status, 301 | 302) && location.contains("/authorize"),
             || format!(
-                "status {status} location {location}; caddy logs: {caddy_logs}; auth logs: {auth_logs}"
+                "status {status} location {location}; auth site: {auth_site}; caddy logs: {caddy_logs}; auth logs: {auth_logs}"
             ),
         );
         Ok(())

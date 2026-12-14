@@ -240,21 +240,29 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let _ = authorize.set_host(Some("127.0.0.1"));
         let _ = authorize.set_port(Some(published.port()));
         let third = client.get(authorize.to_string()).send().await;
-        let (third_status, third_location) = match third {
-            Ok(r) => (
-                r.status().as_u16(),
-                r.headers()
+        let (third_status, third_location, third_body) = match third {
+            Ok(r) => {
+                let status = r.status().as_u16();
+                let location = r
+                    .headers()
                     .get(reqwest::header::LOCATION)
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or_default()
-                    .to_owned(),
-            ),
-            Err(e) => (0, e.to_string()),
+                    .to_owned();
+                let body = r.text().await.unwrap_or_default();
+                (status, location, body)
+            }
+            Err(e) => (0, e.to_string(), String::new()),
         };
         env.is(
             "the provider redirects back to the auth service callback",
             matches!(third_status, 301 | 302) && third_location.contains("/oauth2/callback"),
-            || format!("status {third_status} location {third_location}"),
+            || {
+                format!(
+                    "status {third_status} location {third_location} url {authorize} body {}",
+                    third_body.lines().take(3).collect::<Vec<_>>().join(" | ")
+                )
+            },
         );
         let callback_path = path_of(&third_location);
         let fourth = via_proxy(&client, env, auth_domain, &callback_path, &jar_pairs(&jar)).await;

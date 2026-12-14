@@ -1518,7 +1518,7 @@ pub async fn ensure_cloudflared_fake(docker: &bollard::Docker) -> Result<(), Fai
     if docker.inspect_image(image).await.is_ok() {
         return Ok(());
     }
-    let dockerfile = "FROM python:3-alpine\nCOPY cloudflared /usr/local/bin/cloudflared\nRUN chmod +x /usr/local/bin/cloudflared\nENTRYPOINT ["/usr/local/bin/cloudflared"]\n";
+    let dockerfile = "FROM python:3-alpine\nCOPY cloudflared /usr/local/bin/cloudflared\nRUN chmod +x /usr/local/bin/cloudflared\nENTRYPOINT [\"/usr/local/bin/cloudflared\"]\n";
     let mut archive = tar::Builder::new(Vec::new());
     for (path, bytes) in
         [("Dockerfile", dockerfile.as_bytes()), ("cloudflared", FAKE_CLOUDFLARED_SH.as_bytes())]

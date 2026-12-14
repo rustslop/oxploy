@@ -196,60 +196,95 @@ async fn kc_saml_response(
     jar: &mut Jar,
     start_url: &str,
 ) -> HResult<(String, String)> {
-    let page = follow(http, jar, reqwest::Method::GET, start_url, None).await?;
-    if let Some(response) = input_value(&page.body, "SAMLResponse") {
-        let relay = input_value(&page.body, "RelayState").unwrap_or_default();
-        return Ok((response, relay));
+    // Keycloak's browser flow may take one step (username+password) or two
+    // (identifier, then password); drive it form by form until the
+    // SAMLResponse auto-post form appears.
+    let mut page = follow(http, jar, reqwest::Method::GET, start_url, None).await?;
+    for _ in 0..4 {
+        if let Some(response) = input_value(&page.body, "SAMLResponse") {
+            let relay = input_value(&page.body, "RelayState").unwrap_or_default();
+            return Ok((response, relay));
+        }
+        let Some(action) = form_action(&page.body) else {
+            return Err(fail(format!(
+                "Keycloak page has no form (status {}): ...{}...",
+                page.status,
+                visible_snippet(&page.body)
+            )));
+        };
+        let mut fields = inputs(&page.body);
+        let has_password = fields.iter().any(|(n, _)| n == "password");
+        let has_identifier = fields.iter().any(|(n, _)| n == "username" || n == "email");
+        if !has_password && !has_identifier {
+            return Err(fail(format!(
+                "Keycloak form has no credentials field (status {}): ...{}...",
+                page.status,
+                visible_snippet(&page.body)
+            )));
+        }
+        for field in &mut fields {
+            match field.0.as_str() {
+                "username" | "email" => field.1 = KC_USER.to_owned(),
+                "password" => field.1 = KC_PASSWORD.to_owned(),
+                _ => {}
+            }
+        }
+        if has_identifier && !fields.iter().any(|(n, _)| n == "username") {
+            fields.push(("username".to_owned(), KC_USER.to_owned()));
+        }
+        if has_identifier && !fields.iter().any(|(n, _)| n == "email") {
+            fields.push(("email".to_owned(), KC_USER.to_owned()));
+        }
+        if has_password && !fields.iter().any(|(n, _)| n == "password") {
+            fields.push(("password".to_owned(), KC_PASSWORD.to_owned()));
+        }
+        let action_url = reqwest::Url::parse(start_url)
+            .map_err(|e| fail(e.to_string()))?
+            .join(&action)
+            .map_err(|e| fail(e.to_string()))?
+            .to_string();
+        page = follow(http, jar, reqwest::Method::POST, &action_url, Some(&fields)).await?;
     }
-    let action = form_action(&page.body).ok_or_else(|| {
-        fail(format!(
-            "Keycloak login page has no form (status {}, final body: {})",
-            page.status,
-            &page.body[..page.body.len().min(400)]
-        ))
-    })?;
-    let mut fields = inputs(&page.body);
-    // Keycloak 26's login form posts the identifier as `email` on some
-    // themes and `username` on others; send both (an empty retained
-    // `email` input would otherwise shadow the username).
-    fields.retain(|(n, _)| n != "username" && n != "email" && n != "password");
-    fields.push(("username".to_owned(), KC_USER.to_owned()));
-    fields.push(("email".to_owned(), KC_USER.to_owned()));
-    fields.push(("password".to_owned(), KC_PASSWORD.to_owned()));
-    let action_url = reqwest::Url::parse(start_url)
-        .map_err(|e| fail(e.to_string()))?
-        .join(&action)
-        .map_err(|e| fail(e.to_string()))?
-        .to_string();
-    let after = follow(http, jar, reqwest::Method::POST, &action_url, Some(&fields)).await?;
-    let response = input_value(&after.body, "SAMLResponse").ok_or_else(|| {
-        // The login page again (or an error page): quote the visible text
-        // around the failure, tags stripped, not the document head.
-        let mut text = String::with_capacity(after.body.len());
-        let mut rest = after.body.as_str();
-        while let Some(open) = rest.find('<') {
-            text.push_str(&rest[..open]);
-            text.push(' ');
-            match rest[open..].find('>') {
-                Some(close) => rest = &rest[open + close + 1..],
+    Err(fail(format!(
+        "no SAMLResponse after Keycloak login steps (status {}): ...{}...",
+        page.status,
+        visible_snippet(&page.body)
+    )))
+}
+
+/// The page's visible text (scripts and styles dropped, tags stripped,
+/// whitespace collapsed) around its first failure word.
+fn visible_snippet(body: &str) -> String {
+    let mut text = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(open) = rest.find('<') {
+        let tag_and_rest = &rest[open..];
+        let lower = tag_and_rest.to_lowercase();
+        if lower.starts_with("<script") || lower.starts_with("<style") {
+            let closer = if lower.starts_with("<script") { "</script>" } else { "</style>" };
+            match lower.find(closer) {
+                Some(end) => {
+                    rest = &tag_and_rest[end + closer.len()..];
+                    continue;
+                }
                 None => break,
             }
         }
-        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let lower = text.to_lowercase();
-        let at = ["invalid", "error", "required", "disabled"]
-            .iter()
-            .filter_map(|needle| lower.find(needle))
-            .min()
-            .unwrap_or(0);
-        let window = &text[at.saturating_sub(80)..(at + 320).min(text.len())];
-        fail(format!(
-            "no SAMLResponse after Keycloak login (status {}): ...{window}...",
-            after.status
-        ))
-    })?;
-    let relay = input_value(&after.body, "RelayState").unwrap_or_default();
-    Ok((response, relay))
+        text.push_str(&rest[..open]);
+        text.push(' ');
+        match tag_and_rest.find('>') {
+            Some(close) => rest = &tag_and_rest[close + 1..],
+            None => break,
+        }
+    }
+    let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = text.to_lowercase();
+    let at = ["invalid", "error", "required", "disabled"]
+        .iter()
+        .filter_map(|needle| lower.find(needle))
+        .min()
+        .unwrap_or(0);
+    text[at.saturating_sub(80)..(at + 320).min(text.len())].to_owned()
 }
 
 /// The scenario: a real Keycloak IdP signs this panel's user in.

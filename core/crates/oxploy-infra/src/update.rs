@@ -1063,17 +1063,17 @@ mod tests {
 
     #[test]
     fn env_overrides_fall_back_to_the_defaults() {
-        assert_eq!(from_env(None, "https://example.test/releases"), "https://example.test/releases");
+        assert_eq!(
+            from_env(None, "https://example.test/releases"),
+            "https://example.test/releases"
+        );
         assert_eq!(from_env(Some(String::new()), "d"), "d");
         assert_eq!(from_env(Some("  ".to_string()), "d"), "d");
         assert_eq!(
             from_env(Some("https://fork.test/releases/".to_string()), "d"),
             "https://fork.test/releases"
         );
-        assert_eq!(
-            from_env(Some(" ghcr.io/fork/oxploy ".to_string()), "d"),
-            "ghcr.io/fork/oxploy"
-        );
+        assert_eq!(from_env(Some(" ghcr.io/fork/oxploy ".to_string()), "d"), "ghcr.io/fork/oxploy");
     }
 
     #[test]

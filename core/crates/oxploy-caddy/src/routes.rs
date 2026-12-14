@@ -58,6 +58,7 @@ pub const CONTAINER_CADDYFILE: &str = "/etc/caddy/Caddyfile";
 /// The command that makes the running Caddy read its files again. It goes
 /// through the admin API, which the main Caddyfile keeps on the container's
 /// own loopback.
+///
 /// `--force`: a plain reload with an unchanged configuration keeps
 /// the certificates already loaded, so a replaced uploaded
 /// certificate (same paths, new contents) would keep being served

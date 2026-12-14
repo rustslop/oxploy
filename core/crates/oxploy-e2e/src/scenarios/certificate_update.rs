@@ -68,7 +68,6 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             || patched.problem(),
         );
         let served = wait_fingerprint(env, &host, &fp_b, 15).await;
-        let debug = served_debug(env);
         let caddy_logs = env.container_logs("oxploy-caddy", 15).await.unwrap_or_default();
         let on_disk = super::steps::cert_fingerprint(
             &env.data_dir().join("traefik/certificates").join(&cert_id).join("chain.crt"),

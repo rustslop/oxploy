@@ -1,5 +1,6 @@
 //! Cloudflare Tunnel lifecycle (P09.S09): on a remote server, enable
 //! starts `oxploy-cloudflared` with the token in `TUNNEL_TOKEN` and
+//!
 //! stores it sealed, update replaces the connector, and disable
 //! removes the container and empties the row. The connector image is
 //! a fake that answers `cloudflared tunnel ready` on its metrics
@@ -54,7 +55,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 None::<bollard::query_parameters::InspectContainerOptions>,
             )
             .await;
-        let env_ok = inspected.map_or(false, |c| {
+        let env_ok = inspected.is_ok_and(|c| {
             c.config
                 .and_then(|cfg| cfg.env)
                 .is_some_and(|envs| envs.iter().any(|e| e == "TUNNEL_TOKEN=e2e-tunnel-token-1"))
@@ -66,7 +67,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("Update replaces the connector");
         let updated =
             api.post(&format!("servers/{server_id}/cloudflare-tunnel/update"), json!({})).await;
-        let update_ok = updated.map_or(false, |r| (200..300).contains(&r.code()));
+        let update_ok = updated.is_ok_and(|r| (200..300).contains(&r.code()));
         env.is("update is accepted", update_ok, || "update refused".to_owned());
         let mut still = false;
         for _ in 0..30 {
@@ -94,7 +95,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 json!({ "confirm": true }),
             )
             .await;
-        let disable_ok = disabled.as_ref().map_or(false, |r| (200..300).contains(&r.code()));
+        let disable_ok = disabled.as_ref().is_ok_and(|r| (200..300).contains(&r.code()));
         env.is("disable is accepted", disable_ok, || {
             disabled.map_or_else(|e| e.to_string(), |r| r.problem())
         });

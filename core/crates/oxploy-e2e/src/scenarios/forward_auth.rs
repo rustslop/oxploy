@@ -241,7 +241,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // The cookie jar, kept by hand (reqwest here has no cookie
         // store): name -> pair, later answers overwrite earlier ones.
         let mut jar: Vec<(String, String)> = Vec::new();
-        let mut absorb = |answer: &Answer, jar: &mut Vec<(String, String)>| {
+        let absorb = |answer: &Answer, jar: &mut Vec<(String, String)>| {
             for pair in &answer.cookies {
                 let name = pair.split('=').next().unwrap_or_default().to_owned();
                 jar.retain(|(n, _)| n != &name);

@@ -1510,7 +1510,7 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
     octets[3] = 50;
     let static_ip = std::net::Ipv4Addr::from(octets).to_string();
     let issuer = format!("http://{static_ip}:18081");
-    let started = crate::docker::start(
+    let _started = crate::docker::start(
         docker,
         &crate::docker::Spec {
             run_id: env.run_id().to_owned(),

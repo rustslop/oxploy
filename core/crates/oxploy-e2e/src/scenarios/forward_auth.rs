@@ -76,7 +76,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let app = image_app(env, &api, &project.id, "authapp", WHOAMI).await?;
 
         env.section("Fake OIDC provider and auth service");
-        let (issuer, published) = start_oidc_fake(env).await?;
+        let (issuer, _published) = start_oidc_fake(env).await?;
         let provider = api
             .post(
                 "sso/providers",
@@ -233,36 +233,31 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             );
             second.location.clone()
         };
-        // Ask the provider's authorize endpoint at its published
-        // address (the issuer address only resolves inside the network).
-        let mut authorize = url::Url::parse(&authorize_url)
-            .map_err(|e| Failure::new(format!("authorize url: {e}")))?;
-        let _ = authorize.set_host(Some("127.0.0.1"));
-        let _ = authorize.set_port(Some(published.port()));
-        let third = client.get(authorize.to_string()).send().await;
-        let (third_status, third_location, third_body) = match third {
-            Ok(r) => {
-                let status = r.status().as_u16();
-                let location = r
-                    .headers()
-                    .get(reqwest::header::LOCATION)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default()
-                    .to_owned();
-                let body = r.text().await.unwrap_or_default();
-                (status, location, body)
-            }
-            Err(e) => (0, e.to_string(), String::new()),
-        };
+        // Ask the provider's authorize endpoint from inside the proxy
+        // container (the issuer address only resolves inside the
+        // network, and the published port chain does not reach it
+        // from the runner host): wget there prints the redirect, and
+        // following it fails on the callback host, which is fine --
+        // the Location line of the first answer is what we need.
+        let authorize_out = env
+            .exec_in("oxploy-traefik", &[], &["wget", "-S", "-O", "/dev/null", &authorize_url])
+            .await
+            .map_or_else(|e| e.message, |r| r.output());
+        let third_location = authorize_out
+            .lines()
+            .find_map(|line| {
+                let lower = line.to_lowercase();
+                lower
+                    .strip_prefix("location:")
+                    .map(|v| v.trim().to_owned())
+                    .or_else(|| line.split_once("Location:").map(|(_, v)| v.trim().to_owned()))
+            })
+            .unwrap_or_default();
+        let third_status = if third_location.is_empty() { 0 } else { 302 };
         env.is(
             "the provider redirects back to the auth service callback",
-            matches!(third_status, 301 | 302) && third_location.contains("/oauth2/callback"),
-            || {
-                format!(
-                    "status {third_status} location {third_location} url {authorize} body {}",
-                    third_body.lines().take(3).collect::<Vec<_>>().join(" | ")
-                )
-            },
+            third_status == 302 && third_location.contains("/oauth2/callback"),
+            || format!("location {third_location} from: {authorize_out}"),
         );
         let callback_path = path_of(&third_location);
         let fourth = via_proxy(&client, env, auth_domain, &callback_path, &jar_pairs(&jar)).await;

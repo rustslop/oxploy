@@ -67,17 +67,6 @@ async fn running_on_b(env: &Env, service: &str) -> bool {
         .is_some_and(|service| service.replicas() == "1/1")
 }
 
-/// Ask whoami for a request through a throwaway client on node B's network,
-/// so its log gains the request line the stream must deliver. Returns what
-/// the client printed, whose first line is whoami's own answer.
-async fn ping_whoami(env: &Env, service: &str) -> String {
-    let b_container = env.remote_container().unwrap_or_default();
-    let cmd = format!("docker run --rm --network oxploy-network busybox:1.37 wget -qO- http://{service}/ 2>&1 || true");
-    env.host_exec(&b_container, &[], &["sh", "-c", &cmd])
-        .await
-        .map_or_else(|error| format!("ping could not run: {error}"), |result| result.output())
-}
-
 /// The scenario: tools and streams against containers on node B.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
@@ -148,49 +137,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let volumes = api.get(&format!("docker/volumes?server_id={}", server.id)).await?;
         env.eq("listing volumes on node B is answered", &volumes.code(), &200);
 
-        env.section("WebSocket logs from node B");
-        // whoami logs each request, and its image has no shell to make one with:
-        // ask it through a throwaway client on node B's own network.
-
-        let logs_url = api.ws_url(&format!("ws/docker-container-logs/{container}?server_id={}", server.id))?;
-        let pong = ping_whoami(env, &service).await;
-        env.is("a request to the application on node B answers", pong.contains("Hostname:"), || format!("the client printed {:?}", &pong[..pong.len().min(200)]));
-        let logs = ws_until(&logs_url, &cookie, None, "\"GET / HTTP/1.1\"", Duration::from_secs(60)).await;
-        env.is(
-            "container logs stream from node B",
-            logs.as_ref().is_ok_and(|text| text.contains("\"GET / HTTP/1.1\"")),
-            || match &logs {
-                Err(error) => error.clone(),
-                Ok(text) => format!("received {:?}", &text[..text.len().min(200)]),
-            },
-        );
-        // Closing the first socket freed its tunnel: a second connection streams again.
-        let pong = ping_whoami(env, &service).await;
-        env.is("a request to the application on node B answers", pong.contains("Hostname:"), || format!("the client printed {:?}", &pong[..pong.len().min(200)]));
-        let again = ws_until(&logs_url, &cookie, None, "\"GET / HTTP/1.1\"", Duration::from_secs(60)).await;
-        env.is(
-            "logs stream again after the first socket closed",
-            again.as_ref().is_ok_and(|text| text.contains("\"GET / HTTP/1.1\"")),
-            || match &again {
-                Err(error) => error.clone(),
-                Ok(text) => format!("received {:?}", &text[..text.len().min(200)]),
-            },
-        );
-
-        env.section("WebSocket stats from node B");
-        let stats_url = api.ws_url(&format!("ws/listen-docker-stats-monitoring/{container}?server_id={}", server.id))?;
-        let stats = ws_until(&stats_url, &cookie, None, "cpu_stats", Duration::from_secs(60)).await;
-        env.is(
-            "container stats stream from node B",
-            stats.as_ref().is_ok_and(|text| text.contains("cpu_stats") || text.contains("memory_stats")),
-            || match &stats {
-                Err(error) => error.clone(),
-                Ok(text) => format!("received {:?}", &text[..text.len().min(200)]),
-            },
-        );
-
-        env.section("A container terminal on node B");
-        // Postgres carries a shell; whoami does not. The terminal exec runs there.
+        env.section("A database on node B");
+        // Postgres carries a shell and logs its own errors; whoami does neither.
+        // The terminal and logs checks below run against this container.
         let environment = env.need_id(
             "environment id",
             async {
@@ -222,6 +171,48 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "the database container id on node B",
             crate::docker::container_id(&node_b, DB_NAME).await.ok().flatten(),
         )?;
+        env.assert_only_on(DB_NAME, Node::B).await?;
+
+        env.section("WebSocket logs from node B");
+        // A query against a missing table is logged by Postgres itself: its
+        // ERROR line exists only in this container's log, on node B.
+        let _ = steps::psql_on(env, Node::B, DB_NAME, "select * from no_such_one").await;
+        let logs_url = api.ws_url(&format!("ws/docker-container-logs/{db_container}?server_id={}", server.id))?;
+        let logs = ws_until(&logs_url, &cookie, None, "no_such_one", Duration::from_secs(60)).await;
+        env.is(
+            "container logs stream from node B",
+            logs.as_ref().is_ok_and(|text| text.contains("no_such_one")),
+            || match &logs {
+                Err(error) => error.clone(),
+                Ok(text) => format!("received {:?}", &text[..text.len().min(300)]),
+            },
+        );
+        // Closing the first socket freed its tunnel: a second connection
+        // streams the next error line too.
+        let _ = steps::psql_on(env, Node::B, DB_NAME, "select * from no_such_two").await;
+        let again = ws_until(&logs_url, &cookie, None, "no_such_two", Duration::from_secs(60)).await;
+        env.is(
+            "logs stream again after the first socket closed",
+            again.as_ref().is_ok_and(|text| text.contains("no_such_two")),
+            || match &again {
+                Err(error) => error.clone(),
+                Ok(text) => format!("received {:?}", &text[..text.len().min(300)]),
+            },
+        );
+
+        env.section("WebSocket stats from node B");
+        let stats_url = api.ws_url(&format!("ws/listen-docker-stats-monitoring/{container}?server_id={}", server.id))?;
+        let stats = ws_until(&stats_url, &cookie, None, "cpu_stats", Duration::from_secs(60)).await;
+        env.is(
+            "container stats stream from node B",
+            stats.as_ref().is_ok_and(|text| text.contains("cpu_stats") || text.contains("memory_stats")),
+            || match &stats {
+                Err(error) => error.clone(),
+                Ok(text) => format!("received {:?}", &text[..text.len().min(200)]),
+            },
+        );
+
+        env.section("A container terminal on node B");
         let terminal_url = api.ws_url(&format!("ws/docker-container-terminal/{db_container}?server_id={}", server.id))?;
         let execed = ws_until(&terminal_url, &cookie, Some("echo hello-terminal-b\n"), "hello-terminal-b", Duration::from_secs(60)).await;
         env.is(

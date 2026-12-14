@@ -10,7 +10,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use super::steps::{
-    accepted, add_domain, enable_previews, github_account, github_app, github_webhook,
+    PullEvent, accepted, add_domain, enable_previews, github_account, github_app, github_webhook,
     preview_host, previews_of, project, pull_request_event, wait_preview,
 };
 use crate::Failure;
@@ -53,19 +53,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let host = preview_host(&app.host(), 7);
 
         env.section("A pull request opens its preview");
-        let payload = pull_request_event(
-            &repo_base,
-            "opened",
-            7,
-            "First title",
-            "feature",
-            &head_sha,
-            "acme/api",
-            "main",
-            "dev1",
-            "acme",
-            "api",
-        );
+        let payload = pull_request_event(PullEvent {
+            repo_base: &repo_base,
+            action: "opened",
+            number: 7,
+            title: "First title",
+            head_ref: "feature",
+            head_sha: &head_sha,
+            head_full_name: "acme/api",
+            base_ref: "main",
+            author: "dev1",
+            owner: "acme",
+            repo: "api",
+        });
         let (status, body) = github_webhook(env, "pull_request", &payload).await?;
         env.eq("the opened webhook answers 200", &status, &200);
         let _ = body;
@@ -96,19 +96,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 author: "dev1".to_owned(),
             },
         );
-        let payload = pull_request_event(
-            &repo_base,
-            "synchronize",
-            7,
-            "Second title",
-            "feature-two",
-            &head_sha,
-            "acme/api",
-            "main",
-            "dev1",
-            "acme",
-            "api",
-        );
+        let payload = pull_request_event(PullEvent {
+            repo_base: &repo_base,
+            action: "synchronize",
+            number: 7,
+            title: "Second title",
+            head_ref: "feature-two",
+            head_sha: &head_sha,
+            head_full_name: "acme/api",
+            base_ref: "main",
+            author: "dev1",
+            owner: "acme",
+            repo: "api",
+        });
         let (status, _) = github_webhook(env, "pull_request", &payload).await?;
         env.eq("the synchronize webhook answers 200", &status, &200);
         let updated = env
@@ -160,19 +160,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("Closing the pull request tears the preview down");
         let deployments_before =
             api.deployments(DeploymentKind::Application, &app.id).await.unwrap_or_default();
-        let payload = pull_request_event(
-            &repo_base,
-            "closed",
-            7,
-            "Second title",
-            "feature-two",
-            &head_sha,
-            "acme/api",
-            "main",
-            "dev1",
-            "acme",
-            "api",
-        );
+        let payload = pull_request_event(PullEvent {
+            repo_base: &repo_base,
+            action: "closed",
+            number: 7,
+            title: "Second title",
+            head_ref: "feature-two",
+            head_sha: &head_sha,
+            head_full_name: "acme/api",
+            base_ref: "main",
+            author: "dev1",
+            owner: "acme",
+            repo: "api",
+        });
         let (status, _) = github_webhook(env, "pull_request", &payload).await?;
         env.eq("the closed webhook answers 200", &status, &200);
         let gone = env.wait_until_gone(&subdomain, 60).await?;

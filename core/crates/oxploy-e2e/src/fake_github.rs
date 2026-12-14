@@ -9,8 +9,6 @@
 //! `refs/pull/<number>/head`). An installation reads only the
 //! repositories it was granted, when any were granted to it.
 
-#![allow(clippy::significant_drop_tightening)]
-
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -238,9 +236,12 @@ async fn serve(State(state): State<Arc<Mutex<FakeState>>>, request: Request) -> 
                 return not_found();
             };
             let _ = installation;
-            let Some(pull) = state.pulls.get(&(org.to_string(), proj.to_string(), number)) else {
+            let Some(pull) = state.pulls.get(&(org.to_string(), proj.to_string(), number)).cloned()
+            else {
                 return not_found();
             };
+            let base_url = state.base_url.clone();
+            drop(state);
             let full_name = format!("{org}/{proj}");
             let from_fork = !pull.head_full_name.eq_ignore_ascii_case(&full_name);
             json_reply(
@@ -248,7 +249,7 @@ async fn serve(State(state): State<Arc<Mutex<FakeState>>>, request: Request) -> 
                 &json!({
                     "number": number,
                     "title": pull.title,
-                    "html_url": format!("{}/{org}/{proj}/pull/{number}", state.base_url),
+                    "html_url": format!("{base_url}/{org}/{proj}/pull/{number}"),
                     "head": { "ref": pull.head_ref, "sha": pull.head_sha, "repo": { "full_name": pull.head_full_name, "fork": from_fork } },
                     "base": { "ref": pull.base_ref, "repo": { "full_name": full_name, "fork": false } },
                     "user": { "login": pull.author },
@@ -263,12 +264,14 @@ async fn serve(State(state): State<Arc<Mutex<FakeState>>>, request: Request) -> 
                 return not_found();
             };
             let _ = installation;
-            state
+            let permission = state
                 .permissions
                 .get(&(org.to_string(), proj.to_string(), user.to_string()))
-                .map_or_else(not_found, |permission| {
-                    json_reply(StatusCode::OK, &json!({ "permission": permission }))
-                })
+                .cloned();
+            drop(state);
+            permission.map_or_else(not_found, |permission| {
+                json_reply(StatusCode::OK, &json!({ "permission": permission }))
+            })
         }
         ["repos", org, proj, "issues", number, "comments"] if method == Method::POST => {
             let Ok(number) = number.parse::<u64>() else { return not_found() };
@@ -287,7 +290,11 @@ async fn serve(State(state): State<Arc<Mutex<FakeState>>>, request: Request) -> 
                 number,
                 body: comment,
             });
-            json_reply(StatusCode::CREATED, &json!({ "id": state.comments.len() }))
+            {
+                let count = state.comments.len();
+                drop(state);
+                json_reply(StatusCode::CREATED, &json!({ "id": count }))
+            }
         }
         [org, proj, "info", "refs"] if method == Method::GET => {
             git_advertise(&state, org, repo_name(proj))
@@ -310,19 +317,23 @@ fn git_advertise(state: &Arc<Mutex<FakeState>>, owner: &str, repo: &str) -> Resp
         return not_found();
     };
     let head = principal.head();
+    let forks: Vec<(u64, String)> = state
+        .forks
+        .iter()
+        .filter(|((fork_owner, fork_repo, _), _)| fork_owner == owner && fork_repo == repo)
+        .map(|((_, _, number), fork)| (*number, fork.head().to_string()))
+        .collect();
+    drop(state);
     let mut body = pkt_line(b"# service=git-upload-pack\n");
     body.extend_from_slice(crate::git::FLUSH_PKT);
     body.extend_from_slice(&pkt_line(format!("{head} HEAD\0{CAPABILITIES}\n").as_bytes()));
     body.extend_from_slice(&pkt_line(
         format!("{head} refs/heads/{}\n", crate::git::BRANCH).as_bytes(),
     ));
-    for ((fork_owner, fork_repo, number), fork) in &state.forks {
-        if fork_owner == owner && fork_repo == repo {
-            let fork_head = fork.head();
-            body.extend_from_slice(&pkt_line(
-                format!("{fork_head} refs/pull/{number}/head\n").as_bytes(),
-            ));
-        }
+    for (number, fork_head) in &forks {
+        body.extend_from_slice(&pkt_line(
+            format!("{fork_head} refs/pull/{number}/head\n").as_bytes(),
+        ));
     }
     body.extend_from_slice(crate::git::FLUSH_PKT);
     Response::builder()

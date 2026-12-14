@@ -8,8 +8,8 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use super::steps::{
-    add_domain, enable_previews, github_account, github_app, github_webhook, preview_host, project,
-    pull_request_event, wait_preview,
+    PullEvent, add_domain, enable_previews, github_account, github_app, github_webhook,
+    preview_host, project, pull_request_event, wait_preview,
 };
 use crate::Failure;
 use crate::api::DeploymentKind;
@@ -36,10 +36,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         add_domain(&api, &app, &app.host()).await?;
 
         env.section("A webhook preview writes its log in the data dir");
-        let payload = pull_request_event(
-            &repo_base, "opened", 7, "Log path", "feature", &head_sha, "acme/api", "main", "dev1",
-            "acme", "api",
-        );
+        let payload = pull_request_event(PullEvent {
+            repo_base: &repo_base,
+            action: "opened",
+            number: 7,
+            title: "Log path",
+            head_ref: "feature",
+            head_sha: &head_sha,
+            head_full_name: "acme/api",
+            base_ref: "main",
+            author: "dev1",
+            owner: "acme",
+            repo: "api",
+        });
         let (status, _) = github_webhook(env, "pull_request", &payload).await?;
         env.eq("the webhook answers 200", &status, &200);
         let preview = wait_preview(env, &api, &app.id, 7).await;

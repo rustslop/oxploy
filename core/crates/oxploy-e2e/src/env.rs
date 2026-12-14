@@ -360,6 +360,15 @@ pub struct Env {
     secret: String,
 }
 
+/// Where a run's throwaway registry is reached from, per side.
+#[derive(Debug, Clone)]
+pub struct RegistryRef {
+    /// `127.0.0.1:{port}` for a process on this host.
+    pub loopback: String,
+    /// `{bridge gateway}:{port}` for the daemon in DinD.
+    pub gateway: String,
+}
+
 impl Env {
     /// An environment for a new run. Nothing is started yet.
     ///
@@ -597,6 +606,20 @@ impl Env {
     #[must_use]
     pub fn git_url(&self) -> String {
         self.git_url_of(crate::git::DOCKERFILE_REPO)
+    }
+
+    /// Start a throwaway registry on the host daemon and say where it is
+    /// reached from: `loopback` by a process on this host (the server under
+    /// test, for digest reads), `gateway` by the daemon in DinD (for pushes
+    /// and pulls, which the daemon does itself).
+    pub async fn start_registry_gateway(&self) -> Result<RegistryRef, Failure> {
+        let (port, gateway_ip) = crate::docker::start_registry(self.host()?, &self.run_id)
+            .await
+            .map_err(Failure::from)?;
+        Ok(RegistryRef {
+            loopback: format!("127.0.0.1:{port}"),
+            gateway: format!("{gateway_ip}:{port}"),
+        })
     }
 
     /// Where the server under test clones the repository `name` from.
@@ -1163,7 +1186,13 @@ impl Env {
                 image: &self.options.image_dind,
                 // An empty value switches TLS off: the daemon answers on 2375, on loopback only.
                 env: vec!["DOCKER_TLS_CERTDIR=".to_owned()],
-                cmd: Vec::new(),
+                cmd: vec![
+                    // A loopback/private registry is how the scenarios reach one:
+                    // the daemon in DinD pushes to the gateway address of the
+                    // registry the runner started on the host daemon.
+                    "--insecure-registry=127.0.0.0/8".to_owned(),
+                    "--insecure-registry=172.16.0.0/12".to_owned(),
+                ],
                 privileged: true,
                 binds: vec![format!("{data}:{data}")],
                 ports: vec![DIND_PORT, WEB_PORT, WEBSECURE_PORT],

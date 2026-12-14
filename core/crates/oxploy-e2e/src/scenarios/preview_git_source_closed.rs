@@ -9,7 +9,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use super::steps::{
-    accepted, add_domain, enable_previews, github_webhook_signed, previews_of, project,
+    PullEvent, accepted, add_domain, enable_previews, github_webhook_signed, previews_of, project,
     pull_request_event, wait_preview,
 };
 use crate::Failure;
@@ -27,19 +27,19 @@ async fn open_preview(
     number: u64,
     sha: &str,
 ) -> Result<Value, Failure> {
-    let payload = pull_request_event(
-        "https://github.com",
-        "opened",
+    let payload = pull_request_event(PullEvent {
+        repo_base: "https://github.com",
+        action: "opened",
         number,
-        "Title",
-        "feature",
-        sha,
-        "org/api",
-        "main",
-        "dev1",
-        "org",
-        "api",
-    );
+        title: "Title",
+        head_ref: "feature",
+        head_sha: sha,
+        head_full_name: "org/api",
+        base_ref: "main",
+        author: "dev1",
+        owner: "org",
+        repo: "api",
+    });
     let (status, _) = github_webhook_signed(env, MANUAL_SECRET, "pull_request", &payload).await?;
     if status != 200 {
         return Err(Failure::new(format!("the opened webhook answered {status}")));
@@ -126,19 +126,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("A closed webhook tears down only pull request 7");
 
         for _app in &apps {
-            let payload = pull_request_event(
-                "https://github.com",
-                "closed",
-                7,
-                "Title",
-                "feature",
-                &head_sha,
-                "org/api",
-                "main",
-                "dev1",
-                "org",
-                "api",
-            );
+            let payload = pull_request_event(PullEvent {
+                repo_base: "https://github.com",
+                action: "closed",
+                number: 7,
+                title: "Title",
+                head_ref: "feature",
+                head_sha: &head_sha,
+                head_full_name: "org/api",
+                base_ref: "main",
+                author: "dev1",
+                owner: "org",
+                repo: "api",
+            });
 
             let (status, _) =
                 github_webhook_signed(env, MANUAL_SECRET, "pull_request", &payload).await?;

@@ -25,6 +25,7 @@ pub mod app_stop_start_delete;
 pub mod app_zip_upload;
 pub mod backup_engines;
 pub mod backup_restore_postgres;
+pub mod build_resource;
 pub mod cli_login;
 pub mod compose_raw_with_domain;
 pub mod container_metrics_history;
@@ -38,6 +39,7 @@ pub mod domain_basic;
 pub mod env_flags;
 pub mod git_options;
 pub mod global_variables;
+pub mod image_auto_update;
 pub mod network_isolation;
 pub mod notification_on_deploy;
 pub mod patch_workflow;
@@ -418,6 +420,16 @@ pub fn all() -> Vec<Scenario> {
             "An application with volume data moves from node A to node B, a cancelled move leaves the source working",
             two_node_resource_move::run,
         ),
+        Scenario::runnable(
+            "build_resource",
+            "A multi-platform build pushes a manifest list, versions increment, stats count runs",
+            build_resource::run,
+        ),
+        Scenario::runnable(
+            "image_auto_update",
+            "A new digest redeploys in redeploy mode and only alerts in notify mode",
+            image_auto_update::run,
+        ),
     ]
 }
 
@@ -538,6 +550,8 @@ mod tests {
         expected.push("preview_git_source_closed");
         expected.push("preview_git_source_webhook");
         expected.push("two_node_resource_move");
+        expected.push("build_resource");
+        expected.push("image_auto_update");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -642,6 +656,8 @@ mod tests {
                         | "preview_git_source_closed"
                         | "preview_git_source_webhook"
                         | "two_node_resource_move"
+                        | "build_resource"
+                        | "image_auto_update"
                 )
             })
             .collect();

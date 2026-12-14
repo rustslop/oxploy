@@ -5,8 +5,8 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use super::steps::{
-    add_domain, deploy, enable_previews, github_account, github_app, github_webhook, project,
-    pull_request_event, wait_preview,
+    PullEvent, add_domain, deploy, enable_previews, github_account, github_app, github_webhook,
+    project, pull_request_event, wait_preview,
 };
 use crate::Failure;
 use crate::api::DeploymentKind;
@@ -63,19 +63,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 author: "dev1".to_owned(),
             },
         );
-        let payload = pull_request_event(
-            &repo_base,
-            "opened",
-            9,
-            "Broken",
-            "feature",
-            &broken_sha,
-            "acme/api",
-            "main",
-            "dev1",
-            "acme",
-            "api",
-        );
+        let payload = pull_request_event(PullEvent {
+            repo_base: &repo_base,
+            action: "opened",
+            number: 9,
+            title: "Broken",
+            head_ref: "feature",
+            head_sha: &broken_sha,
+            head_full_name: "acme/api",
+            base_ref: "main",
+            author: "dev1",
+            owner: "acme",
+            repo: "api",
+        });
         let (status, _) = github_webhook(env, "pull_request", &payload).await?;
         env.eq("the webhook answers 200", &status, &200);
         let _ = wait_preview(env, &api, &app.id, 9).await;

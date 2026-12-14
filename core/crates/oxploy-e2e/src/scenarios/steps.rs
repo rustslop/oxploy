@@ -771,22 +771,49 @@ pub async fn github_account(
         .ok_or_else(|| Failure::new(format!("the account answer names no github_id: {account}")))
 }
 
+/// The parts of a `pull_request` webhook payload one builder assembles.
+#[derive(Debug, Clone, Copy)]
+pub struct PullEvent<'a> {
+    /// The base URL the repository stands on.
+    pub repo_base: &'a str,
+    /// The action: `opened`, `synchronize`, `closed`.
+    pub action: &'a str,
+    /// The pull request number.
+    pub number: u64,
+    /// Its title.
+    pub title: &'a str,
+    /// The branch of its head.
+    pub head_ref: &'a str,
+    /// The commit of its head.
+    pub head_sha: &'a str,
+    /// The repository its head is in.
+    pub head_full_name: &'a str,
+    /// The branch it is opened against.
+    pub base_ref: &'a str,
+    /// Who opened it, as a login.
+    pub author: &'a str,
+    /// The base repository's owner.
+    pub owner: &'a str,
+    /// The base repository's name.
+    pub repo: &'a str,
+}
+
 /// A `pull_request` webhook payload for `owner/repo`, as GitHub writes it.
 #[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn pull_request_event(
-    repo_base: &str,
-    action: &str,
-    number: u64,
-    title: &str,
-    head_ref: &str,
-    head_sha: &str,
-    head_full_name: &str,
-    base_ref: &str,
-    author: &str,
-    owner: &str,
-    repo: &str,
-) -> serde_json::Value {
+pub fn pull_request_event(event: PullEvent<'_>) -> serde_json::Value {
+    let PullEvent {
+        repo_base,
+        action,
+        number,
+        title,
+        head_ref,
+        head_sha,
+        head_full_name,
+        base_ref,
+        author,
+        owner,
+        repo,
+    } = event;
     let full_name = format!("{owner}/{repo}");
     let from_fork = !head_full_name.eq_ignore_ascii_case(&full_name);
     serde_json::json!({
@@ -932,6 +959,63 @@ pub async fn wait_preview(
 #[must_use]
 pub fn preview_host(domain: &str, number: u64) -> String {
     format!("{number}.{domain}")
+}
+
+/// Create a registry row naming `gateway` (`host:port`) as its URL and
+/// return its id. The throwaway registry needs no real credentials.
+pub async fn create_registry(
+    api: &ApiClient,
+    name: &str,
+    gateway: &str,
+) -> Result<String, Failure> {
+    let organizations = api.organizations().await.map_err(Failure::from)?;
+    let organization_id = organizations.data.first().map_or_else(String::new, |org| org.id.clone());
+    let created = api
+        .post(
+            "registry",
+            serde_json::json!({
+                "registry_name": name,
+                "username": "e2e",
+                "password": "e2e-pass-1",
+                "registry_url": format!("http://{gateway}"),
+                "registry_type": "self-hosted",
+                "organization_id": organization_id,
+            }),
+        )
+        .await
+        .map_err(Failure::from)?;
+    accepted("create the registry", &created)?;
+    let created: serde_json::Value = created.decode().map_err(Failure::from)?;
+    created
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Failure::new(format!("create registry answered without an id: {created}")))
+}
+
+/// Build `dockerfile` into `tag` with the host's docker CLI and push it.
+pub fn docker_build_push(dir: &std::path::Path, tag: &str) -> Result<(), Failure> {
+    let run = |mut command: std::process::Command| -> Result<(), Failure> {
+        let output = command.output().map_err(Failure::from)?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            let tail: String =
+                detail.chars().rev().take(600).collect::<String>().chars().rev().collect();
+            return Err(Failure::new(format!("docker for {tag} failed: {tail}")));
+        }
+        Ok(())
+    };
+    {
+        let mut command = std::process::Command::new("docker");
+        command.args(["build", "-t", tag]).arg(dir);
+        run(command)?;
+    }
+    {
+        let mut command = std::process::Command::new("docker");
+        command.args(["push", tag]);
+        run(command)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

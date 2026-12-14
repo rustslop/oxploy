@@ -9,8 +9,8 @@
 use futures_util::future::BoxFuture;
 
 use super::steps::{
-    accepted, add_domain, enable_previews, github_account, github_webhook, preview_host, project,
-    pull_request_event, wait_preview,
+    PullEvent, accepted, add_domain, enable_previews, github_account, github_webhook, preview_host,
+    project, pull_request_event, wait_preview,
 };
 use crate::Failure;
 use crate::api::{DeploymentKind, SaveGitProvider};
@@ -64,19 +64,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         enable_previews(&api, &app.id).await?;
         add_domain(&api, &app, &app.host()).await?;
 
-        let payload = pull_request_event(
-            "https://github.com",
-            "opened",
-            7,
-            "Title",
-            "feature",
-            &head_sha,
-            "org/api",
-            "main",
-            "dev1",
-            "org",
-            "api",
-        );
+        let payload = pull_request_event(PullEvent {
+            repo_base: "https://github.com",
+            action: "opened",
+            number: 7,
+            title: "Title",
+            head_ref: "feature",
+            head_sha: &head_sha,
+            head_full_name: "org/api",
+            base_ref: "main",
+            author: "dev1",
+            owner: "org",
+            repo: "api",
+        });
         let (status, _) = github_webhook(env, "pull_request", &payload).await?;
         env.eq("the webhook answers 200", &status, &200);
         let preview = wait_preview(env, &api, &app.id, 7).await;

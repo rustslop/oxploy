@@ -40,7 +40,7 @@ test("an application's page opens with its sections", async ({ page }) => {
 test("options saved from its forms are shown after a reload, and a cleared port stays empty", async ({
 	page,
 }) => {
-	test.setTimeout(240_000);
+	test.setTimeout(180_000);
 
 	const applications = await page.request.get(`${stack.url}/api/v1/applications`);
 	const listed = (await applications.json()) as { data?: { id: string; name: string }[] };
@@ -56,24 +56,24 @@ test("options saved from its forms are shown after a reload, and a cleared port 
 	};
 	const openTab = async (name: string) => {
 		await openService(page, stack.application);
-		await page.getByRole("tab", { name, exact: true }).click();
+		await page.getByRole("tab", { name, exact: true }).click({ timeout: 30_000 });
 	};
 
 	// Build: the Heroku builder version saved here is the one shown after a reload.
 	await openTab("Build");
-	await page.getByLabel("Heroku builder version").fill("24");
-	await page.getByRole("button", { name: "Save Builder" }).click();
+	await page.getByLabel("Heroku builder version").fill("24", { timeout: 30_000 });
+	await page.getByRole("button", { name: "Save Builder" }).click({ timeout: 30_000 });
 	await expect.poll(async () => (await applicationOf()).heroku_version, { timeout: 30_000 }).toBe("24");
 	await openTab("Build");
 	await expect(page.getByLabel("Heroku builder version")).toHaveValue("24");
 
 	// Health Check: set the port, then clear it; empty after the second reload (UI-032).
 	await openTab("Health Check");
-	await page.getByLabel("Port", { exact: true }).fill("8080");
-	await page.getByRole("button", { name: "Save Health Check" }).click();
+	await page.getByLabel("Port", { exact: true }).fill("8080", { timeout: 30_000 });
+	await page.getByRole("button", { name: "Save Health Check" }).click({ timeout: 30_000 });
 	await expect.poll(async () => (await applicationOf()).health_check_port, { timeout: 30_000 }).toBe(8080);
-	await page.getByLabel("Port", { exact: true }).fill("");
-	await page.getByRole("button", { name: "Save Health Check" }).click();
+	await page.getByLabel("Port", { exact: true }).fill("", { timeout: 30_000 });
+	await page.getByRole("button", { name: "Save Health Check" }).click({ timeout: 30_000 });
 	await expect.poll(async () => (await applicationOf()).health_check_port, { timeout: 30_000 }).toBeNull();
 	await openTab("Health Check");
 	await expect(page.getByLabel("Port", { exact: true })).toHaveValue("");
@@ -94,13 +94,37 @@ test("options saved from its forms are shown after a reload, and a cleared port 
 	await openTab("Swarm");
 	await expect(page.getByLabel("Stop grace period (nanoseconds)")).toHaveValue("");
 
+});
+
+// P17.S03/S22: the Preview settings and the health monitor policy, saved from their
+// tabs, are shown after a reload.
+test("preview settings and the health monitor policy are shown after a reload", async ({ page }) => {
+	test.setTimeout(180_000);
+
+	const applications = await page.request.get(`${stack.url}/api/v1/applications`);
+	const listed = (await applications.json()) as { data?: { id: string; name: string }[] };
+	const application = (listed.data ?? []).find((entry) => entry.name === stack.application);
+	expect(application, "the stack's application is listed").toBeTruthy();
+	const appId = application!.id;
+
+	const applicationOf = async () => {
+		const answer = await page.request.get(`${stack.url}/api/v1/applications/${appId}`);
+		return (await answer.json()) as Record<string, unknown> & {
+			preview?: { enabled: boolean; limit: number | null };
+		};
+	};
+	const openTab = async (name: string) => {
+		await openService(page, stack.application);
+		await page.getByRole("tab", { name, exact: true }).click({ timeout: 30_000 });
+	};
+
 	// Preview: switch previews on and keep three, shown after a reload.
 	await openTab("Preview");
 	const previewsSwitch = page.getByRole("checkbox", { name: "Deploy pull requests as previews" });
 	await expect(previewsSwitch).toBeVisible({ timeout: 30_000 });
-	if (!(await previewsSwitch.isChecked())) await previewsSwitch.click();
-	await page.getByLabel("Previews to keep").fill("3");
-	await page.getByRole("button", { name: "Save Preview Settings" }).click();
+	if (!(await previewsSwitch.isChecked())) await previewsSwitch.click({ timeout: 30_000 });
+	await page.getByLabel("Previews to keep").fill("3", { timeout: 30_000 });
+	await page.getByRole("button", { name: "Save Preview Settings" }).click({ timeout: 30_000 });
 	await expect
 		.poll(
 			async () => {
@@ -117,8 +141,8 @@ test("options saved from its forms are shown after a reload, and a cleared port 
 	// Health Monitor: the policy saved here is the one shown after a reload.
 	await openTab("Health Monitor");
 	const threshold = page.getByLabel("Checks in a row that fail before a restart");
-	await threshold.fill("5");
-	await page.getByRole("button", { name: "Save policy" }).click();
+	await threshold.fill("5", { timeout: 30_000 });
+	await page.getByRole("button", { name: "Save policy" }).click({ timeout: 30_000 });
 	await expect
 		.poll(
 			async () => {

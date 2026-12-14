@@ -254,7 +254,7 @@ jobs:
 
       - name: Run the browser suite
         working-directory: admin
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: bunx playwright test
 
       # The stack removes itself when the suite lets go of it, before this

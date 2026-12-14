@@ -18,6 +18,7 @@ pub mod backup_restore_engines;
 pub mod backup_restore_newest;
 pub mod backup_restore_postgis;
 pub mod backup_restore_postgres;
+pub mod backup_rotation;
 pub mod backup_safety_net;
 pub mod compose_raw_with_domain;
 pub mod crash_recovery;
@@ -186,6 +187,11 @@ pub fn all() -> Vec<Scenario> {
             "A PostGIS backup restores through the backup routes and its rows come back",
             backup_restore_postgis::run,
         ),
+        Scenario::runnable(
+            "backup_rotation",
+            "Rotation keeps the keep count of dumps with their keys, over a thousand-file folder too",
+            backup_rotation::run,
+        ),
     ]
 }
 
@@ -271,6 +277,7 @@ mod tests {
         expected.push("webserver_restore_logs");
         expected.push("backup_restore_newest");
         expected.push("backup_restore_postgis");
+        expected.push("backup_rotation");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -336,6 +343,7 @@ mod tests {
                         | "webserver_restore_logs"
                         | "backup_restore_newest"
                         | "backup_restore_postgis"
+                        | "backup_rotation"
                 )
             })
             .collect();

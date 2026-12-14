@@ -1499,6 +1499,9 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
             ),
         )
         .await;
+    let std::net::IpAddr::V4(probed) = probed else {
+        return Err(Failure::new("the fake OIDC reported no IPv4 network address"));
+    };
     let mut octets = probed.octets();
     octets[3] = 50;
     let static_ip = std::net::Ipv4Addr::from(octets).to_string();

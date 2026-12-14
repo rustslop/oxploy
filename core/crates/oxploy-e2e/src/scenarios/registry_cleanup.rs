@@ -5,7 +5,6 @@
 //! mid-build, leaves neither its clone nor its login directory; killed
 //! mid-build, reclaimed and cancelled, leaves no clone, login or key file.
 
-use std::path::Path;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -67,14 +66,6 @@ async fn ask_deploy(env: &Env, api: &ApiClient, app_id: &str) -> Result<String, 
         return Err(env.abort(format!("the deploy was refused: {}", response.problem())));
     }
     env.need("the deploy's job id", job_id_of(&response))
-}
-
-/// Wait until a job runs and its clone is in the temp dir.
-async fn wait_building(env: &Env, api: &ApiClient, job_id: &str, clone: &Path) -> bool {
-    env.wait_for(75, Duration::from_secs(2), || async {
-        task_status(api, job_id).await.as_deref() == Some("running") && clone.exists()
-    })
-    .await
 }
 
 /// Wait until a job reaches `status`.
@@ -176,8 +167,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             })
             .await;
         let ended = task_status(&api, &job).await;
+        let tail = log_tail(env, &app.id);
         env.is("the build runs with a registry login beside it", building, || {
-            format!("job is {ended:?}; {}", log_tail(env, &app.id))
+            format!("job is {ended:?}; {tail}")
         });
         env.is("the git key file is gone while the build runs", !git_key.exists(), || {
             String::from("it is still there")
@@ -195,8 +187,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("Killed, reclaimed, then cancelled with a registry login (P02.S18)");
         let released = wait_status(env, &api, &job, "failed", 200).await;
         let ended = task_status(&api, &job).await;
+        let tail = log_tail(env, &app.id);
         env.is("the released registry deploy is picked up again and ends", released, || {
-            format!("it is {ended:?}; {}", log_tail(env, &app.id))
+            format!("it is {ended:?}; {tail}")
         });
         let job2 = ask_deploy(env, &api, &app.id).await?;
         let deployment2 =
@@ -212,8 +205,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             })
             .await;
         let ended2 = task_status(&api, &job2).await;
+        let tail = log_tail(env, &app.id);
         env.is("the fresh deploy is building with its login", building, || {
-            format!("job is {ended2:?}; {}", log_tail(env, &app.id))
+            format!("job is {ended2:?}; {tail}")
         });
         env.is("its git key file is gone while the build runs", !git_key2.exists(), || {
             String::from("it is still there")

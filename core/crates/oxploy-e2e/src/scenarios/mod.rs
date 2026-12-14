@@ -290,12 +290,12 @@ pub fn all() -> Vec<Scenario> {
         Scenario::two_nodes(
             "container_metrics_history",
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
-            container_metrics_history::run,,
+            container_metrics_history::run,
+        ),
         Scenario::runnable(
             "registry_cleanup",
             "A deploy with a registry login and an SSH key leaves neither behind, by graceful stop or by kill and cancel",
             registry_cleanup::run,
-        )
         ),
     ]
 }

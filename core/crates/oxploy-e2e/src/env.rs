@@ -812,6 +812,15 @@ impl Env {
         Ok(crate::docker::inventory(self.dd()?).await?.named(needle))
     }
 
+    /// The names of every named volume on the host.
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway Docker host cannot be asked.
+    pub async fn volume_names(&self) -> Result<Vec<String>, Failure> {
+        Ok(crate::docker::inventory(self.dd()?).await?.volumes)
+    }
+
     /// Ask [`Env::objects_named`] until nothing carries `needle`, or `rounds`
     /// times, two seconds apart. Returns what is left in the end: Swarm
     /// removes a service's containers a moment after the service.

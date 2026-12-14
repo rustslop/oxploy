@@ -568,7 +568,13 @@ pub(crate) async fn drop_what_it_holds(
                 let dropped = docker
                     .exec_with_stdin(
                         container,
-                        &["sqlite3", "-bail", &sqlite_path(engine, database)],
+                        &[
+                            "sqlite3",
+                            "-bail",
+                            "-cmd",
+                            ".timeout 30000",
+                            &sqlite_path(engine, database),
+                        ],
                         &[],
                         format!("{statement};").as_bytes(),
                     )

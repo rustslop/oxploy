@@ -25,7 +25,14 @@ pub mod app_rollback;
 pub mod app_stop_start_delete;
 pub mod app_zip_upload;
 pub mod backup_engines;
+pub mod backup_history;
+pub mod backup_options;
+pub mod backup_restore_engines;
+pub mod backup_restore_newest;
+pub mod backup_restore_postgis;
 pub mod backup_restore_postgres;
+pub mod backup_rotation;
+pub mod backup_safety_net;
 pub mod cli_everyday;
 pub mod cli_login;
 pub mod compose_adopt;
@@ -58,6 +65,7 @@ pub mod db_postgres_persistence;
 pub mod deploy_cancel;
 pub mod doctor;
 pub mod domain_basic;
+pub mod emergency_export;
 pub mod env_flags;
 pub mod git_options;
 pub mod global_variables;
@@ -66,6 +74,7 @@ pub mod network_isolation;
 pub mod notification_on_deploy;
 pub mod patch_workflow;
 pub mod pause_unpause;
+pub mod postgres_pitr;
 pub mod provision_matrix;
 pub mod proxy_none;
 pub mod queue_api;
@@ -73,6 +82,7 @@ pub mod queue_concurrency;
 pub mod rbac_denied;
 pub mod registry_cleanup;
 pub mod restart_loop;
+pub mod restore_plan;
 pub mod service_db_backup;
 pub mod service_dependencies;
 pub mod setup_token;
@@ -99,6 +109,9 @@ pub mod two_node_validate;
 pub mod two_node_volume_copy;
 pub mod update_from_previous;
 pub mod vault_secret_deploy;
+pub mod volume_backup_restore;
+pub mod volume_backup_schedule;
+pub mod webserver_restore_logs;
 
 use crate::runner::Scenario;
 
@@ -565,6 +578,69 @@ pub fn all() -> Vec<Scenario> {
             "registry_cleanup",
             "A deploy with a registry login and an SSH key leaves neither behind, by graceful stop or by kill and cancel",
             registry_cleanup::run,
+            "backup_history",
+            "One backup_execution row per run, with size and key; a failed run stores its error; the restore log streams live",
+            backup_history::run,
+        ),
+        Scenario::runnable(
+            "volume_backup_restore",
+            "A volume backed up stopped and restored matches checksums; a failed copy still restarts its container",
+            volume_backup_restore::run,
+        ),
+        Scenario::runnable(
+            "backup_options",
+            "A signed download link works and then expires; a destination keeps only the S3 flags the client reads",
+            backup_options::run,
+        ),
+        Scenario::runnable(
+            "backup_safety_net",
+            "A replica holds a copy; a blocked destination raises one alert and recovery clears it",
+            backup_safety_net::run,
+        ),
+        Scenario::runnable(
+            "restore_plan",
+            "The plan reports versions and refuses a newer-major dump for an older target before anything changes",
+            restore_plan::run,
+        ),
+        Scenario::runnable(
+            "postgres_pitr",
+            "A restore to a moment brings back the row written before it and not the one after",
+            postgres_pitr::run,
+        ),
+        Scenario::runnable(
+            "emergency_export",
+            "The password-protected archive opens only with its password and holds env and dump; a backup round-trips through Bunny",
+            emergency_export::run,
+        ),
+        Scenario::runnable(
+            "backup_restore_engines",
+            "ClickHouse and SQLite dumps restore into empty databases with matching row counts",
+            backup_restore_engines::run,
+        ),
+        Scenario::runnable(
+            "volume_backup_schedule",
+            "A volume backup cron runs by itself; a worker killed mid-copy leaves its container running again",
+            volume_backup_schedule::run,
+        ),
+        Scenario::runnable(
+            "webserver_restore_logs",
+            "The web-server restore log streams live while the archive extracts",
+            webserver_restore_logs::run,
+        ),
+        Scenario::runnable(
+            "backup_restore_newest",
+            "Web-server and compose backups restore with no file named, and a thousand-file folder answers with its newest",
+            backup_restore_newest::run,
+        ),
+        Scenario::runnable(
+            "backup_restore_postgis",
+            "A PostGIS backup restores through the backup routes and its rows come back",
+            backup_restore_postgis::run,
+        ),
+        Scenario::runnable(
+            "backup_rotation",
+            "Rotation keeps the keep count of dumps with their keys, over a thousand-file folder too",
+            backup_rotation::run,
         ),
     ]
 }
@@ -710,6 +786,19 @@ mod tests {
         expected.push("soak");
         expected.push("update_from_previous");
         expected.push("registry_cleanup");
+        expected.push("backup_history");
+        expected.push("volume_backup_restore");
+        expected.push("backup_options");
+        expected.push("backup_safety_net");
+        expected.push("restore_plan");
+        expected.push("postgres_pitr");
+        expected.push("emergency_export");
+        expected.push("backup_restore_engines");
+        expected.push("volume_backup_schedule");
+        expected.push("webserver_restore_logs");
+        expected.push("backup_restore_newest");
+        expected.push("backup_restore_postgis");
+        expected.push("backup_rotation");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

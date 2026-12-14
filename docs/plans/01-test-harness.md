@@ -45,7 +45,7 @@
 ## Steps
 
 ### P01.S01 — Run integration tests on real Postgres
-- **Features:** TST-003
+- **Features:** TST-003, TST-029
 - **Depends on:** P00.S01
 - **Files:** `core/crates/oxploy-test-support/src/db.rs`, `core/crates/oxploy-test-support/src/containers.rs`
 - **Do:** Make `AppState::new_test` work without a Docker daemon: `core/crates/oxploy-api/src/state.rs:84` panics, which fails 54 tests on any machine with no `/var/run/docker.sock`. Default the test database to Postgres through testcontainers, with one shared container per test binary and one schema per test. Remove the `test-sqlite` feature from `core/crates/oxploy-infra/Cargo.toml` once nothing needs it. Add a test that runs every migration up and down on an empty database, then compares entities with the live schema.

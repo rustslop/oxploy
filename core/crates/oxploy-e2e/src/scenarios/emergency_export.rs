@@ -125,8 +125,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 archive
                     .by_index_data(i)
                     .ok()
-                    .and_then(|entry| entry.name().ok())
-                    .map(|name| name.into_owned())
+                    .and_then(|entry| entry.name().ok().map(|name| name.into_owned()))
             })
             .collect();
         env.is("the archive holds entries", !names.is_empty(), || String::from("it was empty"));

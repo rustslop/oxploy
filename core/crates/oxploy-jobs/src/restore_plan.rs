@@ -360,7 +360,7 @@ pub fn pg_dump_header(bytes: &[u8]) -> Option<(String, String)> {
     if bytes.len() < 18 || &bytes[..5] != b"PGDMP" {
         return None;
     }
-    let mut at = 11;
+    let mut at: usize = 11;
     while at.checked_add(4).is_some_and(|end| end <= bytes.len()) {
         if let Some((_database, next)) = read_string(bytes, at)
             && let Some((server, next)) = read_string(bytes, next)

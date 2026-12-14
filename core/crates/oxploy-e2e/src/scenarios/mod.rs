@@ -16,6 +16,7 @@ pub mod backup_history;
 pub mod backup_options;
 pub mod backup_restore_engines;
 pub mod backup_restore_newest;
+pub mod backup_restore_postgis;
 pub mod backup_restore_postgres;
 pub mod backup_safety_net;
 pub mod compose_raw_with_domain;
@@ -180,6 +181,11 @@ pub fn all() -> Vec<Scenario> {
             "Web-server and compose backups restore with no file named, and a thousand-file folder answers with its newest",
             backup_restore_newest::run,
         ),
+        Scenario::runnable(
+            "backup_restore_postgis",
+            "A PostGIS backup restores through the backup routes and its rows come back",
+            backup_restore_postgis::run,
+        ),
     ]
 }
 
@@ -264,6 +270,7 @@ mod tests {
         expected.push("volume_backup_schedule");
         expected.push("webserver_restore_logs");
         expected.push("backup_restore_newest");
+        expected.push("backup_restore_postgis");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -328,6 +335,7 @@ mod tests {
                         | "volume_backup_schedule"
                         | "webserver_restore_logs"
                         | "backup_restore_newest"
+                        | "backup_restore_postgis"
                 )
             })
             .collect();

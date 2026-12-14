@@ -88,7 +88,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 if let Ok(text) = std::fs::read_to_string(entry.path())
                     && text.contains(&host)
                 {
-                    on_a.push_str(entry.file_name().to_string_lossy());
+                    on_a.push_str(&entry.file_name().to_string_lossy());
                 }
             }
         }

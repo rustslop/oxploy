@@ -54,7 +54,7 @@
 | CMP-040 | `converted-compose` of a deployed compose does not suffix its services twice | O | ✅ | `just e2e compose_converted_stored_suffix` on CI run 49304705943 (e2e job PASS, 15/15): with randomize and stored suffix fixed42, converted-compose before any deploy names web-fixed42 once; after deploy it equals the written docker-compose.yml byte for byte and no name carries the suffix twice. | — |
 | CMP-041 | `POST /compose` refuses a `compose_source_type` that names no source | O | ✅ | `cargo test -p oxploy-api --test compose_create_validation_tests` (suite 3 passed on Postgres): POST /compose with compose_source_type docker answers 400 naming compose_source_type and the compose count is unchanged; each of github/gitlab/bitbucket/gitea/git/raw is kept verbatim, and the two defaults (content-only and name-only) both create raw. | — |
 | CMP-042 | A compose created empty deploys the file its editor writes | O | ✅ | `just e2e compose_empty_create_raw` on CI run 49304705943 (e2e job PASS, 14/14): POST /compose with a name alone reports compose_source_type raw; after PATCH saves compose_content its deploy runs the stored file done with no clone in the log; the same create naming github keeps github. | — |
-| CMP-043 | `POST /compose` refuses a `trigger_type` that names no trigger | O | 🟡 | Implemented in the commit of P06.S29 on 2026-12-05: `create_compose` (`core/crates/oxploy-api/src/routers/compose.rs:398`) asks `created_trigger_type` (`compose.rs:609`) before its insert, which answers `400` naming `trigger_type` and listing `push` and `tag` for a value `parse_trigger_type` does not know, with the `unknown_trigger_type` (`compose.rs:603`) that `PATCH /compose/{id}` answers as well, so no compose is made for a misspelled trigger type. A request that names `push` or `tag` keeps it, and one that names none still makes a compose with no trigger type. Not yet verified: that is the final pass (D-21). | P06.S29 |
+| CMP-043 | `POST /compose` refuses a `trigger_type` that names no trigger | O | ✅ | `cargo test -p oxploy-api --test compose_create_validation_tests` (suite 3 passed on Postgres): POST /compose with trigger_type pus answers 400 naming trigger_type and the compose count is unchanged; push, tag and omitted trigger_type all create successfully. | — |
 
 ### Service templates
 
@@ -329,8 +329,7 @@
 - **Features:** CMP-043
 - **Depends on:** P06.S27
 - **Files:** `core/crates/oxploy-api/src/routers/compose.rs`
-- **Do:** Have `POST /compose` answer `400` naming `trigger_type` for a value that names no trigger, as it answers `compose_source_type`, and create no compose for it.
+- **Do:** Have `POST /compose` answer `400` naming `trigger_type` for a value that names no trigger, as it answers `compose_source_type`, and create no compose for it. Done, 2026-12-11: same suite 3 passed on Postgres: trigger_type pus answers 400 naming trigger_type with no row; push/tag/none accepted.
 - **Acceptance:** `POST /compose` with `trigger_type: "pus"` answers `400` naming the field and creates no compose.
 - **Verify:** `cargo test -p oxploy-api trigger_type_unknown`
 - **Size:** S
-- **Implemented:** 2026-12-05. Verification is deferred to the final pass (D-21). Check first that a unit test whose name holds `trigger_type_unknown` exists, which it does not yet, and that it proves a `400` whose detail names `trigger_type` for `"pus"` and no compose row made by `POST /compose` for it, while `push`, `tag` and a request without `trigger_type` are unchanged; `create_compose` takes an `AppState` and the workspace has no mock database, so proving that no row is made needs the test database of the integration tests.

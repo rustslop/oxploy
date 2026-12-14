@@ -229,29 +229,53 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
-        if let Some(mut stdin) = ssh.stdin.take() {
-            let _ = stdin.write_all(b"echo hello-from-ssh\nexit\n").await;
-            let _ = stdin.shutdown().await;
+        let mut ssh_in = ssh
+            .stdin
+            .take()
+            .ok_or_else(|| Failure::new("oxploy ssh was started without a stdin pipe"))?;
+        let mut ssh_out = ssh
+            .stdout
+            .take()
+            .ok_or_else(|| Failure::new("oxploy ssh was started without a stdout pipe"))?;
+        let shell_buf = std::sync::Arc::new(tokio::sync::Mutex::new(String::new()));
+        {
+            let buf = shell_buf.clone();
+            tokio::spawn(async move {
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match ssh_out.read(&mut chunk).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => buf.lock().await.push_str(&String::from_utf8_lossy(&chunk[..n])),
+                    }
+                }
+            });
         }
-        let ssh_output = tokio::time::timeout(Duration::from_secs(60), ssh.wait_with_output())
-            .await
-            .map_err(|_| Failure::new("oxploy ssh did not end"))??;
-        let shell = stdout_of(&ssh_output);
-        env.is(
-            "oxploy ssh opens a shell in the container",
-            shell.contains("hello-from-ssh"),
-            || {
-                let stderr_text = String::from_utf8_lossy(&ssh_output.stderr).into_owned();
-                let all_lines: Vec<&str> = stderr_text.lines().collect();
-                let mut shown: Vec<&str> = all_lines.iter().take(3).copied().collect();
-                match all_lines.iter().position(|line| line.contains("panicked")) {
-                    Some(at) => shown.extend(all_lines.iter().skip(at).take(4)),
-                    None => shown.extend(all_lines.iter().rev().take(12).rev()),
-                };
-                let tail: Vec<&str> = shown;
-                format!("stdout: {shell} stderr: {}", tail.join(" | "))
-            },
-        );
+        // The shell prints its prompt and asks where the cursor is (DSR):
+        // typing before the prompt is lost, and the query wants an answer
+        // shaped like a cursor position before the command line is read.
+        let prompt_buf = shell_buf.clone();
+        let prompt_seen = env
+            .wait_for(30, Duration::from_secs(1), || {
+                let prompt_buf = prompt_buf.clone();
+                async move { prompt_buf.lock().await.contains("/ #") }
+            })
+            .await;
+        let _ = ssh_in.write_all(b"\x1b[1;1R").await;
+        let _ = ssh_in.write_all(b"echo hello-from-ssh\n").await;
+        let echo_buf = shell_buf.clone();
+        let echoed = env
+            .wait_for(30, Duration::from_secs(1), || {
+                let echo_buf = echo_buf.clone();
+                async move { echo_buf.lock().await.contains("hello-from-ssh") }
+            })
+            .await;
+        let _ = ssh_in.write_all(b"exit\n").await;
+        let _ = ssh_in.shutdown().await;
+        let _ = tokio::time::timeout(Duration::from_secs(60), ssh.wait()).await;
+        let shell = shell_buf.lock().await.clone();
+        env.is("oxploy ssh opens a shell in the container", prompt_seen && echoed, || {
+            format!("prompt_seen={prompt_seen} echoed={echoed} stdout: {shell}")
+        });
         Ok(())
     })
 }

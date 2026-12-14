@@ -163,8 +163,10 @@ async fn clickhouse(env: &mut Env, api: &ApiClient, environment: &str) -> Result
     .await?;
     env.eq("the table is gone before the restore", count.as_str(), "0");
 
-    let (status, _) = restored(env, api, &backup, "clickhouse", false).await?;
-    env.eq("the restore into the empty database ends well", status.as_str(), "done");
+    let (status, log) = restored(env, api, &backup, "clickhouse", false).await?;
+    env.is("the restore into the empty database ends well", status == "done", || {
+        format!("ended '{status}'; its log was: {log}")
+    });
     let rows = ch_query(env, "SELECT x FROM keeps ORDER BY x").await?;
     env.eq("the rows come back", rows.as_str(), "42\n43");
 
@@ -214,8 +216,10 @@ async fn sqlite(env: &mut Env, api: &ApiClient, environment: &str) -> Result<(),
         format!("it answered '{gone}'")
     });
 
-    let (status, _) = restored(env, api, &backup, "sqlite", false).await?;
-    env.eq("the restore into the new file ends well", status.as_str(), "done");
+    let (status, log) = restored(env, api, &backup, "sqlite", false).await?;
+    env.is("the restore into the new file ends well", status == "done", || {
+        format!("ended '{status}'; its log was: {log}")
+    });
     let rows = sq_query(env, "SELECT x FROM keeps ORDER BY x").await;
     env.eq("the rows come back", rows.as_str(), "42\n43");
 

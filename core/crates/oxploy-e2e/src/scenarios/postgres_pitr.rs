@@ -130,7 +130,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .unwrap_or_default()
             .to_owned();
         let status = wait_deployment(&api, &deployment).await;
-        env.eq("the restore ends well", status.as_str(), "done");
+        let restore_log = deployment_logs(&api, &deployment).await.unwrap_or_default();
+        env.is("the restore ends well", status == "done", || {
+            format!("ended '{status}'; its log was: {restore_log}")
+        });
         let log = deployment_logs(&api, &deployment).await.unwrap_or_default();
         env.is(
             "the log says it restored to the moment",

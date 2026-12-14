@@ -63,6 +63,20 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 description: "Release tag reported by GET /settings/release-tag (settings router)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_RELEASES_URL",
+                default: "https://api.github.com/repos/hmziqrs/oxploy/releases",
+                description: "Releases API read for update checks and the changelog \
+                              (oxploy-infra update, via the settings update routers); point it at a \
+                              fork mirror to follow that fork's releases",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_UPDATE_IMAGE_REPOSITORY",
+                default: "ghcr.io/hmziqrs/oxploy",
+                description: "Container image repository panel updates pull (oxploy-infra \
+                              update::image_for); point it at a fork mirror together with \
+                              OXPLOY_RELEASES_URL",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_WEBHOOK_ALLOW_UNSIGNED",
                 default: "unset (fail closed)",
                 description: "Emergency opt-in to unsigned git webhooks (git_provider router)",

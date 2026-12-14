@@ -79,8 +79,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let served_after_manual = wait_fingerprint(env, &host, &fp_b, 10).await;
         let debug = served_debug(env);
         let caddy_logs = env.container_logs("oxploy-caddy", 15).await.unwrap_or_default();
+        let on_disk = super::steps::cert_fingerprint(
+            &env.data_dir().join("traefik/certificates").join(&cert_id).join("chain.crt"),
+        )
+        .unwrap_or_default();
         env.is("the replaced certificate is now served", served == fp_b, || {
-            format!("expected {fp_b}, got {served} (after manual reload: {served_after_manual}; reload exec: {manual_reload}); caddy logs: {caddy_logs}")
+            format!("expected {fp_b}, got {served} (fp_a {fp_a}, on-disk {on_disk}) (after manual reload: {served_after_manual}; reload exec: {manual_reload}); caddy logs: {caddy_logs}")
         });
         let answer = https_get(env, &host, "/", false).await;
         env.is("the app still answers with the new certificate", answer.status == 200, || {

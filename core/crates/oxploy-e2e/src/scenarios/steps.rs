@@ -1474,17 +1474,19 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
     // hand the same address back on a restart, and oauth2-proxy's
     // discovery by container name hung where wget answered (its Go
     // resolver and this network's IPv6 answer).
-    let start_fake = |issuer: &str, static_ip: Option<&str>| crate::docker::Spec {
-        run_id: env.run_id().to_owned(),
-        role: "oidcfake",
-        image,
-        env: vec![format!("OIDC_ISSUER={issuer}")],
-        cmd: Vec::new(),
-        privileged: false,
-        binds: Vec::new(),
-        ports: vec![8080],
-        network: Some("oxploy-network"),
-        static_ip,
+    let start_fake = |issuer: &str, static_ip: Option<&str>| -> crate::docker::Spec<'static> {
+        crate::docker::Spec {
+            run_id: env.run_id().to_owned(),
+            role: "oidcfake",
+            image,
+            env: vec![format!("OIDC_ISSUER={issuer}")],
+            cmd: Vec::new(),
+            privileged: false,
+            binds: Vec::new(),
+            ports: vec![8080],
+            network: Some("oxploy-network"),
+            static_ip,
+        }
     };
     let first = crate::docker::start(docker, &start_fake("http://127.0.0.1:8080", None)).await?;
     let probed =

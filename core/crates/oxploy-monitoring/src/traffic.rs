@@ -231,7 +231,10 @@ pub fn client_of(
     if !is_trusted(peer) {
         return Some(peer);
     }
-    let chain: Vec<IpAddr> = forwarded_for?
+    let Some(forwarded_for) = forwarded_for else {
+        return Some(peer);
+    };
+    let chain: Vec<IpAddr> = forwarded_for
         .rsplit(',')
         .take(MAX_FORWARDED_ENTRIES)
         .filter_map(|entry| entry.trim().parse::<IpAddr>().ok())

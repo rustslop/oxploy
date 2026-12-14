@@ -82,7 +82,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         )
         .await?;
         let listed = node_b
-            .inspect_container(&sink.name)
+            .inspect_container(
+                &sink.name,
+                None::<bollard::query_parameters::InspectContainerOptions>,
+            )
             .await
             .map_err(|error| Failure::new(format!("the sink could not be read: {error}")))?;
         let sink_ip = listed
@@ -115,12 +118,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("The provider");
         let types = api.get("telemetry/providers/types").await?;
         let types: Value = types.decode()?;
-        let has_otlp = types
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .any(|one| one["kind"] == "otlp");
+        let has_otlp =
+            types.as_array().cloned().unwrap_or_default().iter().any(|one| one["kind"] == "otlp");
         env.is("the types list the otlp kind", has_otlp, || format!("the types are {types}"));
 
         let settings = json!({ "endpoint": endpoint, "api_key": API_KEY });
@@ -153,17 +152,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "the provider id",
             created["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned),
         )?;
-        env.is(
-            "the provider answer masks its key",
-            created["settings"]["api_key"] == true,
-            || format!("the answer is {created}"),
-        );
+        env.is("the provider answer masks its key", created["settings"]["api_key"] == true, || {
+            format!("the answer is {created}")
+        });
 
         let deployed = api
-            .put(
-                &format!("servers/{}/telemetry", server.id),
-                json!({ "provider_ids": [provider] }),
-            )
+            .put(&format!("servers/{}/telemetry", server.id), json!({ "provider_ids": [provider] }))
             .await?;
         let deployed: Value = deployed.decode()?;
         let running_collector = deployed["status"] == "running";
@@ -180,18 +174,17 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 sink_log(env).await.contains("/v1/metrics")
             })
             .await;
+        let sink_holds = sink_log(env).await;
         env.is("the collector forwards metrics to the fake OTLP endpoint", arrived, || {
-            format!("the sink log holds: {}", sink_log(env).await.chars().take(600).collect::<String>())
+            format!("the sink log holds: {}", sink_holds.chars().take(600).collect::<String>())
         });
 
         env.section("No key in the panel's log");
         let panel_log =
             std::fs::read_to_string(env.work_dir().join("server.log")).unwrap_or_default();
-        env.is(
-            "the provider key is not in the panel log",
-            !panel_log.contains(API_KEY),
-            || "the panel log holds the provider key".to_owned(),
-        );
+        env.is("the provider key is not in the panel log", !panel_log.contains(API_KEY), || {
+            "the panel log holds the provider key".to_owned()
+        });
 
         env.section("Removing the collector");
         let removed = api

@@ -6,6 +6,7 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
+pub mod access_log_toggle;
 pub mod adopt_container;
 pub mod app_bad_healthcheck_keeps_old;
 pub mod app_container_options;
@@ -17,6 +18,7 @@ pub mod app_git_heroku;
 pub mod app_git_nixpacks;
 pub mod app_git_paketo;
 pub mod app_git_railpack;
+pub mod app_health_monitor;
 pub mod app_image_deploy;
 pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
@@ -27,6 +29,7 @@ pub mod backup_engines;
 pub mod backup_restore_postgres;
 pub mod cli_login;
 pub mod compose_raw_with_domain;
+pub mod container_cpu_usage;
 pub mod container_metrics_history;
 pub mod crash_recovery;
 pub mod cron_catchup;
@@ -45,6 +48,7 @@ pub mod panel_metrics;
 pub mod patch_workflow;
 pub mod provision_matrix;
 pub mod proxy_none;
+pub mod proxy_switch_traffic;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
@@ -58,6 +62,7 @@ pub mod step_up;
 pub mod steps;
 pub mod task_history;
 pub mod telemetry_provider;
+pub mod traffic_trusted_proxies;
 pub mod two_node_agent_metrics;
 pub mod two_node_smoke;
 pub mod two_node_validate;
@@ -345,6 +350,31 @@ pub fn all() -> Vec<Scenario> {
             "A collector deployed on a server forwards metrics to a fake OTLP endpoint",
             telemetry_provider::run,
         ),
+        Scenario::runnable(
+            "app_health_monitor",
+            "A failing app is restarted once per policy, told at the limit, and its checks are listed",
+            app_health_monitor::run,
+        ),
+        Scenario::runnable(
+            "access_log_toggle",
+            "The access log toggle turns the proxy access log on and off and a request shows in the access logs",
+            access_log_toggle::run,
+        ),
+        Scenario::runnable(
+            "container_cpu_usage",
+            "A busy container reads its load during it and next to nothing after it",
+            container_cpu_usage::run,
+        ),
+        Scenario::runnable(
+            "proxy_switch_traffic",
+            "Traffic analytics follow a switch of proxy, the switch hour counts for both, and the request log follows",
+            proxy_switch_traffic::run,
+        ),
+        Scenario::runnable(
+            "traffic_trusted_proxies",
+            "Behind a trusted proxy the visitor is the client, and failed starts warn as they should",
+            traffic_trusted_proxies::run,
+        ),
     ]
 }
 
@@ -452,6 +482,11 @@ mod tests {
         expected.push("container_metrics_history");
         expected.push("log_drains");
         expected.push("telemetry_provider");
+        expected.push("app_health_monitor");
+        expected.push("access_log_toggle");
+        expected.push("container_cpu_usage");
+        expected.push("proxy_switch_traffic");
+        expected.push("traffic_trusted_proxies");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -541,6 +576,11 @@ mod tests {
                         | "container_metrics_history"
                         | "log_drains"
                         | "telemetry_provider"
+                        | "app_health_monitor"
+                        | "access_log_toggle"
+                        | "container_cpu_usage"
+                        | "proxy_switch_traffic"
+                        | "traffic_trusted_proxies"
                         | "env_flags"
                         | "global_variables"
                         | "vault_secret_deploy"

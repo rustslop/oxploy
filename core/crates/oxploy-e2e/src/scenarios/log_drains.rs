@@ -120,7 +120,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 role: "sink",
                 image: "python:3-alpine",
                 env: Vec::new(),
-                cmd: vec!["python3".to_owned(), "-u".to_owned(), "-c".to_owned(), SINK_SCRIPT.to_owned()],
+                cmd: vec![
+                    "python3".to_owned(),
+                    "-u".to_owned(),
+                    "-c".to_owned(),
+                    SINK_SCRIPT.to_owned(),
+                ],
                 privileged: false,
                 binds: Vec::new(),
                 ports: vec![8080],
@@ -133,10 +138,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let base = format!("http://127.0.0.1:{sink_port}");
 
         env.section("Axiom, with the compose deployed to node B");
-        save_drain(env, &server.id, "axiom", json!({
-            "kind": "axiom",
-            "axiom": { "api_key": AXIOM_KEY, "dataset": "drainsink", "domain": base },
-        }))
+        save_drain(
+            env,
+            &server.id,
+            "axiom",
+            json!({
+                "kind": "axiom",
+                "axiom": { "api_key": AXIOM_KEY, "dataset": "drainsink", "domain": base },
+            }),
+        )
         .await?;
         let project = project(env, &api, "drains").await?;
         let stack = env.need_id(
@@ -161,8 +171,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let status = env.wait_deploy(DeploymentKind::Compose, &stack, 40).await?;
         env.eq("the compose deploys to node B", status.as_str(), "done");
         let reached = wait_sink(env, &[MARKER, "/v1/ingest/drainsink"]).await;
+        let sink_seen = sink_log(env).await;
         env.is("the opted-in service's logs reach the Axiom sink", reached, || {
-            format!("the sink log holds: {}", sink_log(env).await.chars().take(600).collect::<String>())
+            format!("the sink log holds: {}", sink_seen.chars().take(600).collect::<String>())
         });
         sleep(Duration::from_secs(6)).await;
         let quiet_out = sink_log(env).await.contains(QUIET);
@@ -171,10 +182,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         env.section("New Relic");
-        save_drain(env, &server.id, "new relic", json!({
-            "kind": "new_relic",
-            "newrelic": { "license_key": LICENSE_KEY, "base_uri": format!("{base}/log/v1") },
-        }))
+        save_drain(
+            env,
+            &server.id,
+            "new relic",
+            json!({
+                "kind": "new_relic",
+                "newrelic": { "license_key": LICENSE_KEY, "base_uri": format!("{base}/log/v1") },
+            }),
+        )
         .await?;
         let reached = wait_sink(env, &[MARKER, "/log/v1"]).await;
         env.is("the logs reach the New Relic sink", reached, || {
@@ -182,30 +198,41 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         env.section("CloudWatch");
-        save_drain(env, &server.id, "cloudwatch", json!({
-            "kind": "cloudwatch",
-            "cloudwatch": {
-                "access_key_id": "test-access-key",
-                "secret_access_key": AWS_SECRET,
-                "region": "us-east-1",
-                "group": "oxploy-e2e",
-                "endpoint": base,
-            },
-        }))
+        save_drain(
+            env,
+            &server.id,
+            "cloudwatch",
+            json!({
+                "kind": "cloudwatch",
+                "cloudwatch": {
+                    "access_key_id": "test-access-key",
+                    "secret_access_key": AWS_SECRET,
+                    "region": "us-east-1",
+                    "group": "oxploy-e2e",
+                    "endpoint": base,
+                },
+            }),
+        )
         .await?;
         let reached = wait_sink(env, &[MARKER, "PutLogEvents"]).await;
+        let sink_seen = sink_log(env).await;
         env.is("the logs reach the CloudWatch sink as PutLogEvents", reached, || {
-            format!("the sink log holds: {}", sink_log(env).await.chars().take(600).collect::<String>())
+            format!("the sink log holds: {}", sink_seen.chars().take(600).collect::<String>())
         });
 
         env.section("A custom config");
         let custom_config = format!(
             "[SERVICE]\n    Flush     2\n    Parsers_File  /parsers.conf\n[INPUT]\n    Name              forward\n    Listen            127.0.0.1\n    Port              24224\n[OUTPUT]\n    Name            http\n    Match           *\n    Host            127.0.0.1\n    Port            {sink_port}\n    URI             /custom\n    format          json\n"
         );
-        save_drain(env, &server.id, "custom", json!({
-            "kind": "custom",
-            "custom": { "config": custom_config },
-        }))
+        save_drain(
+            env,
+            &server.id,
+            "custom",
+            json!({
+                "kind": "custom",
+                "custom": { "config": custom_config },
+            }),
+        )
         .await?;
         let reached = wait_sink(env, &[MARKER, "/custom"]).await;
         env.is("the logs reach the custom sink", reached, || {
@@ -213,7 +240,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         env.section("None removes the drain");
-        let saved = api.put(&format!("servers/{}/log-drain", server.id), json!({ "kind": "none" })).await?;
+        let saved =
+            api.put(&format!("servers/{}/log-drain", server.id), json!({ "kind": "none" })).await?;
         let saved: Value = saved.decode()?;
         env.is(
             "kind none removes the drain container",
@@ -222,7 +250,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         );
 
         env.section("No key in the panel's log");
-        let panel_log = std::fs::read_to_string(env.work_dir().join("server.log")).unwrap_or_default();
+        let panel_log =
+            std::fs::read_to_string(env.work_dir().join("server.log")).unwrap_or_default();
         for key in [AXIOM_KEY, LICENSE_KEY, AWS_SECRET] {
             env.is(
                 &format!("the key {key} is not in the panel log"),

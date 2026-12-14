@@ -1593,7 +1593,8 @@ fn add_up() -> OnConflict {
     {
         conflict.value(
             column,
-            Expr::col(column).add(Expr::cust(format!("EXCLUDED.{}", column.as_str()))),
+            Expr::cust(format!("traffic_rollup.{}", column.as_str()))
+                .add(Expr::cust(format!("EXCLUDED.{}", column.as_str()))),
         );
     }
     conflict.value(C::Folded, false).value(C::UpdatedAt, Expr::current_timestamp()).to_owned()

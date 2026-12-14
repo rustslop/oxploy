@@ -54,7 +54,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         }
         let _ = env.wait_service(&app.service(), "1/1", 15).await?;
         add_domain(&api, &app, &app.host()).await?;
-        env.eq("the application answers through the proxy", env.wait_route(&app.host(), 200, 15).await, &200);
+        env.eq(
+            "the application answers through the proxy",
+            &env.wait_route(&app.host(), 200, 15).await,
+            &200,
+        );
 
         env.section("The switch turns the log on");
         let toggled = api.post("settings/requests/toggle", json!({ "enabled": true })).await?;
@@ -64,10 +68,16 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             toggled["enabled"] == true && toggled["change"] == "added",
             || format!("the answer is {toggled}"),
         );
-        env.eq("the application still answers", env.wait_route(&app.host(), 200, 15).await, &200);
-        env.eq("the request to the marker path answers", fetch_path(env, &app.host(), "/logged-marker-1").await, &200);
+        env.eq("the application still answers", &env.wait_route(&app.host(), 200, 15).await, &200);
+        env.eq(
+            "the request to the marker path answers",
+            &fetch_path(env, &app.host(), "/logged-marker-1").await,
+            &200,
+        );
         let seen = env
-            .wait_for(15, Duration::from_secs(2), || async { logged(env, &api, "/logged-marker-1").await })
+            .wait_for(15, Duration::from_secs(2), || async {
+                logged(env, &api, "/logged-marker-1").await
+            })
             .await;
         env.is("the request shows in the access logs", seen, || {
             "no entry for /logged-marker-1".to_owned()
@@ -81,8 +91,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             toggled["enabled"] == false && toggled["change"] == "removed",
             || format!("the answer is {toggled}"),
         );
-        env.eq("the application still answers", env.wait_route(&app.host(), 200, 15).await, &200);
-        env.eq("the request to the second marker answers", fetch_path(env, &app.host(), "/logged-marker-2").await, &200);
+        env.eq("the application still answers", &env.wait_route(&app.host(), 200, 15).await, &200);
+        env.eq(
+            "the request to the second marker answers",
+            &fetch_path(env, &app.host(), "/logged-marker-2").await,
+            &200,
+        );
         sleep(Duration::from_secs(5)).await;
         let seen = logged(env, &api, "/logged-marker-2").await;
         env.is("the next request is not logged", !seen, || {
@@ -105,9 +119,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             active["enabled"] == true && active["request_log_on"] == true,
             || format!("the switch answers {active}"),
         );
-        env.eq("the request to the third marker answers", fetch_path(env, &app.host(), "/logged-marker-3").await, &200);
+        env.eq(
+            "the request to the third marker answers",
+            &fetch_path(env, &app.host(), "/logged-marker-3").await,
+            &200,
+        );
         let seen = env
-            .wait_for(15, Duration::from_secs(2), || async { logged(env, &api, "/logged-marker-3").await })
+            .wait_for(15, Duration::from_secs(2), || async {
+                logged(env, &api, "/logged-marker-3").await
+            })
             .await;
         env.is("the request is logged with the analytics off", seen, || {
             "no entry for /logged-marker-3".to_owned()

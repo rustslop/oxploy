@@ -1336,15 +1336,6 @@ impl ApiClient {
         self.send(Method::PATCH, path, Some(body.to_string()), DEFAULT_TIMEOUT).await
     }
 
-    /// `PUT path` with a JSON body, to read a status the typed methods decode away.
-    ///
-    /// # Errors
-    ///
-    /// When the server cannot be reached in time.
-    pub async fn put(&self, path: &str, body: Value) -> Result<Response, E2eError> {
-        self.send(Method::PUT, path, Some(body.to_string()), DEFAULT_TIMEOUT).await
-    }
-
     /// `GET /organizations/{id}/members`.
     ///
     /// # Errors

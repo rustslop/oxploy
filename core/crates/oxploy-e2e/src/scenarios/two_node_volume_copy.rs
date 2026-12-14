@@ -34,6 +34,7 @@ async fn source_checksum(env: &Env) -> Option<String> {
         .into_iter()
         .find(|mount| mount.destination.as_deref() == Some("/var/lib/postgresql/data"))?
         .name?;
+    crate::docker::ensure_image(docker, "alpine:latest").await.ok()?;
     let config = bollard::models::ContainerCreateBody {
         image: Some("alpine:latest".to_owned()),
         cmd: Some(vec!["sh".to_owned(), "-c".to_owned(), TREE_SCRIPT.to_owned()]),

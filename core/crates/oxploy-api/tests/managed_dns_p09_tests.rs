@@ -47,12 +47,14 @@ async fn zones() -> Json<Value> {
     }))
 }
 
+#[axum::debug_handler]
 async fn list_records(
     Path(zone): Path<String>,
     Query(query): Query<std::collections::HashMap<String, String>>,
     AxumState(fake): AxumState<Fake>,
 ) -> Json<Value> {
-    if let Some(hold) = fake.hold_list.lock().unwrap().take() {
+    let hold = { fake.hold_list.lock().unwrap().take() };
+    if let Some(hold) = hold {
         hold.notified().await;
     }
     let all = fake.records.lock().unwrap().clone();

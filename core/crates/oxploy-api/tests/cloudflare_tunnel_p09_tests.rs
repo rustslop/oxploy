@@ -19,7 +19,7 @@ use axum::{
     routing::{get, post},
 };
 use common::{call, cast};
-use sea_orm::{ActiveModelTrait, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, Set};
 use serde_json::{Value, json};
 
 #[derive(Clone, Default)]
@@ -92,6 +92,7 @@ async fn put_config(
     Json(json!({ "success": true, "result": {} }))
 }
 
+#[axum::debug_handler]
 async fn list_records(
     Path(zone): Path<String>,
     Query(query): Query<std::collections::HashMap<String, String>>,
@@ -311,15 +312,13 @@ async fn tunnel_made_disable_deletes_record_and_tunnel_and_empties_the_row() {
         active.cloudflare_tunnel_ssh_hostname = Set(Some("ssh.example.com".to_owned()));
         active.update(db).await.unwrap();
         let zone = oxploy_infra::db::entities::dns_provider_zone::Entity::find()
-            .filter(sea_orm::ColumnTrait::eq(
-                oxploy_infra::db::entities::dns_provider_zone::Column::ProviderId,
-                &fx.provider,
-            ))
+            .filter(
+                oxploy_infra::db::entities::dns_provider_zone::Column::ProviderId.eq(&fx.provider),
+            )
             .one(db)
             .await
             .unwrap()
             .unwrap();
-        let comment = format!("managed-by: oxploy {}", "01TESTRECORD0000000000000");
         oxploy_infra::db::entities::managed_dns_record::ActiveModel {
             record_id: Set("01TESTRECORD0000000000000".to_owned()),
             provider_record_id: Set("rec-tun".to_owned()),
@@ -329,7 +328,6 @@ async fn tunnel_made_disable_deletes_record_and_tunnel_and_empties_the_row() {
             record_type: Set("CNAME".to_owned()),
             name: Set("ssh.example.com".to_owned()),
             content: Set("tun1.cfargotunnel.com".to_owned()),
-            comment: Set(Some(comment)),
             owned: Set(true),
             ..Default::default()
         }

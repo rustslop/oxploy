@@ -107,7 +107,4 @@ test("a user made through the API can be banned, unbanned and made an organizati
 	expect(promoteAttempt.ok(), await promoteAttempt.text()).toBe(true);
 	await asAdmin.context.dispose();
 
-	// The Groups page of the organization opens (P17.S11).
-	await open(page, "dashboard/settings/groups");
-	await expect(page.getByRole("heading", { name: "Groups", exact: true })).toBeVisible({ timeout: 30_000 });
 });

@@ -119,3 +119,41 @@ async fn switch_stores_the_proxy_type_on_a_fresh_settings_row() {
         "settings={settings} proxy={proxy}"
     );
 }
+
+#[tokio::test]
+async fn patch_settings_refuses_custom_https_without_certificate_on_caddy() {
+    if common::skip_without_database().await {
+        return;
+    }
+    let cast = cast().await;
+    let db = &cast.state.db;
+    // The state a Caddy host cannot reach through the API alone: the
+    // panel saved as custom over HTTPS with no certificate named.
+    oxploy_infra::db::entities::web_server_settings::ActiveModel {
+        id: sea_orm::Set("default".to_owned()),
+        https: sea_orm::Set(false),
+        certificate_type: sea_orm::Set(oxploy_infra::db::entities::enums::CertificateType::Custom),
+        certificate_id: sea_orm::Set(None),
+        proxy_type: sea_orm::Set("caddy".to_owned()),
+        ..Default::default()
+    }
+    .insert(db)
+    .await
+    .unwrap();
+    let (status, answer) = common::call(
+        &cast.state,
+        "PATCH",
+        "/settings",
+        Some(&cast.owner1_token),
+        Some(&serde_json::json!({ "https": true }).to_string()),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+    let (_, settings) =
+        common::call(&cast.state, "GET", "/settings", Some(&cast.owner1_token), None).await;
+    assert_eq!(
+        settings.get("https").and_then(serde_json::Value::as_bool),
+        Some(false),
+        "{settings}"
+    );
+}

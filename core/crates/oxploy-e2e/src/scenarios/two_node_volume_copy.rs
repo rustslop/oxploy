@@ -108,6 +108,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             size.is_some_and(|size| size >= 1_000_000_000),
             || format!("du answered {size:?}"),
         );
+        // Stop the source first: a running Postgres rewrites its WAL and
+        // control files on its own, so no checksum of it ever stands still.
+        // The copy copies a stopped volume, as the transfer itself stops it.
+        let stopped = api.post(&format!("postgres/{postgres}/stop"), json!({})).await?;
+        env.is("stopping the source database is accepted", matches!(stopped.code(), 200 | 202), || stopped.problem());
+        let down = env.wait_for(20, Duration::from_secs(2), || async { !steps::pg_ready(env, NAME).await }).await;
+        env.is("the source database stops answering", down, || String::from("it still answered psql after the stop"));
         let before = source_checksum(env).await;
         env.is("the source tree checksum is read", before.is_some(), || String::from("no checksum"));
 
@@ -145,7 +152,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let transfer_id = clone_body["transfer_id"].as_str().unwrap_or_default().to_owned();
         let done = wait_transfer(&api, &transfer_id).await;
         let status = done.as_ref().and_then(|value| value["status"].as_str()).unwrap_or_default().to_owned();
-        env.is("the copy transfer completes", status == "completed", || format!("the transfer settled as {status:?}: {done:?}"));
+        let transfer_log = api.get(&format!("transfers/{transfer_id}/logs")).await.map(|response| response.body).unwrap_or_default();
+        let transfer_tail: String = transfer_log.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ").chars().take(600).collect();
+        env.is("the copy transfer completes", status == "completed", || format!("the transfer settled as {status:?}: {transfer_tail}"));
         let copied = done.as_ref().and_then(|value| value["copied_volumes"].as_array()).cloned().unwrap_or_default();
         let checksums_match = copied.iter().any(|record| {
             record["source_checksum"] == record["target_checksum"]

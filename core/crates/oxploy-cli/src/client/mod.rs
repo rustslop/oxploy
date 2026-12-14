@@ -259,13 +259,23 @@ impl Client {
         O: Operation,
     {
         let address = self.stream_address(operation, params, query)?;
-        let mut request = tungstenite::http::Request::builder().uri(address.as_str());
-        if let Some(key) = &self.key {
-            request = request.header("authorization", format!("Bearer {key}"));
-        }
-        let request = request.body(()).map_err(|e| {
+        // A hand-built request passes through tungstenite unchanged, without
+        // the handshake headers (Host, Upgrade, Sec-WebSocket-Key, version)
+        // the URI conversion adds: the panel then cannot upgrade and the
+        // handshake dies with a protocol error instead of its refusal
+        // (found by cli_everyday ssh). Start from the URI conversion, then
+        // add the key.
+        use tungstenite::client::IntoClientRequest as _;
+        let mut request = address.as_str().into_client_request().map_err(|e| {
             ClientError::Request(format!("the address of the stream is not valid: {e}"))
         })?;
+        if let Some(key) = &self.key {
+            let value = tungstenite::http::HeaderValue::from_str(&format!("Bearer {key}"))
+                .map_err(|e| {
+                    ClientError::Request(format!("the api key is not a header value: {e}"))
+                })?;
+            request.headers_mut().insert(tungstenite::http::header::AUTHORIZATION, value);
+        }
         let opened = tokio::time::timeout(
             Duration::from_secs(20),
             tokio_tungstenite::connect_async(request),
@@ -456,5 +466,116 @@ mod tests {
         let err = render_path("/applications", &WrongParams { project_id: "p1".to_string() })
             .expect_err("must refuse");
         assert!(err.to_string().contains("project_id"), "{err}");
+    }
+
+    /// The full application (the one oxploy serve runs) must let this client's
+    /// WebSocket upgrade reach its handler: a refusal before the upgrade comes
+    /// back as the panel's problem, never as a transport protocol error
+    /// (cli_everyday ssh, found live: the upgrade died in the handshake).
+    #[tokio::test]
+    async fn ws_open_reaches_the_handler_through_the_full_app() {
+        use sea_orm::{ActiveModelTrait, Set};
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        let db = oxploy_test_support::db::create_test_db_core().await;
+        let now = chrono::Utc::now().naive_utc();
+        let user_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        oxploy_infra::db::entities::user::ActiveModel {
+            id: Set(user_id.to_string()),
+            first_name: Set("Ws".to_string()),
+            last_name: Set("Test".to_string()),
+            is_registered: Set(true),
+            expiration_date: Set("2099-12-31".to_string()),
+            created_at_text: Set(now.to_string()),
+            created_at_ts: Set(now),
+            two_factor_enabled: Set(None),
+            email: Set("ws-test@test".to_string()),
+            email_verified: Set(true),
+            image: Set(None),
+            banned: Set(None),
+            ban_reason: Set(None),
+            ban_expires: Set(None),
+            updated_at: Set(now),
+            role: Set("admin".to_string()),
+            enable_paid_features: Set(false),
+            allow_impersonation: Set(false),
+            enable_enterprise_features: Set(false),
+            license_key: Set(None),
+            is_valid_enterprise_license: Set(false),
+            stripe_customer_id: Set(None),
+            stripe_subscription_id: Set(None),
+            servers_quantity: Set(0),
+            send_invoice_notifications: Set(false),
+            is_enterprise_cloud: Set(false),
+            bookmarked_templates: Set(None),
+            onboarding_completed_at: Set(None),
+            force_password_reset: Set(false),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let raw_key = "oxploy_wshandshaketestkey1";
+        let key_body = raw_key.strip_prefix("oxploy_").unwrap();
+        oxploy_infra::db::entities::api_key::ActiveModel {
+            id: Set("ws-test-key".to_string()),
+            name: Set(Some("ws-test".to_string())),
+            start: Set(Some(key_body.get(..8).unwrap().to_string())),
+            prefix: Set(Some(key_body.get(..8).unwrap().to_string())),
+            key: Set(oxploy_auth::hash_api_key(raw_key)),
+            config_id: Set("default".to_string()),
+            reference_id: Set(user_id.to_string()),
+            refill_interval: Set(None),
+            refill_amount: Set(None),
+            last_refill_at: Set(None),
+            enabled: Set(Some(true)),
+            rate_limit_enabled: Set(None),
+            rate_limit_time_window: Set(None),
+            rate_limit_max: Set(None),
+            request_count: Set(None),
+            remaining: Set(None),
+            last_request: Set(None),
+            expires_at: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            permissions: Set(None),
+            metadata: Set(None),
+            scopes: Set(Some(serde_json::json!(["root"]))),
+            legacy_root_warning: Set(false),
+            expiration_warning_sent_at: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let state = oxploy_api::state::AppState::new_test(db);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = oxploy_api::app(state);
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let mut client = Client::anonymous(&format!("http://127.0.0.1:{port}")).unwrap();
+        client.key = Some(raw_key.to_string());
+        let opened = client
+            .open(
+                generated::operations::GetWsDockerContainerTerminalById,
+                generated::operations::GetWsDockerContainerTerminalByIdParams {
+                    id: "nonexistent-container".to_string(),
+                },
+                generated::operations::GetWsDockerContainerTerminalByIdQuery::default(),
+            )
+            .await;
+        match opened {
+            Ok(_socket) => {}
+            Err(ClientError::Problem { .. }) => {}
+            Err(other) => {
+                panic!("the upgrade died in the handshake instead of reaching the handler: {other}")
+            }
+        }
     }
 }

@@ -178,72 +178,64 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             text
         };
-        let traefik_logs = env.container_logs("oxploy-traefik", 25).await.unwrap_or_default();
         let auth_logs2 = env.container_logs("oxploy-forward-auth", 25).await.unwrap_or_default();
-        let discovery_url = format!("{issuer}/.well-known/openid-configuration");
-        let from_traefik = env
-            .exec_in("oxploy-traefik", &[], &["wget", "-qO-", "-T", "5", &discovery_url])
-            .await
-            .map_or_else(|e| e.message, |r| format!("exit {:?}: {}", r.exit_code, r.output()));
-        let from_oidc = env
-            .exec_in(
-                "oidcfake",
-                &[],
-                &[
-                    "wget",
-                    "-qO-",
-                    "-T",
-                    "5",
-                    "http://127.0.0.1:8080/.well-known/openid-configuration",
-                ],
-            )
-            .await
-            .map_or_else(|e| e.message, |r| format!("exit {:?}: {}", r.exit_code, r.output()));
-        let overview = api
-            .get("servers/local/proxy/overview")
-            .await
-            .map_or_else(|e| e.to_string(), |r| r.body.clone());
+        // The cookie jar, kept by hand (reqwest here has no cookie
+        // store): name -> pair, later answers overwrite earlier ones.
+        let mut jar: Vec<(String, String)> = Vec::new();
+        let mut absorb = |answer: &Answer, jar: &mut Vec<(String, String)>| {
+            for pair in &answer.cookies {
+                let name = pair.split('=').next().unwrap_or_default().to_owned();
+                jar.retain(|(n, _)| n != &name);
+                jar.push((name, pair.clone()));
+            }
+        };
+        let jar_pairs = |jar: &Vec<(String, String)>| -> Vec<String> {
+            jar.iter().map(|(_, pair)| pair.clone()).collect()
+        };
         let mut first = via_proxy(&client, env, &app.host(), "/hello", &[]).await;
         for _ in 0..30 {
-            if matches!(first.status, 301 | 302) {
+            if matches!(first.status, 301 | 302 | 401) && !first.location.is_empty() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             first = via_proxy(&client, env, &app.host(), "/hello", &[]).await;
         }
+        absorb(&first, &mut jar);
         env.is(
             "an unauthenticated request redirects to sign in",
-            matches!(first.status, 301 | 302) && first.location.contains("oauth2/start"),
+            matches!(first.status, 301 | 302 | 401)
+                && (first.location.contains("oauth2/start")
+                    || first.location.contains("/authorize")),
             || {
                 format!(
-                    "status {} location {}; rendered {} has host={} forwardAuth={}: {}; traefik logs: {traefik_logs}; auth logs: {auth_logs2}; discovery via traefik: {from_traefik}; inside oidc: {from_oidc}; overview: {overview}",
+                    "status {} location {}; rendered has host={} forwardAuth={}",
                     first.status,
                     first.location,
-                    rendered.len(),
                     rendered.contains(&app.host()),
                     rendered.contains("forwardAuth") || rendered.contains("forward_auth"),
-                    rendered.replace('\n', " | "),
                 )
             },
         );
-        let start_path = path_of(&first.location);
-        let auth_host = if env.proxy() == "caddy" {
-            // The auth domain is served over HTTPS on Caddy here; the
-            // sign-in start is still asked through the proxy by host.
-            auth_domain
+        // The auth service either sends the browser to /oauth2/start
+        // (Traefik's errors page, Caddy's handle_response) or, for the
+        // auth endpoint itself, straight to the provider with a 401
+        // and a Location. Either way the next hop is the authorize URL.
+        let authorize_url = if first.location.contains("/authorize") {
+            first.location.clone()
         } else {
-            auth_domain
+            let start_path = path_of(&first.location);
+            let second = via_proxy(&client, env, auth_domain, &start_path, &jar_pairs(&jar)).await;
+            absorb(&second, &mut jar);
+            env.is(
+                "the auth service redirects to the provider",
+                matches!(second.status, 301 | 302 | 401) && second.location.contains("/authorize"),
+                || format!("status {} location {}", second.status, second.location),
+            );
+            second.location.clone()
         };
-        let _ = auth_host;
-        let second = via_proxy(&client, env, auth_domain, &start_path, &[]).await;
-        env.is(
-            "the auth service redirects to the provider",
-            matches!(second.status, 301 | 302) && second.location.contains("/authorize"),
-            || format!("status {} location {}", second.status, second.location),
-        );
         // Ask the provider's authorize endpoint at its published
-        // address (the issuer name only resolves inside the network).
-        let mut authorize = url::Url::parse(&second.location)
+        // address (the issuer address only resolves inside the network).
+        let mut authorize = url::Url::parse(&authorize_url)
             .map_err(|e| Failure::new(format!("authorize url: {e}")))?;
         let _ = authorize.set_host(Some("127.0.0.1"));
         let _ = authorize.set_port(Some(published.port()));
@@ -265,28 +257,34 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             || format!("status {third_status} location {third_location}"),
         );
         let callback_path = path_of(&third_location);
-        let fourth = via_proxy(&client, env, auth_domain, &callback_path, &[]).await;
-        let session_cookies = fourth.cookies.clone();
+        let fourth = via_proxy(&client, env, auth_domain, &callback_path, &jar_pairs(&jar)).await;
+        absorb(&fourth, &mut jar);
         env.is(
             "the callback signs in and redirects to the app",
             matches!(fourth.status, 301 | 302),
-            || format!("status {} location {}", fourth.status, fourth.location),
+            || {
+                format!(
+                    "status {} location {}; auth logs: {auth_logs2}",
+                    fourth.status, fourth.location
+                )
+            },
         );
-        let mut fifth = via_proxy(&client, env, &app.host(), "/hello", &session_cookies).await;
+        let mut fifth = via_proxy(&client, env, &app.host(), "/hello", &jar_pairs(&jar)).await;
         for _ in 0..15 {
             if fifth.status == 200 {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            fifth = via_proxy(&client, env, &app.host(), "/hello", &session_cookies).await;
+            fifth = via_proxy(&client, env, &app.host(), "/hello", &jar_pairs(&jar)).await;
         }
         env.is(
             "after sign-in the app answers with the user header set",
             fifth.status == 200 && fifth.body.contains("e2e@example.com"),
             || {
                 format!(
-                    "status {} body {}",
+                    "status {} cookies {:?} body {}",
                     fifth.status,
+                    jar_pairs(&jar),
                     fifth.body.lines().take(6).collect::<Vec<_>>().join(" | ")
                 )
             },

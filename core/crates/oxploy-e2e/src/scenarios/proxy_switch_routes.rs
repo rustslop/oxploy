@@ -171,26 +171,42 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let Some(proxy_addr) = env.traefik() else {
             return Err(Failure::new("the proxy published no port"));
         };
-        let auth_answer = client
-            .get(format!("http://{proxy_addr}/oauth2/start?rd=http://app.e2e.test/"))
-            .header(reqwest::header::HOST, "auth.e2e.test")
-            .send()
-            .await;
-        let (status, location) = match auth_answer {
-            Ok(r) => (
-                r.status().as_u16(),
-                r.headers()
-                    .get(reqwest::header::LOCATION)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default()
-                    .to_owned(),
-            ),
-            Err(e) => (0, e.to_string()),
-        };
+        let mut status = 0u16;
+        let mut location = String::new();
+        for _ in 0..15 {
+            match client
+                .get(format!("http://{proxy_addr}/oauth2/start?rd=http://app.e2e.test/"))
+                .header(reqwest::header::HOST, "auth.e2e.test")
+                .send()
+                .await
+            {
+                Ok(r) => {
+                    status = r.status().as_u16();
+                    location = r
+                        .headers()
+                        .get(reqwest::header::LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_owned();
+                }
+                Err(e) => {
+                    status = 0;
+                    location = e.to_string();
+                }
+            }
+            if matches!(status, 301 | 302) && location.contains("/authorize") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        let caddy_logs = env.container_logs("oxploy-caddy", 20).await.unwrap_or_default();
+        let auth_logs = env.container_logs("oxploy-forward-auth", 15).await.unwrap_or_default();
         env.is(
             "the auth domain answers at the auth service through Caddy",
             matches!(status, 301 | 302) && location.contains("/authorize"),
-            || format!("status {status} location {location}"),
+            || format!(
+                "status {status} location {location}; caddy logs: {caddy_logs}; auth logs: {auth_logs}"
+            ),
         );
         Ok(())
     })

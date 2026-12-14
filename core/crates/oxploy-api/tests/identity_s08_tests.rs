@@ -106,3 +106,32 @@ async fn passkeys_toggle_and_last_method_guard() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let _ = json!(0);
 }
+
+/// IAM-021: registration start answers a usable challenge (the browser
+/// suite's failure on CI 2026-12-14 was a 500 here, before any credential
+/// existed — this pins the happy path on the wire).
+#[tokio::test]
+async fn passkeys_register_start_returns_a_challenge() {
+    if skip_without_database().await {
+        return;
+    }
+    let c = cast().await;
+    // The E2E stack serves on a random port; the RP origin carries it.
+    let mut config = oxploy_api::state::AppConfig::default();
+    config.admin_url = "http://localhost:43525".to_owned();
+    let mut state = AppState::new(c.state.db.clone(), config);
+    state.encryption_key = c.state.encryption_key.clone();
+    let s = &state;
+    let (status, body) =
+        call(s, "POST", "/auth/passkey/register/start", Some(&c.owner1_token), Some("{}")).await;
+    assert_eq!(status, StatusCode::OK, "register/start: {body}");
+    assert!(
+        body["challenge_id"].as_str().is_some_and(|v| !v.is_empty()),
+        "challenge id issued: {body}"
+    );
+    assert!(
+        body["options"]["publicKey"]["challenge"].is_string()
+            || body["options"]["publicKey"]["challenge"].is_array(),
+        "creation options carry a challenge: {body}"
+    );
+}

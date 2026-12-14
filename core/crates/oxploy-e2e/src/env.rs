@@ -1653,12 +1653,6 @@ impl Env {
             ("OXPLOY_DATA_KEY".to_owned(), self.data_key.clone()),
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
-            // The panel's public URL is where it actually answers, so links
-            // it builds (invites, resets) and the WebAuthn RP origin
-            // (passkeys, P14.S08) match the origin browsers sign in at.
-            // localhost, not 127.0.0.1: the WebAuthn RP ID is this host and
-            // an IP literal is not a registrable domain (register/start 500s).
-            ("OXPLOY_ADMIN_URL".to_owned(), format!("http://localhost:{}", self.api_port)),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));
@@ -1780,7 +1774,12 @@ impl Env {
             "--data-dir".to_owned(),
             self.data_dir.display().to_string(),
             "--admin-url".to_owned(),
-            self.url(),
+            // The panel's public URL by name, not number: links it builds
+            // (invites, resets) and the WebAuthn RP origin (passkeys,
+            // P14.S08) must match the origin browsers sign in at, and an
+            // IP-literal RP ID is rejected (register/start 500). The server
+            // binds loopback on this port either way.
+            format!("http://localhost:{}", self.api_port),
         ];
         if let Some(admin_dir) = &self.options.admin_dir {
             args.extend(["--admin-dir".to_owned(), admin_dir.display().to_string()]);

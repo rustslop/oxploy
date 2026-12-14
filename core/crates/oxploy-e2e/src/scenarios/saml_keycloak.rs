@@ -209,8 +209,12 @@ async fn kc_saml_response(
         ))
     })?;
     let mut fields = inputs(&page.body);
-    fields.retain(|(n, _)| n != "username" && n != "password");
+    // Keycloak 26's login form posts the identifier as `email` on some
+    // themes and `username` on others; send both (an empty retained
+    // `email` input would otherwise shadow the username).
+    fields.retain(|(n, _)| n != "username" && n != "email" && n != "password");
     fields.push(("username".to_owned(), KC_USER.to_owned()));
+    fields.push(("email".to_owned(), KC_USER.to_owned()));
     fields.push(("password".to_owned(), KC_PASSWORD.to_owned()));
     let action_url = reqwest::Url::parse(start_url)
         .map_err(|e| fail(e.to_string()))?

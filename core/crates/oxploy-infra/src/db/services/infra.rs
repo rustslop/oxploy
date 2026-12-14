@@ -2280,7 +2280,7 @@ pub async fn create_engine_database(
     app_name: String,
     database_name: Option<String>,
     database_user: Option<String>,
-    /// The already-encrypted password, as the six dedicated stores receive it.
+    // The already-encrypted password, as the six dedicated stores receive it.
     password: String,
     docker_image: String,
     environment_id: String,

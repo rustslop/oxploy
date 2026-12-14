@@ -270,15 +270,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             matches!(first.status, 301 | 302 | 401)
                 && (first.location.contains("oauth2/start")
                     || first.location.contains("/authorize")),
-            || {
-                format!(
-                    "status {} location {}; rendered has host={} forwardAuth={}",
-                    first.status,
-                    first.location,
-                    rendered.contains(&app.host()),
-                    rendered.contains("forwardAuth") || rendered.contains("forward_auth"),
-                )
-            },
+            || format!("lines={app_lines:?} status {} location {}", first.status, first.location,),
         );
         // The auth service either sends the browser to /oauth2/start
         // (Traefik's errors page, Caddy's handle_response) or, for the

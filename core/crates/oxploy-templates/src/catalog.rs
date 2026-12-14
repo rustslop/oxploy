@@ -110,7 +110,7 @@ struct RawBundledTemplate {
     #[serde(default)]
     category: Option<String>,
     logo: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_port")]
     port: Option<u16>,
 }
 
@@ -329,4 +329,43 @@ fn lists(field: Option<&str>, category: &str) -> bool {
     field.is_some_and(|field| {
         field.split(',').any(|candidate| candidate.trim().eq_ignore_ascii_case(category))
     })
+}
+
+/// The port the vendored catalog writes: a string of digits (`"7700"`), where
+/// several ports are comma-separated (`"80, 2112"`). A number is read too.
+fn de_port<'de, D>(deserializer: D) -> Result<Option<u16>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Port {
+        Number(u64),
+        Text(String),
+    }
+    let parsed = Option::<Port>::deserialize(deserializer)?;
+    Ok(match parsed {
+        Some(Port::Number(n)) => u16::try_from(n).ok(),
+        Some(Port::Text(text)) => {
+            text.split(',').next().and_then(|first| first.trim().parse::<u16>().ok())
+        }
+        None => None,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use super::{bundled, find_bundled};
+
+    /// The vendored catalog decodes whole: one entry whose port is written
+    /// differently must not empty every bundled template.
+    #[test]
+    fn the_bundled_catalog_decodes_and_carries_meilisearch() {
+        let all = bundled();
+        assert!(all.len() > 300, "bundled templates: {}", all.len());
+        let meilisearch = find_bundled("meilisearch").expect("meilisearch is bundled");
+        assert_eq!(meilisearch.port, Some(7700));
+        assert!(meilisearch.compose.contains("meilisearch"), "its compose is decoded");
+    }
 }

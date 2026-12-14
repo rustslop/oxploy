@@ -161,6 +161,18 @@ async fn bring_up(env: &mut Env) -> Result<(), Failure> {
 /// pages have to render with nothing running.
 async fn seed(env: &mut Env) -> Result<(), Failure> {
     env.section("For the browser");
+    // A local template catalog, so the Templates page lists a template without a
+    // reachable registry (the listing refuses to serve the bundled catalog alone
+    // while the registry is down and no local catalog exists).
+    let templates_dir = env.data_dir().join("templates");
+    std::fs::create_dir_all(&templates_dir)
+        .map_err(|e| Failure::new(format!("local template catalog dir: {e}")))?;
+    std::fs::write(
+        templates_dir.join("meilisearch.json"),
+        r#"{"id":"meilisearch","name":"Meilisearch","description":"Search engine, from the local catalog the browser stack seeds so the Templates page lists it without a registry.","version":"0.1.0","logo":"","links":{"github":"https://github.com/meilisearch/meilisearch"},"tags":["search"]}"#,
+    )
+    .map_err(|e| Failure::new(format!("local template catalog file: {e}")))?;
+    env.pass("the stack has a local template catalog for its pages to list");
     let api = env.api()?;
     let project = project(env, &api, PROJECT).await?;
     env.pass("the stack has a project for its pages to list");

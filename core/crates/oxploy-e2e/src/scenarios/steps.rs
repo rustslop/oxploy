@@ -1320,6 +1320,8 @@ pub async fn compose_with_volume(
             name: name.to_owned(),
             project_id: project.to_owned(),
             compose_source_type: Some("raw".to_owned()),
+
+            server_id: None,
         })
         .await
         .map(|answer| answer.id),

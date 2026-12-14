@@ -511,6 +511,8 @@ async fn scheduled_backup_phase(
             region: "us-east-1".to_owned(),
             endpoint: s3,
             organization_id: organization,
+
+            provider: None,
         })
         .await
         .map(|a| a.id),
@@ -524,6 +526,11 @@ async fn scheduled_backup_phase(
             schedule: Some("* * * * *".to_owned()),
             retention: Some(3),
             destination_id: Some(destination),
+
+            wal_archiving: None,
+            replica_destination_id: None,
+            service_name: None,
+            compression_cpu_percentage: None,
         })
         .await
         .map(|a| a.id),

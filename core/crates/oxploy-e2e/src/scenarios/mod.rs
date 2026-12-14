@@ -578,6 +578,8 @@ pub fn all() -> Vec<Scenario> {
             "registry_cleanup",
             "A deploy with a registry login and an SSH key leaves neither behind, by graceful stop or by kill and cancel",
             registry_cleanup::run,
+        ),
+        Scenario::runnable(
             "backup_history",
             "One backup_execution row per run, with size and key; a failed run stores its error; the restore log streams live",
             backup_history::run,

@@ -258,6 +258,8 @@ impl Client {
     where
         O: Operation,
     {
+        use tungstenite::client::IntoClientRequest as _;
+
         let address = self.stream_address(operation, params, query)?;
         // A hand-built request passes through tungstenite unchanged, without
         // the handshake headers (Host, Upgrade, Sec-WebSocket-Key, version)
@@ -265,7 +267,6 @@ impl Client {
         // handshake dies with a protocol error instead of its refusal
         // (found by cli_everyday ssh). Start from the URI conversion, then
         // add the key.
-        use tungstenite::client::IntoClientRequest as _;
         let mut request = address.as_str().into_client_request().map_err(|e| {
             ClientError::Request(format!("the address of the stream is not valid: {e}"))
         })?;

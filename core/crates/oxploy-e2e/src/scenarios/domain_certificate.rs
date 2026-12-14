@@ -8,8 +8,8 @@ use futures_util::future::BoxFuture;
 use serde_json::json;
 
 use super::steps::{
-    WHOAMI, create_domain_raw, deploy, image_app, self_signed_cert, upload_cert, served_debug, wait_fingerprint,
-    wait_https,
+    WHOAMI, create_domain_raw, deploy, image_app, self_signed_cert, served_debug, upload_cert,
+    wait_fingerprint, wait_https,
 };
 use crate::Failure;
 use crate::env::Env;
@@ -78,7 +78,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("the app answers over HTTPS", &wait_https(env, &host, "/", 200, 15).await, &200);
         let served = wait_fingerprint(env, &host, &fp, 15).await;
         let debug = served_debug(env);
-        env.is("the named certificate is the one served", served == fp, || format!("expected {fp}, got {served}; s_client: {debug}"));
+        env.is("the named certificate is the one served", served == fp, || {
+            format!("expected {fp}, got {served}; s_client: {debug}")
+        });
 
         // Deleting a certificate a domain names is a conflict.
         let deleted = api

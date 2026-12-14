@@ -8,8 +8,8 @@ use futures_util::future::BoxFuture;
 use serde_json::json;
 
 use super::steps::{
-    WHOAMI, create_domain_raw, deploy, https_get, image_app, self_signed_cert, served_debug, served_fingerprint,
-    upload_cert, served_debug, wait_fingerprint,
+    WHOAMI, create_domain_raw, deploy, https_get, image_app, self_signed_cert, served_debug,
+    served_fingerprint, upload_cert, wait_fingerprint,
 };
 use crate::Failure;
 use crate::env::Env;
@@ -50,7 +50,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("the app answers over HTTPS", &status, &200);
         let served = wait_fingerprint(env, &host, &fp_a, 15).await;
         let debug = served_debug(env);
-        env.is("the uploaded certificate is the one served", served == fp_a, || format!("expected {fp_a}, got {served}; s_client: {debug}"));
+        env.is("the uploaded certificate is the one served", served == fp_a, || {
+            format!("expected {fp_a}, got {served}; s_client: {debug}")
+        });
 
         env.section("Replace it");
         let (chain_b, key_b, fp_b) = self_signed_cert(env, "cert-b", &host)?;
@@ -67,7 +69,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         );
         let served = wait_fingerprint(env, &host, &fp_b, 15).await;
         let debug = served_debug(env);
-        env.is("the replaced certificate is now served", served == fp_b, || format!("expected {fp_b}, got {served}; s_client: {debug}"));
+        env.is("the replaced certificate is now served", served == fp_b, || {
+            format!("expected {fp_b}, got {served}; s_client: {debug}")
+        });
         let answer = https_get(env, &host, "/", false).await;
         env.is("the app still answers with the new certificate", answer.status == 200, || {
             format!("status {}", answer.status)

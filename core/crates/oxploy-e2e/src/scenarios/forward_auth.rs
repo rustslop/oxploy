@@ -71,7 +71,7 @@ async fn via_proxy(
     // The session cookie, as a `name=value` pair for the next request.
     // (reqwest here has no cookie store: the workspace builds it
     // without the cookies feature, so the jar is kept by hand.)
-    let cookies = response
+    let cookies: Vec<String> = response
         .headers()
         .get_all(reqwest::header::SET_COOKIE)
         .iter()
@@ -100,7 +100,7 @@ async fn via_proxy(
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or_default()
                     .to_owned();
-                let cookies = second
+                let cookies: Vec<String> = second
                     .headers()
                     .get_all(reqwest::header::SET_COOKIE)
                     .iter()

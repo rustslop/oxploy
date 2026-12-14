@@ -963,10 +963,10 @@ impl Env {
         Ok(crate::docker::exec(self.host()?, container, env, cmd).await?)
     }
 
-    /// Start a plain-HTTP registry container on the test network, returning
-    /// its `address:5000`: the address node B's daemon sees directly and
-    /// node A's daemon reaches through the host gateway, so a build on A
-    /// can push what a deploy on B then pulls.
+    /// Start a plain-HTTP registry container on the test network and attach
+    /// node A's daemon container to that network, returning the registry's
+    /// `address:5000` as both daemons see it, so a build on A can push what
+    /// a deploy on B then pulls.
     ///
     /// # Errors
     ///
@@ -994,10 +994,24 @@ impl Env {
         let address = started
             .address
             .ok_or_else(|| Failure::new(format!("{} reported no address on {network}", started.name)))?;
-        // Node A's daemon reaches the registry by IP through the host: its
-        // container already routes the bridge subnet via the host gateway, so
-        // joining the test network itself is neither needed nor possible when
-        // the host gave both networks the same subnet (a route conflict).
+        // Node A's daemon lives in this container: put it on the test network
+        // too, or it could never reach the registry it is asked to push to
+        // (cross-bridge forwarding to the registry's subnet times out). The
+        // test network's pinned subnet (172.30.0.0/16) never collides with
+        // the default bridge's, so joining it cannot route-conflict.
+        let dind = format!("oxploy-e2e-{}-dind", self.run_id);
+        let request = bollard::models::NetworkConnectRequest {
+            container: dind.clone(),
+            endpoint_config: None,
+        };
+        match host.connect_network(&network, request).await {
+            Ok(_) => {}
+            Err(error) => {
+                if !error.to_string().contains("already exists") {
+                    return Err(Failure::new(format!("node A could not join {network}: {error}")));
+                }
+            }
+        }
         Ok(format!("{address}:5000"))
     }
     /// Node B's container name (`oxploy-e2e-<run id>-remote`), `None` on one node.

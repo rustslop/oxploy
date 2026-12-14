@@ -1280,7 +1280,7 @@ mod tar_header_tests {
         assert_eq!(block[156], b'0');
         assert_eq!(&block[257..263], b"ustar\0");
         let stored = std::str::from_utf8(&block[148..154]).unwrap_or_default();
-        let mut sum: u32 = block.iter().enumerate().fold(0, |acc, (at, byte)| {
+        let sum: u32 = block.iter().enumerate().fold(0, |acc, (at, byte)| {
             acc + if (148..156).contains(&at) { u32::from(b' ') } else { u32::from(*byte) }
         });
         assert_eq!(format!("{sum:06o}"), stored);

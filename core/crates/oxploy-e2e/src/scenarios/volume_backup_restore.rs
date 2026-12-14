@@ -73,6 +73,32 @@ async fn stack_stopped(env: &Env) -> bool {
     env.container(NAME).await.is_ok_and(|container| container.is_none())
 }
 
+/// Remove every container of the stack, stopped ones included: the volume
+/// restore refuses while any container uses the volume, and a stopped
+/// stack leaves its exited containers listed. Answers whether none is
+/// listed any more.
+async fn remove_stack_containers(env: &Env) -> bool {
+    use std::collections::HashMap;
+    let Some(docker) = env.inner() else { return false };
+    let options = bollard::query_parameters::ListContainersOptionsBuilder::default()
+        .all(true)
+        .filters(&HashMap::from([("name".to_owned(), vec![NAME.to_owned()])]))
+        .build();
+    let Ok(containers) = docker.list_containers(Some(options)).await else { return false };
+    if containers.is_empty() {
+        return true;
+    }
+    for container in &containers {
+        if let Some(id) = &container.id {
+            let opts = bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                .force(true)
+                .build();
+            let _ = docker.remove_container(id, Some(opts)).await;
+        }
+    }
+    false
+}
+
 /// The scenario: back up, tamper, restore; then a failed copy restarts it.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
@@ -116,13 +142,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
         // The restore refuses while any container, stopped included, uses
         // the volume, and a stopped stack's tasks linger a moment.
-        let gone = env
-            .wait_for(40, Duration::from_secs(3), || async {
-                env.objects_named(NAME)
-                    .await
-                    .is_ok_and(|objects| !objects.iter().any(|o| o.starts_with("container ")))
-            })
-            .await;
+        let gone = env.wait_for(40, Duration::from_secs(3), || remove_stack_containers(env)).await;
         env.is("no container of the stack is left at all", gone, || {
             String::from("a stopped container of the stack is still listed")
         });

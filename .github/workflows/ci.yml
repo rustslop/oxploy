@@ -7,6 +7,9 @@ on:
     branches: [master]
   # Verification can ask for named scenarios on GitHub's native Docker, in
   # parallel with the serialized test bed: `gh workflow run ci.yml -f scenarios=db_lifecycle`.
+  # Monthly (P18.S08): report new upstream units against the coverage map.
+  schedule:
+    - cron: '17 6 1 * *'
   workflow_dispatch:
     inputs:
       scenarios:
@@ -576,3 +579,27 @@ jobs:
 
       - name: Validate plan docs (chain, links, reference coverage)
         run: python3 scripts/check_plan.py
+
+  # P18.S08: once a month, sync the references to their latest commits and
+  # report every upstream unit the coverage map does not map yet. Runs only
+  # on the schedule, so a red here is a report to act on, not a blocked PR.
+  upstream:
+    name: upstream re-check (monthly)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Sync reference repos to their latest commits
+        run: scripts/sync_refs.sh --latest
+      - name: Report unmapped upstream units
+        run: |
+          gaps="$(python3 scripts/check_plan.py --gaps 2>/dev/null | grep -E '^(dokploy|coolify|komodo|pier|temps|ployer):' || true)"
+          if [ -n "$gaps" ]; then
+            echo '## New upstream units not in docs/status/upstream-coverage.md' >> "$GITHUB_STEP_SUMMARY"
+            echo "$gaps" | sed 's/^/- `/' | sed 's/$/`/' >> "$GITHUB_STEP_SUMMARY"
+            echo "$gaps"
+            exit 1
+          fi
+          echo 'No unmapped upstream units.' >> "$GITHUB_STEP_SUMMARY"

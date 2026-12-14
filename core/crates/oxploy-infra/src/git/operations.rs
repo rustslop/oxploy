@@ -318,6 +318,14 @@ fn clone_with_git2(
                 std::fs::remove_dir_all(target_path)?;
                 let full = CloneOptions { shallow: false, ..unpinned };
                 repo = clone_git2_once(url, target_path, auth, &full)?;
+                // The full re-clone holds the branch alone again: fetch the
+                // ref that holds the pinned commit once more, or a fork head
+                // is still missing from it at the checkout.
+                if let Some(commit_ref) = head_ref
+                    && let Err(e) = fetch_ref(&repo, auth, url, commit_ref, false)
+                {
+                    tracing::debug!(error = %e, "failed to fetch the ref that holds the pinned commit");
+                }
                 match checkout_commit(&repo, sha) {
                     Checkout::Done => {}
                     Checkout::NotFound => return Err(commit_not_found(sha)),
@@ -341,11 +349,16 @@ fn clone_with_git2(
 
 /// Whether a clone failed because the server has no `shallow` capability.
 fn shallow_unsupported(error: &InfraError) -> bool {
-    // Over HTTP a server without the `shallow` capability refuses the depth;
-    // the local transport refuses a shallow fetch on principle. Either way
-    // the clone takes the whole history instead of failing.
-    matches!(error, InfraError::Git(err) if err.message().contains("doesn't support shallow")
-        || err.message().contains("shallow fetch is not supported"))
+    matches!(error, InfraError::Git(err) if shallow_unsupported_git(err))
+}
+
+/// Whether a libgit2 error says the server has no `shallow` capability.
+/// Over HTTP such a server refuses the depth; the local transport refuses
+/// a shallow fetch on principle. Either way the fetch takes the whole
+/// history instead of failing.
+fn shallow_unsupported_git(error: &git2::Error) -> bool {
+    error.message().contains("doesn't support shallow")
+        || error.message().contains("shallow fetch is not supported")
 }
 
 /// One git2 clone of `url`, with its submodules when `options` asks for them.
@@ -445,8 +458,19 @@ fn fetch_ref(
     if shallow {
         fetch_opts.depth(1);
     }
-    remote.fetch(&[commit_ref], Some(&mut fetch_opts), None)?;
-    Ok(())
+    match remote.fetch(&[commit_ref], Some(&mut fetch_opts), None) {
+        Ok(()) => Ok(()),
+        // A server whose upload-pack has no shallow capability refuses the
+        // depth (the E2E sample repository is one): take the whole ref
+        // instead of losing the pinned commit, as the clone itself does.
+        Err(error) if shallow && shallow_unsupported_git(&error) => {
+            let mut full_opts = FetchOptions::new();
+            full_opts.remote_callbacks(make_callbacks(auth, url)?);
+            remote.fetch(&[commit_ref], Some(&mut full_opts), None)?;
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Initialize and update all git submodules using the repository's
@@ -1318,7 +1342,11 @@ mod tests {
         type Handler = SshFixtureHandler;
 
         fn new_client(&mut self, _peer_addr: Option<std::net::SocketAddr>) -> Self::Handler {
-            SshFixtureHandler { expected: self.expected.clone(), repo: self.repo.clone(), channel: None }
+            SshFixtureHandler {
+                expected: self.expected.clone(),
+                repo: self.repo.clone(),
+                channel: None,
+            }
         }
     }
 
@@ -1332,17 +1360,33 @@ mod tests {
         let dir = temp_target("sshd-fixture");
         std::fs::create_dir_all(&dir).expect("fixture dir");
         let run = |program: &str, args: &[&str]| {
-            let status = std::process::Command::new(program).args(args).status().expect("command runs");
+            let status =
+                std::process::Command::new(program).args(args).status().expect("command runs");
             assert!(status.success(), "{program} {args:?} failed");
         };
-        run("ssh-keygen", &["-t", "ed25519", "-f", dir.join("hostkey").to_str().expect("path"), "-N", "", "-q"]);
-        run("ssh-keygen", &["-t", "ed25519", "-f", dir.join("deploy").to_str().expect("path"), "-N", "", "-q"]);
-        let host_key = russh::keys::PrivateKey::from_openssh(std::fs::read(dir.join("hostkey")).expect("host key")).expect("host key parses");
-        let expected = russh::keys::PublicKey::from_openssh(&std::fs::read_to_string(dir.join("deploy.pub")).expect("deploy pub")).expect("deploy pub parses");
+        run(
+            "ssh-keygen",
+            &["-t", "ed25519", "-f", dir.join("hostkey").to_str().expect("path"), "-N", "", "-q"],
+        );
+        run(
+            "ssh-keygen",
+            &["-t", "ed25519", "-f", dir.join("deploy").to_str().expect("path"), "-N", "", "-q"],
+        );
+        let host_key = russh::keys::PrivateKey::from_openssh(
+            std::fs::read(dir.join("hostkey")).expect("host key"),
+        )
+        .expect("host key parses");
+        let expected = russh::keys::PublicKey::from_openssh(
+            &std::fs::read_to_string(dir.join("deploy.pub")).expect("deploy pub"),
+        )
+        .expect("deploy pub parses");
         let user = std::env::var("USER").unwrap_or_else(|_| "root".to_owned());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
-        let config = std::sync::Arc::new(russh::server::Config { keys: vec![host_key], ..Default::default() });
+        let config = std::sync::Arc::new(russh::server::Config {
+            keys: vec![host_key],
+            ..Default::default()
+        });
         let server = Box::leak(Box::new(SshFixtureServer { expected, repo: source.clone() }));
         let listener = Box::leak(Box::new(listener));
         use russh::server::Server as _;
@@ -1358,7 +1402,12 @@ mod tests {
             let target = target.clone();
             let options = options.clone();
             tokio::task::spawn_blocking(move || {
-                let auth = GitAuth { ssh_key_path: None, ssh_key_content: Some(key_content), username: None, password: None };
+                let auth = GitAuth {
+                    ssh_key_path: None,
+                    ssh_key_content: Some(key_content),
+                    username: None,
+                    password: None,
+                };
                 clone_repository(&url, &target, &auth, &options)
             })
             .await
@@ -1367,7 +1416,10 @@ mod tests {
             let url = url.clone();
             let refused_target = refused_target.clone();
             let options = options.clone();
-            tokio::task::spawn_blocking(move || clone_repository(&url, &refused_target, &no_auth(), &options)).await
+            tokio::task::spawn_blocking(move || {
+                clone_repository(&url, &refused_target, &no_auth(), &options)
+            })
+            .await
         };
         let content = std::fs::read_to_string(target.join("file.txt"));
         serve.abort();
@@ -1380,5 +1432,4 @@ mod tests {
         assert_eq!(content.expect("cloned file"), "secret-content");
         assert!(refused.expect("join").is_err(), "the same repository refuses without the key");
     }
-
 }

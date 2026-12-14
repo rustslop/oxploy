@@ -32,7 +32,7 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 | Pier | 108 | 71 | 18 | 19 | 66% |
 | Temps | 129 | 53 | 18 | 58 | 41% |
 | Ployer | 38 | 26 | 12 | 0 | 68% |
-| Oxploy engineering (O) | 310 | 176 | 130 | 4 | 57% |
+| Oxploy engineering (O) | 310 | 177 | 129 | 4 | 57% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -42,7 +42,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 27 | 43 | 42 | 0 | 1 | 98% | 1 | — |
 | P01 | [Test harness](plans/01-test-harness.md) | 22 | 29 | 27 | 2 | 0 | 93% | 4 | P00 |
-| P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 32 | 1 | 0 | 97% | 1 | P00, P01 |
+| P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 33 | 0 | 0 | 100% | 0 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 8 | 12 | 0 | 40% | 24 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 39 | 38 | 1 | 0 | 97% | 8 | P00, P01, P02, P03 |
 | P05 | [Applications and builds](plans/05-applications.md) | 33 | 91 | 50 | 41 | 0 | 55% | 51 | P00, P01, P02, P03, P04, P10 |
@@ -70,7 +70,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **2017 of 2017** (708 Dokploy procedures; 311 Coolify route groups, actions, jobs and models; 341 Komodo API requests; 296 Pier routes and modules; 302 Temps crates and route groups; 59 Ployer routes and services). 67 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 517 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 516 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

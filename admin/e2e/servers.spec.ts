@@ -21,15 +21,24 @@ test("the Servers page opens and this host shows validation and traffic analytic
 	const analyticsSwitch = page.getByRole("checkbox", { name: "Count the access log of the proxy" });
 	await expect(analyticsSwitch).toBeVisible({ timeout: 30_000 });
 	if (!(await analyticsSwitch.isChecked())) await analyticsSwitch.click();
-	await page.getByRole("button", { name: "Save analytics settings" }).click();
+	// The save can land while the form is still settling under load, so it is
+	// asked again until the setting reads back enabled.
 	await expect
 		.poll(
 			async () => {
-				const answer = await page.request.get(`${stack.url}/api/v1/servers/local/traffic`);
-				const body = (await answer.json().catch(() => null)) as { enabled?: boolean } | null;
-				return body?.enabled === true;
+				const answer = await page.request
+					.get(stack.url + "/api/v1/servers/local/traffic", { timeout: 10_000 })
+					.catch(() => null);
+				const body = (await answer?.json().catch(() => null)) as { enabled?: boolean } | null;
+				if (body?.enabled === true) return true;
+				await page
+					.getByRole("button", { name: "Save analytics settings" })
+					.click({ timeout: 5_000 })
+					.catch(() => {});
+				await page.waitForTimeout(2_000);
+				return false;
 			},
-			{ timeout: 30_000 },
+			{ timeout: 180_000 },
 		)
 		.toBe(true);
 

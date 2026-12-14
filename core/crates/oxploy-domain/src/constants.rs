@@ -3,7 +3,7 @@
 //! Global platform constants: paths, cron schedules, defaults.
 
 /// Cron expression for the daily cleanup job (23:50 every day).
-pub const CLEANUP_CRON: &str = "50 23 * * *";
+pub const CLEANUP_CRON: &str    =    "50 23 * * *";
 
 // J-56 (run 6): the dead `DEFAULT_SERVER_PORT`/`DEFAULT_BIND_ADDR` consts
 // were removed — the server's port/bind come from CLI args + config in

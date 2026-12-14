@@ -70,9 +70,14 @@ pub fn select<'a>(all: &'a [Scenario], names: &[String]) -> Result<Vec<&'a Scena
     if names.is_empty() {
         return Ok(all.iter().collect());
     }
+    // A name ending in '_' (such as 'domain_', as a plan's Verify line
+    // writes it) selects every scenario whose name starts with it.
+    let expands = |name: &str| {
+        name.ends_with('_') && all.iter().any(|scenario| scenario.name.starts_with(name))
+    };
     let unknown: Vec<&str> = names
         .iter()
-        .filter(|name| !all.iter().any(|scenario| scenario.name == name.as_str()))
+        .filter(|name| !all.iter().any(|scenario| scenario.name == name.as_str()) && !expands(name))
         .map(String::as_str)
         .collect();
     if !unknown.is_empty() {
@@ -81,10 +86,15 @@ pub fn select<'a>(all: &'a [Scenario], names: &[String]) -> Result<Vec<&'a Scena
         let known = known.join(", ");
         return Err(format!("unknown scenario {unknown}; the scenarios are: {known}"));
     }
-    Ok(names
-        .iter()
-        .filter_map(|name| all.iter().find(|scenario| scenario.name == name.as_str()))
-        .collect())
+    let mut selected = Vec::new();
+    for name in names {
+        if let Some(scenario) = all.iter().find(|scenario| scenario.name == name.as_str()) {
+            selected.push(scenario);
+        } else {
+            selected.extend(all.iter().filter(|scenario| scenario.name.starts_with(name.as_str())));
+        }
+    }
+    Ok(selected)
 }
 
 /// What came out of one scenario.

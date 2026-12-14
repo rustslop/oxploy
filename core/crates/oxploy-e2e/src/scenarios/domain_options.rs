@@ -87,9 +87,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let moved_again = api
             .post("settings/panel-domain", json!({ "host": "panel2.e2e.test", "https": false }))
             .await?;
-        env.is("moving the panel domain again is accepted", (200..300).contains(&moved_again.code()), || {
-            moved_again.problem()
-        });
+        env.is(
+            "moving the panel domain again is accepted",
+            (200..300).contains(&moved_again.code()),
+            || moved_again.problem(),
+        );
         let removed = api
             .send(
                 reqwest::Method::DELETE,
@@ -98,11 +100,17 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 std::time::Duration::from_secs(30),
             )
             .await?;
-        env.is("removing the old panel address is accepted", (200..300).contains(&removed.code()), || {
-            removed.problem()
-        });
+        env.is(
+            "removing the old panel address is accepted",
+            (200..300).contains(&removed.code()),
+            || removed.problem(),
+        );
         let ask_gone = env.anonymous()?.get("tls/ask?domain=panel.e2e.test").await?;
-        env.eq("the removed address is no longer known to the ask endpoint", &ask_gone.code(), &404);
+        env.eq(
+            "the removed address is no longer known to the ask endpoint",
+            &ask_gone.code(),
+            &404,
+        );
         Ok(())
     })
 }

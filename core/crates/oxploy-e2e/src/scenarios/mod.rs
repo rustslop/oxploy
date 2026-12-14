@@ -30,7 +30,6 @@ pub mod backup_restore_postgres;
 pub mod certificate_update;
 pub mod cli_everyday;
 pub mod cli_login;
-pub mod cli_login;
 pub mod cloudflared_lifecycle;
 pub mod compose_adopt;
 pub mod compose_cascade_magic;
@@ -874,85 +873,6 @@ mod tests {
             .collect();
         assert_eq!(rows.iter().map(|(name, _)| *name).collect::<Vec<_>>(), CORE);
 
-        let core: Vec<Scenario> = all()
-            .into_iter()
-            .filter(|scenario| {
-                !matches!(
-                    scenario.name,
-                    "doctor"
-                        | "smoke"
-                        | "two_node_smoke"
-                        | "proxy_none"
-                        | "domain_basic"
-                        | "setup_token"
-                        | "step_up"
-                        | "cli_login"
-                        | "db_lifecycle"
-                        | "two_node_validate"
-                        | "two_node_app_deploy"
-                        | "two_node_compose_deploy"
-                        | "two_node_db"
-                        | "two_node_backup_restore"
-                        | "two_node_streams"
-                        | "two_node_domain"
-                        | "two_node_build_server"
-                        | "ssh_pool"
-                        | "jump_host"
-                        | "two_node_volume_copy"
-                        | "queue_concurrency"
-                        | "queue_api"
-                        | "deploy_cancel"
-                        | "cron_catchup"
-                        | "task_history"
-                        | "backup_engines"
-                        | "app_custom_command"
-                        | "app_bad_healthcheck_keeps_old"
-                        | "app_crash_reports_error"
-                        | "network_isolation"
-                        | "app_container_options"
-                        | "app_git_railpack"
-                        | "adopt_container"
-                        | "app_deploy_hooks"
-                        | "app_rollback"
-                        | "app_zip_upload"
-                        | "git_options"
-                        | "patch_workflow"
-                        | "service_dependencies"
-                        | "status_reconcile"
-                        | "restart_loop"
-                        | "pause_unpause"
-                        | "two_node_multi_destination"
-                        | "app_git_heroku"
-                        | "app_git_paketo"
-                        | "two_node_agent_metrics"
-                        | "provision_matrix"
-                        | "container_metrics_history"
-                        | "cloudflared_lifecycle"
-                        | "proxy_switch_routes"
-                        | "forward_auth"
-                        | "proxy_port_overrides"
-                        | "acme_management"
-                        | "domain_custom_plain_http"
-                        | "domain_certificate"
-                        | "panel_routes"
-                        | "domain_options"
-                        | "certificate_update"
-                        | "domain_routing_options"
-                        | "domain_toggle"
-                        | "proxy_container_name"
-                        | "proxy_ops"
-                        | "proxy_reconcile"
-                        | "proxy_watchdog"
-                        | "traefik_discovery"
-                        | "update_from_previous"
-                        | "soak"
-                        | "env_flags"
-                        | "global_variables"
-                        | "vault_secret_deploy"
-                        | "registry_cleanup"
-                )
-            })
-            .collect();
         let core: Vec<Scenario> =
             all().into_iter().filter(|scenario| CORE.contains(&scenario.name)).collect();
         assert_eq!(core.len(), rows.len(), "every row of the table is a scenario");

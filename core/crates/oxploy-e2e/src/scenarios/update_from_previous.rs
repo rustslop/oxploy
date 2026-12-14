@@ -244,6 +244,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 ],
                 ports: Vec::new(),
                 network: Some(&network),
+                static_ip: None,
+                fixed_ports: false,
             },
             &["/usr/local/bin/oxploy"],
         )

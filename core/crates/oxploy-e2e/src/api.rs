@@ -215,6 +215,9 @@ pub struct CreateDatabase {
     pub database_root_password: Option<String>,
     /// The environment it belongs to.
     pub environment_id: String,
+    /// The server to deploy on, when it is not the local one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
     /// LibSQL: `primary` (what an image starts by default) or `replica`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sqld_node: Option<String>,

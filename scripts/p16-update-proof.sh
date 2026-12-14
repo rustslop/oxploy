@@ -35,7 +35,7 @@ cat > "$WORK/Dockerfile.branch" <<'DEOF'
 FROM rust:1.100-bookworm AS builder
 WORKDIR /src
 COPY core /src/core
-RUN cd /src/core && cargo build -p oxploy-cli
+RUN rm -rf /src/core/target && cd /src/core && cargo build -p oxploy-cli
 FROM ghcr.io/hmziqagent/oxploy:v0.1.2
 COPY --from=builder /src/core/target/debug/oxploy /usr/local/bin/oxploy
 DEOF

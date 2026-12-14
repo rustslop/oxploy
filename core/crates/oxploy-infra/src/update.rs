@@ -209,6 +209,9 @@ pub struct Release {
     pub html_url: Option<String>,
     /// Whether it is a pre-release.
     pub prerelease: bool,
+    /// Whether it is a draft (only an authenticated read sees drafts).
+    #[serde(default)]
+    pub draft: bool,
 }
 
 /// A clock window, `HH:MM-HH:MM`, by the minutes since local midnight.
@@ -351,13 +354,32 @@ pub async fn releases(per_page: u8) -> Result<Vec<Release>, UpdateError> {
     get_json(&format!("{}?per_page={per_page}", releases_url())).await
 }
 
+/// The newest release, as the list states it: the first that is neither a draft
+/// nor a pre-release. `None` when the list holds none.
+fn newest_release(releases: Vec<Release>) -> Option<Release> {
+    releases.into_iter().find(|release| !release.prerelease && !release.draft)
+}
+
 /// The release GitHub marks as the latest.
+///
+/// When `/latest` cannot be read, the head of the list is the answer instead:
+/// for a repository that was transferred, GitHub redirects the named URL to
+/// the numeric one, under which `/latest` answers 404 while the named list
+/// still answers (found against the fork mirror, P16.S04).
 ///
 /// # Errors
 ///
-/// When it cannot be read.
+/// When neither read succeeds, or the list holds no release.
 pub async fn latest_release() -> Result<Release, UpdateError> {
-    get_json(&format!("{}/latest", releases_url())).await
+    match get_json(&format!("{}/latest", releases_url())).await {
+        Ok(release) => Ok(release),
+        Err(latest_error) => match releases(1).await {
+            Ok(list) => newest_release(list).ok_or_else(|| {
+                UpdateError::Failed(format!("the releases list holds no release: {latest_error}"))
+            }),
+            Err(_) => Err(latest_error),
+        },
+    }
 }
 
 async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, UpdateError> {
@@ -372,12 +394,7 @@ async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, Update
     if let Some(token) = auth_token() {
         request = request.bearer_auth(token);
     }
-    request.send()
-        .await?
-        .error_for_status()?
-        .json::<T>()
-        .await
-        .map_err(UpdateError::Releases)
+    request.send().await?.error_for_status()?.json::<T>().await.map_err(UpdateError::Releases)
 }
 
 /// The parts of a database URL, `postgres://user:password@host:port/database`.
@@ -1089,6 +1106,31 @@ mod tests {
         assert!(is_newer("1.0.0", "v0.99.99"));
         assert!(!is_newer("v0.2.0", "0.2.0"));
         assert!(!is_newer("0.1.0", "0.2.0"));
+    }
+
+    fn release(tag: &str, prerelease: bool, draft: bool) -> Release {
+        Release {
+            tag_name: tag.to_string(),
+            name: None,
+            body: None,
+            published_at: None,
+            html_url: None,
+            prerelease,
+            draft,
+        }
+    }
+
+    #[test]
+    fn newest_release_skips_drafts_and_pre_releases() {
+        let picked = newest_release(vec![
+            release("v9.9.9-draft", false, true),
+            release("v9.9.9-rc", true, false),
+            release("v1.2.3", false, false),
+        ])
+        .expect("a release is picked");
+        assert_eq!(picked.tag_name, "v1.2.3");
+        assert!(newest_release(Vec::new()).is_none());
+        assert!(newest_release(vec![release("v1-rc", true, false)]).is_none());
     }
 
     #[test]

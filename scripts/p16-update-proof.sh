@@ -25,20 +25,20 @@ cleanup() {
 }
 trap cleanup EXIT
 echo "== preflight: real signed images =="
-D pull ghcr.io/hmziqagent/oxploy:v0.1.0 > "$WORK/pull-v010.log" 2>&1
-check "pull ghcr.io/hmziqagent/oxploy:v0.1.0" "$?" "$(tail -n 3 $WORK/pull-v010.log)"
+D pull ghcr.io/hmziqagent/oxploy:v0.1.2 > "$WORK/pull-v010.log" 2>&1
+check "pull ghcr.io/hmziqagent/oxploy:v0.1.2" "$?" "$(tail -n 3 $WORK/pull-v010.log)"
 V011=0
-D pull ghcr.io/hmziqagent/oxploy:v0.1.1 > "$WORK/pull-v011.log" 2>&1
-if [ "$?" = "0" ]; then V011=1; echo "v0.1.1 image available"; else echo "v0.1.1 image not available yet"; fi
+D pull ghcr.io/hmziqagent/oxploy:v0.1.3 > "$WORK/pull-v011.log" 2>&1
+if [ "$?" = "0" ]; then V011=1; echo "v0.1.3 image available"; else echo "v0.1.3 image not available yet"; fi
 echo "== compose renders (S11/S15 mount) =="
 cat > "$WORK/extract-compose.py" <<'PYEOF'
-import pathlib, re, sys
+import os, pathlib, re, sys
 wt = pathlib.Path(sys.argv[1])
 src = (wt / "core/install.sh").read_text()
 m = re.search(r"<<COMPOSE\n(.*?)\nCOMPOSE\n", src, re.S)
 assert m, "install.sh compose heredoc not found"
 rendered = m.group(1)
-rendered = rendered.replace("$" + "{IMAGE}", "ghcr.io/hmziqagent/oxploy:v0.1.0")
+rendered = rendered.replace("$" + "{IMAGE}", "ghcr.io/hmziqagent/oxploy:v0.1.2")
 rendered = rendered.replace("$" + "{PORT}", "20061")
 rendered = rendered.replace("$" + "{SECRET}", "p16-test-secret-value")
 rendered = rendered.replace("$" + "{POSTGRES_PASSWORD}", "p16pw")
@@ -50,6 +50,8 @@ for line in lines:
     if line.strip().startswith("- OXPLOY_SECRET="):
         out.append("      - OXPLOY_RELEASES_URL=https://api.github.com/repos/hmziqagent/oxploy/releases")
         out.append("      - OXPLOY_UPDATE_IMAGE_REPOSITORY=ghcr.io/hmziqagent/oxploy")
+        if os.environ.get("GH_TOKEN"):
+            out.append("      - OXPLOY_GITHUB_TOKEN=" + os.environ["GH_TOKEN"])
     if line.strip() == "container_name: oxploy":
         out.append('    command: ["--no-setup"]')
 rendered = "\n".join(out) + "\n"
@@ -66,16 +68,16 @@ D compose -f "$WT/docker-compose.dev.yml" config > "$WORK/devcompose-render.yml"
 check "docker-compose.dev.yml renders" "$?" "$(cat $WORK/devcompose.err)"
 grep -q "oxploy-config" "$WORK/devcompose-render.yml"
 check "dev compose names oxploy-config volume" "$?" "grep found nothing"
-echo "== broken image from the real v0.1.0 =="
+echo "== broken image from the real v0.1.2 =="
 rm -rf "$WORK/broken"
 mkdir -p "$WORK/broken"
 printf '%s\n' '#!/bin/sh' 'if [ "$1" = "serve" ]; then' '  echo "deliberately broken panel: serve refuses to start" >&2' '  exit 1' 'fi' 'exec /usr/local/bin/oxploy-real "$@"' > "$WORK/broken/oxploy"
-printf '%s\n' 'FROM ghcr.io/hmziqagent/oxploy:v0.1.0' 'RUN mv /usr/local/bin/oxploy /usr/local/bin/oxploy-real' 'COPY oxploy /usr/local/bin/oxploy' 'RUN chmod +x /usr/local/bin/oxploy' > "$WORK/broken/Dockerfile"
+printf '%s\n' 'FROM ghcr.io/hmziqagent/oxploy:v0.1.2' 'RUN mv /usr/local/bin/oxploy /usr/local/bin/oxploy-real' 'COPY oxploy /usr/local/bin/oxploy' 'RUN chmod +x /usr/local/bin/oxploy' > "$WORK/broken/Dockerfile"
 D rm -f p16-reg >/dev/null 2>&1
 D run -d --name p16-reg -p 20063:5000 registry:2 >/dev/null 2>&1
 sleep 2
 D build -q -t localhost:20063/oxploy:broken "$WORK/broken" > "$WORK/build-broken.log" 2>&1
-check "build broken image from real v0.1.0" "$?" "$(tail -n 3 $WORK/build-broken.log)"
+check "build broken image from real v0.1.2" "$?" "$(tail -n 3 $WORK/build-broken.log)"
 D push localhost:20063/oxploy:broken > "$WORK/push-broken.log" 2>&1
 check "push broken image to local registry" "$?" "$(tail -n 3 $WORK/push-broken.log)"
 rm -rf "$WORK/broken"
@@ -101,35 +103,40 @@ login() {
 login "$JAR"
 check "admin login" "$?" "login curl failed"
 echo "== release check against the fork (OXPLOY_RELEASES_URL) =="
-curl -fsS -m 20 -b "$JAR" -X POST -H "content-type: application/json" -d "{}" http://127.0.0.1:20061/api/v1/settings/update-data > "$WORK/update-data.json" 2> "$WORK/update-data.err"
-check "POST /settings/update-data answers" "$?" "$(cat $WORK/update-data.err)"
+code=$(curl -sS -m 20 -b "$JAR" -X POST -H "content-type: application/json" -d "{}" -w "%{http_code}" -o "$WORK/update-data.json" http://127.0.0.1:20061/api/v1/settings/update-data 2> "$WORK/update-data.err" || true)
+if [ "$code" = "200" ]; then res=0; else res=1; fi
+check "POST /settings/update-data answers" "$res" "code=$code body=$(cat $WORK/update-data.json) err=$(cat $WORK/update-data.err) panel-log: $(D logs --tail 15 oxploy 2>&1 | tail -n 5)"
 python3 - "$WORK/update-data.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-ok = d.get("latestVersion") == "0.1.0" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.0" and d.get("currentVersion") == "0.1.0" and d.get("updateAvailable") is False
+ok = d.get("latestVersion") == "0.1.3" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.3" and d.get("currentVersion") == "0.1.2" and d.get("updateAvailable") is True
 print("update-data:", d)
 sys.exit(0 if ok else 1)
 PY
-check "update-data reads the fork latest release (v0.1.0, fork image)" "$?" "$(cat $WORK/update-data.json)"
-curl -fsS -m 20 -b "$JAR" "http://127.0.0.1:20061/api/v1/settings/changelog?limit=3" > "$WORK/changelog.json" 2> "$WORK/changelog.err"
-check "GET /settings/changelog answers" "$?" "$(cat $WORK/changelog.err)"
+check "update-data reads the fork latest release (v0.1.3 from a v0.1.2 panel, fork image)" "$?" "$(cat $WORK/update-data.json)"
+code=$(curl -sS -m 20 -b "$JAR" -w "%{http_code}" -o "$WORK/changelog.json" "http://127.0.0.1:20061/api/v1/settings/changelog?limit=3" 2> "$WORK/changelog.err" || true)
+if [ "$code" = "200" ]; then res=0; else res=1; fi
+check "GET /settings/changelog answers" "$res" "code=$code body=$(cat $WORK/changelog.json) err=$(cat $WORK/changelog.err)"
 python3 - "$WORK/changelog.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 entries = d.get("entries") or []
-ok = bool(entries) and entries[0].get("tag_name") == "v0.1.0"
+ok = bool(entries) and entries[0].get("tag_name") == "v0.1.3"
 print("changelog top:", entries[0] if entries else None)
 sys.exit(0 if ok else 1)
 PY
-check "changelog lists v0.1.0 first" "$?" "$(cat $WORK/changelog.json)"
+check "changelog lists v0.1.3 first" "$?" "$(cat $WORK/changelog.json)"
 echo "== marker project and data-dir file =="
 python3 - "$JAR" <<'PY' > "$WORK/marker.env"
-import json, sys, urllib.request, http.cookiejar
-jar = http.cookiejar.MozillaCookieJar(sys.argv[1]); jar.load(ignore_discard=True, ignore_expires=True)
-opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+import json, sys, urllib.request
+cookie_token = ""
+for _line in open(sys.argv[1]):
+    if "__Host-oxploy_session" in _line:
+        cookie_token = _line.rstrip().split("\t")[-1]
+opener = urllib.request.build_opener()
 def call(method, path, body=None):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request("http://127.0.0.1:20061/api/v1" + path, data=data, method=method, headers={"content-type":"application/json"})
+    req = urllib.request.Request("http://127.0.0.1:20061/api/v1" + path, data=data, method=method, headers={"content-type":"application/json", "Cookie": "__Host-oxploy_session=" + cookie_token})
     with opener.open(req, timeout=30) as r:
         return json.loads(r.read() or b"{}")
 users = call("GET", "/users?limit=50")["data"]
@@ -140,6 +147,7 @@ print("PROJECT_ID=" + proj["id"])
 PY
 check "marker project created over the API" "$?" "marker flow failed"
 . "$WORK/marker.env"
+PROJECT_ID=${PROJECT_ID:-}
 echo "marker project: $PROJECT_ID"
 D exec oxploy sh -c "echo p16-marker > /etc/oxploy/p16-marker.txt"
 check "marker file written in data dir" "$?" "exec write failed"
@@ -185,24 +193,24 @@ check "panel healthy after recreate" "$?" "no health after recreate"
 D exec oxploy sh -c "cat /etc/oxploy/p16-marker.txt" 2>/dev/null | grep -q p16-marker
 check "data-dir marker survives container recreate" "$?" "marker missing after recreate"
 if [ "$V011" = "1" ]; then
-  echo "== upgrade to v0.1.1 through the panel update path =="
-  gh release view v0.1.1 -R hmziqagent/oxploy >/dev/null 2>&1 || gh release create v0.1.1 -R hmziqagent/oxploy --title "Oxploy v0.1.1" --generate-notes >/dev/null 2>&1
-  gh release view v0.1.1 -R hmziqagent/oxploy >/dev/null 2>&1
-  check "v0.1.1 GitHub release exists for the fork check" "$?" "gh release view v0.1.1 failed"
+  echo "== upgrade to v0.1.3 through the panel update path =="
+  gh release view v0.1.3 -R hmziqagent/oxploy >/dev/null 2>&1 || gh release create v0.1.3 -R hmziqagent/oxploy --title "Oxploy v0.1.3" --generate-notes >/dev/null 2>&1
+  gh release view v0.1.3 -R hmziqagent/oxploy >/dev/null 2>&1
+  check "v0.1.3 GitHub release exists for the fork check" "$?" "gh release view v0.1.3 failed"
   curl -fsS -m 20 -b "$JAR" -X POST -H "content-type: application/json" -d "{}" http://127.0.0.1:20061/api/v1/settings/update-data > "$WORK/update-data2.json" 2>/dev/null
   python3 - "$WORK/update-data2.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-ok = d.get("latestVersion") == "0.1.1" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.1" and d.get("updateAvailable") is True
+ok = d.get("latestVersion") == "0.1.3" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.3" and d.get("updateAvailable") is True
 print("update-data2:", d)
 sys.exit(0 if ok else 1)
 PY
-  check "update-data now offers v0.1.1 from the fork" "$?" "$(cat $WORK/update-data2.json)"
+  check "update-data now offers v0.1.3 from the fork" "$?" "$(cat $WORK/update-data2.json)"
   trigger_update "{}" | tee "$WORK/v011-start.txt"
   grep -q "202" "$WORK/v011-start.txt"
   check "upgrade accepted (202, image resolved by the panel)" "$?" "$(cat $WORK/v011-start.txt)"
   poll_outcome done 60
-  check "upgrade to v0.1.1 done" "$?" "outcome never became done"
+  check "upgrade to v0.1.3 done" "$?" "outcome never became done"
   wait_health
   check "panel healthy after upgrade" "$?" "no health after upgrade"
   login "$JAR"
@@ -210,13 +218,13 @@ PY
   check "marker project intact after upgrade" "$?" "GET project failed after upgrade"
   D exec oxploy sh -c "cat /etc/oxploy/p16-marker.txt" 2>/dev/null | grep -q p16-marker
   check "data-dir marker intact after upgrade" "$?" "marker missing after upgrade"
-  V011ID=$(D inspect --format "{{.Id}}" ghcr.io/hmziqagent/oxploy:v0.1.1)
+  V011ID=$(D inspect --format "{{.Id}}" ghcr.io/hmziqagent/oxploy:v0.1.3)
   PANELIMG=$(D inspect oxploy --format "{{.Image}}")
   if [ "$PANELIMG" = "$V011ID" ]; then res=0; else res=1; fi
-  check "panel now runs the v0.1.1 image" "$res" "panel image $PANELIMG != v0.1.1 $V011ID"
+  check "panel now runs the v0.1.3 image" "$res" "panel image $PANELIMG != v0.1.3 $V011ID"
 else
-  skip "upgrade to v0.1.1" "v0.1.1 image not pullable at script start"
-  skip "panel now runs the v0.1.1 image" "v0.1.1 image not pullable at script start"
+  skip "upgrade to v0.1.3" "v0.1.3 image not pullable at script start"
+  skip "panel now runs the v0.1.3 image" "v0.1.3 image not pullable at script start"
 fi
 echo "== SUMMARY passes=$PASSN fails=$FAILN skips=$SKIPN =="
 if [ "$FAILN" = "0" ]; then exit 0; else exit 1; fi

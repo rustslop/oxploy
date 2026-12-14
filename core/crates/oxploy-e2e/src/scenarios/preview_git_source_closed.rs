@@ -19,6 +19,22 @@ use crate::git::DOCKERFILE_REPO;
 /// The manual webhook secret both applications keep.
 const MANUAL_SECRET: &str = "manual-secret-1";
 
+/// Deliver a webhook the way GitHub would: the public webhook routes
+/// are rate limited per address (burst 5), and this scenario's four
+/// opened webhooks land inside that burst, so a delivery can answer
+/// 429. GitHub retries deliveries on a non-2xx answer; retry here too.
+async fn deliver(env: &Env, payload: &Value) -> Result<(u16, String), Failure> {
+    for attempt in 0..8 {
+        let (status, body) =
+            github_webhook_signed(env, MANUAL_SECRET, "pull_request", payload).await?;
+        if status != 429 || attempt == 7 {
+            return Ok((status, body));
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+    Err(Failure::new("the webhook delivery never answered"))
+}
+
 /// Open a preview by manual-secret webhook and return its row.
 async fn open_preview(
     env: &Env,
@@ -40,7 +56,7 @@ async fn open_preview(
         owner: "org",
         repo: "api",
     });
-    let (status, _) = github_webhook_signed(env, MANUAL_SECRET, "pull_request", &payload).await?;
+    let (status, _) = deliver(env, &payload).await?;
     if status != 200 {
         return Err(Failure::new(format!("the opened webhook answered {status}")));
     }
@@ -140,8 +156,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 repo: "api",
             });
 
-            let (status, _) =
-                github_webhook_signed(env, MANUAL_SECRET, "pull_request", &payload).await?;
+            let (status, _) = deliver(env, &payload).await?;
 
             env.eq("the closed webhook answers 200", &status, &200);
         }

@@ -17,8 +17,16 @@ test("the Builds page of the stack environment and the Terminals page open", asy
 	const envId = envsList[0]?.id;
 	expect(envId, "the project has an environment").toBeTruthy();
 
+	const containers = await page.request.get(`${stack.url}/api/v1/docker/containers`);
+	const containerBody = (await containers.json().catch(() => null)) as
+		| { data?: { Id?: string; Names?: string[] }[] }
+		| { Id?: string; Names?: string[] }[]
+		| null;
+	const containerRows = Array.isArray(containerBody) ? containerBody : (containerBody?.data ?? []);
+	const traefik = containerRows.find((row) => (row.Names ?? []).some((n) => n.includes("traefik")));
+	expect(traefik?.Id, "the proxy container is listed").toBeTruthy();
 	const executed = await page.request.post(`${stack.url}/api/v1/terminals/execute`, {
-		data: { command: "echo e2e-terminal-proof", server_id: "local" },
+		data: { command: "echo e2e-terminal-proof", container_id: traefik!.Id },
 	});
 	expect(executed.ok(), await executed.text()).toBe(true);
 	const executedBody = (await executed.json()) as { stdout?: string; exit_code?: number | null };

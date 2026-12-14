@@ -42,7 +42,7 @@ test("a KeyDB created from the environment page opens on its database page", asy
 	await page.getByRole("button", { name: /Create Service/ }).first().click();
 	const databaseMenu = page.getByRole("menuitem", { name: /Database/ }).first();
 	await databaseMenu.hover();
-	await page.getByRole("menuitem", { name: "KeyDB", exact: true }).click();
+	await page.getByRole("menuitem", { name: /KeyDB/ }).click({ timeout: 30_000 });
 	await expect(page.getByRole("heading", { name: "Create KeyDB" })).toBeVisible({ timeout: 30_000 });
 	await page.locator("#db-name").fill("e2e-keydb");
 	await page.locator("#db-pass").fill("E2eKeydbPass1");

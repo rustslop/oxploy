@@ -44,4 +44,8 @@ test("a schedule made through the API runs and lists its run", async ({ page }) 
 	await page.getByRole("button", { name: "Runs of E2E schedule" }).click();
 	await expect(page.getByRole("heading", { name: "Runs", exact: true })).toBeVisible();
 	await expect(page.getByText("This schedule has not run yet.")).toBeHidden({ timeout: 30_000 });
+
+	// Stop the every-minute cron so it does not keep redeploying through the later specs.
+	const removed = await page.request.delete(`${stack.url}/api/v1/schedules/${schedule.id}`);
+	expect(removed.ok(), await removed.text()).toBe(true);
 });

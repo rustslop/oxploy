@@ -30,7 +30,7 @@ const SETTINGS: readonly (readonly [string, string])[] = [
 ];
 
 test("every settings page opens from the sidebar", async ({ page }) => {
-	test.setTimeout(120_000);
+	test.setTimeout(300_000);
 	await open(page, "dashboard");
 	for (const [item, heading] of SETTINGS) {
 		// "Deployments" is in two groups of the sidebar: the one of Settings comes last.

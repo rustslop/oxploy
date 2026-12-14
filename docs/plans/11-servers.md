@@ -103,7 +103,7 @@
 - **Verify:** `just e2e provision_matrix`
 - **Size:** L
 - **Implemented:** 2026-12-07. Verification is deferred to the final pass (D-21). The `provision_matrix` scenario and its six images with `sshd` are not written yet: that is the test the Do text asks for. Check first that provisioning then `validate` pass on Ubuntu, Debian, Fedora, Alma, Rocky and Alpine, that a second provisioning changes nothing, that a `build` server ends with `git-lfs`, `nixpacks`, `railpack` and `pack`, and that a deploy server ends with its proxy running.
-- **Blocked:** docker: on the test bed, `POST /servers/{id}/setup-server` failed with node B's sshd denying streamlocal Docker-socket forwarding. On GitHub's native Docker (run 49233427695, 2026-12-14) provisioning, idempotent rerun and validate all passed on the Alpine node B; only the proxy step failed, writing its config to the panel's data path over SFTP instead of the server's `/etc/oxploy` (now fixed; rerun pending). Ubuntu, Debian, Fedora, Alma and Rocky still owe a real run.
+- **Blocked:** docker: on the test bed, `POST /servers/{id}/setup-server` failed with node B's sshd denying streamlocal Docker-socket forwarding. On GitHub's native Docker (run 49233427695, 2026-12-14) provisioning, idempotent rerun and validate all passed on the Alpine node B; only the proxy step failed, writing its config to the panel's data path over SFTP instead of the server's `/etc/oxploy` (now fixed, with the SFTP upload creating files instead of WRITE-only opens; rerun pending). Ubuntu, Debian, Fedora, Alma and Rocky still owe a real run.
 
 ### P11.S03 — Server security tools
 - **Features:** SRV-006, SRV-007, SRV-008, SRV-009

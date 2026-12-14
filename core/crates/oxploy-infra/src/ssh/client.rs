@@ -470,11 +470,17 @@ impl SshClient {
         SftpSession::new(channel.into_stream()).await.map_err(|e| InfraError::Sftp(Box::new(e)))
     }
 
-    /// Upload a file via SFTP.
+    /// Upload a file via SFTP, creating it where it is not there.
+    ///
+    /// `SftpSession::write` opens with `WRITE` alone, which its server
+    /// answers with no-such-file for a path not yet made; `create` adds
+    /// `CREATE | TRUNCATE`, which is what an upload means.
     #[instrument(skip(self, data))]
     pub async fn upload_file(&self, remote_path: &str, data: &[u8]) -> Result<(), InfraError> {
+        use tokio::io::AsyncWriteExt as _;
         let sftp = self.open_sftp().await?;
-        sftp.write(remote_path, data).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
+        let mut file = sftp.create(remote_path).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
+        file.write_all(data).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
         Ok(())
     }
 

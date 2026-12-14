@@ -8,7 +8,7 @@ use axum::http::{Request, StatusCode};
 use oxploy_api::routers;
 use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
-use oxploy_test_support::skip_without_database;
+use oxploy_test_support::{skip_without_database, skip_without_docker};
 use sea_orm::{ActiveModelTrait, Set};
 use serde_json::{Value, json};
 
@@ -288,6 +288,9 @@ async fn remote_servers_only_refuses_a_local_deploy() {
 
 #[tokio::test]
 async fn security_tools_answer_on_the_local_host() {
+    if skip_without_docker().await {
+        return;
+    }
     if skip_without_database().await {
         return;
     }
@@ -327,6 +330,9 @@ async fn security_tools_answer_on_the_local_host() {
 
 #[tokio::test]
 async fn patching_routes_validate_and_queue() {
+    if skip_without_docker().await {
+        return;
+    }
     if skip_without_database().await {
         return;
     }
@@ -607,6 +613,9 @@ async fn cloud_init_scripts_and_cloud_delete_guard() {
 
 #[tokio::test]
 async fn docker_tools_traversal_and_lookup() {
+    if skip_without_docker().await {
+        return;
+    }
     if skip_without_database().await {
         return;
     }
@@ -738,6 +747,9 @@ async fn terminal_sessions_local_and_validation() {
 
 #[tokio::test]
 async fn swarm_and_image_routes_reach_the_daemon() {
+    if skip_without_docker().await {
+        return;
+    }
     if skip_without_database().await {
         return;
     }

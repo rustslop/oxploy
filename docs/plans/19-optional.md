@@ -6,6 +6,8 @@
 
 **Rule:** nothing here starts without a yes on the matching [open decision](../decisions.md#open-decisions). Upstream features here still count on the scoreboard as ❌, so the numbers stay honest.
 
+**Owner decision, 2026-12-14:** no to all of them for now — billing and licensing (O-2), visual dashboards and traffic charts (O-3), GitHub Actions runners (O-4), translations, the cloud-only limits and the Kubernetes target. P19 stays post-1.0 and unbuilt; its eight features stay ❌ on purpose. The pass finishes P00–P18 first, then P20–P26.
+
 ## Feature status
 
 ### In Dokploy or Coolify

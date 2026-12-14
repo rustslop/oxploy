@@ -182,6 +182,9 @@ pub struct CreateCompose {
     pub project_id: String,
     /// `raw` for compose text kept by Oxploy, `git` for a repository.
     pub compose_source_type: Option<String>,
+    /// The server to deploy on, when it is not the local one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
 }
 
 /// `PATCH /compose/{id}`.
@@ -212,6 +215,9 @@ pub struct CreateDatabase {
     pub database_root_password: Option<String>,
     /// The environment it belongs to.
     pub environment_id: String,
+    /// The server to deploy on, when it is not the local one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
     /// LibSQL: `primary` (what an image starts by default) or `replica`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sqld_node: Option<String>,
@@ -627,11 +633,30 @@ impl ApiClient {
         body: Option<String>,
         timeout: Duration,
     ) -> Result<Response, E2eError> {
+        self.send_with_headers(method, path, body, timeout, &[]).await
+    }
+
+    /// Send one request with extra headers (a step-up grant, a bearer key).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn send_with_headers(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<String>,
+        timeout: Duration,
+        headers: &[(&str, &str)],
+    ) -> Result<Response, E2eError> {
         let url =
             self.base.join(path).map_err(|error| E2eError::Other(format!("{path}: {error}")))?;
         let mut request = self.http.request(method, url).timeout(timeout);
         if let Some(cookie) = &self.cookie {
             request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
         if let Some(body) = body {
             request = request.header(CONTENT_TYPE, "application/json").body(body);
@@ -705,6 +730,38 @@ impl ApiClient {
             .map(str::to_owned);
         let body = response.text().await?;
         Ok(Response { status, body, set_cookie })
+    }
+
+    /// `PUT path` with a JSON body.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn put(&self, path: &str, body: Value) -> Result<Response, E2eError> {
+        self.send(Method::PUT, path, Some(body.to_string()), DEFAULT_TIMEOUT).await
+    }
+
+    /// `DELETE path`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn delete(&self, path: &str) -> Result<Response, E2eError> {
+        self.send(Method::DELETE, path, None, DEFAULT_TIMEOUT).await
+    }
+
+    /// `DELETE path` with one extra header (the step-up grant, P14.S11).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn delete_with_header(
+        &self,
+        path: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<Response, E2eError> {
+        self.send_with_headers(Method::DELETE, path, None, DEFAULT_TIMEOUT, &[(name, value)]).await
     }
 
     async fn change(

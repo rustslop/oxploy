@@ -6,12 +6,12 @@ These live in `ref/`, which git ignores. Run `scripts/sync_refs.sh` to get them 
 
 | Project | Pinned commit | Date | Language | License | What we may do |
 |---|---|---|---|---|---|
-| [Dokploy](https://github.com/Dokploy/dokploy) | `fe9ae2a7db` | 2026-11-04 | TypeScript | Apache-2.0, except `/proprietary` | Reuse with attribution outside `/proprietary`. **`/proprietary` is source-available: do not read it to copy or translate** |
-| [Coolify](https://github.com/coollabsio/coolify) | `8cbc55b3ca` | 2026-11-04 | PHP | Apache-2.0 | Reuse with attribution, including service templates |
-| [Temps](https://github.com/gotempsh/temps) | `46aa31f3f1` | 2026-11-04 | Rust | MIT or Apache-2.0 | Reuse with attribution |
+| [Dokploy](https://github.com/Dokploy/dokploy) | `93d683c251` | 2026-12-14 | TypeScript | Apache-2.0, except `/proprietary` | Reuse with attribution outside `/proprietary`. **`/proprietary` is source-available: do not read it to copy or translate** |
+| [Coolify](https://github.com/coollabsio/coolify) | `3d00c4a8e9` | 2026-12-14 | PHP | Apache-2.0 | Reuse with attribution, including service templates |
+| [Temps](https://github.com/gotempsh/temps) | `50e878633a` | 2026-12-14 | Rust | MIT or Apache-2.0 | Reuse with attribution |
 | [Ployer](https://github.com/nusendra/ployer) | `4fba4409f5` | 2026-10-30 | Rust | MIT (per `Cargo.toml`; no LICENSE file) | Ideas now. Confirm the license before copying code |
-| [Komodo](https://github.com/moghtech/komodo) | `780ac68b99` | 2026-09-01 | Rust | GPL-3.0 | **Ideas only. No code** |
-| [Pier](https://github.com/joveptesg/Pier) | `cc613fb416` | 2026-10-24 | Rust | AGPL-3.0 | **Ideas only. No code or templates** |
+| [Komodo](https://github.com/moghtech/komodo) | `92fd75dedf` | 2026-12-14 | Rust | GPL-3.0 | **Ideas only. No code** |
+| [Pier](https://github.com/joveptesg/Pier) | `cb9c8ce09e` | 2026-12-14 | Rust | AGPL-3.0 | **Ideas only. No code or templates** |
 
 Dokploy's `/proprietary` directories are `apps/dokploy/server/api/routers/proprietary`, `apps/dokploy/components/proprietary` and `packages/server/src/services/proprietary`. They cover audit logs, custom roles, forward auth, license keys, SCIM, SSO and whitelabel. See [D-12](decisions.md#locked-decisions).
 

@@ -186,9 +186,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let mut soak_status = 0;
         for batch in 0..10 {
             let base = now - 6_000_000 + i64::from(batch * 500) * 1000;
-            let ticks: Vec<Value> = (0..500)
-                .map(|i| tick(base + i64::from(i) * 1000, &short, 20.0))
-                .collect();
+            let ticks: Vec<Value> =
+                (0..500).map(|i| tick(base + i64::from(i) * 1000, &short, 20.0)).collect();
             soak_status = post_batch(env, &server.id, &token, &ticks).await;
             if soak_status != 200 {
                 break;

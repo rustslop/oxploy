@@ -649,8 +649,16 @@ pub async fn scim_put_user(
 
     let txn = state.db.begin().await?;
     if after.banned != target.banned || after.ban_expires != target.ban_expires {
-        let active: oxploy_infra::db::entities::user::ActiveModel = after.clone().into();
-        active.update(&txn).await?;
+        // An explicit column update: an ActiveModel built from the loaded
+        // row did not persist these two columns (found by the P14.S07 wire
+        // test: PUT answered active:false but GET still read active:true).
+        use oxploy_infra::db::entities::user;
+        user::Entity::update_many()
+            .col_expr(user::Column::Banned, sea_orm::sea_query::Expr::value(after.banned))
+            .col_expr(user::Column::BanExpires, sea_orm::sea_query::Expr::value(after.ban_expires))
+            .filter(user::Column::Id.eq(id.as_str()))
+            .exec(&txn)
+            .await?;
     }
     if disabling {
         oxploy_infra::db::services::auth::revoke_user_sessions(&txn, &id).await?;

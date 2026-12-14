@@ -53,6 +53,11 @@ pub struct Ready {
     pub compose: String,
     /// A database in the project.
     pub database: String,
+    /// Where the proxy of the throwaway Docker host answers on this
+    /// machine: send a request here with a Host header to reach an
+    /// application through the proxy, as the scenarios do. Absent where the
+    /// host published no web port; the ready line then carries no proxy field.
+    pub proxy: Option<String>,
 }
 
 impl Ready {
@@ -67,6 +72,7 @@ impl Ready {
             application: APPLICATION.to_owned(),
             compose: COMPOSE.to_owned(),
             database: DATABASE.to_owned(),
+            proxy: env.traefik().map(|addr| format!("http://{addr}")),
         }
     }
 
@@ -75,7 +81,7 @@ impl Ready {
     /// the admin's password, so it is not for a log that others can read.
     #[must_use]
     pub fn line(&self) -> String {
-        format!(
+        let line = format!(
             "OXPLOY_E2E: stack ready url={} email={} password={} project={} application={} compose={} database={}",
             self.url,
             self.email,
@@ -84,7 +90,11 @@ impl Ready {
             self.application,
             self.compose,
             self.database
-        )
+        );
+        match &self.proxy {
+            Some(proxy) => format!("{line} proxy={proxy}"),
+            None => line,
+        }
     }
 }
 
@@ -163,6 +173,7 @@ async fn seed(env: &mut Env) -> Result<(), Failure> {
             name: COMPOSE.to_owned(),
             project_id: project.clone(),
             compose_source_type: Some("raw".to_owned()),
+            ..CreateCompose::default()
         })
         .await
         .map(|answer| answer.id),
@@ -322,7 +333,7 @@ mod tests {
     /// this line is the one place it is written.
     const LINE: &str = "OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com \
                         password=made-up-for-this-line project=browser application=browser-app \
-                        compose=browser-compose database=browser-db";
+                        compose=browser-compose database=browser-db proxy=http://127.0.0.1:8080";
 
     fn stand_in(bind: Option<&str>, admin_dir: Option<&Path>) -> (Options, tempfile::TempDir) {
         let root = tempfile::tempdir().unwrap();
@@ -354,7 +365,10 @@ mod tests {
         let (options, _root) = stand_in(Some("0.0.0.0:3000"), None);
         let (out, _) = Out::buffer();
         let env = Env::new(&options, out).unwrap();
-        let ready = Ready::of(&env);
+        let mut ready = Ready::of(&env);
+        // A stand-in environment never starts its Docker host, so it has no
+        // published proxy port; the fixture's is the one a real stack carries.
+        ready.proxy = Some("http://127.0.0.1:8080".to_owned());
         // The password is the one this run made up, and the line carries it whole: the browser
         // suite has no other way to learn it.
         assert_eq!(ready.password, env.admin_password());

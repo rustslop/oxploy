@@ -157,10 +157,13 @@ pub const FEATURE_MATURITY: &[FeatureMaturity] = &[
          is registered as waiting for P02.S06, so no scenario that must pass covers a queue \
          under a crash.",
     ),
-    beta(
+    feature(
         "roles-and-permissions",
-        "Organizations, custom roles and API keys are built, but `rbac_denied` is registered \
-         as waiting for P14.S01, so no scenario that must pass covers a member who is refused.",
+        Maturity::Stable,
+        "Organizations, custom roles and API keys are built; a member narrowed to one \
+         project is refused (404) on another project's page, applications and deploys, \
+         and its project list leaves the other project out.",
+        &["rbac_denied"],
     ),
     beta(
         "proxy-and-domains",

@@ -584,7 +584,7 @@ async fn restore_mysql<R: AsyncRead + Unpin + Send>(
     let (result, bytes_restored) = run_tool(
         docker,
         container_id,
-        &["mysql", "-u", "root", database],
+        &["mysql", "-h", "127.0.0.1", "-u", "root", database],
         &password_env(password),
         reader,
         log_path,
@@ -621,7 +621,7 @@ async fn restore_mariadb<R: AsyncRead + Unpin + Send>(
     let (result, bytes_restored) = run_tool(
         docker,
         container_id,
-        &["mariadb", "-u", username, database],
+        &["mariadb", "-h", "127.0.0.1", "-u", username, database],
         &password_env(password),
         reader,
         log_path,

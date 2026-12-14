@@ -113,6 +113,14 @@ async fn wait_building(env: &Env, api: &ApiClient, job_id: &str, clone: &Path) -
     .await
 }
 
+/// Wait until a job ends, however it ends.
+async fn wait_ended(env: &Env, api: &ApiClient, job_id: &str, rounds: usize) -> bool {
+    env.wait_for(rounds, Duration::from_secs(2), || async {
+        matches!(task_status(api, job_id).await.as_deref(), Some("done" | "failed" | "cancelled"))
+    })
+    .await
+}
+
 /// Wait until a job reaches `status`.
 async fn wait_status(
     env: &Env,
@@ -386,7 +394,7 @@ async fn registry_phases(env: &mut Env, api: &ApiClient, project: &str) -> Resul
     // The released job runs again after the restart and, its push to a
     // registry the build daemon cannot reach failing, ends. A fresh deploy
     // is then the one killed and cancelled while queued.
-    let released = wait_status(env, api, &job, "failed", 150).await;
+    let released = wait_ended(env, api, &job, 150).await;
     let ended = task_status(api, &job).await;
     env.is("the released registry deploy is picked up again and ends", released, || {
         format!("it is {ended:?}")

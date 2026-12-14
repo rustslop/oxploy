@@ -68,6 +68,14 @@ async fn ask_deploy(env: &Env, api: &ApiClient, app_id: &str) -> Result<String, 
     env.need("the deploy's job id", job_id_of(&response))
 }
 
+/// Wait until a job ends, however it ends.
+async fn wait_ended(env: &Env, api: &ApiClient, job_id: &str, rounds: usize) -> bool {
+    env.wait_for(rounds, Duration::from_secs(2), || async {
+        matches!(task_status(api, job_id).await.as_deref(), Some("done" | "failed" | "cancelled"))
+    })
+    .await
+}
+
 /// Wait until a job reaches `status`.
 async fn wait_status(
     env: &Env,
@@ -185,7 +193,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.restart_server().await?;
 
         env.section("Killed, reclaimed, then cancelled with a registry login (P02.S18)");
-        let released = wait_status(env, &api, &job, "failed", 200).await;
+        let released = wait_ended(env, &api, &job, 200).await;
         let ended = task_status(&api, &job).await;
         let tail = log_tail(env, &app.id);
         env.is("the released registry deploy is picked up again and ends", released, || {

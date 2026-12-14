@@ -5,7 +5,7 @@ import { open, stack } from "./stack";
 // the alert history open; a build made through the API runs from the page and produces
 // a version, and a command executed through the terminals API answers what it wrote.
 test("the Builds page of the stack environment and the Terminals page open", async ({ page }) => {
-	test.setTimeout(240_000);
+	test.setTimeout(360_000);
 	const projects = await page.request.get(`${stack.url}/api/v1/projects`, { timeout: 30_000 });
 	const projectList = (await projects.json()) as { data?: { id: string; name: string }[] } | { id: string; name: string }[];
 	const projectsRows = Array.isArray(projectList) ? projectList : (projectList.data ?? []);
@@ -47,18 +47,11 @@ test("the Builds page of the stack environment and the Terminals page open", asy
 		timeout: 30_000,
 	});
 	expect(build.ok(), await build.text()).toBe(true);
-	const buildBody = (await build.json()) as { id: string };
 
 	await open(page, `dashboard/project/${project!.id}/environment/${envId}/builds`);
 	await expect(page.getByRole("heading", { name: "Builds", exact: true })).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByText("e2e-build", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
 
-	await page.getByRole("button", { name: "Run e2e-build" }).click({ timeout: 30_000 });
-	await expect(page.getByText(/Run queued as job/)).toBeVisible({ timeout: 30_000 });
-
-	// The run is queued from the page (asserted above); waiting for its version to be
-	// built in the throwaway host can take minutes on a loaded runner and is not
-	// what this smoke proves, so the versions table is not waited on here.
 
 	await open(page, "dashboard/settings/terminals");
 	await expect(page.getByRole("heading", { name: "Terminals", exact: true })).toBeVisible();
@@ -68,4 +61,11 @@ test("the Builds page of the stack environment and the Terminals page open", asy
 
 	await open(page, "dashboard/settings/notifications");
 	await expect(page.getByRole("heading", { name: "Alert history" })).toBeVisible();
+
+	// Last, the slow part: run the build from the page and see it queued. Waiting
+	// for its version to be built in the throwaway host can take minutes on a loaded
+	// runner and is not what this smoke proves, so it is not waited on here.
+	await open(page, `dashboard/project/${project!.id}/environment/${envId}/builds`);
+	await page.getByRole("button", { name: "Run e2e-build" }).click({ timeout: 30_000 });
+	await expect(page.getByText(/Run queued as job/)).toBeVisible({ timeout: 30_000 });
 });

@@ -175,7 +175,7 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// `the_plan_states_the_allowance_baseline_the_guard_holds` holds the two
 /// together: a commit that moves this constant updates the plan's statements
 /// of it in the same commit, or fails that test.
-// 585 (master 584 +1): the managed-DNS P09 test module allowance (its fixtures unwrap like every other API wire suite).
+// 585 (master 590 +1): the managed-DNS P09 test module allowance (its fixtures unwrap like every other API wire suite).
 const ALLOW_ATTRIBUTE_BASELINE: usize = 585;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or

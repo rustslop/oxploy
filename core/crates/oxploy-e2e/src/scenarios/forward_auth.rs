@@ -1,5 +1,6 @@
 //! Forward auth (P09.S04, S16, S19): an unauthenticated request to a
 //! protected domain redirects to sign in at the auth service; after
+//!
 //! signing in through the OIDC provider the app answers with the
 //! user's headers set. On Caddy the auth service is deployed with an
 //! uploaded certificate.
@@ -81,36 +82,37 @@ async fn via_proxy(
         .collect();
     // Caddy answers a plain-HTTP request for an HTTPS site with a
     // 308 to the same address over HTTPS: follow it there, by SNI.
-    if status == 308 && location.starts_with("https://") && env.proxy() == "caddy" {
-        if let Ok(tls) = reqwest::Client::builder()
+    if status == 308
+        && location.starts_with("https://")
+        && env.proxy() == "caddy"
+        && let Ok(tls) = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .danger_accept_invalid_certs(true)
             .resolve(host, env.traefik_secure().unwrap_or(proxy))
             .build()
-        {
-            let mut retry = tls.get(&location);
-            if !cookies.is_empty() {
-                retry = retry.header(reqwest::header::COOKIE, cookies.join("; "));
-            }
-            if let Ok(second) = retry.send().await {
-                let status = second.status().as_u16();
-                let location = second
-                    .headers()
-                    .get(reqwest::header::LOCATION)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default()
-                    .to_owned();
-                let cookies: Vec<String> = second
-                    .headers()
-                    .get_all(reqwest::header::SET_COOKIE)
-                    .iter()
-                    .filter_map(|v| v.to_str().ok())
-                    .filter_map(|v| v.split(';').next())
-                    .map(|pair| pair.trim().to_owned())
-                    .collect();
-                let body = second.text().await.unwrap_or_default();
-                return Answer { status, location, body, cookies };
-            }
+    {
+        let mut retry = tls.get(&location);
+        if !cookies.is_empty() {
+            retry = retry.header(reqwest::header::COOKIE, cookies.join("; "));
+        }
+        if let Ok(second) = retry.send().await {
+            let status = second.status().as_u16();
+            let location = second
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            let cookies: Vec<String> = second
+                .headers()
+                .get_all(reqwest::header::SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .filter_map(|v| v.split(';').next())
+                .map(|pair| pair.trim().to_owned())
+                .collect();
+            let body = second.text().await.unwrap_or_default();
+            return Answer { status, location, body, cookies };
         }
     }
     let body = response.text().await.unwrap_or_default();
@@ -281,7 +283,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             matches!(first.status, 301 | 302 | 401)
                 && (first.location.contains("oauth2/start")
                     || first.location.contains("/authorize")),
-            || format!("lines={app_lines:?} status {} location {}; caddy logs: {caddy_logs}; adapt tail: {adapt_tail}", first.status, first.location,),
+            || format!("lines={app_lines:?} status {} location {}; caddy logs: {caddy_logs}; adapt tail: {adapt_tail}", first.status, first.location)
         );
         // The auth service either sends the browser to /oauth2/start
         // (Traefik's errors page, Caddy's handle_response) or, for the

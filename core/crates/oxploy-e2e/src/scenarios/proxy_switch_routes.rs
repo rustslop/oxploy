@@ -1,5 +1,6 @@
 //! Proxy switch routes (P09.S31): with a running preview and the auth
 //! service deployed on Traefik, switching the server's proxy to Caddy
+//!
 //! removes their Traefik files, writes their Caddy sites, and both
 //! answer through the new proxy with no reconcile.
 
@@ -135,7 +136,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let dyn_dir = env.data_dir().join("traefik").join("dynamic");
         let sites_dir = env.data_dir().join("caddy").join("sites");
         let has = |dir: &std::path::Path, needle: &str| -> bool {
-            std::fs::read_dir(dir).ok().is_some_and(|entries| {
+            std::fs::read_dir(dir).is_ok_and(|entries| {
                 entries
                     .flatten()
                     .any(|e| e.file_name().to_string_lossy().to_lowercase().contains(needle))
@@ -182,12 +183,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             {
                 Ok(r) => {
                     status = r.status().as_u16();
-                    location = r
-                        .headers()
+                    r.headers()
                         .get(reqwest::header::LOCATION)
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or_default()
-                        .to_owned();
+                        .clone_into(&mut location);
                 }
                 Err(e) => {
                     status = 0;

@@ -3,7 +3,9 @@
 //! an address change and deleted across an address-family change at
 //! the fake provider, through the real HTTP surface on real Postgres.
 
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, dead_code)]
+#[allow(dead_code)]
+#[path = "common/mod.rs"]
 mod common;
 
 use std::sync::{Arc, Mutex};
@@ -12,7 +14,7 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State as AxumState},
     http::StatusCode,
-    routing::{get, post},
+    routing::get,
 };
 use common::{call, cast};
 use serde_json::{Value, json};
@@ -31,7 +33,7 @@ fn record_json(id: &str, zone: &str, body: &Value) -> Value {
         "type": body.get("type").and_then(Value::as_str).unwrap_or("A"),
         "name": body.get("name").and_then(Value::as_str).unwrap_or(""),
         "content": body.get("content").and_then(Value::as_str).unwrap_or(""),
-        "ttl": body.get("ttl").cloned().unwrap_or(json!(1)),
+        "ttl": body.get("ttl").cloned().unwrap_or_else(|| json!(1)),
         "proxied": body.get("proxied").cloned().unwrap_or(json!(false)),
         "comment": body.get("comment").cloned().unwrap_or(Value::Null),
     })
@@ -56,7 +58,10 @@ async fn list_records(
     if let Some(hold) = hold {
         hold.notified().await;
     }
-    let all = fake.records.lock().unwrap().clone();
+    let all = {
+        let guard = fake.records.lock().unwrap();
+        guard.clone()
+    };
     let name = query.get("name").cloned().unwrap_or_default();
     let of_type = query.get("type").cloned();
     let filtered: Vec<Value> = all
@@ -77,7 +82,10 @@ async fn create_record(
 ) -> Json<Value> {
     let id = format!("rec-{}", fake.records.lock().unwrap().len() + 1);
     let stored = record_json(&id, &zone, &body);
-    fake.records.lock().unwrap().push(stored.clone());
+    {
+        let mut guard = fake.records.lock().unwrap();
+        guard.push(stored.clone());
+    }
     Json(json!({ "success": true, "result": stored }))
 }
 
@@ -85,7 +93,10 @@ async fn get_record(
     AxumState(fake): AxumState<Fake>,
     Path((zone, id)): Path<(String, String)>,
 ) -> (StatusCode, Json<Value>) {
-    let all = fake.records.lock().unwrap().clone();
+    let all = {
+        let guard = fake.records.lock().unwrap();
+        guard.clone()
+    };
     match all.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str())) {
         Some(found) if found.get("zone_id").and_then(Value::as_str) == Some(zone.as_str()) => {
             (StatusCode::OK, Json(json!({ "success": true, "result": found })))
@@ -102,43 +113,52 @@ async fn patch_record(
     Path((zone, id)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    let mut all = fake.records.lock().unwrap();
-    let Some(slot) =
-        all.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str()))
-    else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "success": false, "errors": [{ "message": "not found" }] })),
-        );
+    let found = {
+        let mut all = fake.records.lock().unwrap();
+        all.iter_mut().find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str())).map(
+            |slot| {
+                if let Some(v) = body.get("content") {
+                    slot["content"] = v.clone();
+                }
+                if let Some(v) = body.get("comment") {
+                    slot["comment"] = v.clone();
+                }
+                if let Some(v) = body.get("name") {
+                    slot["name"] = v.clone();
+                }
+                if let Some(v) = body.get("ttl") {
+                    slot["ttl"] = v.clone();
+                }
+                if let Some(v) = body.get("proxied") {
+                    slot["proxied"] = v.clone();
+                }
+                slot.clone()
+            },
+        )
     };
     let _ = &zone;
-    if let Some(v) = body.get("content") {
-        slot["content"] = v.clone();
-    }
-    if let Some(v) = body.get("comment") {
-        slot["comment"] = v.clone();
-    }
-    if let Some(v) = body.get("name") {
-        slot["name"] = v.clone();
-    }
-    if let Some(v) = body.get("ttl") {
-        slot["ttl"] = v.clone();
-    }
-    if let Some(v) = body.get("proxied") {
-        slot["proxied"] = v.clone();
-    }
-    let found = slot.clone();
-    (StatusCode::OK, Json(json!({ "success": true, "result": found })))
+    found.map_or_else(
+        || {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "success": false, "errors": [{ "message": "not found" }] })),
+            )
+        },
+        |found| (StatusCode::OK, Json(json!({ "success": true, "result": found }))),
+    )
 }
 
 async fn delete_record(
     AxumState(fake): AxumState<Fake>,
     Path((_zone, id)): Path<(String, String)>,
 ) -> (StatusCode, Json<Value>) {
-    let mut all = fake.records.lock().unwrap();
-    let before = all.len();
-    all.retain(|r| r.get("id").and_then(Value::as_str) != Some(id.as_str()));
-    if all.len() == before {
+    let removed = {
+        let mut all = fake.records.lock().unwrap();
+        let before = all.len();
+        all.retain(|r| r.get("id").and_then(Value::as_str) != Some(id.as_str()));
+        all.len() != before
+    };
+    if !removed {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "success": false, "errors": [{ "message": "not found" }] })),
@@ -152,7 +172,6 @@ struct Fixture {
     token: String,
     org: String,
     app: String,
-    provider: String,
     fake: Fake,
 }
 
@@ -217,24 +236,12 @@ async fn fixture() -> Fixture {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{synced}");
-    Fixture {
-        state,
-        token: cast.owner1_token,
-        org: cast.org1,
-        app: cast.app_p1_e1,
-        provider: provider_id,
-        fake,
-    }
+    Fixture { state, token: cast.owner1_token, org: cast.org1, app: cast.app_p1_e1, fake }
 }
 
 fn records_at(fake: &Fake, name: &str) -> Vec<Value> {
-    fake.records
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|r| r.get("name").and_then(Value::as_str) == Some(name))
-        .cloned()
-        .collect()
+    let guard = fake.records.lock().unwrap();
+    guard.iter().filter(|r| r.get("name").and_then(Value::as_str) == Some(name)).cloned().collect()
 }
 
 async fn create_domain(fx: &Fixture, host: &str) -> (StatusCode, Value) {
@@ -295,7 +302,7 @@ async fn managed_dns_makes_references_and_releases_records() {
         call(&fx.state, "DELETE", &format!("/domains/{app_domain_id}"), Some(&fx.token), None)
             .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(records_at(&fx.fake, "app.example.com").is_empty());
+    assert_eq!(records_at(&fx.fake, "app.example.com").len(), 0);
     let (status, _) =
         call(&fx.state, "DELETE", &format!("/domains/{hand_id}"), Some(&fx.token), None).await;
     assert_eq!(status, StatusCode::OK);

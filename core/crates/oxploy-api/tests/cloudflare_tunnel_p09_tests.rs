@@ -7,7 +7,9 @@
 //! before it stand), while disable runs to completion with no token
 //! stored (no connector was ever started).
 
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, dead_code)]
+#[allow(dead_code)]
+#[path = "common/mod.rs"]
 mod common;
 
 use std::sync::{Arc, Mutex};
@@ -114,7 +116,7 @@ async fn create_record(
 ) -> Json<Value> {
     fake.calls.lock().unwrap().push(format!("POST /zones/{zone}/dns_records {body}"));
     let stored = json!({
-        "id": "rec-tun", "zone_id": zone, "type": body.get("type").cloned().unwrap_or(json!("CNAME")),
+        "id": "rec-tun", "zone_id": zone, "type": body.get("type").cloned().unwrap_or_else(|| json!("CNAME")),
         "name": body.get("name").cloned().unwrap_or(Value::Null),
         "content": body.get("content").cloned().unwrap_or(Value::Null),
         "ttl": 1, "proxied": body.get("proxied").cloned().unwrap_or(json!(true)),
@@ -151,13 +153,15 @@ async fn get_record(
     Path((_zone, id)): Path<(String, String)>,
 ) -> (StatusCode, Json<Value>) {
     let all = fake.records.lock().unwrap().clone();
-    match all.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str())) {
-        Some(found) => (StatusCode::OK, Json(json!({ "success": true, "result": found }))),
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "success": false, "errors": [{ "message": "not found" }] })),
-        ),
-    }
+    all.iter().find(|r| r.get("id").and_then(Value::as_str) == Some(id.as_str())).map_or_else(
+        || {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "success": false, "errors": [{ "message": "not found" }] })),
+            )
+        },
+        |found| (StatusCode::OK, Json(json!({ "success": true, "result": found }))),
+    )
 }
 
 async fn start_fake() -> (String, Fake) {
@@ -348,7 +352,6 @@ async fn tunnel_made_disable_deletes_record_and_tunnel_and_empties_the_row() {
             content: Set("tun1.cfargotunnel.com".to_owned()),
             owned: Set(true),
             created_at: Set("2026-12-14T00:00:00Z".to_owned()),
-            ..Default::default()
         }
         .insert(db)
         .await

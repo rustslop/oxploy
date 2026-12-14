@@ -1276,6 +1276,256 @@ pub async fn s3_answers(http: &reqwest::Client, s3: &str) -> bool {
     http.get(format!("{s3}/")).timeout(Duration::from_secs(2)).send().await.is_ok()
 }
 
+/// The fake OIDC provider's server program: discovery, JWKS, an
+/// authorize endpoint that approves at once.
+///
+/// A token endpoint signing a real RS256 id_token, and userinfo.
+/// Stdlib plus `cryptography` for the RSA signing oauth2-proxy
+/// verifies against the JWKS. The issuer string comes from
+/// `OIDC_ISSUER` so it can name the container.
+pub const FAKE_OIDC_PY: &str = r#"
+///
+import base64, json, os, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding
+
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+ISSUER = os.environ["OIDC_ISSUER"]
+STATE = {"nonce": "", "client_id": ""}
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+def jwt(payload):
+    head = b64u(json.dumps({"alg": "RS256", "kid": "fake-key", "typ": "JWT"}).encode())
+    body = b64u(json.dumps(payload).encode())
+    msg = f"{head}.{body}".encode()
+    sig = KEY.sign(msg, padding.PKCS1v15(), hashes.SHA256())
+    return f"{head}.{body}.{b64u(sig)}"
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def send_json(self, obj, code=200):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path == "/.well-known/openid-configuration":
+            self.send_json({
+                "issuer": ISSUER,
+                "authorization_endpoint": ISSUER + "/authorize",
+                "token_endpoint": ISSUER + "/token",
+                "userinfo_endpoint": ISSUER + "/userinfo",
+                "jwks_uri": ISSUER + "/jwks",
+                "id_token_signing_alg_values_supported": ["RS256"],
+                "response_types_supported": ["code"],
+                "subject_types_supported": ["public"],
+                "scopes_supported": ["openid", "email", "profile"],
+            })
+        elif u.path == "/jwks":
+            n = KEY.public_key().public_numbers()
+            def enc(v):
+                return b64u(v.to_bytes((v.bit_length() + 7) // 8, "big"))
+            self.send_json({"keys": [{
+                "kty": "RSA", "kid": "fake-key", "use": "sig", "alg": "RS256",
+                "n": enc(n.n), "e": enc(n.e),
+            }]})
+        elif u.path == "/authorize":
+            q = parse_qs(u.query)
+            STATE["nonce"] = q.get("nonce", [""])[0]
+            STATE["client_id"] = q.get("client_id", [""])[0]
+            redirect = q.get("redirect_uri", [""])[0]
+            state = q.get("state", [""])[0]
+            self.send_response(302)
+            self.send_header("Location", f"{redirect}?code=fake-code&state={state}")
+            self.end_headers()
+        elif u.path == "/userinfo":
+            self.send_json({"sub": "user-1", "email": "e2e@example.com", "name": "E2E User"})
+        else:
+            self.send_json({"error": "not found"}, 404)
+    def do_POST(self):
+        u = urlparse(self.path)
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length).decode()
+        form = parse_qs(raw)
+        if u.path == "/token":
+            now = int(time.time())
+            payload = {
+                "iss": ISSUER, "sub": "user-1",
+                "aud": form.get("client_id", [STATE["client_id"]])[0],
+                "exp": now + 3600, "iat": now, "nonce": STATE["nonce"],
+                "email": "e2e@example.com", "name": "E2E User",
+                "email_verified": True,
+            }
+            self.send_json({
+                "access_token": "fake-access", "id_token": jwt(payload),
+                "token_type": "Bearer", "expires_in": 3600, "scope": "openid email profile",
+            })
+        else:
+            self.send_json({"error": "not found"}, 404)
+
+ThreadingHTTPServer(("0.0.0.0", 18081), H).serve_forever()
+"#;
+
+/// Build (once per daemon) and start the fake OIDC provider on
+/// `oxploy-network`.
+///
+/// Returns `(issuer URL, published address)`: the issuer names the
+/// container for the auth service beside it, the published address
+/// is where this runner reaches its authorize endpoint from the host.
+pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr), Failure> {
+    let docker = env.inner().ok_or_else(|| Failure::new("no inner daemon"))?;
+    let image = "oxploy-e2e-fake-oidc:latest";
+    if docker.inspect_image(image).await.is_err() {
+        let dockerfile = "FROM python:3-alpine\nRUN pip install --no-cache-dir cryptography\nCOPY oidc.py /oidc.py\nCMD [\"python3\", \"/oidc.py\"]\n";
+        let mut archive = tar::Builder::new(Vec::new());
+        for (path, bytes) in
+            [("Dockerfile", dockerfile.as_bytes()), ("oidc.py", FAKE_OIDC_PY.as_bytes())]
+        {
+            let mut header = tar::Header::new_gnu();
+            header.set_path(path)?;
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            archive.append(&header, std::io::Cursor::new(bytes))?;
+        }
+        let context = archive.into_inner()?;
+        let options = bollard::query_parameters::BuildImageOptionsBuilder::default()
+            .dockerfile("Dockerfile")
+            .t(image)
+            .rm(true)
+            .build();
+        let body = bollard::body_full(axum::body::Bytes::from(context));
+        let mut stream = docker.build_image(options, None, Some(body));
+        while let Some(Ok(_event)) = futures_util::StreamExt::next(&mut stream).await {}
+        // A build that failed is caught by the inspect below.
+        if docker.inspect_image(image).await.is_err() {
+            return Err(Failure::new("building the fake OIDC image failed"));
+        }
+    }
+    // The issuer is a fixed address on the shared network, chosen
+    // from the subnet a first start reports: Docker's IPAM does not
+    // hand the same address back on a restart, and oauth2-proxy's
+    // discovery by container name hung where wget answered (its Go
+    // resolver and this network's IPv6 answer).
+    let first = crate::docker::start(
+        docker,
+        &crate::docker::Spec {
+            run_id: env.run_id().to_owned(),
+            role: "oidcfake",
+            image,
+            env: vec!["OIDC_ISSUER=http://127.0.0.1:18081".to_owned()],
+            cmd: Vec::new(),
+            privileged: false,
+            binds: Vec::new(),
+            ports: vec![18081],
+            network: Some("oxploy-network"),
+            static_ip: None,
+            fixed_ports: true,
+        },
+    )
+    .await?;
+    let probed =
+        first.address.ok_or_else(|| Failure::new("the fake OIDC reported no network address"))?;
+    let _ = docker
+        .remove_container(
+            &first.name,
+            Some(
+                bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                    .force(true)
+                    .build(),
+            ),
+        )
+        .await;
+    let std::net::IpAddr::V4(probed) = probed else {
+        return Err(Failure::new("the fake OIDC reported no IPv4 network address"));
+    };
+    let mut octets = probed.octets();
+    octets[3] = 50;
+    let static_ip = std::net::Ipv4Addr::from(octets).to_string();
+    let issuer = format!("http://{static_ip}:18081");
+    let _started = crate::docker::start(
+        docker,
+        &crate::docker::Spec {
+            run_id: env.run_id().to_owned(),
+            role: "oidcfake",
+            image,
+            env: vec![format!("OIDC_ISSUER={issuer}")],
+            cmd: Vec::new(),
+            privileged: false,
+            binds: Vec::new(),
+            ports: vec![18081],
+            network: Some("oxploy-network"),
+            static_ip: Some(&static_ip),
+            fixed_ports: true,
+        },
+    )
+    .await?;
+    let published =
+        env.oidc_port().ok_or_else(|| Failure::new("the throwaway host published no OIDC port"))?;
+    Ok((issuer, published))
+}
+/// The fake `cloudflared` program: `tunnel run` starts a metrics
+/// listener on `TUNNEL_METRICS`, `tunnel ready` answers from it.
+pub const FAKE_CLOUDFLARED_SH: &str = r##"#!/bin/sh
+///
+METRICS="${TUNNEL_METRICS:-127.0.0.1:60123}"
+for a in "$@"; do
+  case "$a" in *:*.*) METRICS="$a" ;; esac
+done
+case " $* " in
+  *" ready "*|*" ready")
+    wget -q -O /dev/null "http://$METRICS/" 2>/dev/null
+    exit $?
+    ;;
+esac
+PORT="${METRICS##*:}"
+python3 -m http.server "$PORT" >/dev/null 2>&1 &
+exec sleep 1000000
+"##;
+
+/// Build (once per daemon) the fake cloudflared image on `docker`.
+pub async fn ensure_cloudflared_fake(docker: &bollard::Docker) -> Result<(), Failure> {
+    let image = "oxploy-e2e-fake-cloudflared:latest";
+    if docker.inspect_image(image).await.is_ok() {
+        return Ok(());
+    }
+    let dockerfile = "FROM python:3-alpine\nCOPY cloudflared /usr/local/bin/cloudflared\nRUN chmod +x /usr/local/bin/cloudflared\nENTRYPOINT [\"/usr/local/bin/cloudflared\"]\n";
+    let mut archive = tar::Builder::new(Vec::new());
+    for (path, bytes) in
+        [("Dockerfile", dockerfile.as_bytes()), ("cloudflared", FAKE_CLOUDFLARED_SH.as_bytes())]
+    {
+        let mut header = tar::Header::new_gnu();
+        header.set_path(path)?;
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        archive.append(&header, std::io::Cursor::new(bytes))?;
+    }
+    let context = archive.into_inner()?;
+    let options = bollard::query_parameters::BuildImageOptionsBuilder::default()
+        .dockerfile("Dockerfile")
+        .t(image)
+        .rm(true)
+        .build();
+    let body = bollard::body_full(axum::body::Bytes::from(context));
+    let mut stream = docker.build_image(options, None, Some(body));
+    while let Some(Ok(_event)) = futures_util::StreamExt::next(&mut stream).await {}
+    // A build that failed is caught by the inspect below.
+    if docker.inspect_image(image).await.is_err() {
+        return Err(Failure::new("building the fake cloudflared image failed"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1561,248 +1811,4 @@ mod tests {
         let unfinished = ExecResult { exit_code: None, ..ExecResult::default() };
         assert_eq!(Verdict::read(&unfinished), Verdict::NotRun);
     }
-}
-/// The fake OIDC provider's server program: discovery, JWKS, an
-/// authorize endpoint that approves at once, a token endpoint signing
-/// a real RS256 id_token, and userinfo. Stdlib plus `cryptography` for
-/// the RSA signing oauth2-proxy verifies against the JWKS. The issuer
-/// string comes from `OIDC_ISSUER` so it can name the container.
-pub const FAKE_OIDC_PY: &str = r#"
-import base64, json, os, time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding
-
-KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-ISSUER = os.environ["OIDC_ISSUER"]
-STATE = {"nonce": "", "client_id": ""}
-
-def b64u(b):
-    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
-
-def jwt(payload):
-    head = b64u(json.dumps({"alg": "RS256", "kid": "fake-key", "typ": "JWT"}).encode())
-    body = b64u(json.dumps(payload).encode())
-    msg = f"{head}.{body}".encode()
-    sig = KEY.sign(msg, padding.PKCS1v15(), hashes.SHA256())
-    return f"{head}.{body}.{b64u(sig)}"
-
-class H(BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
-    def send_json(self, obj, code=200):
-        data = json.dumps(obj).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-    def do_GET(self):
-        u = urlparse(self.path)
-        if u.path == "/.well-known/openid-configuration":
-            self.send_json({
-                "issuer": ISSUER,
-                "authorization_endpoint": ISSUER + "/authorize",
-                "token_endpoint": ISSUER + "/token",
-                "userinfo_endpoint": ISSUER + "/userinfo",
-                "jwks_uri": ISSUER + "/jwks",
-                "id_token_signing_alg_values_supported": ["RS256"],
-                "response_types_supported": ["code"],
-                "subject_types_supported": ["public"],
-                "scopes_supported": ["openid", "email", "profile"],
-            })
-        elif u.path == "/jwks":
-            n = KEY.public_key().public_numbers()
-            def enc(v):
-                return b64u(v.to_bytes((v.bit_length() + 7) // 8, "big"))
-            self.send_json({"keys": [{
-                "kty": "RSA", "kid": "fake-key", "use": "sig", "alg": "RS256",
-                "n": enc(n.n), "e": enc(n.e),
-            }]})
-        elif u.path == "/authorize":
-            q = parse_qs(u.query)
-            STATE["nonce"] = q.get("nonce", [""])[0]
-            STATE["client_id"] = q.get("client_id", [""])[0]
-            redirect = q.get("redirect_uri", [""])[0]
-            state = q.get("state", [""])[0]
-            self.send_response(302)
-            self.send_header("Location", f"{redirect}?code=fake-code&state={state}")
-            self.end_headers()
-        elif u.path == "/userinfo":
-            self.send_json({"sub": "user-1", "email": "e2e@example.com", "name": "E2E User"})
-        else:
-            self.send_json({"error": "not found"}, 404)
-    def do_POST(self):
-        u = urlparse(self.path)
-        length = int(self.headers.get("Content-Length", "0"))
-        raw = self.rfile.read(length).decode()
-        form = parse_qs(raw)
-        if u.path == "/token":
-            now = int(time.time())
-            payload = {
-                "iss": ISSUER, "sub": "user-1",
-                "aud": form.get("client_id", [STATE["client_id"]])[0],
-                "exp": now + 3600, "iat": now, "nonce": STATE["nonce"],
-                "email": "e2e@example.com", "name": "E2E User",
-                "email_verified": True,
-            }
-            self.send_json({
-                "access_token": "fake-access", "id_token": jwt(payload),
-                "token_type": "Bearer", "expires_in": 3600, "scope": "openid email profile",
-            })
-        else:
-            self.send_json({"error": "not found"}, 404)
-
-ThreadingHTTPServer(("0.0.0.0", 18081), H).serve_forever()
-"#;
-
-/// Build (once per daemon) and start the fake OIDC provider on
-/// `oxploy-network`. Returns `(issuer URL, published address)`: the
-/// issuer names the container for the auth service beside it, the
-/// published address is where this runner reaches its authorize
-/// endpoint from the host.
-pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr), Failure> {
-    let docker = env.inner().ok_or_else(|| Failure::new("no inner daemon"))?;
-    let image = "oxploy-e2e-fake-oidc:latest";
-    if docker.inspect_image(image).await.is_err() {
-        let dockerfile = "FROM python:3-alpine\nRUN pip install --no-cache-dir cryptography\nCOPY oidc.py /oidc.py\nCMD [\"python3\", \"/oidc.py\"]\n";
-        let mut archive = tar::Builder::new(Vec::new());
-        for (path, bytes) in
-            [("Dockerfile", dockerfile.as_bytes()), ("oidc.py", FAKE_OIDC_PY.as_bytes())]
-        {
-            let mut header = tar::Header::new_gnu();
-            header.set_path(path)?;
-            header.set_size(bytes.len() as u64);
-            header.set_mode(0o644);
-            header.set_cksum();
-            archive.append(&header, std::io::Cursor::new(bytes))?;
-        }
-        let context = archive.into_inner()?;
-        let options = bollard::query_parameters::BuildImageOptionsBuilder::default()
-            .dockerfile("Dockerfile")
-            .t(image)
-            .rm(true)
-            .build();
-        let body = bollard::body_full(axum::body::Bytes::from(context));
-        let mut stream = docker.build_image(options, None, Some(body));
-        while let Some(Ok(_event)) = futures_util::StreamExt::next(&mut stream).await {}
-        // A build that failed is caught by the inspect below.
-        if docker.inspect_image(image).await.is_err() {
-            return Err(Failure::new("building the fake OIDC image failed"));
-        }
-    }
-    // The issuer is a fixed address on the shared network, chosen
-    // from the subnet a first start reports: Docker's IPAM does not
-    // hand the same address back on a restart, and oauth2-proxy's
-    // discovery by container name hung where wget answered (its Go
-    // resolver and this network's IPv6 answer).
-    let first = crate::docker::start(
-        docker,
-        &crate::docker::Spec {
-            run_id: env.run_id().to_owned(),
-            role: "oidcfake",
-            image,
-            env: vec!["OIDC_ISSUER=http://127.0.0.1:18081".to_owned()],
-            cmd: Vec::new(),
-            privileged: false,
-            binds: Vec::new(),
-            ports: vec![18081],
-            network: Some("oxploy-network"),
-            static_ip: None,
-            fixed_ports: true,
-        },
-    )
-    .await?;
-    let probed =
-        first.address.ok_or_else(|| Failure::new("the fake OIDC reported no network address"))?;
-    let _ = docker
-        .remove_container(
-            &first.name,
-            Some(
-                bollard::query_parameters::RemoveContainerOptionsBuilder::default()
-                    .force(true)
-                    .build(),
-            ),
-        )
-        .await;
-    let std::net::IpAddr::V4(probed) = probed else {
-        return Err(Failure::new("the fake OIDC reported no IPv4 network address"));
-    };
-    let mut octets = probed.octets();
-    octets[3] = 50;
-    let static_ip = std::net::Ipv4Addr::from(octets).to_string();
-    let issuer = format!("http://{static_ip}:18081");
-    let _started = crate::docker::start(
-        docker,
-        &crate::docker::Spec {
-            run_id: env.run_id().to_owned(),
-            role: "oidcfake",
-            image,
-            env: vec![format!("OIDC_ISSUER={issuer}")],
-            cmd: Vec::new(),
-            privileged: false,
-            binds: Vec::new(),
-            ports: vec![18081],
-            network: Some("oxploy-network"),
-            static_ip: Some(&static_ip),
-            fixed_ports: true,
-        },
-    )
-    .await?;
-    let published =
-        env.oidc_port().ok_or_else(|| Failure::new("the throwaway host published no OIDC port"))?;
-    Ok((issuer, published))
-}
-/// The fake `cloudflared` program: `tunnel run` starts a metrics
-/// listener on `TUNNEL_METRICS`, `tunnel ready` answers from it.
-pub const FAKE_CLOUDFLARED_SH: &str = r##"#!/bin/sh
-METRICS="${TUNNEL_METRICS:-127.0.0.1:60123}"
-for a in "$@"; do
-  case "$a" in *:*.*) METRICS="$a" ;; esac
-done
-case " $* " in
-  *" ready "*|*" ready")
-    wget -q -O /dev/null "http://$METRICS/" 2>/dev/null
-    exit $?
-    ;;
-esac
-PORT="${METRICS##*:}"
-python3 -m http.server "$PORT" >/dev/null 2>&1 &
-exec sleep 1000000
-"##;
-
-/// Build (once per daemon) the fake cloudflared image on `docker`.
-pub async fn ensure_cloudflared_fake(docker: &bollard::Docker) -> Result<(), Failure> {
-    let image = "oxploy-e2e-fake-cloudflared:latest";
-    if docker.inspect_image(image).await.is_ok() {
-        return Ok(());
-    }
-    let dockerfile = "FROM python:3-alpine\nCOPY cloudflared /usr/local/bin/cloudflared\nRUN chmod +x /usr/local/bin/cloudflared\nENTRYPOINT [\"/usr/local/bin/cloudflared\"]\n";
-    let mut archive = tar::Builder::new(Vec::new());
-    for (path, bytes) in
-        [("Dockerfile", dockerfile.as_bytes()), ("cloudflared", FAKE_CLOUDFLARED_SH.as_bytes())]
-    {
-        let mut header = tar::Header::new_gnu();
-        header.set_path(path)?;
-        header.set_size(bytes.len() as u64);
-        header.set_mode(0o755);
-        header.set_cksum();
-        archive.append(&header, std::io::Cursor::new(bytes))?;
-    }
-    let context = archive.into_inner()?;
-    let options = bollard::query_parameters::BuildImageOptionsBuilder::default()
-        .dockerfile("Dockerfile")
-        .t(image)
-        .rm(true)
-        .build();
-    let body = bollard::body_full(axum::body::Bytes::from(context));
-    let mut stream = docker.build_image(options, None, Some(body));
-    while let Some(Ok(_event)) = futures_util::StreamExt::next(&mut stream).await {}
-    // A build that failed is caught by the inspect below.
-    if docker.inspect_image(image).await.is_err() {
-        return Err(Failure::new("building the fake cloudflared image failed"));
-    }
-    Ok(())
 }

@@ -180,8 +180,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         };
         let traefik_logs = env.container_logs("oxploy-traefik", 25).await.unwrap_or_default();
         let auth_logs2 = env.container_logs("oxploy-forward-auth", 25).await.unwrap_or_default();
-        let oidc_name = format!("oxploy-e2e-{}-oidcfake", env.run_id());
-        let discovery_url = format!("http://{oidc_name}:8080/.well-known/openid-configuration");
+        let discovery_url = format!("{issuer}/.well-known/openid-configuration");
         let from_traefik = env
             .exec_in("oxploy-traefik", &[], &["wget", "-qO-", "-T", "5", &discovery_url])
             .await

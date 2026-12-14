@@ -1469,8 +1469,38 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
             return Err(Failure::new("building the fake OIDC image failed"));
         }
     }
-    let name = format!("oxploy-e2e-{}-oidcfake", env.run_id());
-    let issuer = format!("http://{name}:8080");
+    // Two-phase start: the issuer is the container's own address on
+    // the shared network, so oauth2-proxy's discovery needs no DNS
+    // (its Go resolver hung on this network's IPv6 answer where
+    // busybox wget, asking the same name, answered at once).
+    let first = crate::docker::start(
+        docker,
+        &crate::docker::Spec {
+            run_id: env.run_id().to_owned(),
+            role: "oidcfake",
+            image,
+            env: vec!["OIDC_ISSUER=http://127.0.0.1:8080".to_owned()],
+            cmd: Vec::new(),
+            privileged: false,
+            binds: Vec::new(),
+            ports: vec![8080],
+            network: Some("oxploy-network"),
+        },
+    )
+    .await?;
+    let ip =
+        first.address.ok_or_else(|| Failure::new("the fake OIDC reported no network address"))?;
+    let _ = docker
+        .remove_container(
+            &first.name,
+            Some(
+                bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                    .force(true)
+                    .build(),
+            ),
+        )
+        .await;
+    let issuer = format!("http://{ip}:8080");
     let started = crate::docker::start(
         docker,
         &crate::docker::Spec {

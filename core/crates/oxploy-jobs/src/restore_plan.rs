@@ -1263,7 +1263,7 @@ pub async fn plan_restore(
                 "makes every table of the archive in the database",
             ),
             DatabaseRestoreType::Sqlite => (
-                "sqlite3 -bail",
+                "sqlite3 -bail, waiting out a locked file for up to 30 s",
                 "runs the dump's statements into the file, and stops at its first error",
             ),
         };

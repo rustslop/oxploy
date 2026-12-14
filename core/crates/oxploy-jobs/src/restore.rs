@@ -964,10 +964,18 @@ async fn restore_sqlite<R: AsyncRead + Unpin + Send>(
     log_path: &str,
 ) -> JobResult<u64> {
     let db_path = format!("/var/lib/sqlite/{database}");
-    let (result, bytes_restored) =
-        run_tool(docker, container_id, &["sqlite3", "-bail", &db_path], &[], reader, log_path)
-            .await
-            .map_err(|e| JobError::Other(format!("failed to run sqlite3 restore: {e}")))?;
+    // `.timeout` waits out a file another connection still holds (a just
+    // finished exec's journal being cleared) instead of failing on it.
+    let (result, bytes_restored) = run_tool(
+        docker,
+        container_id,
+        &["sqlite3", "-bail", "-cmd", ".timeout 30000", &db_path],
+        &[],
+        reader,
+        log_path,
+    )
+    .await
+    .map_err(|e| JobError::Other(format!("failed to run sqlite3 restore: {e}")))?;
 
     if result.exit_code != 0 {
         let stderr = result.stderr.trim();

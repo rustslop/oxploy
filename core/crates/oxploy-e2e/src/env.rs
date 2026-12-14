@@ -337,6 +337,7 @@ pub struct Env {
     network: Option<String>,
     remote: Option<Remote>,
     traefik: Option<SocketAddr>,
+    traefik_secure: Option<SocketAddr>,
     s3: Option<SocketAddr>,
     api_port: u16,
     postgres_port: Option<u16>,
@@ -381,6 +382,7 @@ impl Env {
             network: None,
             remote: None,
             traefik: None,
+            traefik_secure: None,
             s3: None,
             // The port is the bind's when there is one: the server cannot be reached at another.
             api_port: options.bind.map_or_else(free_port, |addr| Ok(addr.port()))?,
@@ -643,6 +645,12 @@ impl Env {
         self.traefik
     }
 
+    /// The proxy's TLS address: send a request here with SNI/Host `host`.
+    #[must_use]
+    pub fn traefik_secure(&self) -> Option<SocketAddr> {
+        self.traefik_secure
+    }
+
     /// An HTTP client for requests of the scenario's own, such as the proxy.
     #[must_use]
     pub fn http(&self) -> Client {
@@ -873,6 +881,25 @@ impl Env {
             .await?
             .ok_or_else(|| Failure::new(format!("no running container named {name}")))?;
         Ok(crate::docker::kill_container(self.dd()?, &id).await?)
+    }
+
+    /// Stop (``docker stop``) the first container whose name contains the
+    /// name asked for, on node A: its restart policy does not bring a
+    /// manually stopped container back, so only the product's watchdog
+    /// can.
+    ///
+    /// # Errors
+    ///
+    /// When there is no container by that name, or a daemon cannot be
+    /// asked.
+    pub async fn stop_container_named(&self, name: &str) -> Result<(), Failure> {
+        let id = crate::docker::container_id(self.dd()?, name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no container named {name}")))?;
+        self.dd()?
+            .stop_container(&id, None::<bollard::query_parameters::StopContainerOptions>)
+            .await?;
+        Ok(())
     }
 
     /// Kill the first running container whose name contains the name asked
@@ -1160,6 +1187,7 @@ impl Env {
         self.note_started(&dind);
         self.dind = Some(required_port(&dind, DIND_PORT)?);
         self.traefik = dind.ports.get(&WEB_PORT).copied();
+        self.traefik_secure = dind.ports.get(&WEBSECURE_PORT).copied();
 
         let postgres = crate::docker::start(
             docker,

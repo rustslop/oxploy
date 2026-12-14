@@ -25,6 +25,7 @@ pub mod app_stop_start_delete;
 pub mod app_zip_upload;
 pub mod backup_engines;
 pub mod backup_restore_postgres;
+pub mod certificate_update;
 pub mod cli_login;
 pub mod compose_raw_with_domain;
 pub mod container_metrics_history;
@@ -35,6 +36,8 @@ pub mod db_postgres_persistence;
 pub mod deploy_cancel;
 pub mod doctor;
 pub mod domain_basic;
+pub mod domain_routing_options;
+pub mod domain_toggle;
 pub mod env_flags;
 pub mod git_options;
 pub mod global_variables;
@@ -42,7 +45,11 @@ pub mod network_isolation;
 pub mod notification_on_deploy;
 pub mod patch_workflow;
 pub mod provision_matrix;
+pub mod proxy_container_name;
 pub mod proxy_none;
+pub mod proxy_ops;
+pub mod proxy_reconcile;
+pub mod proxy_watchdog;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
@@ -54,6 +61,7 @@ pub mod status_reconcile;
 pub mod step_up;
 pub mod steps;
 pub mod task_history;
+pub mod traefik_discovery;
 pub mod two_node_agent_metrics;
 pub mod two_node_smoke;
 pub mod two_node_validate;
@@ -316,6 +324,46 @@ pub fn all() -> Vec<Scenario> {
             "A remote node is provisioned through the API, validates, and a second provisioning changes nothing",
             provision_matrix::run,
         ),
+        Scenario::runnable(
+            "certificate_update",
+            "An uploaded certificate is served, and a replaced certificate is the one served after PATCH",
+            certificate_update::run,
+        ),
+        Scenario::runnable(
+            "domain_routing_options",
+            "Force HTTPS, www redirect, gzip and an added path prefix are visible in real requests",
+            domain_routing_options::run,
+        ),
+        Scenario::runnable(
+            "domain_toggle",
+            "A disabled domain answers 404 and serves again, and generated domains use the server wildcard domain",
+            domain_toggle::run,
+        ),
+        Scenario::runnable(
+            "proxy_container_name",
+            "The Traefik settings routes act on oxploy-traefik and read its ports and dashboard port",
+            proxy_container_name::run,
+        ),
+        Scenario::runnable(
+            "proxy_ops",
+            "Proxy version and overview, a bad upgrade reverts with traffic continuing, and the panel port refuses to close",
+            proxy_ops::run,
+        ),
+        Scenario::runnable(
+            "proxy_reconcile",
+            "A route file deleted by hand is written again by a proxy reconcile",
+            proxy_reconcile::run,
+        ),
+        Scenario::runnable(
+            "proxy_watchdog",
+            "A stopped proxy container is restarted by the watchdog and the host routes again",
+            proxy_watchdog::run,
+        ),
+        Scenario::runnable(
+            "traefik_discovery",
+            "A foreign Traefik router is listed by its container and importing it routes its host",
+            traefik_discovery::run,
+        ),
         Scenario::two_nodes(
             "container_metrics_history",
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
@@ -423,6 +471,14 @@ mod tests {
         expected.push("app_git_paketo");
         expected.push("two_node_agent_metrics");
         expected.push("provision_matrix");
+        expected.push("certificate_update");
+        expected.push("domain_routing_options");
+        expected.push("domain_toggle");
+        expected.push("proxy_container_name");
+        expected.push("proxy_ops");
+        expected.push("proxy_reconcile");
+        expected.push("proxy_watchdog");
+        expected.push("traefik_discovery");
         expected.push("container_metrics_history");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -509,6 +565,14 @@ mod tests {
                         | "two_node_agent_metrics"
                         | "provision_matrix"
                         | "container_metrics_history"
+                        | "certificate_update"
+                        | "domain_routing_options"
+                        | "domain_toggle"
+                        | "proxy_container_name"
+                        | "proxy_ops"
+                        | "proxy_reconcile"
+                        | "proxy_watchdog"
+                        | "traefik_discovery"
                         | "env_flags"
                         | "global_variables"
                         | "vault_secret_deploy"

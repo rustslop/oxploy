@@ -217,6 +217,242 @@ pub async fn stack_domain(
     accepted(&format!("domain {host}"), &response)
 }
 
+/// A self-signed certificate made with `openssl` on the runner machine:
+/// `(chain PEM, key PEM, SHA-256 fingerprint without colons, lowercase)`.
+pub fn self_signed_cert(
+    env: &Env,
+    name: &str,
+    cn: &str,
+) -> Result<(String, String, String), Failure> {
+    let dir = env.work_dir().join("certs").join(name);
+    std::fs::create_dir_all(&dir)?;
+    let chain_path = dir.join("chain.crt");
+    let key_path = dir.join("privkey.key");
+    let san = format!("subjectAltName=DNS:{cn}");
+    let output = std::process::Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "2",
+            "-subj",
+            &format!("/CN={cn}"),
+            "-addext",
+            &san,
+            "-out",
+        ])
+        .arg(&chain_path)
+        .arg("-keyout")
+        .arg(&key_path)
+        .output()?;
+    if !output.status.success() {
+        return Err(Failure::new(format!(
+            "openssl req failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    let chain = std::fs::read_to_string(&chain_path)?;
+    let key = std::fs::read_to_string(&key_path)?;
+    let fingerprint = cert_fingerprint(&chain_path)?;
+    Ok((chain, key, fingerprint))
+}
+
+/// The SHA-256 fingerprint of a PEM certificate file, without colons.
+pub fn cert_fingerprint(chain_path: &std::path::Path) -> Result<String, Failure> {
+    let output = std::process::Command::new("openssl")
+        .args(["x509", "-in"])
+        .arg(chain_path)
+        .args(["-noout", "-fingerprint", "-sha256"])
+        .output()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let hex = text.split('=').nth(1).unwrap_or_default().trim().replace(':', "").to_lowercase();
+    if hex.len() != 64 {
+        return Err(Failure::new(format!("openssl fingerprint unparsed: {text}")));
+    }
+    Ok(hex)
+}
+
+/// The fingerprint of the certificate `host` is served with on the proxy's
+/// TLS port, asked with `openssl s_client` by SNI.
+pub fn served_fingerprint(env: &Env, host: &str) -> Option<String> {
+    let addr = env.traefik_secure()?;
+    let mut child = std::process::Command::new("openssl")
+        .args(["s_client", "-connect", &addr.to_string(), "-servername", host, "-showcerts"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let _ = child.stdin.take().map(|mut stdin| {
+        use std::io::Write;
+        let _ = stdin.write_all(b"\n");
+    });
+    let output = child.wait_with_output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let start = text.find("BEGIN CERTIFICATE")?;
+    let end = text.find("END CERTIFICATE")? + "END CERTIFICATE".len();
+    let dir = env.work_dir().join("certs").join("served");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{host}.crt"));
+    std::fs::write(&path, &text[start..end]).ok()?;
+    cert_fingerprint(&path).ok()
+}
+
+/// What one request through the proxy answered.
+#[derive(Debug, Default, Clone)]
+pub struct ProxyAnswer {
+    /// HTTP status, or 0 when nothing answered.
+    pub status: u16,
+    /// `Location` header, when one came back.
+    pub location: String,
+    /// `Content-Encoding` header, when one came back.
+    pub encoding: String,
+    /// Body (already decoded by the HTTP client, so a gzipped answer
+    /// reads as its plain text; the encoding header is what a gzip check
+    /// looks at).
+    pub body: String,
+}
+
+fn plain_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(true)
+        .build()
+        .ok()
+}
+
+/// `GET http://<proxy><path>` with `Host: host`, redirects not followed.
+pub async fn http_get(env: &Env, host: &str, path: &str) -> ProxyAnswer {
+    let Some(proxy) = env.traefik() else { return ProxyAnswer::default() };
+    let Some(client) = plain_client() else { return ProxyAnswer::default() };
+    let Ok(response) = client
+        .get(format!("http://{proxy}{path}"))
+        .header(reqwest::header::HOST, host)
+        .send()
+        .await
+    else {
+        return ProxyAnswer::default();
+    };
+    answer_of(response).await
+}
+
+/// `GET https://<host><path>` resolved to the proxy's TLS port, redirects
+/// not followed and certificates not verified (the scenarios serve
+/// self-signed ones of their own making).
+pub async fn https_get(env: &Env, host: &str, path: &str, gzip: bool) -> ProxyAnswer {
+    let Some(addr) = env.traefik_secure() else { return ProxyAnswer::default() };
+    let Some(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(true)
+        .resolve(host, addr)
+        .build()
+        .ok()
+    else {
+        return ProxyAnswer::default();
+    };
+    let mut request = client.get(format!("https://{host}{path}"));
+    if gzip {
+        request = request.header(reqwest::header::ACCEPT_ENCODING, "gzip");
+    }
+    let Ok(response) = request.send().await else { return ProxyAnswer::default() };
+    answer_of(response).await
+}
+
+async fn answer_of(response: reqwest::Response) -> ProxyAnswer {
+    let status = response.status().as_u16();
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let encoding = response
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let body = response.text().await.unwrap_or_default();
+    ProxyAnswer { status, location, encoding, body }
+}
+
+/// Wait until `path` over HTTPS on `host` answers `expected`.
+pub async fn wait_https(env: &Env, host: &str, path: &str, expected: u16, rounds: usize) -> u16 {
+    let mut status = https_get(env, host, path, false).await.status;
+    for _ in 0..rounds {
+        if status == expected {
+            break;
+        }
+        sleep(Duration::from_secs(2)).await;
+        status = https_get(env, host, path, false).await.status;
+    }
+    status
+}
+
+/// Wait until the certificate `host` is served with has `expected`
+/// fingerprint, or the rounds run out. Returns the last seen fingerprint.
+pub async fn wait_fingerprint(env: &Env, host: &str, expected: &str, rounds: usize) -> String {
+    let mut seen = served_fingerprint(env, host).unwrap_or_default();
+    for _ in 0..rounds {
+        if seen == expected {
+            break;
+        }
+        sleep(Duration::from_secs(2)).await;
+        seen = served_fingerprint(env, host).unwrap_or_default();
+    }
+    seen
+}
+
+/// Upload a custom certificate; returns its row id.
+pub async fn upload_cert(
+    api: &ApiClient,
+    organization_id: &str,
+    name: &str,
+    chain: &str,
+    key: &str,
+) -> Result<String, Failure> {
+    let response = api
+        .post(
+            "certificates",
+            serde_json::json!({
+                "name": name,
+                "certificate_chain": chain,
+                "private_key": key,
+                "organization_id": organization_id,
+            }),
+        )
+        .await?;
+    accepted("upload certificate", &response)?;
+    let value: serde_json::Value = response.decode()?;
+    value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| Failure::new("certificate upload answered without an id"))
+}
+
+/// Create a domain with the full option set a scenario names; returns the
+/// raw response so refusals (422) can be checked.
+pub async fn create_domain_raw(
+    api: &ApiClient,
+    body: serde_json::Value,
+) -> Result<crate::api::Response, Failure> {
+    Ok(api.post("domains", body).await?)
+}
+
+/// The id a domain-create answer carries.
+pub fn domain_id_of(response: &crate::api::Response) -> Result<String, Failure> {
+    let value: serde_json::Value = response.decode()?;
+    value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| Failure::new("domain create answered without an id"))
+}
+
 /// What a request loop through the proxy saw.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Tally {

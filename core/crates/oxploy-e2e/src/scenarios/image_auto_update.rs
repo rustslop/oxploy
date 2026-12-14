@@ -57,7 +57,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // The notification channel exists before anything registers, so the
         // notify-mode alert cannot be missed.
         let channel = api
-            .post("notifications/custom", json!({ "name": "sink", "endpoint": format!("{}/hook", env.sink_url()), "image_update_available": true }))
+            .post("notifications/custom", json!({ "name": "sink", "endpoint": format!("{}/hook", env.sink_url()), "events": { "image_update_available": true } }))
             .await.map_err(Failure::from)?;
         accepted("create the notification channel", &channel)?;
 

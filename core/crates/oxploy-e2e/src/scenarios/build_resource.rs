@@ -63,6 +63,39 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let build_id = created.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
         env.is("the build stands", !build_id.is_empty(), || format!("no build id: {created}"));
 
+        env.section("Arm64 emulation in the DinD daemon");
+        // A buildx build for linux/arm64 on an amd64 kernel needs qemu
+        // registered in binfmt_misc first; the DinD daemon is privileged,
+        // so registering from inside it reaches the shared kernel.
+        let registered = match env.inner().cloned() {
+            Some(docker) => {
+                let dind = crate::docker::container_id(&docker, "-dind")
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                crate::docker::exec(
+                    &docker,
+                    &dind,
+                    &[],
+                    &[
+                        "sh",
+                        "-c",
+                        "docker run --privileged --rm tonistiigi/binfmt:qemu-v8.0.0 --install arm64",
+                    ],
+                )
+                .await
+            }
+            None => Err(crate::E2eError::Other("no host docker".to_owned())),
+        };
+        let (registered_ok, registered_out) = match registered {
+            Ok(result) => (result.succeeded(), result.output()),
+            Err(error) => (false, format!("{error:?}")),
+        };
+        env.is("arm64 binfmt is registered for the daemon", registered_ok, || {
+            format!("registration output: {registered_out}")
+        });
+
         env.section("Two runs");
         for want in [1_usize, 2] {
             let queued = api.post(&format!("builds/{build_id}/deploy"), json!({})).await?;
@@ -75,10 +108,22 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             });
         }
         let versions = api.get(&format!("builds/{build_id}/versions")).await?;
+        let mut build_log = String::new();
+        let build_logs = env.work_dir().join("data").join("builds").join("pagebuild");
+        if let Ok(entries) = std::fs::read_dir(&build_logs) {
+            for entry in entries.flatten() {
+                let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+                if text.len() > build_log.len() {
+                    build_log = text;
+                }
+            }
+        }
+        let build_log_tail: String =
+            build_log.chars().skip(build_log.chars().count().saturating_sub(1500)).collect();
         env.is(
             "the versions are 1.0.1 and 1.0.2",
             versions.body.contains("1.0.1") && versions.body.contains("1.0.2"),
-            || versions.problem(),
+            || format!("{}; build log tail: {build_log_tail}", versions.problem()),
         );
         let stats: Value =
             api.get(&format!("builds/{build_id}/stats")).await?.decode().map_err(Failure::from)?;

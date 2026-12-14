@@ -224,8 +224,14 @@ async fn kc_saml_response(
         }
         for field in &mut fields {
             match field.0.as_str() {
-                "username" | "email" => field.1 = KC_USER.to_owned(),
-                "password" => field.1 = KC_PASSWORD.to_owned(),
+                "username" | "email" => {
+                    field.1.clear();
+                    field.1.push_str(KC_USER);
+                }
+                "password" => {
+                    field.1.clear();
+                    field.1.push_str(KC_PASSWORD);
+                }
                 _ => {}
             }
         }
@@ -433,6 +439,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             &json!({
                 "username": KC_USER,
                 "email": KC_USER,
+                // Keycloak 26 requires first/last name at first login
+                // (UPDATE_PROFILE), which blocks the SAML response.
+                "firstName": "Saml",
+                "lastName": "Person",
                 "enabled": true,
                 "emailVerified": true,
                 "credentials": [{ "type": "password", "value": KC_PASSWORD, "temporary": false }],

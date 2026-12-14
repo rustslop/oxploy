@@ -11,7 +11,7 @@ use crate::Failure;
 use crate::env::Env;
 
 /// Poll `GET /tasks/{job_id}` until the job leaves queued/running.
-async fn wait_task(env: &Env, api: &crate::api::ApiClient, job_id: &str, rounds: usize) -> String {
+async fn wait_task(api: &crate::api::ApiClient, job_id: &str, rounds: usize) -> String {
     let mut status = String::from("unknown");
     for _ in 0..rounds {
         match api.get(&format!("tasks/{job_id}")).await {
@@ -79,7 +79,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         if let Ok(value) = upgrade.decode::<serde_json::Value>() {
             if let Some(job_id) = value.get("job_id").and_then(|v| v.as_str()) {
                 let job_id = job_id.to_owned();
-                let ended = wait_task(env, &api, &job_id, 60).await;
+                let ended = wait_task(&api, &job_id, 60).await;
                 env.is(
                     "the bad upgrade ends without success (the old proxy is kept)",
                     !matches!(ended.as_str(), "done" | "queued" | "running" | "unknown"),

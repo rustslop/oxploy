@@ -898,7 +898,8 @@ impl Env {
             .ok_or_else(|| Failure::new(format!("no container named {name}")))?;
         self.dd()?
             .stop_container(&id, None::<bollard::query_parameters::StopContainerOptions>)
-            .await?;
+            .await
+            .map_err(|e| Failure::new(e.to_string()))?;
         Ok(())
     }
 

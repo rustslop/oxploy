@@ -56,6 +56,7 @@ pub mod proxy_none;
 pub mod proxy_ops;
 pub mod proxy_port_overrides;
 pub mod proxy_reconcile;
+pub mod proxy_switch_routes;
 pub mod proxy_watchdog;
 pub mod queue_api;
 pub mod queue_concurrency;
@@ -406,6 +407,11 @@ pub fn all() -> Vec<Scenario> {
             "A protected domain redirects to sign in and, after OIDC sign-in, answers with user headers",
             forward_auth::run,
         ),
+        Scenario::runnable(
+            "proxy_switch_routes",
+            "A preview and the auth service follow a switch of proxy with no reconcile",
+            proxy_switch_routes::run,
+        ),
         Scenario::two_nodes(
             "container_metrics_history",
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
@@ -528,6 +534,7 @@ mod tests {
         expected.push("acme_management");
         expected.push("proxy_port_overrides");
         expected.push("forward_auth");
+        expected.push("proxy_switch_routes");
         expected.push("container_metrics_history");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -614,6 +621,7 @@ mod tests {
                         | "two_node_agent_metrics"
                         | "provision_matrix"
                         | "container_metrics_history"
+                        | "proxy_switch_routes"
                         | "forward_auth"
                         | "proxy_port_overrides"
                         | "acme_management"

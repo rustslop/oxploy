@@ -1021,6 +1021,13 @@ impl Env {
             .ok_or_else(|| Failure::new("the throwaway Docker daemon never answered"))
     }
 
+    /// The host daemon (not the throwaway one): what a scenario that must
+    /// start real containers beside the product needs, such as the panel
+    /// image proving its own update (P18.S07).
+    pub fn host_docker(&self) -> Result<&Docker, Failure> {
+        self.host()
+    }
+
     fn host(&self) -> Result<&Docker, Failure> {
         self.host.as_ref().ok_or_else(|| Failure::new("no Docker daemon was ever reached"))
     }

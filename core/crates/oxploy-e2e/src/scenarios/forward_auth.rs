@@ -201,7 +201,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     rendered.len(),
                     rendered.contains(&app.host()),
                     rendered.contains("forwardAuth") || rendered.contains("forward_auth"),
-                    rendered.lines().take(12).collect::<Vec<_>>().join(" | "),
+                    rendered.replace(chr(10), " | "),
                 )
             },
         );

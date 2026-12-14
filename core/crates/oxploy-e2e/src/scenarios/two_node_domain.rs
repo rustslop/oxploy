@@ -75,7 +75,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await;
         env.is(
             "node B's dynamic config holds the domain",
-            on_b.is_ok_and(|result| result.succeeded() && !result.stdout.trim().is_empty()),
+            on_b.as_ref().is_ok_and(|result| result.succeeded() && !result.stdout.trim().is_empty()),
             || match &on_b {
                 Err(error) => format!("grep on node B could not run: {error}"),
                 Ok(result) => format!("grep answered {:?}", result.output()),
@@ -109,13 +109,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .timeout(Duration::from_secs(10))
             .send()
             .await;
-        let (code, body) = match &answer {
-            Ok(response) => (response.status().as_u16(), String::new()),
+        let (code, body) = match answer {
+            Ok(response) => {
+                let code = response.status().as_u16();
+                (code, response.text().await.unwrap_or_default())
+            }
             Err(error) => (0, error.to_string()),
-        };
-        let body = match &answer {
-            Ok(response) => response.text().await.unwrap_or_default(),
-            Err(_) => body,
         };
         env.is(
             "node B's proxy answers the domain",

@@ -86,7 +86,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the database on node A takes a connection", ready, || String::from("psql did not answer within 2 minutes"));
         steps::write_row(env, NAME).await?;
         let filled = env.wait_for(40, Duration::from_secs(3), || async {
-            steps::psql(env, NAME, "create table if not exists bigdata(data bytea); insert into bigdata select repeat('x', 10000000)::bytea from generate_series(1, 100)")
+            steps::psql(env, NAME, "create extension if not exists pgcrypto; create table if not exists bigdata(data bytea); insert into bigdata select gen_random_bytes(10000000) from generate_series(1, 100)")
                 .await
                 .is_ok_and(|result| result.succeeded())
         }).await;

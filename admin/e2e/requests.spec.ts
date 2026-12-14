@@ -9,10 +9,20 @@ test("with the access log on, a request to an application is listed", async ({ p
 
 	// The access log must be on for a request to be recorded.
 	const tracking = page.getByRole("switch", { name: "Toggle request tracking" });
-	if ((await tracking.getAttribute("aria-checked")) !== "true") {
-		await tracking.click();
-		await expect(tracking).toHaveAttribute("aria-checked", "true");
-	}
+	// Clicking the switch can land while its setting is still loading or its
+	// save still in flight under load, so the turn-on is retried until it holds.
+	await expect
+		.poll(
+			async () => {
+				if ((await tracking.getAttribute("aria-checked").catch(() => null)) === "true")
+					return true;
+				await tracking.click({ timeout: 5_000 }).catch(() => {});
+				await page.waitForTimeout(1_500);
+				return (await tracking.getAttribute("aria-checked").catch(() => null)) === "true";
+			},
+			{ timeout: 120_000 },
+		)
+		.toBe(true);
 
 	expect(stack.proxy, "the stack publishes its proxy, where a request can reach the application").toBeTruthy();
 

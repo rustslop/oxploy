@@ -126,3 +126,107 @@ test("a template deploys into a chosen environment with its edited value", async
 	const removed = await page.request.delete(`${stack.url}/api/v1/compose/${deployment.composeId}`);
 	expect(removed.ok(), await removed.text()).toBe(true);
 });
+
+// P17.S18: the Compose page lists this compose's backups alone: a backup made for
+// the stack's application does not appear among them, and its own does.
+test("the Compose page lists its own backups alone", async ({ page }) => {
+	test.setTimeout(180_000);
+	expect(stack.s3, "the stack publishes its S3 stand-in").toBeTruthy();
+
+	const projects = await page.request.get(`${stack.url}/api/v1/projects`, { timeout: 30_000 });
+	const projectBody = (await projects.json()) as
+		| { data?: { id: string; name: string; organization_id?: string }[] }
+		| { id: string; name: string; organization_id?: string }[];
+	const projectRows = Array.isArray(projectBody) ? projectBody : (projectBody.data ?? []);
+	const project = projectRows.find((entry) => entry.name === stack.project);
+	expect(project, "the stack's project is listed").toBeTruthy();
+
+	const bucketAnswer = await page.request.put(`${stack.s3}/e2e-backup`, { timeout: 30_000 });
+	expect([200, 201, 204, 409]).toContain(bucketAnswer.status());
+
+	const destinations = await page.request.get(`${stack.url}/api/v1/destinations`, {
+		timeout: 30_000,
+	});
+	const destBody = (await destinations.json().catch(() => null)) as
+		| { data?: { id: string; bucket?: string }[] }
+		| { id: string; bucket?: string }[]
+		| null;
+	const destRows = Array.isArray(destBody) ? destBody : (destBody?.data ?? []);
+	let destinationId = destRows.find((row) => row.bucket === "e2e-backup")?.id;
+	if (!destinationId) {
+		const created = await page.request.post(`${stack.url}/api/v1/destinations`, {
+			data: {
+				name: "e2e-s3",
+				access_key: "any",
+				secret_access_key: "any",
+				bucket: "e2e-backup",
+				region: "us-east-1",
+				endpoint: stack.s3,
+				organization_id: project!.organization_id ?? "",
+			},
+			timeout: 30_000,
+		});
+		const createdBody = (await created.json().catch(() => null)) as
+			| { id?: string }
+			| { data?: { id: string } }
+			| null;
+		destinationId =
+			"id" in (createdBody ?? {}) ? createdBody!.id : createdBody?.data?.id;
+		expect(created.ok(), await created.text()).toBe(true);
+	}
+	expect(destinationId, "the destination is made").toBeTruthy();
+
+	const composes = await page.request.get(`${stack.url}/api/v1/compose`, { timeout: 30_000 });
+	const composeBody = (await composes.json()) as
+		| { data?: { id: string; name: string; app_name?: string }[] }
+		| { id: string; name: string; app_name?: string }[];
+	const composeRows = Array.isArray(composeBody) ? composeBody : (composeBody.data ?? []);
+	const compose = composeRows.find((row) => row.name === stack.compose);
+	expect(compose?.app_name, "the compose has an app_name").toBeTruthy();
+
+	const applications = await page.request.get(`${stack.url}/api/v1/applications`, {
+		timeout: 30_000,
+	});
+	const appList = (await applications.json()) as { data?: { id: string; name: string }[] };
+	const application = (appList.data ?? []).find((entry) => entry.name === stack.application);
+	expect(application, "the stack's application is listed").toBeTruthy();
+
+	const makeBackup = async (serviceType: string, serviceId: string, schedule: string) => {
+		const answer = await page.request.post(`${stack.url}/api/v1/backups`, {
+			data: { service_type: serviceType, service_id: serviceId, schedule, destination_id: destinationId },
+			timeout: 30_000,
+		});
+		const body = (await answer.json().catch(() => null)) as
+			| { id?: string }
+			| { data?: { id: string } }
+			| null;
+		const id = "id" in (body ?? {}) ? body!.id : body?.data?.id;
+		expect(answer.ok(), await answer.text()).toBe(true);
+		return id;
+	};
+	const composeBackupId = await makeBackup("compose", compose!.id, "0 3 * * *");
+	const databases = await page.request.get(`${stack.url}/api/v1/postgres`, { timeout: 30_000 });
+	const dbBody = (await databases.json()) as { data?: { id: string; name: string }[] };
+	const database = (dbBody.data ?? []).find((entry) => entry.name === stack.database);
+	expect(database, "the stack's database is listed").toBeTruthy();
+	const applicationBackupId = await makeBackup("postgres", database!.id, "0 4 * * *");
+
+	const listed = await page.request.get(
+		`${stack.url}/api/v1/backups?app_name=${encodeURIComponent(compose!.app_name!)}`,
+		{ timeout: 30_000 },
+	);
+	const listedBody = (await listed.json().catch(() => null)) as
+		| { data?: { id: string }[] }
+		| { id: string }[]
+		| null;
+	const listedIds = (Array.isArray(listedBody) ? listedBody : (listedBody?.data ?? [])).map(
+		(row) => row.id,
+	);
+	expect(listedIds).toContain(composeBackupId);
+	expect(listedIds).not.toContain(applicationBackupId);
+
+	await openService(page, stack.compose);
+	await page.getByRole("tab", { name: "Backups", exact: true }).click();
+	await expect(page.getByText("0 3 * * *", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText("0 4 * * *", { exact: true }).first()).toBeHidden();
+});

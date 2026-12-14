@@ -24,6 +24,8 @@ export const stack = {
 	database: need("OXPLOY_E2E_DATABASE"),
 	/** Where the stack's proxy answers, when its Docker host published the web port. A spec that sends a request through the proxy (requests.spec.ts) needs it; the rest do not. */
 	proxy: process.env.OXPLOY_E2E_PROXY || undefined,
+	/** Where the stack's S3 stand-in answers, when its Docker host published the port. A spec that makes a backup destination (databases.spec.ts) needs it. */
+	s3: process.env.OXPLOY_E2E_S3 || undefined,
 };
 
 /** Open a page of the admin SPA by its route, such as `dashboard/projects`. */

@@ -30,6 +30,13 @@ const SETTINGS: readonly (readonly [string, string])[] = [
 
 test("every settings page opens from the sidebar", async ({ page }) => {
 	test.setTimeout(300_000);
+
+	const notImplemented: string[] = [];
+	const onResponse = (response: { status: () => number; url: () => string }) => {
+		if (response.status() === 501) notImplemented.push(response.url());
+	};
+	page.on("response", onResponse);
+
 	await open(page, "dashboard");
 	for (const [item, heading] of SETTINGS) {
 		// "Deployments" is in two groups of the sidebar: the one of Settings comes last.
@@ -43,6 +50,9 @@ test("every settings page opens from the sidebar", async ({ page }) => {
 	// The alert history section of the Notifications page (P17.S11).
 	await page.getByRole("button", { name: "Notifications", exact: true }).click({ timeout: 30_000 });
 	await expect(page.getByRole("heading", { name: "Alert history" })).toBeVisible({ timeout: 30_000 });
+
+	page.off("response", onResponse);
+	expect(notImplemented, "no visited control answers 501").toEqual([]);
 });
 
 // P17.S26: a logo uploaded from the Branding page is shown and removed from it, a name
@@ -130,3 +140,56 @@ test("the Web Server page lists the panel address after a move and a removal", a
 	if (oldAddress) await expect(page.getByRole("main")).not.toContainText(oldAddress);
 });
 
+
+// P17.S10 (UI-020): the Updates page checks the releases the panel is pointed at
+// (a stand-in for them in this stack, so the check never waits on a rate limit)
+// and agrees with the panel on whether one is newer.
+test("the Updates page checks its releases and agrees with the panel", async ({ page }) => {
+	test.setTimeout(120_000);
+	await open(page, "dashboard");
+	await page.getByRole("button", { name: "Updates", exact: true }).click({ timeout: 30_000 });
+	await expect(page.getByRole("heading", { name: "Updates", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+	await page.getByRole("button", { name: "Check for updates" }).click({ timeout: 30_000 });
+	// The page answers either "latest" or "Version X is available." depending on whether the
+	// fork has since released past the version this stack was built from: either answer, taken
+	// from the fork releases the panel is pointed at, is the check working. The versions
+	// themselves move as releases land, so what is asserted is their agreement, not a tag.
+	await expect
+		.poll(
+			async () =>
+				(await page.getByText("This is the latest release.").isVisible().catch(() => false)) ||
+				(await page.getByText(/is available\./).isVisible().catch(() => false)),
+			{ timeout: 60_000 },
+		)
+		.toBe(true);
+	const data = await page.request.post(stack.url + "/api/v1/settings/update-data", {
+		timeout: 60_000,
+	});
+	expect(data.ok(), await data.text()).toBe(true);
+	const dataBody = (await data.json()) as {
+		currentVersion?: string;
+		latestVersion?: string;
+		updateAvailable?: boolean;
+		image?: string;
+	};
+	expect(dataBody.currentVersion).toMatch(/^\d+\.\d+\.\d+$/);
+	expect(dataBody.latestVersion).toMatch(/^\d+\.\d+\.\d+$/);
+	const tuple = (value: string) => value.split(".").map(Number);
+	const [latestMajor, latestMinor, latestPatch] = tuple(dataBody.latestVersion!);
+	const [currentMajor, currentMinor, currentPatch] = tuple(dataBody.currentVersion!);
+	const latestIsNewer =
+		latestMajor !== currentMajor
+			? latestMajor > currentMajor
+			: latestMinor !== currentMinor
+				? latestMinor > currentMinor
+				: latestPatch > currentPatch;
+	expect(dataBody.updateAvailable).toBe(latestIsNewer);
+	expect(dataBody.image).toBe("ghcr.io/hmziqagent/oxploy:v" + dataBody.latestVersion);
+	if (dataBody.updateAvailable) {
+		await expect(page.getByRole("main")).toContainText(dataBody.latestVersion + " is available.");
+	} else {
+		await expect(page.getByRole("main")).toContainText("This is the latest release.");
+	}
+});

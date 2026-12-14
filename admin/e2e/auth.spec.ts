@@ -56,3 +56,80 @@ test("a password-reset link opens the page that sets the password", async ({ pag
 	await expect(page.getByRole("heading", { name: "Sign in" })).toBeHidden();
 });
 
+
+// P17.S09 (UI-027): a CLI sign-in started through the API is approved in the browser
+// (after signing in, which the page asks for first) and the device polls back the key.
+test("a CLI sign-in is approved in the browser and polls back approved", async ({ page }) => {
+	test.setTimeout(180_000);
+	const device = await request.newContext({ baseURL: stack.url });
+	const started = await device.post("/api/v1/auth/cli/start", {
+		data: { device_name: "E2E CLI" },
+		timeout: 30_000,
+	});
+	expect(started.ok(), await started.text()).toBe(true);
+	const start = (await started.json()) as {
+		device_code: string;
+		user_code: string;
+		verification_url: string;
+	};
+	expect(start.user_code, "the start answers a user code").toBeTruthy();
+
+	await page.goto(
+		start.verification_url.startsWith("http")
+			? start.verification_url
+			: `${stack.url}${start.verification_url}`,
+	);
+	await expect.poll(
+		async () => {
+			if (await page.getByText("E2E CLI").first().isVisible().catch(() => false)) return true;
+			const tryAgain = page.getByRole("button", { name: "Try again" });
+			if (await tryAgain.isVisible().catch(() => false)) {
+				await tryAgain.click({ timeout: 5_000 }).catch(() => {});
+				await page.waitForTimeout(2_000);
+				return false;
+			}
+			if (
+				await page
+					.getByRole("heading", { name: "Sign in" })
+					.isVisible()
+					.catch(() => false)
+			) {
+				await page.getByLabel("Email").fill(stack.email).catch(() => {});
+				await page.getByLabel("Password").fill(stack.password).catch(() => {});
+				await page
+					.getByRole("button", { name: "Login", exact: true })
+					.click({ timeout: 5_000 })
+					.catch(() => {});
+			}
+			await page.waitForTimeout(2_000);
+			return false;
+		},
+		{ timeout: 90_000 },
+	).toBe(true);
+	await page.getByRole("button", { name: "Approve", exact: true }).click({ timeout: 30_000 });
+	await expect(page.getByText(/Approved\. Go back to your terminal/)).toBeVisible({
+		timeout: 30_000,
+	});
+
+	let pollKey = "";
+	await expect
+		.poll(
+			async () => {
+				const answer = await device
+					.post("/api/v1/auth/cli/poll", {
+						data: { device_code: start.device_code },
+						timeout: 10_000,
+					})
+					.catch(() => null);
+				const body = (await answer?.json().catch(() => null)) as
+					| { status?: string; key?: string }
+					| null;
+				pollKey = body?.key ?? "";
+				return body?.status ?? "";
+			},
+			{ timeout: 60_000 },
+		)
+		.toBe("approved");
+	expect(pollKey, "the approved key is answered once").toMatch(/^oxploy_/);
+	await device.dispose();
+});

@@ -47,6 +47,7 @@ pub mod proxy_none;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
+pub mod registry_cleanup;
 pub mod restart_loop;
 pub mod service_dependencies;
 pub mod setup_token;
@@ -133,10 +134,9 @@ pub fn all() -> Vec<Scenario> {
             "A deploy reaches the webhook sink",
             notification_on_deploy::run,
         ),
-        Scenario::waiting(
+        Scenario::runnable(
             "crash_recovery",
             "Killing the server mid-deploy leaves no stuck state and the queue resumes",
-            "P02.S06",
             crash_recovery::run,
         ),
         Scenario::runnable(
@@ -369,6 +369,11 @@ pub fn all() -> Vec<Scenario> {
             "A panel on the previous release image updates to the next image in place, healthy, with its data intact (P18.S07)",
             update_from_previous::run,
         ),
+        Scenario::runnable(
+            "registry_cleanup",
+            "A deploy with a registry login and an SSH key leaves neither behind, by graceful stop or by kill and cancel",
+            registry_cleanup::run,
+        ),
     ]
 }
 
@@ -395,7 +400,7 @@ mod tests {
     ];
 
     /// The step each scenario waits for. Every other one must pass today.
-    const WAITS_FOR: [(&str, &str); 1] = [("crash_recovery", "P02.S06")];
+    const WAITS_FOR: [(&str, &str); 0] = [];
 
     fn repo_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -480,6 +485,7 @@ mod tests {
         expected.push("container_metrics_history");
         expected.push("soak");
         expected.push("update_from_previous");
+        expected.push("registry_cleanup");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -576,6 +582,7 @@ mod tests {
                         | "env_flags"
                         | "global_variables"
                         | "vault_secret_deploy"
+                        | "registry_cleanup"
                 )
             })
             .collect();

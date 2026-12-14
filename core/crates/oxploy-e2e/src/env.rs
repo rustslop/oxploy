@@ -1830,6 +1830,17 @@ impl Env {
         String::from_utf8_lossy(&output.stdout).contains(needle)
     }
 
+    /// The first line of `ps -eo args` on this host carrying `needle`, with
+    /// the needle itself masked: where a secret leaked, without repeating it.
+    #[must_use]
+    pub fn host_ps_line(&self, needle: &str) -> Option<String> {
+        let output = std::process::Command::new("ps").args(["-eo", "args"]).output().ok()?;
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find(|line| line.contains(needle))
+            .map(|line| line.replace(needle, "***").chars().take(300).collect())
+    }
+
     /// A path under the temp directory of this host, where the server under
     /// test (a child of the runner) leaves what a deploy made.
     #[must_use]
@@ -1837,17 +1848,22 @@ impl Env {
         std::env::temp_dir().join(format!("{prefix}{deployment_id}"))
     }
 
-    /// Start a plain Docker registry on the host daemon, publishing a fixed
-    /// loopback port in the forwarded block, and return that port: where
-    /// the host reaches it, and so where the server under test logs into it
-    /// from this host.
+    /// Start a plain Docker registry inside the throwaway daemon, publishing
+    /// a fixed loopback port there, and return that port. It lives inside
+    /// because `docker login` asks the daemon to ping the registry, and the
+    /// daemon's loopback is the throwaway host's: a registry on the runner
+    /// host is connection-refused from there.
     ///
     /// # Errors
     ///
-    /// When no port in the block could be bound, or the daemon cannot be
-    /// asked. The container is labelled with the run, so teardown removes it.
+    /// When no port could be bound, the registry never comes up, or the
+    /// throwaway daemon cannot be asked. The container is labelled with the
+    /// run, so teardown removes it.
     pub async fn start_registry(&mut self) -> Result<u16, Failure> {
-        let host = self.host()?.clone();
+        let inner = self
+            .inner()
+            .ok_or_else(|| Failure::new("the throwaway Docker daemon never answered"))?
+            .clone();
         // A port from the run id, so two runs rarely want the same one; a
         // taken port (a crashed run's registry) is passed over.
         let seed = self
@@ -1856,19 +1872,42 @@ impl Env {
             .fold(0_usize, |acc, byte| acc.wrapping_mul(31).wrapping_add(usize::from(byte)));
         for offset in 0..16_usize {
             let port = 20_000_u16 + u16::try_from((seed + offset) % 128).unwrap_or(0);
-            if crate::docker::start_fixed_port(
-                &host,
+            let started = crate::docker::start_fixed_port(
+                &inner,
                 &self.run_id,
                 "registry",
                 "registry:2",
                 port,
                 5000,
             )
-            .await
-            .is_ok()
-            {
+            .await;
+            let Ok(started) = started else { continue };
+            // A started container is not yet a listening one: wait until it
+            // reports running, then a moment more for its HTTP server.
+            let mut up = false;
+            for _ in 0..60 {
+                let running = inner
+                    .inspect_container(
+                        &started.name,
+                        None::<bollard::query_parameters::InspectContainerOptions>,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|inspect| inspect.state)
+                    .and_then(|state| state.running)
+                    .unwrap_or(false);
+                if running {
+                    up = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            if up {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                self.out.line(format!("registry {} answers on {port}", started.name));
                 return Ok(port);
             }
+            self.out.line(format!("registry {} on {port} never came up", started.name));
         }
         Err(Failure::new("no port in the forwarded block could be bound for a registry"))
     }

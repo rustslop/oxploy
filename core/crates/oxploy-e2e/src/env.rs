@@ -39,6 +39,11 @@ const WEB_PORT: u16 = 80;
 /// The port the proxy answers TLS on inside the throwaway Docker host.
 const WEBSECURE_PORT: u16 = 443;
 
+/// The alternate host ports a proxy may be rebound onto inside the
+/// throwaway host (P09.S17: the saved Traefik ports pair).
+const ALT_WEB_PORT: u16 = 8080;
+const ALT_WEBSECURE_PORT: u16 = 8443;
+
 /// The port Postgres listens on.
 const POSTGRES_PORT: u16 = 5432;
 
@@ -338,6 +343,8 @@ pub struct Env {
     remote: Option<Remote>,
     traefik: Option<SocketAddr>,
     traefik_secure: Option<SocketAddr>,
+    traefik_alt: Option<SocketAddr>,
+    traefik_alt_secure: Option<SocketAddr>,
     s3: Option<SocketAddr>,
     api_port: u16,
     postgres_port: Option<u16>,
@@ -383,6 +390,8 @@ impl Env {
             remote: None,
             traefik: None,
             traefik_secure: None,
+            traefik_alt: None,
+            traefik_alt_secure: None,
             s3: None,
             // The port is the bind's when there is one: the server cannot be reached at another.
             api_port: options.bind.map_or_else(free_port, |addr| Ok(addr.port()))?,
@@ -649,6 +658,13 @@ impl Env {
     #[must_use]
     pub fn traefik_secure(&self) -> Option<SocketAddr> {
         self.traefik_secure
+    }
+
+    /// The proxy's alternate HTTP address (host port 8080 inside the
+    /// throwaway host), when a saved ports pair rebinds it there.
+    #[must_use]
+    pub fn traefik_alt(&self) -> Option<SocketAddr> {
+        self.traefik_alt
     }
 
     /// An HTTP client for requests of the scenario's own, such as the proxy.
@@ -1180,7 +1196,7 @@ impl Env {
                 cmd: Vec::new(),
                 privileged: true,
                 binds: vec![format!("{data}:{data}")],
-                ports: vec![DIND_PORT, WEB_PORT, WEBSECURE_PORT],
+                ports: vec![DIND_PORT, WEB_PORT, WEBSECURE_PORT, ALT_WEB_PORT, ALT_WEBSECURE_PORT],
                 network: None,
             },
         )
@@ -1189,6 +1205,8 @@ impl Env {
         self.dind = Some(required_port(&dind, DIND_PORT)?);
         self.traefik = dind.ports.get(&WEB_PORT).copied();
         self.traefik_secure = dind.ports.get(&WEBSECURE_PORT).copied();
+        self.traefik_alt = dind.ports.get(&ALT_WEB_PORT).copied();
+        self.traefik_alt_secure = dind.ports.get(&ALT_WEBSECURE_PORT).copied();
 
         let postgres = crate::docker::start(
             docker,

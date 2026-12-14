@@ -1,5 +1,6 @@
 //! ACME certificate management (P09.S07): issued certificates are
 //! listed without key material, a snapshot is taken, a corrupted
+//!
 //! `acme.json` is restored from it, one certificate is deleted while
 //! its sibling survives with `0600` permissions, and a certificate
 //! expiring inside 14 days raises the expiry alert path.
@@ -63,10 +64,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .unwrap_or_default();
         let first_id = certs
             .iter()
-            .find(|c| {
-                c.get("domain").and_then(|d| d.get("main")).and_then(|m| m.as_str())
-                    == Some("acme-a.e2e.test")
-            })
+            .find(|c| c.get("main_domain").and_then(|m| m.as_str()) == Some("acme-a.e2e.test"))
             .and_then(|c| c.get("id").and_then(|v| v.as_str()))
             .unwrap_or_default()
             .to_owned();
@@ -127,8 +125,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode =
-                std::fs::metadata(&acme_path).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
+            let mode = std::fs::metadata(&acme_path).map_or(0, |m| m.permissions().mode() & 0o777);
             env.is("acme.json keeps 0600 permissions", mode == 0o600, || format!("mode {mode:o}"));
         }
 

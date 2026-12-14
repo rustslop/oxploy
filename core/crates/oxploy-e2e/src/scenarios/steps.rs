@@ -299,8 +299,10 @@ pub fn served_fingerprint(env: &Env, host: &str) -> Option<String> {
     let debug_dir = env.work_dir().join("certs").join("served");
     let _ = std::fs::create_dir_all(&debug_dir);
     let _ = std::fs::write(debug_dir.join("s_client.txt"), text.as_bytes());
-    let start = text.find("BEGIN CERTIFICATE")?;
-    let end = text.find("END CERTIFICATE")? + "END CERTIFICATE".len();
+    // Include the PEM fence dashes: slicing from the bare words gave
+    // openssl a file it cannot parse, so every fingerprint read empty.
+    let start = text.find("-----BEGIN CERTIFICATE-----")?;
+    let end = text.find("-----END CERTIFICATE-----")? + "-----END CERTIFICATE-----".len();
     let dir = env.work_dir().join("certs").join("served");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("{host}.crt"));

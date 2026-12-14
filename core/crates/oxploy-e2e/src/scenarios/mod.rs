@@ -53,6 +53,7 @@ pub mod provision_matrix;
 pub mod proxy_container_name;
 pub mod proxy_none;
 pub mod proxy_ops;
+pub mod proxy_port_overrides;
 pub mod proxy_reconcile;
 pub mod proxy_watchdog;
 pub mod queue_api;
@@ -394,6 +395,11 @@ pub fn all() -> Vec<Scenario> {
             "ACME certificates are listed without keys, snapshotted, restored after corruption, deleted singly, and expiry-checked",
             acme_management::run,
         ),
+        Scenario::runnable(
+            "proxy_port_overrides",
+            "Saving the Traefik ports pair rebinds the proxy onto them and serves there",
+            proxy_port_overrides::run,
+        ),
         Scenario::two_nodes(
             "container_metrics_history",
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
@@ -514,6 +520,7 @@ mod tests {
         expected.push("panel_routes");
         expected.push("domain_options");
         expected.push("acme_management");
+        expected.push("proxy_port_overrides");
         expected.push("container_metrics_history");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -600,6 +607,7 @@ mod tests {
                         | "two_node_agent_metrics"
                         | "provision_matrix"
                         | "container_metrics_history"
+                        | "proxy_port_overrides"
                         | "acme_management"
                         | "domain_custom_plain_http"
                         | "domain_certificate"

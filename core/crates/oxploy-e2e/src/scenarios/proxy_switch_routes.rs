@@ -204,12 +204,20 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         )
         .unwrap_or_default();
         let caddy_logs = env.container_logs("oxploy-caddy", 20).await.unwrap_or_default();
+        let caddy_adapt = env
+            .exec_in(
+                "oxploy-caddy",
+                &[],
+                &["caddy", "adapt", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"],
+            )
+            .await
+            .map_or_else(|e| e.message, |r| r.output());
         let auth_logs = env.container_logs("oxploy-forward-auth", 15).await.unwrap_or_default();
         env.is(
             "the auth domain answers at the auth service through Caddy",
             matches!(status, 301 | 302) && location.contains("/authorize"),
             || format!(
-                "status {status} location {location}; auth site: {auth_site}; caddy logs: {caddy_logs}; auth logs: {auth_logs}"
+                "status {status} location {location}; auth site: {auth_site}; caddy logs: {caddy_logs}; adapt: {caddy_adapt}; auth logs: {auth_logs}"
             ),
         );
         Ok(())

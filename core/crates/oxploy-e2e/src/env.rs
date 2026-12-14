@@ -44,6 +44,9 @@ const WEBSECURE_PORT: u16 = 443;
 const ALT_WEB_PORT: u16 = 18080;
 const ALT_WEBSECURE_PORT: u16 = 18443;
 
+/// The throwaway-host port the fake OIDC provider publishes on (P09.S04).
+const OIDC_PORT: u16 = 18081;
+
 /// The port Postgres listens on.
 const POSTGRES_PORT: u16 = 5432;
 
@@ -347,6 +350,7 @@ pub struct Env {
     traefik_secure: Option<SocketAddr>,
     traefik_alt: Option<SocketAddr>,
     traefik_alt_secure: Option<SocketAddr>,
+    oidc_port: Option<SocketAddr>,
     s3: Option<SocketAddr>,
     api_port: u16,
     postgres_port: Option<u16>,
@@ -395,6 +399,7 @@ impl Env {
             traefik_secure: None,
             traefik_alt: None,
             traefik_alt_secure: None,
+            oidc_port: None,
             s3: None,
             // The port is the bind's when there is one: the server cannot be reached at another.
             api_port: options.bind.map_or_else(free_port, |addr| Ok(addr.port()))?,
@@ -673,6 +678,13 @@ impl Env {
     #[must_use]
     pub fn traefik_alt(&self) -> Option<SocketAddr> {
         self.traefik_alt
+    }
+
+    /// Where the runner reaches a container that published the OIDC
+    /// port inside the throwaway host on that same number.
+    #[must_use]
+    pub fn oidc_port(&self) -> Option<SocketAddr> {
+        self.oidc_port
     }
 
     /// An HTTP client for requests of the scenario's own, such as the proxy.
@@ -1071,6 +1083,7 @@ impl Env {
                 ports: Vec::new(),
                 network: Some(&network),
                 static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -1291,9 +1304,17 @@ impl Env {
                 ],
                 privileged: true,
                 binds: vec![format!("{data}:{data}")],
-                ports: vec![DIND_PORT, WEB_PORT, WEBSECURE_PORT, ALT_WEB_PORT, ALT_WEBSECURE_PORT],
+                ports: vec![
+                    DIND_PORT,
+                    WEB_PORT,
+                    WEBSECURE_PORT,
+                    ALT_WEB_PORT,
+                    ALT_WEBSECURE_PORT,
+                    OIDC_PORT,
+                ],
                 network: None,
                 static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -1303,6 +1324,7 @@ impl Env {
         self.traefik_secure = dind.ports.get(&WEBSECURE_PORT).copied();
         self.traefik_alt = dind.ports.get(&ALT_WEB_PORT).copied();
         self.traefik_alt_secure = dind.ports.get(&ALT_WEBSECURE_PORT).copied();
+        self.oidc_port = dind.ports.get(&OIDC_PORT).copied();
 
         let postgres = crate::docker::start(
             docker,
@@ -1321,6 +1343,7 @@ impl Env {
                 ports: vec![POSTGRES_PORT],
                 network: None,
                 static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -1340,6 +1363,7 @@ impl Env {
                 ports: vec![S3_PORT],
                 network: None,
                 static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;

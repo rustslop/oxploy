@@ -1431,7 +1431,7 @@ class H(BaseHTTPRequestHandler):
         else:
             self.send_json({"error": "not found"}, 404)
 
-ThreadingHTTPServer(("0.0.0.0", 8080), H).serve_forever()
+ThreadingHTTPServer(("0.0.0.0", 18081), H).serve_forever()
 "#;
 
 /// Build (once per daemon) and start the fake OIDC provider on
@@ -1480,13 +1480,14 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
             run_id: env.run_id().to_owned(),
             role: "oidcfake",
             image,
-            env: vec!["OIDC_ISSUER=http://127.0.0.1:8080".to_owned()],
+            env: vec!["OIDC_ISSUER=http://127.0.0.1:18081".to_owned()],
             cmd: Vec::new(),
             privileged: false,
             binds: Vec::new(),
-            ports: vec![8080],
+            ports: vec![18081],
             network: Some("oxploy-network"),
             static_ip: None,
+            fixed_ports: true,
         },
     )
     .await?;
@@ -1508,7 +1509,7 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
     let mut octets = probed.octets();
     octets[3] = 50;
     let static_ip = std::net::Ipv4Addr::from(octets).to_string();
-    let issuer = format!("http://{static_ip}:8080");
+    let issuer = format!("http://{static_ip}:18081");
     let started = crate::docker::start(
         docker,
         &crate::docker::Spec {
@@ -1519,17 +1520,15 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
             cmd: Vec::new(),
             privileged: false,
             binds: Vec::new(),
-            ports: vec![8080],
+            ports: vec![18081],
             network: Some("oxploy-network"),
             static_ip: Some(&static_ip),
+            fixed_ports: true,
         },
     )
     .await?;
-    let published = started
-        .ports
-        .get(&8080)
-        .copied()
-        .ok_or_else(|| Failure::new("the fake OIDC published no port"))?;
+    let published =
+        env.oidc_port().ok_or_else(|| Failure::new("the throwaway host published no OIDC port"))?;
     Ok((issuer, published))
 }
 /// The fake `cloudflared` program: `tunnel run` starts a metrics

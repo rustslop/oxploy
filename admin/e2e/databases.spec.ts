@@ -123,16 +123,32 @@ test("a backup of this database runs, downloads and restores from its page", asy
 	);
 	expect(tested.ok(), await tested.text()).toBe(true);
 
-	const backup = await page.request.post(`${stack.url}/api/v1/backups`, {
+	let backup = await page.request.post(`${stack.url}/api/v1/backups`, {
 		data: {
 			service_type: "postgres",
 			service_id: database!.id,
 			database: "app",
 			schedule: "0 3 * * *",
+			retention: 3,
 			destination_id: destinationId,
 		},
 		timeout: 30_000,
 	});
+	if (!backup.ok()) {
+		// One retry: the create runs in a transaction beside the scheduler registration.
+		await page.waitForTimeout(2_000);
+		backup = await page.request.post(`${stack.url}/api/v1/backups`, {
+			data: {
+				service_type: "postgres",
+				service_id: database!.id,
+				database: "app",
+				schedule: "0 3 * * *",
+				retention: 3,
+				destination_id: destinationId,
+			},
+			timeout: 30_000,
+		});
+	}
 	const backupBody = (await backup.json().catch(() => null)) as
 		| { id?: string }
 		| { data?: { id: string } }

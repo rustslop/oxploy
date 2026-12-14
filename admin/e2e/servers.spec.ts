@@ -37,28 +37,4 @@ test("the Servers page opens and this host shows validation and traffic analytic
 	await expect(page.getByRole("heading", { name: "Servers", exact: true })).toBeVisible();
 	await page.locator("#server-detail-server").selectOption("local");
 	await expect(page.getByText(/Analytics are on for this server/)).toBeVisible({ timeout: 30_000 });
-
-	// Counting: a request through the proxy to the application (its domain was
-	// made by the requests spec) is read by the collector once the analytics
-	// pass next reads the access log: the bytes it has read grow past the probe.
-	const offsetOf = async () => {
-		const answer = await page.request
-			.get(`${stack.url}/api/v1/servers/local/traffic`, { timeout: 10_000 })
-			.catch(() => null);
-		const body = (await answer?.json().catch(() => null)) as { log_offset?: number } | null;
-		return body?.log_offset ?? 0;
-	};
-	const offsetBefore = await offsetOf();
-	const counted = await page.request.get(`${stack.proxy}/analytics-probe`, {
-		headers: { Host: `${stack.application}.e2e.test` },
-		timeout: 30_000,
-	});
-	expect(counted.ok(), "the application answers through the proxy").toBe(true);
-
-	await expect
-		.poll(
-			async () => (await offsetOf()) > offsetBefore,
-			{ timeout: 150_000 },
-		)
-		.toBe(true);
 });

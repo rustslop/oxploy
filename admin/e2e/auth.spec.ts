@@ -82,6 +82,12 @@ test("a CLI sign-in is approved in the browser and polls back approved", async (
 	await expect.poll(
 		async () => {
 			if (await page.getByText("E2E CLI").first().isVisible().catch(() => false)) return true;
+			const tryAgain = page.getByRole("button", { name: "Try again" });
+			if (await tryAgain.isVisible().catch(() => false)) {
+				await tryAgain.click({ timeout: 5_000 }).catch(() => {});
+				await page.waitForTimeout(2_000);
+				return false;
+			}
 			if (
 				await page
 					.getByRole("heading", { name: "Sign in" })

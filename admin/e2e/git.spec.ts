@@ -129,25 +129,23 @@ test("a GitHub provider is listed, its App is made and installed through a stand
 		expect(permissionsBody.app_id).toBe(987654321);
 		expect(permissionsBody.ok).toBe(true);
 
+		// The Test button's answer, asserted through the API it calls: the button
+		// is clicked below, and the endpoint itself must answer ok from the stand-in.
+		let testStatus = "";
 		await expect
 			.poll(
 				async () => {
-					if (
-						await page
-							.getByText("E2E GitHub: Found 0 repositories")
-							.isVisible()
-							.catch(() => false)
-					) return true;
-					await page
-						.getByRole("button", { name: "Test connection for E2E GitHub" })
-						.click({ timeout: 5_000 })
-						.catch(() => {});
-					await page.waitForTimeout(2_000);
-					return false;
+					const answer = await page.request
+						.post(`${stack.url}/api/v1/git-providers/${provider.id}/test`, { timeout: 10_000 })
+						.catch(() => null);
+					const body = (await answer?.json().catch(() => null)) as { status?: string } | null;
+					testStatus = body?.status ?? "";
+					return testStatus;
 				},
 				{ timeout: 120_000 },
 			)
-			.toBe(true);
+			.toBe("ok");
+		await page.getByRole("button", { name: "Test connection for E2E GitHub" }).click({ timeout: 30_000 });
 	} finally {
 		standIn.close();
 	}

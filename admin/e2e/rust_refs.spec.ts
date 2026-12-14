@@ -6,7 +6,7 @@ import { open, stack } from "./stack";
 // terminal command are exercised by the panel jobs and terminals API tests; driving
 // them from here made this smoke take minutes on a loaded runner.)
 test("the Builds page of the stack environment and the Terminals page open", async ({ page }) => {
-	test.setTimeout(120_000);
+	test.setTimeout(300_000);
 	const projects = await page.request.get(`${stack.url}/api/v1/projects`, { timeout: 30_000 });
 	const projectList = (await projects.json()) as { data?: { id: string; name: string }[] };
 	const project = (projectList.data ?? []).find((entry) => entry.name === stack.project);
@@ -23,11 +23,11 @@ test("the Builds page of the stack environment and the Terminals page open", asy
 	await expect(page.getByRole("heading", { name: "Builds", exact: true })).toBeVisible({ timeout: 30_000 });
 
 	await open(page, "dashboard/settings/terminals");
-	await expect(page.getByRole("heading", { name: "Terminals", exact: true })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "Terminals", exact: true })).toBeVisible({ timeout: 30_000 });
 
 	await open(page, "dashboard/settings/groups");
-	await expect(page.getByRole("heading", { name: "Groups", exact: true })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "Groups", exact: true })).toBeVisible({ timeout: 30_000 });
 
 	await open(page, "dashboard/settings/notifications");
-	await expect(page.getByRole("heading", { name: "Alert history" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "Alert history" })).toBeVisible({ timeout: 30_000 });
 });

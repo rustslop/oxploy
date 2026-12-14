@@ -209,25 +209,82 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let before_image = before.image.clone().unwrap_or_default();
 
         env.section("Update to the next image");
-        let update = crate::docker::exec(
+        // The updater runs in its own container of the new image, as the
+        // panel's update endpoint starts it: an exec inside the panel
+        // would be killed (137) when the swap stops that container.
+        let updater = crate::docker::start_with_entrypoint(
             &docker,
-            &panel.name,
-            &[],
-            &[
-                "oxploy",
-                "update",
-                "--container",
-                &panel.name,
-                "--image",
-                &updated,
-                "--data-dir",
-                "/data",
-            ],
+            &crate::docker::Spec {
+                run_id: run_id.clone(),
+                role: "upd-updater",
+                image: &updated,
+                env: vec![
+                    format!("DATABASE_URL={database_url}"),
+                    format!("OXPLOY_SECRET={SECRET}"),
+                    format!("OXPLOY_DATA_KEY={DATA_KEY}"),
+                    format!("OXPLOY_DATA_DIR=/data"),
+                ],
+                cmd: vec![
+                    "update".to_string(),
+                    "--container".to_string(),
+                    panel.name.clone(),
+                    "--image".to_string(),
+                    updated.clone(),
+                    "--data-dir".to_string(),
+                    "/data".to_string(),
+                ],
+                privileged: false,
+                binds: vec![
+                    "/var/run/docker.sock:/var/run/docker.sock".to_string(),
+                    format!("{volume}:/data"),
+                ],
+                ports: Vec::new(),
+                network: Some(&network),
+            },
+            &["/usr/local/bin/oxploy"],
         )
         .await?;
-        env.is("the update finished done", update.succeeded(), || {
-            format!("update answered {}: {}", update.exit_code.unwrap_or(-1), update.output())
+        let update_done = env
+            .wait_for(120, Duration::from_secs(5), || async {
+                match docker
+                    .inspect_container(
+                        &updater.name,
+                        None::<bollard::query_parameters::InspectContainerOptions>,
+                    )
+                    .await
+                {
+                    Ok(state) => state.state.and_then(|s| s.running) == Some(false),
+                    Err(_) => false,
+                }
+            })
+            .await;
+        let updater_log = crate::docker::logs(&docker, &updater.name, 40).await.unwrap_or_default();
+        let updater_state = docker
+            .inspect_container(
+                &updater.name,
+                None::<bollard::query_parameters::InspectContainerOptions>,
+            )
+            .await;
+        let updater_code = updater_state
+            .as_ref()
+            .ok()
+            .and_then(|state| state.state.as_ref().and_then(|s| s.exit_code));
+        env.is("the update finished done", update_done && updater_code == Some(0), || {
+            format!(
+                "updater exit {updater_code:?}, log tail: {}",
+                updater_log.lines().rev().take(12).collect::<Vec<_>>().join(" | ")
+            )
         });
+        let _ = docker
+            .remove_container(
+                &updater.name,
+                Some(
+                    bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                        .force(true)
+                        .build(),
+                ),
+            )
+            .await;
 
         // The swap recreates the container; its published port may move.
         let mut new_port = port;

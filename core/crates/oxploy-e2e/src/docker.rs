@@ -243,6 +243,26 @@ pub fn published_port(settings: &NetworkSettings, container_port: u16) -> Option
 /// When the image cannot be pulled, or the daemon cannot create or start the
 /// container, or it does not report its ports.
 pub async fn start(docker: &Docker, spec: &Spec<'_>) -> Result<Throwaway, E2eError> {
+    start_inner(docker, spec, None).await
+}
+
+/// Like [`start`], with the container's entrypoint replaced: for running
+/// the image's own binary directly (its entrypoint boots the panel, which
+/// is not what an updater container is for, P18.S07).
+pub async fn start_with_entrypoint(
+    docker: &Docker,
+    spec: &Spec<'_>,
+    entrypoint: &[&str],
+) -> Result<Throwaway, E2eError> {
+    start_inner(docker, spec, Some(entrypoint.iter().map(|part| (*part).to_owned()).collect()))
+        .await
+}
+
+async fn start_inner(
+    docker: &Docker,
+    spec: &Spec<'_>,
+    entrypoint: Option<Vec<String>>,
+) -> Result<Throwaway, E2eError> {
     ensure_image(docker, spec.image).await?;
     let name = format!("oxploy-e2e-{}-{}", spec.run_id, spec.role);
     // An empty host port lets the daemon pick a free one, so two runs never fight over a port.
@@ -263,6 +283,7 @@ pub async fn start(docker: &Docker, spec: &Spec<'_>) -> Result<Throwaway, E2eErr
         endpoints_config: Some(HashMap::from([(network.to_owned(), EndpointSettings::default())])),
     });
     let config = ContainerCreateBody {
+        entrypoint,
         image: Some(spec.image.to_owned()),
         env: (!spec.env.is_empty()).then(|| spec.env.clone()),
         cmd: (!spec.cmd.is_empty()).then(|| spec.cmd.clone()),

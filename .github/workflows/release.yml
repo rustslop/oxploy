@@ -119,6 +119,9 @@ jobs:
       - name: Download digests
         uses: actions/download-artifact@v4
         with:
+          # Only the digest files: the buildx GHA caches are artifacts too,
+          # and downloading them here failed the merge on 2026-12-14.
+          pattern: digests-*
           path: ${{ runner.temp }}/digests
 
       - name: Set up Docker Buildx

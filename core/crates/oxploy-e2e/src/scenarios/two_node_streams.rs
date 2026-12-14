@@ -29,13 +29,19 @@ async fn ws_until(
     use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 
     let mut request = url.into_client_request().map_err(|error| error.to_string())?;
-    request.headers_mut().insert("cookie", http::HeaderValue::from_str(cookie).map_err(|error| error.to_string())?);
-    let (mut socket, _response) = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(request))
-        .await
-        .map_err(|_| String::from("the WebSocket handshake timed out"))?
-        .map_err(|error| error.to_string())?;
+    request
+        .headers_mut()
+        .insert("cookie", http::HeaderValue::from_str(cookie).map_err(|error| error.to_string())?);
+    let (mut socket, _response) =
+        tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(request))
+            .await
+            .map_err(|_| String::from("the WebSocket handshake timed out"))?
+            .map_err(|error| error.to_string())?;
     if let Some(text) = send {
-        socket.send(Message::Text(text.to_owned().into())).await.map_err(|error| error.to_string())?;
+        socket
+            .send(Message::Text(text.to_owned().into()))
+            .await
+            .map_err(|error| error.to_string())?;
     }
     let deadline = tokio::time::Instant::now() + wait;
     let mut received = String::new();
@@ -46,9 +52,13 @@ async fn ws_until(
         }
         match tokio::time::timeout(left, socket.next()).await {
             Ok(Some(Ok(Message::Text(text)))) => received.push_str(&text),
-            Ok(Some(Ok(Message::Binary(bytes)))) => received.push_str(&String::from_utf8_lossy(&bytes)),
+            Ok(Some(Ok(Message::Binary(bytes)))) => {
+                received.push_str(&String::from_utf8_lossy(&bytes))
+            }
             Ok(Some(Ok(_))) => {}
-            Ok(Some(Err(error))) => return Err(format!("the socket failed: {error}; received {received:?}")),
+            Ok(Some(Err(error))) => {
+                return Err(format!("the socket failed: {error}; received {received:?}"));
+            }
             Ok(None) => break,
             Err(_) => break,
         }
@@ -96,10 +106,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         };
         let status = steps::deploy(env, &api, &app).await?;
         let tail = steps::log_tail(env, &app.id);
-        env.is("the application on node B deploys", status == "done", || format!("ended {status}: {tail}"));
+        env.is("the application on node B deploys", status == "done", || {
+            format!("ended {status}: {tail}")
+        });
         let service = app.service();
-        let running = env.wait_for(30, Duration::from_secs(2), || running_on_b(env, &service)).await;
-        env.is("its task runs on node B", running, || String::from("no 1/1 task on node B within a minute"));
+        let running =
+            env.wait_for(30, Duration::from_secs(2), || running_on_b(env, &service)).await;
+        env.is("its task runs on node B", running, || {
+            String::from("no 1/1 task on node B within a minute")
+        });
         env.assert_only_on(&service, Node::B).await?;
         let container = env.need(
             "the task container id on node B",
@@ -109,18 +124,17 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("Docker tools take a server");
         let on_b = api.get(&format!("docker/containers?server_id={}", server.id)).await?;
         env.eq("listing containers on node B is answered", &on_b.code(), &200);
-        env.is(
-            "the container list of node B holds the task",
-            on_b.body.contains(&service),
-            || format!("the list does not name {service}"),
-        );
+        env.is("the container list of node B holds the task", on_b.body.contains(&service), || {
+            format!("the list does not name {service}")
+        });
         let local = api.get("docker/containers").await?;
         env.is(
             "the local container list does not hold the task",
             !local.body.contains(&service),
             || format!("the local list names {service} too"),
         );
-        let inspected = api.get(&format!("docker/container/{container}?server_id={}", server.id)).await?;
+        let inspected =
+            api.get(&format!("docker/container/{container}?server_id={}", server.id)).await?;
         env.eq("inspecting the container on node B is answered", &inspected.code(), &200);
         let images = api.get(&format!("docker/images?server_id={}", server.id)).await?;
         env.is(
@@ -144,7 +158,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "environment id",
             async {
                 Ok::<_, crate::E2eError>(
-                    api.environments(&project).await?.data.into_iter().next().map_or_default(|e| e.id),
+                    api.environments(&project)
+                        .await?
+                        .data
+                        .into_iter()
+                        .next()
+                        .map_or_default(|e| e.id),
                 )
             }
             .await,
@@ -165,8 +184,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             },
         )
         .await?;
-        let ready = env.wait_for(40, Duration::from_secs(3), || steps::pg_ready_on(env, Node::B, DB_NAME)).await;
-        env.is("the database on node B takes a connection", ready, || String::from("psql on node B did not answer within 2 minutes"));
+        let ready = env
+            .wait_for(40, Duration::from_secs(3), || steps::pg_ready_on(env, Node::B, DB_NAME))
+            .await;
+        env.is("the database on node B takes a connection", ready, || {
+            String::from("psql on node B did not answer within 2 minutes")
+        });
         let db_container = env.need(
             "the database container id on node B",
             crate::docker::container_id(&node_b, DB_NAME).await.ok().flatten(),
@@ -177,7 +200,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // A query against a missing table is logged by Postgres itself: its
         // ERROR line exists only in this container's log, on node B.
         let _ = steps::psql_on(env, Node::B, DB_NAME, "select * from no_such_one").await;
-        let logs_url = api.ws_url(&format!("ws/docker-container-logs/{db_container}?server_id={}", server.id))?;
+        let logs_url = api
+            .ws_url(&format!("ws/docker-container-logs/{db_container}?server_id={}", server.id))?;
         let logs = ws_until(&logs_url, &cookie, None, "no_such_one", Duration::from_secs(60)).await;
         env.is(
             "container logs stream from node B",
@@ -190,7 +214,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // Closing the first socket freed its tunnel: a second connection
         // streams the next error line too.
         let _ = steps::psql_on(env, Node::B, DB_NAME, "select * from no_such_two").await;
-        let again = ws_until(&logs_url, &cookie, None, "no_such_two", Duration::from_secs(60)).await;
+        let again =
+            ws_until(&logs_url, &cookie, None, "no_such_two", Duration::from_secs(60)).await;
         env.is(
             "logs stream again after the first socket closed",
             again.as_ref().is_ok_and(|text| text.contains("no_such_two")),
@@ -201,11 +226,16 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         );
 
         env.section("WebSocket stats from node B");
-        let stats_url = api.ws_url(&format!("ws/listen-docker-stats-monitoring/{container}?server_id={}", server.id))?;
+        let stats_url = api.ws_url(&format!(
+            "ws/listen-docker-stats-monitoring/{container}?server_id={}",
+            server.id
+        ))?;
         let stats = ws_until(&stats_url, &cookie, None, "cpu_stats", Duration::from_secs(60)).await;
         env.is(
             "container stats stream from node B",
-            stats.as_ref().is_ok_and(|text| text.contains("cpu_stats") || text.contains("memory_stats")),
+            stats
+                .as_ref()
+                .is_ok_and(|text| text.contains("cpu_stats") || text.contains("memory_stats")),
             || match &stats {
                 Err(error) => error.clone(),
                 Ok(text) => format!("received {:?}", &text[..text.len().min(200)]),
@@ -213,8 +243,18 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         );
 
         env.section("A container terminal on node B");
-        let terminal_url = api.ws_url(&format!("ws/docker-container-terminal/{db_container}?server_id={}", server.id))?;
-        let execed = ws_until(&terminal_url, &cookie, Some("echo hello-terminal-b\n"), "hello-terminal-b", Duration::from_secs(60)).await;
+        let terminal_url = api.ws_url(&format!(
+            "ws/docker-container-terminal/{db_container}?server_id={}",
+            server.id
+        ))?;
+        let execed = ws_until(
+            &terminal_url,
+            &cookie,
+            Some("echo hello-terminal-b\n"),
+            "hello-terminal-b",
+            Duration::from_secs(60),
+        )
+        .await;
         env.is(
             "an interactive exec on node B answers",
             execed.as_ref().is_ok_and(|text| text.contains("hello-terminal-b")),
@@ -224,7 +264,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             },
         );
         let health = api.health().await;
-        env.is("the server still answers after every socket closed", health.is_ok(), || String::from("health check failed"));
+        env.is("the server still answers after every socket closed", health.is_ok(), || {
+            String::from("health check failed")
+        });
         Ok(())
     })
 }

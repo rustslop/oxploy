@@ -9,7 +9,9 @@ use serde_json::Value;
 
 use super::steps::{self, WHOAMI, project};
 use crate::Failure;
-use crate::api::{CreateApplication, CreateServer, GenerateSshKey, Id, Prerequisites, Source, SshKey};
+use crate::api::{
+    CreateApplication, CreateServer, GenerateSshKey, Id, Prerequisites, Source, SshKey,
+};
 use crate::env::Env;
 use crate::nodes::{Node, SSH_PORT, SSH_USER};
 
@@ -42,7 +44,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let made = api
             .post_typed(
                 "ssh-keys/generate",
-                &GenerateSshKey { name: "behind-jump".to_owned(), organization_id: Some(organization.clone()) },
+                &GenerateSshKey {
+                    name: "behind-jump".to_owned(),
+                    organization_id: Some(organization.clone()),
+                },
             )
             .await?;
         let key: SshKey = made.decode()?;
@@ -87,12 +92,21 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             env.is(
                 "the report names node C's Docker daemon",
                 !version.is_empty() && report.docker_version.contains(&version),
-                || format!("it says '{}'; node C's daemon is version {version}", report.docker_version),
+                || {
+                    format!(
+                        "it says '{}'; node C's daemon is version {version}",
+                        report.docker_version
+                    )
+                },
             );
         }
         let validated = api.validate_server(&behind.id).await?;
         let answer: Value = validated.decode()?;
-        env.eq("validate vouches for node C through the jump host", &answer["valid"], &Value::Bool(true));
+        env.eq(
+            "validate vouches for node C through the jump host",
+            &answer["valid"],
+            &Value::Bool(true),
+        );
 
         env.section("An application on node C");
         crate::docker::init_swarm(&docker_c, node_c.address).await?;
@@ -114,10 +128,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         };
         let status = steps::deploy(env, &api, &app).await?;
         let tail = steps::log_tail(env, &app.id);
-        env.is("the application behind the jump host deploys", status == "done", || format!("ended {status}: {tail}"));
+        env.is("the application behind the jump host deploys", status == "done", || {
+            format!("ended {status}: {tail}")
+        });
         let service = app.service();
-        let running = env.wait_for(30, Duration::from_secs(2), || running_on(&docker_c, &service)).await;
-        env.is("its task runs on node C", running, || String::from("no 1/1 task on node C within a minute"));
+        let running =
+            env.wait_for(30, Duration::from_secs(2), || running_on(&docker_c, &service)).await;
+        env.is("its task runs on node C", running, || {
+            String::from("no 1/1 task on node C within a minute")
+        });
         let on_c = crate::docker::inventory(&docker_c).await.map(|inv| inv.named(&service));
         env.is(
             "node C holds the service",

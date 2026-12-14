@@ -679,7 +679,8 @@ impl ApiClient {
         let mut url = self.base.clone();
         url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
             .map_err(|()| E2eError::Other("the API origin has no host".to_owned()))?;
-        let (route, query) = path.split_once('?').map_or((path, None), |(route, query)| (route, Some(query)));
+        let (route, query) =
+            path.split_once('?').map_or((path, None), |(route, query)| (route, Some(query)));
         url.set_path(route.trim_start_matches('/'));
         url.set_query(query);
         Ok(url.to_string())

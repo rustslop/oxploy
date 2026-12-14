@@ -28,7 +28,10 @@ async fn source_checksum(env: &Env) -> Option<String> {
     use futures_util::StreamExt as _;
 
     let docker = env.inner()?;
-    let info = docker.inspect_container(NAME, None::<bollard::query_parameters::InspectContainerOptions>).await.ok()?;
+    let info = docker
+        .inspect_container(NAME, None::<bollard::query_parameters::InspectContainerOptions>)
+        .await
+        .ok()?;
     let volume = info
         .mounts?
         .into_iter()
@@ -45,14 +48,29 @@ async fn source_checksum(env: &Env) -> Option<String> {
         }),
         ..Default::default()
     };
-    let created = docker.create_container(None::<bollard::query_parameters::CreateContainerOptions>, config).await.ok()?;
-    docker.start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>).await.ok()?;
-    let mut logs =
-        docker.logs(&created.id, Some(bollard::query_parameters::LogsOptionsBuilder::default().stdout(true).stderr(true).follow(true).build()));
+    let created = docker
+        .create_container(None::<bollard::query_parameters::CreateContainerOptions>, config)
+        .await
+        .ok()?;
+    docker
+        .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
+        .await
+        .ok()?;
+    let mut logs = docker.logs(
+        &created.id,
+        Some(
+            bollard::query_parameters::LogsOptionsBuilder::default()
+                .stdout(true)
+                .stderr(true)
+                .follow(true)
+                .build(),
+        ),
+    );
     let mut text = String::new();
     while let Some(Ok(log)) = logs.next().await {
         match log {
-            bollard::container::LogOutput::StdOut { message } | bollard::container::LogOutput::StdErr { message } => {
+            bollard::container::LogOutput::StdOut { message }
+            | bollard::container::LogOutput::StdErr { message } => {
                 text.push_str(&String::from_utf8_lossy(&message));
             }
             _ => {}
@@ -95,7 +113,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "environment id",
             async {
                 Ok::<_, crate::E2eError>(
-                    api.environments(&project).await?.data.into_iter().next().map_or_default(|e| e.id),
+                    api.environments(&project)
+                        .await?
+                        .data
+                        .into_iter()
+                        .next()
+                        .map_or_default(|e| e.id),
                 )
             }
             .await,
@@ -118,7 +141,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         )
         .await?;
         let ready = env.wait_for(40, Duration::from_secs(3), || steps::pg_ready(env, NAME)).await;
-        env.is("the database on node A takes a connection", ready, || String::from("psql did not answer within 2 minutes"));
+        env.is("the database on node A takes a connection", ready, || {
+            String::from("psql did not answer within 2 minutes")
+        });
         steps::write_row(env, NAME).await?;
         // Fill the volume itself with incompressible bytes: a gigabyte file
         // beside the database's own, written from /dev/urandom inside the
@@ -136,7 +161,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             },
         );
 
-        let size = env.exec_in(NAME, &[], &["sh", "-c", "du -sb /var/lib/postgresql/data | cut -f1"]).await;
+        let size = env
+            .exec_in(NAME, &[], &["sh", "-c", "du -sb /var/lib/postgresql/data | cut -f1"])
+            .await;
         let size = size.ok().and_then(|result| result.stdout.trim().parse::<u64>().ok());
         env.is(
             "the source volume holds at least 1 GB",
@@ -147,23 +174,46 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // control files on its own, so no checksum of it ever stands still.
         // The copy copies a stopped volume, as the transfer itself stops it.
         let stopped = api.post(&format!("postgres/{postgres}/stop"), json!({})).await?;
-        env.is("stopping the source database is accepted", matches!(stopped.code(), 200 | 202), || stopped.problem());
-        let down = env.wait_for(20, Duration::from_secs(2), || async { !steps::pg_ready(env, NAME).await }).await;
-        env.is("the source database stops answering", down, || String::from("it still answered psql after the stop"));
+        env.is(
+            "stopping the source database is accepted",
+            matches!(stopped.code(), 200 | 202),
+            || stopped.problem(),
+        );
+        let down = env
+            .wait_for(20, Duration::from_secs(2), || async { !steps::pg_ready(env, NAME).await })
+            .await;
+        env.is("the source database stops answering", down, || {
+            String::from("it still answered psql after the stop")
+        });
         let before = source_checksum(env).await;
-        env.is("the source tree checksum is read", before.is_some(), || String::from("no checksum"));
+        env.is("the source tree checksum is read", before.is_some(), || {
+            String::from("no checksum")
+        });
 
         env.section("An interrupted copy leaves the source untouched");
         let interrupted = api
             .post(&format!("postgres/{postgres}/clone"), json!({ "name": "pgcopyint", "target_server_id": server.id, "copy_volume_data": true }))
             .await?;
-        env.is("the interrupted clone is accepted", matches!(interrupted.code(), 200 | 202), || interrupted.problem());
-        let transfer_id = interrupted.decode::<Value>().ok().and_then(|value| value["transfer_id"].as_str().map(str::to_owned));
+        env.is(
+            "the interrupted clone is accepted",
+            matches!(interrupted.code(), 200 | 202),
+            || interrupted.problem(),
+        );
+        let transfer_id = interrupted
+            .decode::<Value>()
+            .ok()
+            .and_then(|value| value["transfer_id"].as_str().map(str::to_owned));
         let transfer_id = env.need("the interrupted transfer id", transfer_id)?;
         let cancelled = api.post(&format!("transfers/{transfer_id}/cancel"), json!({})).await?;
-        env.is("cancelling the copy is accepted", matches!(cancelled.code(), 200 | 202), || cancelled.problem());
+        env.is("cancelling the copy is accepted", matches!(cancelled.code(), 200 | 202), || {
+            cancelled.problem()
+        });
         let settled = wait_transfer(&api, &transfer_id).await;
-        let status = settled.as_ref().and_then(|value| value["status"].as_str()).unwrap_or_default().to_owned();
+        let status = settled
+            .as_ref()
+            .and_then(|value| value["status"].as_str())
+            .unwrap_or_default()
+            .to_owned();
         env.is(
             "the interrupted copy does not complete",
             !status.is_empty() && status != "completed",
@@ -180,39 +230,75 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let clone = api
             .post(&format!("postgres/{postgres}/clone"), json!({ "name": "pgcopyb", "target_server_id": server.id, "copy_volume_data": true }))
             .await?;
-        env.is("the clone to node B is accepted", matches!(clone.code(), 200 | 202), || clone.problem());
+        env.is("the clone to node B is accepted", matches!(clone.code(), 200 | 202), || {
+            clone.problem()
+        });
         let clone_body: Value = clone.decode()?;
         let clone_id = clone_body["id"].as_str().unwrap_or_default().to_owned();
         let clone_app = clone_body["app_name"].as_str().unwrap_or_default().to_owned();
         let transfer_id = clone_body["transfer_id"].as_str().unwrap_or_default().to_owned();
         let done = wait_transfer(&api, &transfer_id).await;
-        let status = done.as_ref().and_then(|value| value["status"].as_str()).unwrap_or_default().to_owned();
-        let transfer_log = api.get(&format!("transfers/{transfer_id}/logs")).await.map(|response| response.body).unwrap_or_default();
-        let transfer_tail: String = transfer_log.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ").chars().take(600).collect();
-        env.is("the copy transfer completes", status == "completed", || format!("the transfer settled as {status:?}: {transfer_tail}"));
-        let copied = done.as_ref().and_then(|value| value["copied_volumes"].as_array()).cloned().unwrap_or_default();
+        let status =
+            done.as_ref().and_then(|value| value["status"].as_str()).unwrap_or_default().to_owned();
+        let transfer_log = api
+            .get(&format!("transfers/{transfer_id}/logs"))
+            .await
+            .map(|response| response.body)
+            .unwrap_or_default();
+        let transfer_tail: String = transfer_log
+            .lines()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ")
+            .chars()
+            .take(600)
+            .collect();
+        env.is("the copy transfer completes", status == "completed", || {
+            format!("the transfer settled as {status:?}: {transfer_tail}")
+        });
+        let copied = done
+            .as_ref()
+            .and_then(|value| value["copied_volumes"].as_array())
+            .cloned()
+            .unwrap_or_default();
         let checksums_match = copied.iter().any(|record| {
             record["source_checksum"] == record["target_checksum"]
                 && record["source_checksum"].as_str().is_some_and(|text| text.len() == 64)
         });
-        env.is(
-            "source and target tree checksums match",
-            checksums_match,
-            || format!("copied_volumes: {copied:?}"),
-        );
-        let transferred = copied.iter().filter_map(|record| record["bytes_transferred"].as_u64()).sum::<u64>();
-        env.is(
-            "the copy streamed data between the nodes",
-            transferred > 0,
-            || format!("bytes_transferred sum is {transferred}"),
-        );
+        env.is("source and target tree checksums match", checksums_match, || {
+            format!("copied_volumes: {copied:?}")
+        });
+        let transferred =
+            copied.iter().filter_map(|record| record["bytes_transferred"].as_u64()).sum::<u64>();
+        env.is("the copy streamed data between the nodes", transferred > 0, || {
+            format!("bytes_transferred sum is {transferred}")
+        });
 
         env.section("The copy on node B holds the data");
-        let response = api.deploy_database(DatabaseKind::Postgres, &clone_id, steps::DATABASE_DEPLOY).await?;
-        env.is("deploying the clone on node B is accepted", matches!(response.code(), 200 | 202), || response.problem());
-        let ready = env.wait_for(40, Duration::from_secs(3), || steps::pg_ready_on(env, Node::B, &clone_app)).await;
-        env.is("the clone on node B takes a connection", ready, || String::from("psql on node B did not answer within 2 minutes"));
-        let total = crate::docker::exec(&node_b, &clone_app, &[], &["sh", "-c", "du -sb /var/lib/postgresql/data | cut -f1"]).await;
+        let response =
+            api.deploy_database(DatabaseKind::Postgres, &clone_id, steps::DATABASE_DEPLOY).await?;
+        env.is(
+            "deploying the clone on node B is accepted",
+            matches!(response.code(), 200 | 202),
+            || response.problem(),
+        );
+        let ready = env
+            .wait_for(40, Duration::from_secs(3), || steps::pg_ready_on(env, Node::B, &clone_app))
+            .await;
+        env.is("the clone on node B takes a connection", ready, || {
+            String::from("psql on node B did not answer within 2 minutes")
+        });
+        let total = crate::docker::exec(
+            &node_b,
+            &clone_app,
+            &[],
+            &["sh", "-c", "du -sb /var/lib/postgresql/data | cut -f1"],
+        )
+        .await;
         let total = total.ok().and_then(|result| result.stdout.trim().parse::<u64>().ok());
         env.is(
             "node B holds the full 1 GB",

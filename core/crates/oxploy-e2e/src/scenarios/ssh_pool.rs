@@ -14,7 +14,11 @@ use crate::nodes::Node;
 async fn accepted_logins(env: &Env) -> Option<u64> {
     let container = env.remote_container()?;
     let result = env
-        .host_exec(&container, &[], &["sh", "-c", "grep -c 'Accepted publickey' /var/log/sshd.log || true"])
+        .host_exec(
+            &container,
+            &[],
+            &["sh", "-c", "grep -c 'Accepted publickey' /var/log/sshd.log || true"],
+        )
         .await
         .ok()?;
     result.stdout.trim().parse().ok()
@@ -39,11 +43,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 _ => failures += 1,
             }
         }
-        env.is(
-            "100 sequential prerequisites are all answered",
-            failures == 0,
-            || format!("{failures} of 100 were not answered"),
-        );
+        env.is("100 sequential prerequisites are all answered", failures == 0, || {
+            format!("{failures} of 100 were not answered")
+        });
         let after = accepted_logins(env).await;
         let opened = after.zip(before).map(|(after, before)| after.saturating_sub(before));
         env.is(
@@ -70,20 +72,22 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         );
         let recovered = api.get(&path).await;
         let recovered_ok = recovered.as_ref().is_ok_and(|response| response.code() == 200);
-        env.is(
-            "prerequisites answer again after the pooled connection died",
-            recovered_ok,
-            || match &recovered {
+        env.is("prerequisites answer again after the pooled connection died", recovered_ok, || {
+            match &recovered {
                 Err(error) => format!("the request could not be made: {error}"),
                 Ok(response) => format!("status {}: {}", response.code(), response.problem()),
-            },
-        );
+            }
+        });
         let _ = recovered.map(|response| response.decode::<Value>());
         let reopened = accepted_logins(env).await;
         env.is(
             "a fresh SSH connection was dialed for the recovery",
             reopened.zip(after).is_some_and(|(now, before)| now > before),
-            || format!("node B sshd logged {after:?} logins before the kill and {reopened:?} after"),
+            || {
+                format!(
+                    "node B sshd logged {after:?} logins before the kill and {reopened:?} after"
+                )
+            },
         );
         Ok(())
     })

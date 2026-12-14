@@ -60,7 +60,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         add_domain(&api, &app, &host).await?;
         let status = steps::deploy(env, &api, &app).await?;
         let tail = steps::log_tail(env, &app.id);
-        env.is("the application on node B deploys", status == "done", || format!("ended {status}: {tail}"));
+        env.is("the application on node B deploys", status == "done", || {
+            format!("ended {status}: {tail}")
+        });
         env.assert_only_on(&app.service(), Node::B).await?;
 
         env.section("The proxy config of each node");
@@ -71,11 +73,16 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let dynamic_b = format!("{}/traefik/dynamic", data_dir.display());
         let b_container = env.remote_container().unwrap_or_default();
         let on_b = env
-            .host_exec(&b_container, &[], &["sh", "-c", &format!("grep -rl {host} {dynamic_b} 2>/dev/null || true")])
+            .host_exec(
+                &b_container,
+                &[],
+                &["sh", "-c", &format!("grep -rl {host} {dynamic_b} 2>/dev/null || true")],
+            )
             .await;
         env.is(
             "node B's dynamic config holds the domain",
-            on_b.as_ref().is_ok_and(|result| result.succeeded() && !result.stdout.trim().is_empty()),
+            on_b.as_ref()
+                .is_ok_and(|result| result.succeeded() && !result.stdout.trim().is_empty()),
             || match &on_b {
                 Err(error) => format!("grep on node B could not run: {error}"),
                 Ok(result) => format!("grep answered {:?}", result.output()),
@@ -92,23 +99,17 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 }
             }
         }
-        env.is(
-            "node A's dynamic config has no entry for the domain",
-            on_a.is_empty(),
-            || format!("node A holds it in {on_a}"),
-        );
+        env.is("node A's dynamic config has no entry for the domain", on_a.is_empty(), || {
+            format!("node A holds it in {on_a}")
+        });
 
         env.section("Through node B's proxy");
         // Node B's Traefik publishes port 80 on node B itself, reached at node
         // B's address on the test network with the domain as the Host.
         let http = env.http();
         let url = format!("http://{}/", server.address);
-        let answer = http
-            .get(&url)
-            .header("host", &host)
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await;
+        let answer =
+            http.get(&url).header("host", &host).timeout(Duration::from_secs(10)).send().await;
         let (code, body) = match answer {
             Ok(response) => {
                 let code = response.status().as_u16();

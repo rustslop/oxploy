@@ -27,7 +27,10 @@ async fn running_on_b(env: &Env, service: &str) -> bool {
 
 /// Whether a leftover registry-login temp dir sits in `container`'s /tmp.
 async fn registry_temp_left(env: &Env, container: &str) -> bool {
-    match env.host_exec(container, &[], &["sh", "-c", "ls /tmp | grep -c oxploy-registry || true"]).await {
+    match env
+        .host_exec(container, &[], &["sh", "-c", "ls /tmp | grep -c oxploy-registry || true"])
+        .await
+    {
         Ok(result) => result.stdout.trim() != "0" && !result.stdout.trim().is_empty(),
         Err(_) => true,
     }
@@ -45,11 +48,25 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("A local registry on the test network");
         let registry_addr = env.start_registry_on_network().await?;
         let http = env.http();
-        let up = env.wait_for(20, Duration::from_secs(2), || async {
-            http.get(format!("http://{registry_addr}/v2/")).timeout(Duration::from_secs(3)).send().await.is_ok()
-        }).await;
-        env.is("the registry answers", up, || format!("nothing answered on {registry_addr} within 40 seconds"));
-        let organization = api.list_projects().await?.data.into_iter().next().map_or_default(|project| project.organization_id);
+        let up = env
+            .wait_for(20, Duration::from_secs(2), || async {
+                http.get(format!("http://{registry_addr}/v2/"))
+                    .timeout(Duration::from_secs(3))
+                    .send()
+                    .await
+                    .is_ok()
+            })
+            .await;
+        env.is("the registry answers", up, || {
+            format!("nothing answered on {registry_addr} within 40 seconds")
+        });
+        let organization = api
+            .list_projects()
+            .await?
+            .data
+            .into_iter()
+            .next()
+            .map_or_default(|project| project.organization_id);
         let registry = api
             .post(
                 "registry",
@@ -70,13 +87,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // The stored password is encrypted at rest; a login that decrypts it
         // cleanly succeeds on the panel host, and on node B over SSH - and
         // leaves no temp config dir behind on either.
-        let local_login = api.post(&format!("registry/{}/test-connection", registry.id), json!({})).await?;
+        let local_login =
+            api.post(&format!("registry/{}/test-connection", registry.id), json!({})).await?;
         env.is(
             "registry login on the local server succeeds",
             local_login.code() == 200 && local_login.body.contains("true"),
             || format!("status {}: {}", local_login.code(), local_login.problem()),
         );
-        let remote_login = api.post(&format!("registry/{}/test-connection?server_id={}", registry.id, server.id), json!({})).await?;
+        let remote_login = api
+            .post(
+                &format!("registry/{}/test-connection?server_id={}", registry.id, server.id),
+                json!({}),
+            )
+            .await?;
         env.is(
             "registry login on node B succeeds",
             remote_login.code() == 200 && remote_login.body.contains("true"),
@@ -104,7 +127,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 },
             )
             .await?;
-        env.eq("saving with differing servers and no registry fails with 422", &refused.code(), &422);
+        env.eq(
+            "saving with differing servers and no registry fails with 422",
+            &refused.code(),
+            &422,
+        );
 
         env.section("Build on node A, run on node B");
         let url = env.git_url_of(crate::git::DOCKERFILE_REPO);
@@ -139,12 +166,21 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         steps::accepted("Git source", &source)?;
         let status = steps::deploy(env, &api, &app).await?;
         let tail = steps::log_tail(env, &app.id);
-        env.is("the build-on-A app deploys on node B", status == "done", || format!("ended {status}: {tail}"));
+        env.is("the build-on-A app deploys on node B", status == "done", || {
+            format!("ended {status}: {tail}")
+        });
         let service = app.service();
-        let running = env.wait_for(30, Duration::from_secs(2), || running_on_b(env, &service)).await;
-        env.is("its task runs on node B", running, || String::from("no 1/1 task on node B within a minute"));
+        let running =
+            env.wait_for(30, Duration::from_secs(2), || running_on_b(env, &service)).await;
+        env.is("its task runs on node B", running, || {
+            String::from("no 1/1 task on node B within a minute")
+        });
         env.assert_only_on(&service, Node::B).await?;
-        let catalog = http.get(format!("http://{registry_addr}/v2/_catalog")).timeout(Duration::from_secs(10)).send().await;
+        let catalog = http
+            .get(format!("http://{registry_addr}/v2/_catalog"))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await;
         let catalog_text = match catalog {
             Ok(response) => response.text().await.unwrap_or_default(),
             Err(error) => error.to_string(),
@@ -155,7 +191,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             || format!("catalog answered {catalog_text:?}"),
         );
         let health = api.health().await;
-        env.is("the server still answers afterwards", health.is_ok(), || String::from("health check failed"));
+        env.is("the server still answers afterwards", health.is_ok(), || {
+            String::from("health check failed")
+        });
         Ok(())
     })
 }

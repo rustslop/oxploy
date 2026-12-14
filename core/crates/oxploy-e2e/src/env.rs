@@ -430,13 +430,11 @@ impl Env {
                 .as_ref()
                 .map(|remote| &remote.docker)
                 .ok_or_else(|| Failure::new(NOT_TWO_NODES)),
-            Node::C => self
-                .remote_c
-                .as_ref()
-                .map(|remote| &remote.docker)
-                .ok_or_else(|| {
-                    Failure::new("node C was not started; register the scenario with Scenario::three_nodes")
-                }),
+            Node::C => self.remote_c.as_ref().map(|remote| &remote.docker).ok_or_else(|| {
+                Failure::new(
+                    "node C was not started; register the scenario with Scenario::three_nodes",
+                )
+            }),
         }
     }
 
@@ -1001,9 +999,9 @@ impl Env {
         )
         .await?;
         self.note_started(&started);
-        let address = started
-            .address
-            .ok_or_else(|| Failure::new(format!("{} reported no address on {network}", started.name)))?;
+        let address = started.address.ok_or_else(|| {
+            Failure::new(format!("{} reported no address on {network}", started.name))
+        })?;
         // Node A's daemon lives in this container: put it on the test network
         // too, or it could never reach the registry it is asked to push to
         // (cross-bridge forwarding to the registry's subnet times out). The
@@ -1330,7 +1328,8 @@ impl Env {
         let remote = self.remote_c.as_ref().ok_or_else(|| {
             Failure::new("node C was not started; register the scenario with Scenario::three_nodes")
         })?;
-        let (name, address, ssh) = (remote.node.name.clone(), remote.node.address, remote.node.ssh());
+        let (name, address, ssh) =
+            (remote.node.name.clone(), remote.node.address, remote.node.ssh());
         let daemon = answers(remote.docker.ping()).await;
         self.checks.is("node C's Docker daemon answers on the test network", daemon, || {
             format!("no answer at {address}:{DIND_PORT}")
@@ -1424,7 +1423,10 @@ impl Env {
                 ));
             }
             if !answers(tokio::net::TcpStream::connect(remote_c.node.ssh())).await {
-                missing.push(format!("node C's sshd does not take connections at {}", remote_c.node.ssh()));
+                missing.push(format!(
+                    "node C's sshd does not take connections at {}",
+                    remote_c.node.ssh()
+                ));
             }
         }
         if missing.is_empty() { Ok(true) } else { Err(missing.join(" and ")) }

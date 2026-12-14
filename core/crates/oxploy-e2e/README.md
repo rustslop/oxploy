@@ -98,7 +98,7 @@ deploys.
 | `notification_on_deploy` | A deploy reaches the webhook sink | Passes |
 | `crash_recovery` | Killing the server mid-deploy leaves no stuck state and the queue resumes | Waits for P02.S06 |
 | `rbac_denied` | A restricted member gets 403 on another project | Waits for P14.S01 |
-| `two_node_smoke` | The two-node topology: a remote node on the test network, registered over the API, and which node holds a service | Passes, with 4 known bugs. 25 checks in 138 to 151 seconds on the Docker test bed (software-emulated VM). |
+| `two_node_smoke` | The two-node topology: a remote node on the test network, registered over the API, and which node holds a service | Passes. |
 | `db_lifecycle` | Every engine the product manages today, one after the other: create, deploy, write, redeploy, confirm the data, change the password, delete; `done` only once the engine answers; Redis refuses a client with no password; a LibSQL primary publishes its gRPC and admin ports and a replica serves the primary's data | Not run yet: the scenario of P07.S01, whose verification is deferred to the final pass (D-21) |
 
 The twelve scenarios after `smoke` are the table of P01.S03, in its order,
@@ -230,8 +230,8 @@ also runs `sshd`, and the product reaches it over SSH as a remote server.
   makes the one the first project would make. Each step is a check, under
   `Node B` and `Remote server`.
 - The last of those steps asks the server to reach node B over SSH
-  (`GET /servers/{id}/prerequisites`). The product cannot do that today, so
-  it is a known bug of P03.S01 and does not fail the run.
+  (`GET /servers/{id}/prerequisites`) and records whether it could: a
+  refusal fails the run, as P03.S01 requires.
 
 Besides what every scenario has:
 
@@ -257,11 +257,14 @@ each node. One is deployed locally by the product: the helper finds it on
 node A alone, and refuses it for node B. The other the harness starts on
 node B itself, through node B's own daemon: Swarm first, then the service
 `oxploy-seed`, which the helper finds on node B alone, its task container
-included. What the product cannot do with a remote server today are its four
-known bugs: it cannot log in to node B with the key it generated (P03.S01),
-`validate` does not vouch for a healthy remote server (P03.S01), a key
-stored by its public half cannot log in either (P03.S01), and an application
-assigned to a remote server deploys to the local host (P03.S02).
+included. The rest of the scenario is real checks, each of which was a
+known bug until P03 verified it: the server logs in to node B with the key
+it generated, `validate` vouches for the healthy remote (P03.S01), a key
+stored by its public half alone is refused while one stored with its
+private half logs in (P03.S01), and an application assigned to the remote
+server deploys there and not on the local host (P03.S02). The P03 scenarios
+alongside it prove the same for compose, databases, backups, streams,
+domains, build servers, SSH pooling, jump hosts and volume copies.
 
 When a run fails, the diagnostics also print what node B's daemon, `sshd`
 and container said.

@@ -27,8 +27,9 @@ test("the Notifications page lists a channel and shows digest, routes and test-a
 	await expect(page.getByRole("button", { name: "Test all channels" })).toBeVisible();
 
 	// Weekly digest: enabling it and setting its cron from the page is kept (P17.S23).
-	const digestSwitch = page.getByRole("switch", { name: "Send the weekly digest" });
-	if ((await digestSwitch.getAttribute("aria-checked")) !== "true") await digestSwitch.click();
+	const digestSwitch = page.getByRole("checkbox", { name: "Send the weekly digest" });
+	await expect(digestSwitch).toBeVisible({ timeout: 30_000 });
+	if (!(await digestSwitch.isChecked())) await digestSwitch.click();
 	await page.getByLabel("Cron expression").fill("15 3 * * 1");
 	await page.getByRole("button", { name: "Save digest settings" }).click();
 	await expect

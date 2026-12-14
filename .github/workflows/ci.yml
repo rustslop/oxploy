@@ -179,7 +179,7 @@ jobs:
   # throwaway Docker-in-Docker host as the scenarios, held up for the specs
   # and removed when they are done. So this job needs only the runner's
   # Docker daemon. The builds and the images come before the clock starts,
-  # and the specs get five minutes: a slower run fails the step.
+  # and the specs get ten minutes: a slower run fails the step.
   browser:
     name: browser tests (playwright)
     runs-on: ubuntu-latest
@@ -242,7 +242,7 @@ jobs:
         working-directory: admin
         run: bunx playwright install --with-deps chromium
 
-      # What `just e2e --stack` would otherwise build inside the five minutes.
+      # What `just e2e --stack` would otherwise build inside the ten minutes.
       - name: Build the server under test and the runner
         working-directory: core
         run: cargo build -p oxploy-cli -p oxploy-e2e

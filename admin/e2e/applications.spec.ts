@@ -96,8 +96,9 @@ test("options saved from its forms are shown after a reload, and a cleared port 
 
 	// Preview: switch previews on and keep three, shown after a reload.
 	await openTab("Preview");
-	const previewsSwitch = page.getByRole("switch", { name: "Deploy pull requests as previews" });
-	if ((await previewsSwitch.getAttribute("aria-checked")) !== "true") await previewsSwitch.click();
+	const previewsSwitch = page.getByRole("checkbox", { name: "Deploy pull requests as previews" });
+	await expect(previewsSwitch).toBeVisible({ timeout: 30_000 });
+	if (!(await previewsSwitch.isChecked())) await previewsSwitch.click();
 	await page.getByLabel("Previews to keep").fill("3");
 	await page.getByRole("button", { name: "Save Preview Settings" }).click();
 	await expect
@@ -110,8 +111,7 @@ test("options saved from its forms are shown after a reload, and a cleared port 
 		)
 		.toBe(true);
 	await openTab("Preview");
-	await expect(page.getByRole("switch", { name: "Deploy pull requests as previews" }))
-		.toHaveAttribute("aria-checked", "true");
+	await expect(page.getByRole("checkbox", { name: "Deploy pull requests as previews" })).toBeChecked();
 	await expect(page.getByLabel("Previews to keep")).toHaveValue("3");
 
 	// Health Monitor: the policy saved here is the one shown after a reload.

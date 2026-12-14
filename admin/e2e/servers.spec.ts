@@ -18,8 +18,9 @@ test("the Servers page opens and this host shows validation and traffic analytic
 	await expect(page.locator("#server-traffic")).toHaveText("Traffic analytics");
 	await expect(page.locator("#server-traffic")).toBeVisible();
 
-	const analyticsSwitch = page.getByRole("switch", { name: "Count the access log of the proxy" });
-	if ((await analyticsSwitch.getAttribute("aria-checked")) !== "true") await analyticsSwitch.click();
+	const analyticsSwitch = page.getByRole("checkbox", { name: "Count the access log of the proxy" });
+	await expect(analyticsSwitch).toBeVisible({ timeout: 30_000 });
+	if (!(await analyticsSwitch.isChecked())) await analyticsSwitch.click();
 	await page.getByRole("button", { name: "Save analytics settings" }).click();
 	await expect
 		.poll(

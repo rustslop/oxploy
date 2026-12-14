@@ -318,6 +318,8 @@ pub struct Env {
     /// The network of the run, the test network, when there is a node B.
     network: Option<String>,
     remote: Option<Remote>,
+    /// Node C, when the scenario asked for three nodes (P03.S07).
+    remote_c: Option<Remote>,
     traefik: Option<SocketAddr>,
     s3: Option<SocketAddr>,
     api_port: u16,
@@ -362,6 +364,7 @@ impl Env {
             dind: None,
             network: None,
             remote: None,
+            remote_c: None,
             traefik: None,
             s3: None,
             // The port is the bind's when there is one: the server cannot be reached at another.
@@ -427,6 +430,13 @@ impl Env {
                 .as_ref()
                 .map(|remote| &remote.docker)
                 .ok_or_else(|| Failure::new(NOT_TWO_NODES)),
+            Node::C => self
+                .remote_c
+                .as_ref()
+                .map(|remote| &remote.docker)
+                .ok_or_else(|| {
+                    Failure::new("node C was not started; register the scenario with Scenario::three_nodes")
+                }),
         }
     }
 
@@ -1020,6 +1030,18 @@ impl Env {
         self.remote.as_ref().map(|remote| remote.node.name.clone())
     }
 
+    /// Node C as the runner reaches it, `None` on fewer than three nodes.
+    #[must_use]
+    pub fn third_node(&self) -> Option<crate::nodes::RemoteNode> {
+        self.remote_c.as_ref().map(|remote| remote.node.clone())
+    }
+
+    /// Node C's container name (`oxploy-e2e-<run id>-remote-c`), `None` on fewer than three nodes.
+    #[must_use]
+    pub fn third_container(&self) -> Option<String> {
+        self.remote_c.as_ref().map(|remote| remote.node.name.clone())
+    }
+
     /// `docker run --rm --network NETWORK IMAGE CMD...`: what the container wrote.
     ///
     /// # Errors
@@ -1141,9 +1163,13 @@ impl Env {
         let docker = crate::docker::connect(&self.options.docker_host).await?;
         self.host = Some(docker.clone());
         self.start_containers(&docker).await?;
-        let two_nodes = topology == Topology::TwoNodes;
+        let three_nodes = topology == Topology::ThreeNodes;
+        let two_nodes = three_nodes || topology == Topology::TwoNodes;
         if two_nodes {
             self.start_node_b(&docker).await?;
+        }
+        if three_nodes {
+            self.start_node_c(&docker).await?;
         }
         self.wait_for_daemons().await?;
         self.start_local_servers().await?;
@@ -1152,6 +1178,9 @@ impl Env {
         if two_nodes {
             self.check_node_b().await?;
             self.register_remote_server().await?;
+        }
+        if three_nodes {
+            self.check_node_c().await?;
         }
         Ok(())
     }
@@ -1266,6 +1295,61 @@ impl Env {
         Ok(())
     }
 
+    /// Bring node C up on the test network: a third Docker-in-Docker host
+    /// with `sshd`, like node B but behind it for jump-host scenarios.
+    ///
+    /// # Errors
+    ///
+    /// When the container cannot be started or reports no address.
+    async fn start_node_c(&mut self, docker: &Docker) -> Result<(), Failure> {
+        let network = self.network.clone().ok_or_else(|| Failure::new(NOT_TWO_NODES))?;
+        let image = crate::docker::ensure_sshd_image(docker, &self.options.image_dind).await?;
+        let mut spec = crate::nodes::node_b_spec(&self.run_id, &network, &image.name);
+        spec.role = "remote-c";
+        let remote = crate::docker::start(docker, &spec).await?;
+        self.note_started(&remote);
+        let address = remote.address.ok_or_else(|| {
+            Failure::new(format!("{} reported no address on {network}", remote.name))
+        })?;
+        let daemon = crate::docker::connect_inner(SocketAddr::new(address, DIND_PORT))?;
+        self.remote_c = Some(Remote {
+            node: RemoteNode { name: remote.name, address },
+            docker: daemon,
+            server_id: None,
+        });
+        Ok(())
+    }
+
+    /// Record what has to hold of node C: it answers, and only on the test network.
+    ///
+    /// # Errors
+    ///
+    /// When node C or its container cannot be asked.
+    async fn check_node_c(&mut self) -> Result<(), Failure> {
+        self.checks.section("Node C");
+        let remote = self.remote_c.as_ref().ok_or_else(|| {
+            Failure::new("node C was not started; register the scenario with Scenario::three_nodes")
+        })?;
+        let (name, address, ssh) = (remote.node.name.clone(), remote.node.address, remote.node.ssh());
+        let daemon = answers(remote.docker.ping()).await;
+        self.checks.is("node C's Docker daemon answers on the test network", daemon, || {
+            format!("no answer at {address}:{DIND_PORT}")
+        });
+        let takes = answers(tokio::net::TcpStream::connect(ssh)).await;
+        self.checks.is("node C's sshd takes connections on the test network", takes, || {
+            format!("no connection at {ssh}")
+        });
+        let network = self.network.clone().ok_or_else(|| Failure::new(NOT_TWO_NODES))?;
+        let settings = crate::docker::network_settings(self.host()?, &name).await?;
+        let (published, networks) = crate::docker::reachable_at(&settings);
+        self.is("node C publishes no port", published.is_empty(), || {
+            format!("published on the host: {}", published.join(", "))
+        });
+        self.is("node C is on the test network alone", networks == [network], || {
+            networks.join(", ")
+        });
+        Ok(())
+    }
     fn note_started(&self, container: &Throwaway) {
         let mut ports: Vec<(u16, String)> =
             container.ports.iter().map(|(port, addr)| (*port, addr.to_string())).collect();
@@ -1331,6 +1415,17 @@ impl Env {
         }
         if !answers(tokio::net::TcpStream::connect(remote.node.ssh())).await {
             missing.push(format!("its sshd does not take connections at {}", remote.node.ssh()));
+        }
+        if let Some(remote_c) = &self.remote_c {
+            if !answers(remote_c.docker.ping()).await {
+                missing.push(format!(
+                    "node C's Docker daemon does not answer at {}:{}",
+                    remote_c.node.address, DIND_PORT
+                ));
+            }
+            if !answers(tokio::net::TcpStream::connect(remote_c.node.ssh())).await {
+                missing.push(format!("node C's sshd does not take connections at {}", remote_c.node.ssh()));
+            }
         }
         if missing.is_empty() { Ok(true) } else { Err(missing.join(" and ")) }
     }
@@ -1446,6 +1541,7 @@ impl Env {
                     username: SSH_USER.to_owned(),
                     ssh_key_id: Some(key.id),
                     organization_id: organization,
+                    jump_server_id: None,
                 },
             ),
         )

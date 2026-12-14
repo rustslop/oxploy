@@ -21,6 +21,10 @@ pub enum Topology {
     /// Node A and node B. Node B is up, and registered as a remote server
     /// through the API, before the scenario starts.
     TwoNodes,
+    /// Node A, node B and node C. Node C is up on the test network too but
+    /// is not registered by the runner: a jump-host scenario registers it
+    /// itself, behind node B as its jump server (P03.S07).
+    ThreeNodes,
 }
 
 /// A node of the topology.
@@ -30,6 +34,8 @@ pub enum Node {
     A,
     /// The second Docker-in-Docker host, with `sshd`: a remote server.
     B,
+    /// The third Docker-in-Docker host, with `sshd`: behind node B.
+    C,
 }
 
 impl Node {
@@ -39,6 +45,7 @@ impl Node {
         match self {
             Self::A => "node A",
             Self::B => "node B",
+            Self::C => "node C",
         }
     }
 
@@ -48,6 +55,8 @@ impl Node {
         match self {
             Self::A => Self::B,
             Self::B => Self::A,
+            // Placement pairs are A/B; node C is asked about directly.
+            Self::C => Self::B,
         }
     }
 }

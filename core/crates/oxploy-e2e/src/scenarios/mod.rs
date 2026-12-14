@@ -45,7 +45,9 @@ pub mod queue_concurrency;
 pub mod rbac_denied;
 pub mod restart_loop;
 pub mod service_dependencies;
+pub mod jump_host;
 pub mod smoke;
+pub mod ssh_pool;
 pub mod status_reconcile;
 pub mod steps;
 pub mod task_history;
@@ -218,6 +220,16 @@ pub fn all() -> Vec<Scenario> {
             "two_node_build_server",
             "Build on node A, run on node B through a local registry, with login on the pushing and pulling servers",
             two_node_build_server::run,
+        ),
+        Scenario::two_nodes(
+            "ssh_pool",
+            "100 sequential commands reuse one pooled SSH connection; a dead pooled connection is evicted and re-dialed",
+            ssh_pool::run,
+        ),
+        Scenario::three_nodes(
+            "jump_host",
+            "A server behind a jump host validates and deploys through it",
+            jump_host::run,
         ),
         Scenario::runnable(
             "queue_concurrency",
@@ -417,6 +429,8 @@ mod tests {
         expected.push("two_node_streams");
         expected.push("two_node_domain");
         expected.push("two_node_build_server");
+        expected.push("ssh_pool");
+        expected.push("jump_host");
         expected.push("queue_concurrency");
         expected.push("queue_api");
         expected.push("deploy_cancel");
@@ -501,6 +515,8 @@ mod tests {
                         | "two_node_streams"
                         | "two_node_domain"
                         | "two_node_build_server"
+                        | "ssh_pool"
+                        | "jump_host"
                         | "queue_concurrency"
                         | "queue_api"
                         | "deploy_cancel"

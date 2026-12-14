@@ -47,6 +47,14 @@ impl Scenario {
         Self { name, about, waits_for: None, topology: Topology::TwoNodes, run }
     }
 
+    /// A scenario that must pass and needs three nodes: node C comes up on
+    /// the test network beside node B (which the runner registers as the
+    /// remote server); the scenario registers node C itself.
+    #[must_use]
+    pub const fn three_nodes(name: &'static str, about: &'static str, run: ScenarioFn) -> Self {
+        Self { name, about, waits_for: None, topology: Topology::ThreeNodes, run }
+    }
+
     /// A scenario for a feature that is not built yet. It exists and fails
     /// until the step in `waits_for` is done.
     #[must_use]

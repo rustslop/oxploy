@@ -84,6 +84,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     username: SSH_USER.to_owned(),
                     ssh_key_id: Some(generated),
                     organization_id: "default".to_owned(),
+                    jump_server_id: None,
                 },
             )
             .await?

@@ -290,6 +290,9 @@ pub struct CreateServer {
     pub ssh_key_id: Option<String>,
     /// The organization that owns it.
     pub organization_id: String,
+    /// The jump server to tunnel SSH through, when this one sits behind it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jump_server_id: Option<String>,
 }
 
 /// `POST /ssh-keys/generate`: the server makes a key pair with `ssh-keygen`
@@ -1660,6 +1663,7 @@ mod tests {
                     username: "root".to_owned(),
                     ssh_key_id: Some(key.id.clone()),
                     organization_id: "o1".to_owned(),
+                    jump_server_id: None,
                 },
             )
             .await
@@ -1677,6 +1681,7 @@ mod tests {
                 username: "root".to_owned(),
                 ssh_key_id: None,
                 organization_id: "o1".to_owned(),
+                jump_server_id: None,
             })
             .await
             .unwrap();

@@ -780,6 +780,7 @@ async fn multi_server(env: &mut Env, api: &ApiClient, state: &State) -> Result<(
             username: "root".to_owned(),
             ssh_key_id: None,
             organization_id: state.organization.clone(),
+            jump_server_id: None,
         })
         .await
         .map(|answer| answer.id),

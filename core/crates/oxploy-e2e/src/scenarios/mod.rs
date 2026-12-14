@@ -32,6 +32,7 @@ pub mod steps;
 pub mod two_node_smoke;
 pub mod volume_backup_restore;
 pub mod volume_backup_schedule;
+pub mod webserver_restore_logs;
 
 use crate::runner::Scenario;
 
@@ -168,6 +169,11 @@ pub fn all() -> Vec<Scenario> {
             "A volume backup cron runs by itself; a worker killed mid-copy leaves its container running again",
             volume_backup_schedule::run,
         ),
+        Scenario::runnable(
+            "webserver_restore_logs",
+            "The web-server restore log streams live while the archive extracts",
+            webserver_restore_logs::run,
+        ),
     ]
 }
 
@@ -250,6 +256,7 @@ mod tests {
         expected.push("emergency_export");
         expected.push("backup_restore_engines");
         expected.push("volume_backup_schedule");
+        expected.push("webserver_restore_logs");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -312,6 +319,7 @@ mod tests {
                         | "emergency_export"
                         | "backup_restore_engines"
                         | "volume_backup_schedule"
+                        | "webserver_restore_logs"
                 )
             })
             .collect();

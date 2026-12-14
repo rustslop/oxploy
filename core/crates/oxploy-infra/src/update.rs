@@ -28,12 +28,38 @@ use crate::docker::recreate::{SwapOutcome, SwapTiming, recreate_body, swap_conta
 use crate::docker::{DockerClient, ExecChunk};
 use crate::error::InfraError;
 
-/// Where the image of the panel is published.
+/// Where the image of the panel is published, unless
+/// `OXPLOY_UPDATE_IMAGE_REPOSITORY` names a mirror (a fork's image).
 pub const IMAGE_REPOSITORY: &str = "ghcr.io/hmziqrs/oxploy";
 
 /// Where the releases are read, for the version to update to and the
-/// changelog.
+/// changelog, unless `OXPLOY_RELEASES_URL` names a mirror (a fork's releases
+/// API). A fork deployment that publishes its own releases and image sets
+/// both, so its update checks follow the fork instead of the default
+/// upstream (recorded for the fork-mirror proof, P16.S04).
 pub const RELEASES_URL: &str = "https://api.github.com/repos/hmziqrs/oxploy/releases";
+
+/// The value `value` names, trimmed and without a trailing slash, or
+/// `default` when it names none.
+fn from_env(value: Option<String>, default: &str) -> String {
+    value
+        .map(|value| value.trim().trim_end_matches('/').to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| default.to_owned())
+}
+
+/// The releases API the panel reads, honoring `OXPLOY_RELEASES_URL`.
+#[must_use]
+pub fn releases_url() -> String {
+    from_env(std::env::var("OXPLOY_RELEASES_URL").ok(), RELEASES_URL)
+}
+
+/// The image repository panel updates pull from, honoring
+/// `OXPLOY_UPDATE_IMAGE_REPOSITORY`.
+#[must_use]
+pub fn image_repository() -> String {
+    from_env(std::env::var("OXPLOY_UPDATE_IMAGE_REPOSITORY").ok(), IMAGE_REPOSITORY)
+}
 
 /// The window an update may start in when none is saved.
 pub const DEFAULT_AUTO_UPDATE_WINDOW: &str = "04:00-05:00";
@@ -300,7 +326,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 /// The image of a release tag.
 #[must_use]
 pub fn image_for(tag: &str) -> String {
-    format!("{IMAGE_REPOSITORY}:{}", tag.trim())
+    format!("{}:{}", image_repository(), tag.trim())
 }
 
 /// The releases, the newest first, as far as GitHub lists them.
@@ -309,7 +335,7 @@ pub fn image_for(tag: &str) -> String {
 ///
 /// When they cannot be read.
 pub async fn releases(per_page: u8) -> Result<Vec<Release>, UpdateError> {
-    get_json(&format!("{RELEASES_URL}?per_page={per_page}")).await
+    get_json(&format!("{}?per_page={per_page}", releases_url())).await
 }
 
 /// The release GitHub marks as the latest.
@@ -318,7 +344,7 @@ pub async fn releases(per_page: u8) -> Result<Vec<Release>, UpdateError> {
 ///
 /// When it cannot be read.
 pub async fn latest_release() -> Result<Release, UpdateError> {
-    get_json(&format!("{RELEASES_URL}/latest")).await
+    get_json(&format!("{}/latest", releases_url())).await
 }
 
 async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, UpdateError> {
@@ -1033,6 +1059,21 @@ mod tests {
         assert!(is_newer("1.0.0", "v0.99.99"));
         assert!(!is_newer("v0.2.0", "0.2.0"));
         assert!(!is_newer("0.1.0", "0.2.0"));
+    }
+
+    #[test]
+    fn env_overrides_fall_back_to_the_defaults() {
+        assert_eq!(from_env(None, "https://example.test/releases"), "https://example.test/releases");
+        assert_eq!(from_env(Some(String::new()), "d"), "d");
+        assert_eq!(from_env(Some("  ".to_string()), "d"), "d");
+        assert_eq!(
+            from_env(Some("https://fork.test/releases/".to_string()), "d"),
+            "https://fork.test/releases"
+        );
+        assert_eq!(
+            from_env(Some(" ghcr.io/fork/oxploy ".to_string()), "d"),
+            "ghcr.io/fork/oxploy"
+        );
     }
 
     #[test]

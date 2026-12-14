@@ -31,20 +31,21 @@ V011=0
 D pull ghcr.io/hmziqagent/oxploy:v0.1.3 > "$WORK/pull-v011.log" 2>&1
 if [ "$?" = "0" ]; then V011=1; echo "v0.1.3 image available"; else echo "v0.1.3 image not available yet"; fi
 echo "== branch panel image (signed v0.1.2 base + this branch binary) =="
-(cd "$WT/core" && cargo build -p oxploy-cli) > "$WORK/build-cli.log" 2>&1
-check "build oxploy-cli from this branch" "$?" "$(tail -n 3 $WORK/build-cli.log)"
-rm -rf "$WORK/branch"
-mkdir -p "$WORK/branch"
-cp "$WT/core/target/debug/oxploy" "$WORK/branch/oxploy"
-printf '%s\n' 'FROM ghcr.io/hmziqagent/oxploy:v0.1.2' 'COPY oxploy /usr/local/bin/oxploy' 'RUN chmod +x /usr/local/bin/oxploy' > "$WORK/branch/Dockerfile"
-D build -q -t localhost:20063/oxploy:branch "$WORK/branch" > "$WORK/build-branch.log" 2>&1
+cat > "$WORK/Dockerfile.branch" <<'DEOF'
+FROM rust:1.100-bookworm AS builder
+WORKDIR /src
+COPY core /src/core
+RUN cd /src/core && cargo build -p oxploy-cli
+FROM ghcr.io/hmziqagent/oxploy:v0.1.2
+COPY --from=builder /src/core/target/debug/oxploy /usr/local/bin/oxploy
+DEOF
+D build -q -f "$WORK/Dockerfile.branch" -t localhost:20063/oxploy:branch "$WT" > "$WORK/build-branch.log" 2>&1
 check "build branch panel image" "$?" "$(tail -n 3 $WORK/build-branch.log)"
 D rm -f p16-reg >/dev/null 2>&1
 D run -d --name p16-reg -p 20063:5000 registry:2 >/dev/null 2>&1
 sleep 2
 D push localhost:20063/oxploy:branch > "$WORK/push-branch.log" 2>&1
 check "push branch panel image" "$?" "$(tail -n 3 $WORK/push-branch.log)"
-rm -rf "$WORK/branch"
 echo "== compose renders (S11/S15 mount) =="
 cat > "$WORK/extract-compose.py" <<'PYEOF'
 import os, pathlib, re, sys

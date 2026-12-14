@@ -183,13 +183,25 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
         let status = env.wait_route(&host, 404, 30).await;
         env.eq("the preview route is gone", &status, &404);
+        let image_gone = env
+            .wait_for(30, std::time::Duration::from_secs(2), || async {
+                match env.inner().cloned() {
+                    Some(docker) => image_tags(&docker)
+                        .await
+                        .unwrap_or_default()
+                        .iter()
+                        .all(|tag| !tag.contains(&subdomain)),
+                    None => true,
+                }
+            })
+            .await;
         let tags = match env.inner().cloned() {
             Some(docker) => image_tags(&docker).await.unwrap_or_default(),
             None => Vec::new(),
         };
         env.is(
             "no image of the preview is left",
-            !tags.iter().any(|tag| tag.contains(&subdomain)),
+            image_gone && !tags.iter().any(|tag| tag.contains(&subdomain)),
             || format!("tags: {}", tags.join(", ")),
         );
         let build_dirs_left = deployments_before
@@ -244,6 +256,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let answer = env.fetch(&host11).await;
         env.eq("the preview serves under the templated host", answer.body.as_str(), FIRST_PAGE);
 
+        fake.add_pull(
+            "acme",
+            "api",
+            12,
+            PullConfig {
+                title: "Over the limit".to_owned(),
+                head_ref: "main".to_owned(),
+                head_sha: head_sha.clone(),
+                head_full_name: "acme/api".to_owned(),
+                base_ref: "main".to_owned(),
+                author: "dev1".to_owned(),
+            },
+        );
         let over = api
             .post(
                 &format!("applications/{}/preview-deploy", app.id),

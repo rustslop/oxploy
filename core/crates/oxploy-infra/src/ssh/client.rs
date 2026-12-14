@@ -2,9 +2,10 @@
 
 #![allow(clippy::cast_possible_wrap)]
 
+use std::collections::HashMap;
 use std::future::{Future, ready};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use russh::ChannelMsg;
@@ -33,16 +34,33 @@ pub(crate) const STOP_GRACE: Duration = Duration::from_secs(2);
 /// On first connection to a host, the server's public key is stored in
 /// a known_hosts file. On subsequent connections, the key is verified
 /// against the stored entry. Key mismatches are rejected (MITM protection).
+/// Exit statuses the handler has seen, by channel: russh calls
+/// `exit_status` on the handler even when the status packet arrives after
+/// the channel was closed and removed, which drops it from the channel's
+/// own queue — a command's exit code must not depend on that race.
+pub(crate) type ExitStatuses = Arc<StdMutex<HashMap<russh::ChannelId, i32>>>;
+
+/// How long a finished command waits for its exit status to be recorded by
+/// the handler after its channel closed without one (see [`ExitStatuses`]).
+const EXIT_STATUS_GRACE: Duration = Duration::from_secs(2);
+
 pub(crate) struct ClientHandler {
     known_hosts_path: PathBuf,
     host: String,
     port: u16,
+    exit_statuses: ExitStatuses,
 }
 
 impl ClientHandler {
     /// Create a new handler for host key verification.
     pub fn new(known_hosts_path: PathBuf, host: String, port: u16) -> Self {
-        Self { known_hosts_path, host, port }
+        Self { known_hosts_path, host, port, exit_statuses: Arc::default() }
+    }
+
+    /// The exit-status record this handler writes into, to be kept by the
+    /// client it authenticates.
+    pub fn exit_statuses(&self) -> ExitStatuses {
+        Arc::clone(&self.exit_statuses)
     }
 
     /// Synchronous host key verification and first-connect storage (see the
@@ -124,6 +142,20 @@ impl client::Handler for ClientHandler {
         let public_key = server_public_key.public_key();
         ready(self.verify_and_store(&public_key))
     }
+
+    // Recording the status is synchronous (see `check_server_key` on the
+    // clippy lint), so return an already-complete future.
+    fn exit_status(
+        &mut self,
+        channel: russh::ChannelId,
+        exit_status: u32,
+        _session: &mut client::Session,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        let mut statuses =
+            self.exit_statuses.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        statuses.insert(channel, exit_status as i32);
+        ready(Ok(()))
+    }
 }
 
 /// SSH connection configuration.
@@ -145,6 +177,8 @@ pub struct SshClient {
     config: SshConfig,
     /// Underlying jump-host session kept alive while this tunneled session is open.
     jump_client: Option<Arc<Self>>,
+    /// Exit statuses recorded by the handler (see [`ExitStatuses`]).
+    exit_statuses: ExitStatuses,
 }
 
 impl std::fmt::Debug for SshClient {
@@ -176,6 +210,8 @@ pub enum SshChunk {
 /// Streaming handle for a remote command executed over SSH.
 pub struct SshStreamExec {
     channel: russh::Channel<client::Msg>,
+    channel_id: russh::ChannelId,
+    exit_statuses: ExitStatuses,
     exit_code: i32,
 }
 
@@ -189,7 +225,15 @@ impl SshStreamExec {
     /// Read the next stdout or stderr chunk, or `None` once the channel closes.
     pub async fn next_chunk(&mut self) -> Option<SshChunk> {
         loop {
-            let msg = self.channel.wait().await?;
+            let Some(msg) = self.channel.wait().await else {
+                self.exit_code = await_recorded_exit_status(
+                    &self.exit_statuses,
+                    self.channel_id,
+                    self.exit_code,
+                )
+                .await;
+                return None;
+            };
             match msg {
                 ChannelMsg::Data { data } => return Some(SshChunk::Stdout(data.to_vec())),
                 ChannelMsg::ExtendedData { data, ext: 1 } => {
@@ -198,7 +242,15 @@ impl SshStreamExec {
                 ChannelMsg::ExitStatus { exit_status } => {
                     self.exit_code = exit_status as i32;
                 }
-                ChannelMsg::Close => return None,
+                ChannelMsg::Close => {
+                    self.exit_code = await_recorded_exit_status(
+                        &self.exit_statuses,
+                        self.channel_id,
+                        self.exit_code,
+                    )
+                    .await;
+                    return None;
+                }
                 _ => {}
             }
         }
@@ -234,6 +286,33 @@ impl SshStreamExec {
     }
 }
 
+/// The exit code of a finished command: `current` when the channel itself
+/// reported it, else the one the handler recorded for the channel, waited
+/// for briefly — the status packet can be processed after the channel's
+/// own queue has closed (see [`ExitStatuses`]). The record entry is taken
+/// either way, so a later command reusing the channel id starts clean.
+async fn await_recorded_exit_status(
+    statuses: &ExitStatuses,
+    channel: russh::ChannelId,
+    current: i32,
+) -> i32 {
+    let taken = statuses.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&channel);
+    if current != -1 || taken.is_some() {
+        return current.max(taken.unwrap_or(-1));
+    }
+    let deadline = tokio::time::Instant::now() + EXIT_STATUS_GRACE;
+    loop {
+        if let Some(recorded) =
+            statuses.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&channel)
+        {
+            return recorded;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return -1;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
 impl SshClient {
     /// Default known_hosts path relative to the data directory.
     pub fn default_known_hosts_path(data_dir: &str) -> PathBuf {
@@ -260,6 +339,7 @@ impl SshClient {
     ) -> Result<Self, InfraError> {
         let config = Self::client_config();
         let handler = ClientHandler::new(known_hosts_path.to_path_buf(), host.to_string(), port);
+        let exit_statuses = handler.exit_statuses();
         let mut handle = client::connect(config, (host, port), handler)
             .await
             .map_err(|e| InfraError::Ssh(Box::new(e)))?;
@@ -280,7 +360,7 @@ impl SshClient {
             password: Some(password.to_string()),
         };
 
-        Ok(Self { handle, config, jump_client: None })
+        Ok(Self { handle, config, jump_client: None, exit_statuses })
     }
 
     /// Execute a command on the remote server.
@@ -290,6 +370,7 @@ impl SshClient {
             self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
         channel.exec(true, command).await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
+        let channel_id = channel.id();
 
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
@@ -316,6 +397,8 @@ impl SshClient {
                 _ => {}
             }
         }
+        let exit_code =
+            await_recorded_exit_status(&self.exit_statuses, channel_id, exit_code).await;
 
         Ok(CommandOutput {
             exit_code,
@@ -330,7 +413,12 @@ impl SshClient {
         let channel =
             self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
         channel.exec(true, command).await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
-        Ok(SshStreamExec { channel, exit_code: -1 })
+        Ok(SshStreamExec {
+            channel_id: channel.id(),
+            channel,
+            exit_statuses: Arc::clone(&self.exit_statuses),
+            exit_code: -1,
+        })
     }
 
     /// Execute a remote command, streaming `reader` into its stdin without
@@ -366,6 +454,7 @@ impl SshClient {
         let mut channel =
             self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
         channel.exec(true, command).await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
+        let channel_id = channel.id();
 
         let mut buf = vec![0u8; 16_384];
         let mut stdout = Vec::new();
@@ -447,6 +536,8 @@ impl SshClient {
             }
         }
 
+        let exit_code =
+            await_recorded_exit_status(&self.exit_statuses, channel_id, exit_code).await;
         if let Some(e) = read_err
             && exit_code == 0
         {
@@ -470,11 +561,18 @@ impl SshClient {
         SftpSession::new(channel.into_stream()).await.map_err(|e| InfraError::Sftp(Box::new(e)))
     }
 
-    /// Upload a file via SFTP.
+    /// Upload a file via SFTP, creating and truncating it.
+    ///
+    /// `SftpSession::write` opens without `CREATE`, so it fails on a new
+    /// file and leaves a stale tail on a shorter rewrite; `create` is the
+    /// create-and-truncate open this means.
     #[instrument(skip(self, data))]
     pub async fn upload_file(&self, remote_path: &str, data: &[u8]) -> Result<(), InfraError> {
+        use tokio::io::AsyncWriteExt as _;
+
         let sftp = self.open_sftp().await?;
-        sftp.write(remote_path, data).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
+        let mut file = sftp.create(remote_path).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
+        file.write_all(data).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
         Ok(())
     }
 
@@ -609,12 +707,14 @@ impl SshClient {
         let (stream, stderr) = cloudflared_access(hostname)?;
         let config = Self::client_config();
         let handler = ClientHandler::new(known_hosts_path.to_path_buf(), host.to_string(), port);
+        let exit_statuses = handler.exit_statuses();
         let handle = match client::connect_stream(config, stream, handler).await {
             Ok(handle) => handle,
             Err(e) => return Err(cloudflared_failed(hostname, e, stderr).await),
         };
 
-        Self::finish_key_auth(handle, host, port, username, Arc::new(key_pair), None).await
+        Self::finish_key_auth(handle, host, port, username, Arc::new(key_pair), None, exit_statuses)
+            .await
     }
 
     /// Internal: authenticate an open russh handle with a public key and build `SshClient`.
@@ -625,6 +725,7 @@ impl SshClient {
         username: &str,
         key_pair: Arc<russh::keys::PrivateKey>,
         jump_client: Option<Arc<Self>>,
+        exit_statuses: ExitStatuses,
     ) -> Result<Self, InfraError> {
         let hash_alg =
             handle.best_supported_rsa_hash().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
@@ -647,7 +748,7 @@ impl SshClient {
             password: None,
         };
 
-        Ok(Self { handle, config: ssh_config, jump_client })
+        Ok(Self { handle, config: ssh_config, jump_client, exit_statuses })
     }
 
     /// Internal: connect directly using a pre-loaded key pair.
@@ -660,11 +761,12 @@ impl SshClient {
     ) -> Result<Self, InfraError> {
         let config = Self::client_config();
         let handler = ClientHandler::new(known_hosts_path.to_path_buf(), host.to_string(), port);
+        let exit_statuses = handler.exit_statuses();
         let handle = client::connect(config, (host, port), handler)
             .await
             .map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
-        Self::finish_key_auth(handle, host, port, username, key_pair, None).await
+        Self::finish_key_auth(handle, host, port, username, key_pair, None, exit_statuses).await
     }
 
     /// Internal: connect through a jump host's `direct-tcpip` channel using a pre-loaded key pair.
@@ -688,11 +790,21 @@ impl SshClient {
 
         let config = Self::client_config();
         let handler = ClientHandler::new(known_hosts_path.to_path_buf(), host.to_string(), port);
+        let exit_statuses = handler.exit_statuses();
         let handle = client::connect_stream(config, channel.into_stream(), handler)
             .await
             .map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
-        Self::finish_key_auth(handle, host, port, username, key_pair, Some(jump_client)).await
+        Self::finish_key_auth(
+            handle,
+            host,
+            port,
+            username,
+            key_pair,
+            Some(jump_client),
+            exit_statuses,
+        )
+        .await
     }
 
     /// Returns `true` if this SSH session or its underlying jump session has closed.

@@ -629,10 +629,11 @@ async fn invitation_by_token(
     }
 }
 
-/// The invitation one token names, as the Accept Invitation page reads it
-/// before it offers Accept (UI-043). The token itself is the credential:
-/// whoever holds the emailed link may read who it invites, by whom and
-/// until when.
+/// The invitation one token names, as the Accept Invitation page reads it.
+///
+/// The page reads it before it offers Accept (UI-043). The token itself is
+/// the credential: whoever holds the emailed link may read who it invites,
+/// by whom and until when.
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -661,10 +662,11 @@ pub async fn get_invitation_by_token(
     })))
 }
 
-/// Accept the invitation one token names, for the account that already
-/// exists under the invited email (UI-043). An email with no account is
-/// refused: the page that calls this offers no password to create one
-/// with; registration with the token stays the way in for it.
+/// Accept the invitation one token names, for the account that already exists.
+///
+/// The account is the one under the invited email (UI-043). An email with no
+/// account is refused: the page that calls this offers no password to create
+/// one with; registration with the token stays the way in for it.
 #[instrument(skip_all)]
 #[utoipa::path(
     post,

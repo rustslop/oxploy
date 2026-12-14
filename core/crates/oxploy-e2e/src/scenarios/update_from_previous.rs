@@ -222,7 +222,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     format!("DATABASE_URL={database_url}"),
                     format!("OXPLOY_SECRET={SECRET}"),
                     format!("OXPLOY_DATA_KEY={DATA_KEY}"),
-                    format!("OXPLOY_DATA_DIR=/data"),
+                    "OXPLOY_DATA_DIR=/data".to_string(),
                 ],
                 cmd: vec![
                     "update".to_string(),

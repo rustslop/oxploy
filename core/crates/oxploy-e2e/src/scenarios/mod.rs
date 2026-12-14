@@ -56,6 +56,7 @@ pub mod step_up;
 pub mod steps;
 pub mod task_history;
 pub mod two_node_agent_metrics;
+pub mod two_node_multi_destination;
 pub mod two_node_smoke;
 pub mod two_node_validate;
 pub mod vault_secret_deploy;
@@ -201,6 +202,11 @@ pub fn all() -> Vec<Scenario> {
             "pause_unpause",
             "Pause freezes a standalone app and stack, Swarm answers 422",
             pause_unpause::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_multi_destination",
+            "One app deploys to two nodes under one deployment, partial failure named, lifecycle scoped by server",
+            two_node_multi_destination::run,
         ),
         Scenario::runnable(
             "db_lifecycle",
@@ -406,6 +412,7 @@ mod tests {
         expected.push("app_container_options");
         expected.push("app_git_railpack");
         expected.push("pause_unpause");
+        expected.push("two_node_multi_destination");
         expected.push("db_lifecycle");
         expected.push("two_node_validate");
         expected.push("queue_concurrency");
@@ -512,6 +519,7 @@ mod tests {
                         | "status_reconcile"
                         | "restart_loop"
                         | "pause_unpause"
+                        | "two_node_multi_destination"
                         | "app_git_heroku"
                         | "app_git_paketo"
                         | "two_node_agent_metrics"

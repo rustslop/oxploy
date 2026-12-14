@@ -109,7 +109,13 @@ pub fn sshd_image(dind: &str) -> String {
         Some((_, after)) => after.strip_prefix("sha256:").unwrap_or(after),
         None => "latest",
     };
-    format!("oxploy-e2e/dind-sshd:{tag}")
+    // The -fwd2 suffix: node B's sshd must allow the streamlocal forwarding
+    // Oxploy's Docker tunnel uses, which stock sshd_config denies
+    // ("Received request to connect to path /var/run/docker.sock, but the
+    // request was denied"; appending at the end is not enough because
+    // Alpine's config sets AllowTcpForwarding no first and sshd uses the
+    // first value), so an image built without it is not reused.
+    format!("oxploy-e2e/dind-sshd:{tag}-fwd2")
 }
 
 /// A Docker build context with one file in it, the `Dockerfile` of
@@ -119,7 +125,12 @@ pub fn sshd_image(dind: &str) -> String {
 ///
 /// When the archive cannot be written, which needs memory to run out.
 pub fn build_context(dind: &str) -> Result<Vec<u8>, std::io::Error> {
-    let dockerfile = format!("FROM {dind}\nRUN apk add --no-cache openssh-server\n");
+    // AllowStreamLocalForwarding: Oxploy reaches node B's Docker daemon
+    // through an SSH streamlocal channel to /var/run/docker.sock (P04.S07,
+    // via ServerContext's tunnel); stock sshd denies it.
+    let dockerfile = format!(
+        "FROM {dind}\nRUN apk add --no-cache openssh-server && {{ printf 'AllowStreamLocalForwarding yes\\nAllowTcpForwarding yes\\n'; cat /etc/ssh/sshd_config; }} > /tmp/sshd_config.new && mv /tmp/sshd_config.new /etc/ssh/sshd_config\n"
+    );
     let mut archive = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();
     header.set_path("Dockerfile")?;
@@ -297,7 +308,8 @@ mod tests {
 
     #[test]
     fn node_b_is_on_the_test_network_alone_and_publishes_no_port() {
-        let spec = node_b_spec("run1", "oxploy-e2e-run1", "oxploy-e2e/dind-sshd:29-dind");
+        let image = sshd_image("docker:29-dind");
+        let spec = node_b_spec("run1", "oxploy-e2e-run1", &image);
         assert_eq!(spec.role, "remote");
         assert_eq!(spec.network, Some("oxploy-e2e-run1"));
         assert!(
@@ -307,7 +319,7 @@ mod tests {
         assert!(spec.privileged, "it runs a Docker daemon, as node A does");
         assert_eq!(spec.binds, Vec::<String>::new());
         assert_eq!(spec.env, ["DOCKER_TLS_CERTDIR="]);
-        assert_eq!(spec.image, "oxploy-e2e/dind-sshd:29-dind");
+        assert_eq!(spec.image, sshd_image("docker:29-dind"));
         assert_eq!(spec.run_id, "run1");
         assert_eq!(spec.cmd, ["sh".to_owned(), "-c".to_owned(), NODE_B_COMMAND.to_owned()]);
     }
@@ -352,15 +364,18 @@ mod tests {
 
     #[test]
     fn the_sshd_image_is_the_docker_in_docker_image_under_a_name_of_its_own() {
-        assert_eq!(sshd_image("docker:29-dind"), "oxploy-e2e/dind-sshd:29-dind");
+        assert_eq!(sshd_image("docker:29-dind"), "oxploy-e2e/dind-sshd:29-dind-fwd2");
         assert_eq!(
             sshd_image("registry.example:5000/docker:28-dind"),
-            "oxploy-e2e/dind-sshd:28-dind"
+            "oxploy-e2e/dind-sshd:28-dind-fwd2"
         );
         // Pinned by digest: the digest names the image then.
-        assert_eq!(sshd_image("docker:29-dind@sha256:0123abcd"), "oxploy-e2e/dind-sshd:0123abcd");
-        assert_eq!(sshd_image("registry.example:5000/docker"), "oxploy-e2e/dind-sshd:latest");
-        assert_eq!(sshd_image("docker"), "oxploy-e2e/dind-sshd:latest", "no tag means latest");
+        assert_eq!(
+            sshd_image("docker:29-dind@sha256:0123abcd"),
+            "oxploy-e2e/dind-sshd:0123abcd-fwd2"
+        );
+        assert_eq!(sshd_image("registry.example:5000/docker"), "oxploy-e2e/dind-sshd:latest-fwd2");
+        assert_eq!(sshd_image("docker"), "oxploy-e2e/dind-sshd:latest-fwd2", "no tag means latest");
     }
 
     #[test]
@@ -372,7 +387,11 @@ mod tests {
         assert_eq!(entry.path().unwrap().to_str(), Some("Dockerfile"));
         let mut dockerfile = String::new();
         entry.read_to_string(&mut dockerfile).unwrap();
-        assert_eq!(dockerfile, "FROM docker:29-dind\nRUN apk add --no-cache openssh-server\n");
+        assert!(dockerfile.contains("AllowStreamLocalForwarding yes"), "{dockerfile}");
+        assert!(
+            dockerfile.starts_with("FROM docker:29-dind\nRUN apk add --no-cache openssh-server"),
+            "{dockerfile}"
+        );
         assert!(entries.next().is_none());
     }
 }

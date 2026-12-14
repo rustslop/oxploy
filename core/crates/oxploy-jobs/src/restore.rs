@@ -497,15 +497,16 @@ pub(crate) async fn find_container_for_service(
     docker: &DockerClient,
     service_name: &str,
 ) -> JobResult<String> {
-    if let Some(container_id) = docker
-        .find_swarm_container(service_name)
-        .await
-        .map_err(|e| JobError::RestoreFailed(format!("failed to list containers: {e}")))?
-    {
-        return Ok(container_id);
-    }
-
     let bare_name = service_name.strip_prefix("oxploy-").unwrap_or(service_name);
+    for candidate in [service_name, &format!("oxploy-{bare_name}")] {
+        if let Some(container_id) = docker
+            .find_swarm_container(candidate)
+            .await
+            .map_err(|e| JobError::RestoreFailed(format!("failed to list containers: {e}")))?
+        {
+            return Ok(container_id);
+        }
+    }
     if let Some(container_id) = docker
         .find_running_container_by_name(bare_name)
         .await

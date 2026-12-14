@@ -20,7 +20,7 @@
 | EXE-006 | Docker tools take a server | DC | ✅ | CI run 49263801272 (`end to end` job success): `two_node_streams` PASS 36/36 - the Docker container, image, network and volume lists and container inspect with `server_id` on node B answer node B's objects, and the local list lacks the task. | — |
 | EXE-007 | Logs and stats streams honor the server | DC | ✅ | CI run 49263801272: `two_node_streams` PASS - WebSocket container logs of the Postgres on node B deliver its logged missing-table ERROR lines (twice: a reconnect after close streams again), and stats frames stream `cpu_stats` for the node B container. | — |
 | EXE-008 | Container terminal honors the server | DC | ✅ | CI run 49263801272: `two_node_streams` PASS - an interactive exec shell in the Postgres container on node B answers `echo hello-terminal-b` over the WebSocket terminal. | — |
-| EXE-009 | Proxy config written to the owning server | DC | 🟡 | Implemented on 2026-12-03 in the commit of P03.S05: `ServerContext::write_file_atomic` (`core/crates/oxploy-infra/src/server/context.rs`) writes via temp file and atomic rename through `ServerFiles`, and `proxy_sync.rs` plus `deploy.rs` (`generate_traefik_config`, `generate_preview_traefik_config`) now write and remove Traefik dynamic configs and custom certificates on the owning server's `ServerContext`. Not yet verified: that is the final pass (D-21). | P03.S05 |
+| EXE-009 | Proxy config written to the owning server | DC | ✅ | CI run 49269537959 (`end to end` job success): `two_node_domain` PASS 26/26 - after provisioning node B through the API, a domain on its app is written atomically to node B dynamic Traefik config, node A config has no entry for the host, and B proxy answers the domain with the app page. | — |
 | EXE-010 | Remote schedules | DC | ✅ | `core/crates/oxploy-jobs/src/scheduler.rs:715` uses `RemoteExecutor` | — |
 | EXE-011 | Remote build servers | DC | 🟡 | Implemented on 2026-12-03 in the commit of P03.S06: `create_application`/`update_application` (`core/crates/oxploy-api/src/routers/application.rs`) expose `build_server_id`/`registry_id`/`build_registry_id` and fail at save time (422) when build and target servers differ without a registry, and `run_application_deploy` (`core/crates/oxploy-jobs/src/deploy.rs`) tags with the normalized registry URL/prefix, pushes from the build server, pulls onto the target server, and passes registry credentials to Swarm. Not yet verified: that is the final pass (D-21). | P03.S06 |
 | EXE-012 | Server validate checks the actual server | DC | ✅ | `just e2e two_node_validate` PASS (2026-12-11): `POST /servers/{id}/validate` on healthy node B answers `valid`/`ssh`/`docker` true from checks run over SSH (`docker info` through the executor), and on a stopped remote `valid`/`ssh` false with a 200 answer. | — |
@@ -74,11 +74,10 @@
 - **Features:** EXE-009
 - **Depends on:** P03.S01
 - **Files:** `core/crates/oxploy-api/src/routers/proxy_sync.rs`
-- **Do:** Proxy sync writes through the server's file API, using a temp file and rename so the proxy never reads a partial file. Each server runs its own proxy. Domain changes for a remote app update only that server.
+- **Do:** Proxy sync writes through the server's file API, using a temp file and rename so the proxy never reads a partial file. Each server runs its own proxy. Domain changes for a remote app update only that server. Done, 2026-12-14: CI run 49269537959 on GitHub native Docker passes `two_node_domain` (26/26): provisioned node B proxy config holds the domain, node A config does not, and B proxy answers it.
 - **Acceptance:** A domain on node B's app answers through B's proxy, and A's config has no entry for it.
 - **Verify:** `just e2e two_node_domain`
 - **Size:** M
-- **Implemented:** 2026-12-03. Verification is deferred to the final pass (D-21). Check first, with `just e2e two_node_domain`, that a domain on node B's app is written atomically to node B's Traefik dynamic config and answered through B's proxy while node A's config has no entry for it.
 
 ### P03.S06 — Build server delivery and registry login
 - **Features:** EXE-011, EXE-017

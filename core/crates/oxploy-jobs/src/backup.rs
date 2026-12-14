@@ -335,7 +335,7 @@ async fn run(
     if keeps_an_archive {
         match s3 {
             ObjectStore::S3(s3_service) => {
-                archive_wal(db, server_ctx.docker(), s3_service, job, log).await?
+                archive_wal(db, server_ctx.docker(), s3_service, job, log).await?;
             }
             ObjectStore::Local(_) => {
                 return Err(JobError::Other(
@@ -1716,6 +1716,7 @@ async fn dump_libsql_to_s3(
 
 /// Run the dump an engine describes, with the dump on the program's standard output, straight
 /// into S3.
+#[allow(clippy::too_many_arguments)]
 async fn dump_described_to_s3(
     docker: &DockerClient,
     s3: &ObjectStore,

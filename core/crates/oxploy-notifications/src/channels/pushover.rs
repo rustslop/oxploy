@@ -4,9 +4,13 @@ use crate::channels::NotificationSender;
 use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
+/// Default Pushover API endpoint (the messages POST target).
+const PUSHOVER_API_URL: &str = "https://api.pushover.net/1/messages.json";
+
 /// Pushover (pushover.net) notification sender.
 pub struct PushoverSender {
     client: reqwest::Client,
+    endpoint: String,
     user_key: String,
     api_token: String,
     priority: i32,
@@ -24,24 +28,26 @@ impl PushoverSender {
         retry: Option<i32>,
         expire: Option<i32>,
     ) -> Self {
-        Self { client, user_key, api_token, priority, retry, expire }
-    }
-}
-
-impl std::fmt::Debug for PushoverSender {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PushoverSender").finish_non_exhaustive()
-    }
-}
-
-#[async_trait::async_trait]
-impl NotificationSender for PushoverSender {
-    #[allow(clippy::unnecessary_literal_bound)]
-    fn name(&self) -> &str {
-        "pushover"
+        Self::with_base_url(client, PUSHOVER_API_URL, user_key, api_token, priority, retry, expire)
     }
 
-    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+    /// Create a new Pushover sender posting to base_url instead of the
+    /// Pushover API (useful for testing against a fake server).
+    pub fn with_base_url(
+        client: reqwest::Client,
+        base_url: impl Into<String>,
+        user_key: String,
+        api_token: String,
+        priority: i32,
+        retry: Option<i32>,
+        expire: Option<i32>,
+    ) -> Self {
+        Self { client, endpoint: base_url.into(), user_key, api_token, priority, retry, expire }
+    }
+
+    /// Build the Pushover message payload for message.
+    #[must_use]
+    pub fn build_payload(&self, message: &NotificationMessage) -> serde_json::Value {
         let mut body = serde_json::json!({
             "user": self.user_key,
             "token": self.api_token,
@@ -60,9 +66,29 @@ impl NotificationSender for PushoverSender {
             body["expire"] = serde_json::json!(self.expire.unwrap_or(3600));
         }
 
+        body
+    }
+}
+
+impl std::fmt::Debug for PushoverSender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushoverSender").finish_non_exhaustive()
+    }
+}
+
+#[async_trait::async_trait]
+impl NotificationSender for PushoverSender {
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn name(&self) -> &str {
+        "pushover"
+    }
+
+    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+        let body = self.build_payload(message);
+
         let response = self
             .client
-            .post("https://api.pushover.net/1/messages.json")
+            .post(&self.endpoint)
             .header("Content-Type", "application/json")
             .json(&body)
             .send()

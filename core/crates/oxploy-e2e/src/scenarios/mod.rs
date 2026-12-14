@@ -7,12 +7,24 @@
 //! step that enables it.
 
 pub mod ai_suggest_bundled;
+pub mod adopt_container;
+pub mod app_bad_healthcheck_keeps_old;
+pub mod app_container_options;
+pub mod app_crash_reports_error;
+pub mod app_custom_command;
+pub mod app_deploy_hooks;
 pub mod app_git_dockerfile;
+pub mod app_git_heroku;
 pub mod app_git_nixpacks;
+pub mod app_git_paketo;
+pub mod app_git_railpack;
 pub mod app_image_deploy;
 pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
+pub mod app_rollback;
 pub mod app_stop_start_delete;
+pub mod app_zip_upload;
+pub mod backup_engines;
 pub mod backup_restore_postgres;
 pub mod compose_adopt;
 pub mod compose_cascade_magic;
@@ -36,18 +48,36 @@ pub mod compose_remote_stop_start;
 pub mod compose_service_ops;
 pub mod compose_token_magic;
 pub mod compose_workflow;
+pub mod container_metrics_history;
 pub mod crash_recovery;
+pub mod cron_catchup;
 pub mod db_lifecycle;
 pub mod db_postgres_persistence;
+pub mod deploy_cancel;
 pub mod doctor;
+pub mod env_flags;
+pub mod git_options;
+pub mod global_variables;
+pub mod network_isolation;
 pub mod notification_on_deploy;
+pub mod patch_workflow;
+pub mod provision_matrix;
+pub mod queue_api;
+pub mod queue_concurrency;
 pub mod rbac_denied;
 pub mod service_db_backup;
+pub mod restart_loop;
+pub mod service_dependencies;
 pub mod smoke;
+pub mod status_reconcile;
 pub mod steps;
 pub mod template_bundled_deploy;
 pub mod template_coolify_uptime_kuma;
+pub mod task_history;
+pub mod two_node_agent_metrics;
 pub mod two_node_smoke;
+pub mod two_node_validate;
+pub mod vault_secret_deploy;
 
 use crate::runner::Scenario;
 
@@ -75,10 +105,9 @@ pub fn all() -> Vec<Scenario> {
             "Public Git repo with a Dockerfile builds and serves",
             app_git_dockerfile::run,
         ),
-        Scenario::waiting(
+        Scenario::runnable(
             "app_git_nixpacks",
             "Same repo without a Dockerfile, using Nixpacks",
-            "P05.S01",
             app_git_nixpacks::run,
         ),
         Scenario::runnable(
@@ -86,10 +115,9 @@ pub fn all() -> Vec<Scenario> {
             "A request loop sees no failures during a redeploy",
             app_redeploy_zero_downtime::run,
         ),
-        Scenario::waiting(
+        Scenario::runnable(
             "app_limits_applied",
             "CPU and memory limits appear on the running task",
-            "P04.S01",
             app_limits_applied::run,
         ),
         Scenario::runnable(
@@ -260,9 +288,159 @@ pub fn all() -> Vec<Scenario> {
             compose_empty_create_raw::run,
         ),
         Scenario::runnable(
+            "app_custom_command",
+            "A custom command and args run as written, and unbalanced quotes are rejected",
+            app_custom_command::run,
+        ),
+        Scenario::runnable(
+            "app_bad_healthcheck_keeps_old",
+            "A new version that fails its health check leaves the old version serving",
+            app_bad_healthcheck_keeps_old::run,
+        ),
+        Scenario::runnable(
+            "app_crash_reports_error",
+            "A container that exits at once reports error with its exit code and log tail",
+            app_crash_reports_error::run,
+        ),
+        Scenario::runnable(
+            "network_isolation",
+            "Apps on separate networks cannot reach each other by name and both answer through the proxy",
+            network_isolation::run,
+        ),
+        Scenario::runnable(
+            "app_container_options",
+            "Container options reach the running container, privileged ones need the admin setting, Sysbox answers over the server context",
+            app_container_options::run,
+        ),
+        Scenario::runnable(
+            "app_git_railpack",
+            "Same repo without a Dockerfile, using Railpack",
+            app_git_railpack::run,
+        ),
+        Scenario::runnable(
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_validate",
+            "Server validate and prerequisites check the actual remote server over SSH: a healthy node passes, a stopped one fails, a missing server id is an error, and a key stored with its private half logs in",
+            two_node_validate::run,
+        ),
+        Scenario::runnable(
+            "queue_concurrency",
+            "Three deploys on a limit-1 server run in order, and a deploy past the queue limit is refused with 429 and leaves nothing behind",
+            queue_concurrency::run,
+        ),
+        Scenario::runnable(
+            "queue_api",
+            "A queued job is listed and clean-queues removes it while a running job stays; deleting a queued deployment cancels its job, a running one answers 409",
+            queue_api::run,
+        ),
+        Scenario::runnable(
+            "deploy_cancel",
+            "Cancelling mid-build stops it within ten seconds, kills only that build and leaves the previous version serving; a late cancel finishes done",
+            deploy_cancel::run,
+        ),
+        Scenario::runnable(
+            "cron_catchup",
+            "A backup due while the server was off runs once on boot and not again on a restart; a missed command is told of; cleanups run as jobs",
+            cron_catchup::run,
+        ),
+        Scenario::runnable(
+            "task_history",
+            "Every long action is in the history with its actor; a cancelled task ends cancelled; templates run, backup and restore included",
+            task_history::run,
+        ),
+        Scenario::runnable(
+            "backup_engines",
+            "MySQL, MariaDB and MongoDB dump and restore by hand and by schedule with quoted passwords, and no password on a host command line",
+            backup_engines::run,
+        ),
+        Scenario::runnable(
+            "adopt_container",
+            "A container found on the server becomes a managed app keeping its settings",
+            adopt_container::run,
+        ),
+        Scenario::runnable(
+            "app_deploy_hooks",
+            "Each hook output is in the log; a failing pre-deploy leaves the old version serving",
+            app_deploy_hooks::run,
+        ),
+        Scenario::runnable(
+            "app_rollback",
+            "Deploy v1, then v2, then roll back: v1 serves with no build, and cleanup keeps its image",
+            app_rollback::run,
+        ),
+        Scenario::runnable(
+            "app_zip_upload",
+            "A zip upload deploys and serves its page; an escaping entry is refused",
+            app_zip_upload::run,
+        ),
+        Scenario::runnable(
+            "git_options",
+            "A pinned commit deploys that commit; unpinning deploys the tip",
+            git_options::run,
+        ),
+        Scenario::runnable(
+            "patch_workflow",
+            "Edit a file through the API and the next deploy includes the change; traversal answers 400",
+            patch_workflow::run,
+        ),
+        Scenario::runnable(
+            "service_dependencies",
+            "A cycle answers 422; redeploying a service redeploys its dependent, a failed deploy does not",
+            service_dependencies::run,
+        ),
+        Scenario::runnable(
+            "env_flags",
+            "Build-time variables reach the build only, runtime variables the container only (P15.S02)",
+            env_flags::run,
+        ),
+        Scenario::runnable(
+            "global_variables",
+            "Instance variables interpolate into applications and compose stacks; an unknown name fails the deploy (P15.S06)",
+            global_variables::run,
+        ),
+        Scenario::runnable(
+            "vault_secret_deploy",
+            "A secret of a fake Vault reaches an application and a compose; a missing one fails the deploy (P15.S05)",
+            vault_secret_deploy::run,
+        ),
+        Scenario::runnable(
+            "status_reconcile",
+            "Killing a container flips the recorded application status within a poll",
+            status_reconcile::run,
+        ),
+        Scenario::runnable(
+            "restart_loop",
+            "A crash-looping app is stopped at max_restart_count and notifies once",
+            restart_loop::run,
+        ),
+        Scenario::runnable(
+            "app_git_heroku",
+            "A small Python program built with the Heroku buildpacks serves its page",
+            app_git_heroku::run,
+        ),
+        Scenario::runnable(
+            "app_git_paketo",
+            "A small Python program built with the Paketo buildpacks serves its page",
+            app_git_paketo::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_agent_metrics",
+            "The agent on node B pushes host and container metrics to the panel, loses none while the panel is down for five minutes, and a revoked token gets 401",
+            two_node_agent_metrics::run,
+        ),
+        Scenario::two_nodes(
+            "provision_matrix",
+            "A remote node is provisioned through the API, validates, and a second provisioning changes nothing",
+            provision_matrix::run,
+        ),
+        Scenario::two_nodes(
+            "container_metrics_history",
+            "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
+            container_metrics_history::run,
         ),
     ]
 }
@@ -290,12 +468,8 @@ mod tests {
     ];
 
     /// The step each scenario waits for. Every other one must pass today.
-    const WAITS_FOR: [(&str, &str); 4] = [
-        ("app_limits_applied", "P04.S01"),
-        ("app_git_nixpacks", "P05.S01"),
-        ("crash_recovery", "P02.S06"),
-        ("rbac_denied", "P14.S01"),
-    ];
+    const WAITS_FOR: [(&str, &str); 2] =
+        [("crash_recovery", "P02.S06"), ("rbac_denied", "P14.S01")];
 
     fn repo_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -336,7 +510,6 @@ mod tests {
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
         expected.push("two_node_smoke");
-        expected.push("db_lifecycle");
         expected.push("compose_options");
         expected.push("compose_service_ops");
         expected.push("template_coolify_uptime_kuma");
@@ -362,7 +535,38 @@ mod tests {
         expected.push("compose_cascade_magic");
         expected.push("compose_converted_stored_suffix");
         expected.push("compose_empty_create_raw");
-        assert_eq!(names, expected);
+        expected.push("app_custom_command");
+        expected.push("app_bad_healthcheck_keeps_old");
+        expected.push("app_crash_reports_error");
+        expected.push("network_isolation");
+        expected.push("app_container_options");
+        expected.push("app_git_railpack");
+        expected.push("db_lifecycle");
+        expected.push("two_node_validate");
+        expected.push("queue_concurrency");
+        expected.push("queue_api");
+        expected.push("deploy_cancel");
+        expected.push("cron_catchup");
+        expected.push("task_history");
+        expected.push("backup_engines");
+        expected.push("adopt_container");
+        expected.push("app_deploy_hooks");
+        expected.push("app_rollback");
+        expected.push("app_zip_upload");
+        expected.push("git_options");
+        expected.push("patch_workflow");
+        expected.push("service_dependencies");
+        expected.push("env_flags");
+        expected.push("global_variables");
+        expected.push("vault_secret_deploy");
+        expected.push("status_reconcile");
+        expected.push("restart_loop");
+        expected.push("app_git_heroku");
+        expected.push("app_git_paketo");
+        expected.push("two_node_agent_metrics");
+        expected.push("provision_matrix");
+        expected.push("container_metrics_history");
+assert_eq!(names, expected);
         for scenario in &all {
             assert!(
                 scenario.name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),

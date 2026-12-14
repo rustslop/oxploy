@@ -29,6 +29,16 @@ pub const DOCKERFILE_REPO: &str = "dockerfile";
 /// The same page with no Dockerfile, for a builder that writes its own.
 pub const NIXPACKS_REPO: &str = "nixpacks";
 
+/// A small Python program with a Procfile, for the buildpack builders.
+pub const PY_REPO: &str = "pyapp";
+
+/// The Python program of [`PY_REPO`]: it serves the page beside it on
+/// the port the platform names, or 80 when it names none.
+pub const PY_SERVER: &str = "import os\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\n\nclass Handler(BaseHTTPRequestHandler):\n    def do_GET(self):\n        with open('index.html', 'rb') as page:\n            body = page.read()\n        self.send_response(200)\n        self.send_header('Content-Type', 'text/html')\n        self.send_header('Content-Length', str(len(body)))\n        self.end_headers()\n        self.wfile.write(body)\n\n    def log_message(self, *args):\n        pass\n\nHTTPServer(('0.0.0.0', int(os.environ.get('PORT', '80'))), Handler).serve_forever()\n";
+
+/// The Procfile of [`PY_REPO`].
+pub const PY_PROCFILE: &str = "web: python3 server.py\n";
+
 /// The file both repositories serve.
 pub const PAGE: &str = "index.html";
 
@@ -42,11 +52,32 @@ pub const DOCKERFILE: &str = "FROM busybox:1.37\n\
      COPY index.html /www/index.html\n\
      CMD [\"/bin/busybox\", \"httpd\", \"-f\", \"-p\", \"80\", \"-h\", \"/www\"]\n";
 
+/// The repository with the env_flags Dockerfile (P15.S02).
+///
+/// Its Dockerfile writes the build arguments it was given into the page it
+/// serves: BUILD_ONLY and BOTH are declared ARG, RUNTIME_ONLY is not, so
+/// the page says what the build got.
+pub const ENVFLAGS_REPO: &str = "envflags";
+
+/// The Dockerfile of [`ENVFLAGS_REPO`].
+pub const ENVFLAGS_DOCKERFILE: &str = "FROM busybox:1.37\n\
+     ARG BUILD_ONLY\n\
+     ARG BOTH\n\
+     RUN mkdir -p /www && printf 'BUILD_ONLY=%s BOTH=%s RUNTIME_ONLY=%s\\n' \"$BUILD_ONLY\" \"$BOTH\" \"$RUNTIME_ONLY\" > /www/index.html\n\
+     CMD [\"/bin/busybox\", \"httpd\", \"-f\", \"-p\", \"80\", \"-h\", \"/www\"]\n";
+/// A repository whose Dockerfile writes the build's SOURCE_COMMIT as
+/// its page, for the include-source-commit build option.
+pub const COMMIT_REPO: &str = "commitapp";
+
+/// The Dockerfile of [`COMMIT_REPO`].
+pub const COMMIT_DOCKERFILE: &str = "FROM busybox:1.37\nARG SOURCE_COMMIT=none\nRUN mkdir -p /www && printf '%s\\n' \"${SOURCE_COMMIT:-none}\" > /www/index.html\nCMD [\"/bin/busybox\", \"httpd\", \"-f\", \"-p\", \"80\", \"-h\", \"/www\"]\n";
+
 /// The branch every repository has.
 pub const BRANCH: &str = "main";
 
 /// What the server tells a client it can do.
-const CAPABILITIES: &str = "multi_ack_detailed side-band-64k thin-pack ofs-delta agent=oxploy-e2e";
+pub(crate) const CAPABILITIES: &str =
+    "multi_ack_detailed side-band-64k thin-pack ofs-delta agent=oxploy-e2e";
 
 /// A flush packet: the end of a pkt-line sequence.
 pub const FLUSH_PKT: &[u8] = b"0000";
@@ -205,6 +236,12 @@ impl GitRepo {
     #[must_use]
     pub fn head(&self) -> Oid {
         self.served.read().unwrap_or_else(PoisonError::into_inner).head
+    }
+
+    /// The pack of the whole history, as served now.
+    #[must_use]
+    pub fn pack(&self) -> Arc<Vec<u8>> {
+        self.served.read().unwrap_or_else(PoisonError::into_inner).pack.clone()
     }
 
     /// Where the repository is.

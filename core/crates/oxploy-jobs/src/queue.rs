@@ -1626,7 +1626,7 @@ async fn record_result(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::items_after_statements)]
 mod tests {
     use oxploy_test_support::skip_without_database;
     use std::collections::BTreeSet;
@@ -2414,6 +2414,186 @@ mod tests {
         );
         assert_eq!(claim(&db, WORKER_A).await.unwrap().map(|job| job.id), Some(fresh.id));
         assert_eq!(claim(&db, WORKER_A).await.unwrap(), None);
+    }
+
+    // ── per-server build concurrency and queue limit (P02.S02) ───────────
+
+    /// A build job for `server_id` naming `deployment_id` in its payload.
+    fn build_job(server_id: &str, deployment_id: &str) -> NewJob {
+        NewJob::new(
+            JobKind::Deploy,
+            json!({ "application_id": "app-1", "deployment_id": deployment_id }),
+            Some(server_id),
+            Actor::System,
+        )
+        .unwrap()
+    }
+
+    /// A server row with the given per-server limits.
+    async fn insert_server_row(db: &DatabaseConnection, id: &str, builds: i32, queue_limit: i32) {
+        use oxploy_infra::db::entities::{enums, server};
+        use sea_orm::ActiveModelTrait;
+        let now = "2026-12-11T00:00:00Z";
+        let mut active = server::ActiveModel {
+            server_id: Set(id.to_owned()),
+            name: Set(format!("server {id}")),
+            ip_address: Set("127.0.0.1".to_owned()),
+            port: Set(22),
+            username: Set("root".to_owned()),
+            app_name: Set(format!("oxploy-{id}")),
+            enable_docker_cleanup: Set(false),
+            created_at: Set(now.to_owned()),
+            organization_id: Set("org-1".to_owned()),
+            updated_at: Set(now.to_owned()),
+            server_type: Set(enums::ServerTypeEnum::Deploy),
+            command: Set(String::new()),
+            metrics_config: Set(json!({})),
+            builds_concurrency: Set(builds),
+            deployment_queue_limit: Set(queue_limit),
+            runtime_target: Set("swarm".to_owned()),
+            proxy_type: Set("traefik".to_owned()),
+            ..Default::default()
+        };
+        active.server_status = Set(enums::ServerStatus::Active);
+        active.insert(db).await.unwrap();
+    }
+
+    /// Ends the job `id` held by `worker` as done.
+    async fn finish_done(db: &DatabaseConnection, id: &str, worker: &str) {
+        transition(db, id, JobStatus::Running, JobStatus::Done, Holder::Worker(worker), None)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn queue_concurrency_one_build_per_server_claims_in_order() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = test_db().await;
+        insert_server_row(&db, "srv-a", 1, 25).await;
+        insert_server_row(&db, "srv-b", 1, 25).await;
+        let a1 = enqueue(&db, build_job("srv-a", "d-a1")).await.unwrap();
+        let a2 = enqueue(&db, build_job("srv-a", "d-a2")).await.unwrap();
+        let a3 = enqueue(&db, build_job("srv-a", "d-a3")).await.unwrap();
+        let b1 = enqueue(&db, build_job("srv-b", "d-b1")).await.unwrap();
+
+        assert_eq!(
+            claim(&db, WORKER_A).await.unwrap().map(|job| job.id),
+            Some(a1.id.clone()),
+            "the oldest build of srv-a goes first"
+        );
+        assert_eq!(
+            claim(&db, WORKER_B).await.unwrap().map(|job| job.id),
+            Some(b1.id.clone()),
+            "srv-b builds in parallel while srv-a is at its limit"
+        );
+        assert_eq!(
+            claim(&db, WORKER_B).await.unwrap(),
+            None,
+            "a2 and a3 wait: srv-a already runs one build"
+        );
+
+        finish_done(&db, &a1.id, WORKER_A).await;
+        assert_eq!(
+            claim(&db, WORKER_B).await.unwrap().map(|job| job.id),
+            Some(a2.id.clone()),
+            "the next srv-a build is claimed in order"
+        );
+        finish_done(&db, &a2.id, WORKER_B).await;
+        assert_eq!(
+            claim(&db, WORKER_A).await.unwrap().map(|job| job.id),
+            Some(a3.id.clone()),
+            "and then the third"
+        );
+        assert_eq!(stored(&db, &a3.id).await.status, JobStatus::Running);
+    }
+
+    #[tokio::test]
+    async fn queue_enqueue_past_the_queue_limit_is_refused_queue_full() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = test_db().await;
+        insert_server_row(&db, "srv-q", 1, 2).await;
+        enqueue(&db, build_job("srv-q", "d-q1")).await.unwrap();
+        enqueue(&db, build_job("srv-q", "d-q2")).await.unwrap();
+        let refused = enqueue(&db, build_job("srv-q", "d-q3")).await;
+        assert!(
+            matches!(refused, Err(QueueError::QueueFull { limit: 2, .. })),
+            "the third queued build is refused: {refused:?}"
+        );
+        // A non-build job neither counts nor is refused.
+        let cleanup = NewJob::new(
+            JobKind::Cleanup,
+            json!({ "server_id": "srv-q", "prune_dangling": true, "min_age_hours": 24 }),
+            Some("srv-q"),
+            Actor::System,
+        )
+        .unwrap();
+        enqueue(&db, cleanup).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn queue_transition_moves_the_deployment_row_with_the_job() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = test_db().await;
+        let deployment = oxploy_infra::db::services::core::create_deployment(
+            &db,
+            "JOB-013 sync".to_owned(),
+            String::new(),
+            Some("app-1".to_owned()),
+            None,
+        )
+        .await
+        .unwrap();
+        let job = enqueue(&db, build_job("srv-a", &deployment.deployment_id)).await.unwrap();
+        async fn status_of(db: &DatabaseConnection, id: &str) -> deployment::Model {
+            deployment::Entity::find_by_id(id.to_owned())
+                .one(db)
+                .await
+                .unwrap()
+                .expect("the deployment row")
+        }
+
+        let claimed = claim(&db, WORKER_A).await.unwrap().expect("the job is claimed");
+        assert_eq!(claimed.id, job.id);
+        let row = status_of(&db, &deployment.deployment_id).await;
+        assert_eq!(row.status, Some(DeploymentStatus::Running), "claiming moves the row");
+        assert!(row.started_at.is_some(), "and stamps its start");
+
+        finish_done(&db, &job.id, WORKER_A).await;
+        let row = status_of(&db, &deployment.deployment_id).await;
+        assert_eq!(row.status, Some(DeploymentStatus::Done), "finishing moves the row");
+        assert!(row.finished_at.is_some(), "and stamps its end");
+
+        // A failed job moves its row to error with the reason on it.
+        let failed_row = oxploy_infra::db::services::core::create_deployment(
+            &db,
+            "JOB-013 sync failure".to_owned(),
+            String::new(),
+            Some("app-1".to_owned()),
+            None,
+        )
+        .await
+        .unwrap();
+        let failed_job = enqueue(&db, build_job("srv-a", &failed_row.deployment_id)).await.unwrap();
+        claim(&db, WORKER_A).await.unwrap().expect("the second job is claimed");
+        transition(
+            &db,
+            &failed_job.id,
+            JobStatus::Running,
+            JobStatus::Failed,
+            Holder::Worker(WORKER_A),
+            Some("the build broke"),
+        )
+        .await
+        .unwrap();
+        let row = status_of(&db, &failed_row.deployment_id).await;
+        assert_eq!(row.status, Some(DeploymentStatus::Error));
+        assert_eq!(row.error_message.as_deref(), Some("the build broke"));
     }
 
     // ── heartbeat ─────────────────────────────────────────────────────────

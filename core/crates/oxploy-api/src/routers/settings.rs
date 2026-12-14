@@ -2672,12 +2672,23 @@ pub async fn reload_server(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    // Restart the oxploy container (Docker service or standalone container).
-    if let Ok(ctx) = state.resolve_server(None).await {
-        let _ = ctx.docker().restart_container("oxploy", None).await;
-        ctx.close().await;
-    }
-    Ok(Json(serde_json::json!({"status": "ok", "message": "Server reload initiated"})))
+    // Restart the container the panel runs in, as the panel update finds it
+    // (P17.S28): a daemon that cannot be asked, or a restart that fails,
+    // answers an error instead of the ok this route used to give whatever
+    // happened.
+    let panel = super::proxy_ops::own_container(&state).await?;
+    let container_id = panel.id.clone().unwrap_or_default();
+    let ctx = state.resolve_server(None).await?;
+    let restarted = ctx.docker().restart_container(&container_id, None).await;
+    ctx.close().await;
+    restarted.map_err(|e| {
+        ApiError::Upstream(format!(
+            "the panel container {container_id} could not be restarted: {e}"
+        ))
+    })?;
+    Ok(Json(
+        serde_json::json!({"status": "ok", "message": "Server reload initiated", "container": container_id}),
+    ))
 }
 
 /// Remove unused Docker images while preserving retained rollback images.

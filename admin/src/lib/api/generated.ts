@@ -165,7 +165,10 @@ export interface components {
 			"custom_network_aliases"?: unknown;
 			"custom_nginx_configuration"?: string | null;
 			"description"?: string | null;
+			"docker_build_stage"?: string | null;
+			"docker_context_path"?: string | null;
 			"docker_image"?: string | null;
+			"dockerfile"?: string | null;
 			"dockerfile_content"?: string | null;
 			"endpoint_spec_swarm"?: unknown;
 			"environment_id": string;
@@ -197,6 +200,7 @@ export interface components {
 			"health_check_swarm"?: unknown;
 			"health_check_timeout": number;
 			"health_check_type": string;
+			"heroku_version"?: string | null;
 			"id": string;
 			/** The digest of the image tag as the last check saw it (APP-020). */
 			"image_digest"?: string | null;
@@ -207,6 +211,7 @@ export interface components {
 			"install_command"?: string | null;
 			"is_consistent_container_name_enabled": boolean;
 			"is_debug_enabled": boolean;
+			"is_static_spa"?: boolean | null;
 			"labels_swarm"?: unknown;
 			"limits_cpu_shares"?: number | null;
 			"limits_cpuset"?: string | null;
@@ -226,6 +231,8 @@ export interface components {
 			"pre_deploy_container"?: string | null;
 			/** The preview deployment settings (P05.S06). */
 			"preview": components["schemas"]["PreviewSettingsResponse"];
+			"publish_directory"?: string | null;
+			"railpack_version"?: string | null;
 			"registry_id"?: string | null;
 			"registry_url"?: string | null;
 			"replicas": number;
@@ -2490,7 +2497,7 @@ export interface components {
 		};
 		"PaginatedResponse_ApplicationResponse": {
 			/** The items on this page. */
-			"data": ({ "add_path_prefix"?: string | null; "app_name": string; "application_status": string; "args"?: unknown; "branch"?: string | null; "build_command"?: string | null; "build_id"?: string | null; "build_registry_id"?: string | null; "build_server_id"?: string | null; "build_type": string; "cancel_superseded": string; "command"?: string | null; "container_runtime"?: string | null; "cpu_limit"?: string | null; "cpu_reservation"?: string | null; "created_at": string; "custom_container_name"?: string | null; "custom_docker_run_options"?: string | null; "custom_labels"?: unknown; "custom_network_aliases"?: unknown; "custom_nginx_configuration"?: string | null; "description"?: string | null; "docker_image"?: string | null; "dockerfile_content"?: string | null; "endpoint_spec_swarm"?: unknown; "environment_id": string; "force_https": boolean; "git_commit_sha"?: string | null; "git_lfs_enabled": boolean; "git_shallow_clone_enabled": boolean; "gpu_count"?: string | null; "gpu_device_ids"?: unknown; "gpu_driver"?: string | null; "gpu_enabled": boolean; "gpu_options"?: string | null; "gzip": boolean; "health_check_command"?: string | null; "health_check_enabled": boolean; "health_check_host": string; "health_check_interval": number; "health_check_method": string; "health_check_path": string; "health_check_port"?: number | null; "health_check_response_text"?: string | null; "health_check_retries": number; "health_check_return_code": number; "health_check_scheme": string; "health_check_start_period": number; "health_check_swarm"?: unknown; "health_check_timeout": number; "health_check_type": string; "id": string; "image_digest"?: string | null; "image_update_mode": string; "include_source_commit_in_build": boolean; "inject_build_args_to_dockerfile": boolean; "install_command"?: string | null; "is_consistent_container_name_enabled": boolean; "is_debug_enabled": boolean; "labels_swarm"?: unknown; "limits_cpu_shares"?: number | null; "limits_cpuset"?: string | null; "limits_memory_swap"?: string | null; "limits_memory_swappiness"?: number | null; "memory_limit"?: string | null; "memory_reservation"?: string | null; "mode_swarm"?: unknown; "name": string; "network_id"?: string | null; "network_swarm"?: unknown; "placement_swarm"?: unknown; "post_deploy_command"?: string | null; "post_deploy_container"?: string | null; "pre_deploy_command"?: string | null; "pre_deploy_container"?: string | null; "preview": components["schemas"]["PreviewSettingsResponse"]; "registry_id"?: string | null; "registry_url"?: string | null; "replicas": number; "repo_url"?: string | null; "restart_policy_swarm"?: unknown; "rollback_active": boolean; "rollback_config_swarm"?: unknown; "rollback_registry_id"?: string | null; "server_id"?: string | null; "servers": components["schemas"]["ApplicationServerResponse"][]; "source_type": string; "start_command"?: string | null; "static_image"?: string | null; "stop_grace_period_swarm"?: number | null; "ulimits_swarm"?: unknown; "update_config_swarm"?: unknown; "updated_at": string; "www_redirect": string })[];
+			"data": ({ "add_path_prefix"?: string | null; "app_name": string; "application_status": string; "args"?: unknown; "branch"?: string | null; "build_command"?: string | null; "build_id"?: string | null; "build_registry_id"?: string | null; "build_server_id"?: string | null; "build_type": string; "cancel_superseded": string; "command"?: string | null; "container_runtime"?: string | null; "cpu_limit"?: string | null; "cpu_reservation"?: string | null; "created_at": string; "custom_container_name"?: string | null; "custom_docker_run_options"?: string | null; "custom_labels"?: unknown; "custom_network_aliases"?: unknown; "custom_nginx_configuration"?: string | null; "description"?: string | null; "docker_build_stage"?: string | null; "docker_context_path"?: string | null; "docker_image"?: string | null; "dockerfile"?: string | null; "dockerfile_content"?: string | null; "endpoint_spec_swarm"?: unknown; "environment_id": string; "force_https": boolean; "git_commit_sha"?: string | null; "git_lfs_enabled": boolean; "git_shallow_clone_enabled": boolean; "gpu_count"?: string | null; "gpu_device_ids"?: unknown; "gpu_driver"?: string | null; "gpu_enabled": boolean; "gpu_options"?: string | null; "gzip": boolean; "health_check_command"?: string | null; "health_check_enabled": boolean; "health_check_host": string; "health_check_interval": number; "health_check_method": string; "health_check_path": string; "health_check_port"?: number | null; "health_check_response_text"?: string | null; "health_check_retries": number; "health_check_return_code": number; "health_check_scheme": string; "health_check_start_period": number; "health_check_swarm"?: unknown; "health_check_timeout": number; "health_check_type": string; "heroku_version"?: string | null; "id": string; "image_digest"?: string | null; "image_update_mode": string; "include_source_commit_in_build": boolean; "inject_build_args_to_dockerfile": boolean; "install_command"?: string | null; "is_consistent_container_name_enabled": boolean; "is_debug_enabled": boolean; "is_static_spa"?: boolean | null; "labels_swarm"?: unknown; "limits_cpu_shares"?: number | null; "limits_cpuset"?: string | null; "limits_memory_swap"?: string | null; "limits_memory_swappiness"?: number | null; "memory_limit"?: string | null; "memory_reservation"?: string | null; "mode_swarm"?: unknown; "name": string; "network_id"?: string | null; "network_swarm"?: unknown; "placement_swarm"?: unknown; "post_deploy_command"?: string | null; "post_deploy_container"?: string | null; "pre_deploy_command"?: string | null; "pre_deploy_container"?: string | null; "preview": components["schemas"]["PreviewSettingsResponse"]; "publish_directory"?: string | null; "railpack_version"?: string | null; "registry_id"?: string | null; "registry_url"?: string | null; "replicas": number; "repo_url"?: string | null; "restart_policy_swarm"?: unknown; "rollback_active": boolean; "rollback_config_swarm"?: unknown; "rollback_registry_id"?: string | null; "server_id"?: string | null; "servers": components["schemas"]["ApplicationServerResponse"][]; "source_type": string; "start_command"?: string | null; "static_image"?: string | null; "stop_grace_period_swarm"?: number | null; "ulimits_swarm"?: unknown; "update_config_swarm"?: unknown; "updated_at": string; "www_redirect": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -4925,6 +4932,7 @@ export const operations: Record<string, Operation> = {
 	"get /compose/search": { request: null, response: "PaginatedResponse_ComposeResponse" },
 	"get /compose/templates": { request: null, response: null },
 	"post /compose/templates/deploy": { request: null, response: null },
+	"post /compose/templates/generated-values": { request: null, response: null },
 	"post /compose/templates/preview": { request: null, response: null },
 	"post /compose/templates/process": { request: "ProcessTemplateRequest", response: null },
 	"post /compose/templates/refresh": { request: null, response: null },
@@ -6117,10 +6125,13 @@ export const operations: Record<string, Operation> = {
 	"post /volume-backups/{id}/restore-with-logs": { request: "RestoreVolumeBackupWithLogsRequest", response: "RestoreVolumeBackupWithLogsResponse" },
 	"post /volume-backups/{id}/run": { request: null, response: "RunVolumeBackupResponse" },
 	"get /webhook-deliveries": { request: null, response: null },
+	"delete /whitelabel": { request: null, response: "WhitelabelSettings" },
 	"get /whitelabel": { request: null, response: "WhitelabelSettings" },
 	"put /whitelabel": { request: "UpdateWhitelabelRequest", response: "WhitelabelSettings" },
+	"delete /whitelabel/favicon": { request: null, response: "WhitelabelSettings" },
 	"get /whitelabel/favicon": { request: null, response: null },
 	"post /whitelabel/favicon": { request: null, response: "WhitelabelSettings" },
+	"delete /whitelabel/logo": { request: null, response: "WhitelabelSettings" },
 	"get /whitelabel/logo": { request: null, response: null },
 	"post /whitelabel/logo": { request: null, response: "WhitelabelSettings" },
 	"get /whitelabel/public": { request: null, response: "WhitelabelSettings" },

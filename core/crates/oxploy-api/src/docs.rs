@@ -646,6 +646,7 @@ use crate::state::AppState;
         crate::routers::compose::process_template,
         crate::routers::compose::preview_template,
         crate::routers::compose::deploy_template,
+        crate::routers::compose::template_generated_values,
         crate::routers::compose::import_compose,
         crate::routers::compose::ai_suggest,
         crate::routers::compose::ai_deploy,
@@ -1314,6 +1315,9 @@ use crate::state::AppState;
         crate::routers::whitelabel::update_whitelabel,
         crate::routers::whitelabel::upload_logo,
         crate::routers::whitelabel::upload_favicon,
+        crate::routers::whitelabel::delete_logo,
+        crate::routers::whitelabel::delete_favicon,
+        crate::routers::whitelabel::reset_whitelabel,
 
         crate::routers::docker::upload_file_to_container,
 
@@ -1484,6 +1488,7 @@ pub fn openapi_json() -> Result<serde_json::Value, serde_json::Error> {
     doc.merge(BillingDoc::openapi());
     let mut document = serde_json::to_value(doc)?;
     add_security_schemes(&mut document);
+    describe_responses(&mut document);
     for (from, to, slug) in ALIASES {
         copy_path(&mut document, from, to, slug);
     }
@@ -1495,6 +1500,61 @@ pub fn openapi_json() -> Result<serde_json::Value, serde_json::Error> {
         }
     }
     Ok(document)
+}
+
+/// Give every response of every operation a description.
+///
+/// The OpenAPI schema requires one, and most annotations name only a status and a body, which
+/// `utoipa` publishes with no description at all: a schema validator (Spectral's `oas3-schema`)
+/// rejects the document outright for it (1,465 responses when this was added, P16.S01). An
+/// annotation that states a description keeps its own; the rest take the text of their status.
+fn describe_responses(document: &mut serde_json::Value) {
+    let Some(paths) = document.get_mut("paths").and_then(serde_json::Value::as_object_mut) else {
+        return;
+    };
+    for item in paths.values_mut() {
+        for method in ["get", "post", "put", "patch", "delete", "options", "head", "trace"] {
+            let Some(operation) = item.get_mut(method).and_then(serde_json::Value::as_object_mut)
+            else {
+                continue;
+            };
+            let Some(responses) =
+                operation.get_mut("responses").and_then(serde_json::Value::as_object_mut)
+            else {
+                continue;
+            };
+            for (code, response) in responses.iter_mut() {
+                if let Some(response) = response.as_object_mut()
+                    && !response.contains_key("description")
+                {
+                    response.insert("description".to_owned(), status_text(code).into());
+                }
+            }
+        }
+    }
+}
+
+/// The words for a status code, as `description` of a response that has none.
+fn status_text(code: &str) -> String {
+    match code {
+        "200" => "OK",
+        "201" => "Created",
+        "202" => "Accepted",
+        "204" => "No Content",
+        "400" => "Bad Request",
+        "401" => "Unauthorized",
+        "403" => "Forbidden",
+        "404" => "Not Found",
+        "409" => "Conflict",
+        "422" => "Unprocessable Entity",
+        "429" => "Too Many Requests",
+        "500" => "Internal Server Error",
+        "501" => "Not Implemented",
+        "502" => "Bad Gateway",
+        "503" => "Service Unavailable",
+        other => return format!("Status {other}"),
+    }
+    .to_owned()
 }
 
 /// Copy every operation of `from` to `to`, where nothing is served yet, and give each the id

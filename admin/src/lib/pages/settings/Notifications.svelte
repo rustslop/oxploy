@@ -5,6 +5,8 @@
 	import { Input } from "$lib/components/ui/input";
 	import { Label } from "$lib/components/ui/label";
 	import AlertHistory from "$lib/components/shared/AlertHistory.svelte";
+	import NotificationExtras from "$lib/components/shared/NotificationExtras.svelte";
+	import { Textarea } from "$lib/components/ui/textarea";
 	import {
 		Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, DialogClose,
 	} from "$lib/components/ui/dialog";
@@ -14,6 +16,7 @@
 	import { Plus, MoreVertical, Trash2, Bell, MessageSquare, Send, Megaphone, Webhook, Radio, Mail, Settings2 } from "lucide-svelte";
 	import {
 		notificationsApi,
+		parseEnvLines,
 		NOTIFICATION_TYPES,
 		type Notification,
 		type NotificationChannelBody,
@@ -87,6 +90,14 @@
 	let formChannel = $state("");
 	let formBotToken = $state("");
 	let formChatId = $state("");
+	let formThreadIds = $state("");
+	let tgEditOpen = $state(false);
+	let tgEditing: Notification | null = $state(null);
+	let tgBotToken = $state("");
+	let tgChatId = $state("");
+	let tgThreadIds = $state("");
+	let tgError = $state<string | null>(null);
+	let isSavingThreads = $state(false);
 	let formSmtpServer = $state("");
 	let formSmtpPort = $state("587");
 	let formSmtpUser = $state("");
@@ -105,6 +116,36 @@
 
 	let createFlags = $state<NotificationEventFlags>(newChannelFlags());
 
+	function openTelegramThreads(notif: Notification) {
+		tgEditing = notif;
+		tgBotToken = "";
+		tgChatId = "";
+		tgThreadIds = "";
+		tgError = null;
+		tgEditOpen = true;
+	}
+
+	async function handleSaveThreads() {
+		if (!tgEditing || !tgBotToken.trim() || !tgChatId.trim()) {
+			tgError = "The bot token and the chat id are asked again: the API never reads them back.";
+			return;
+		}
+		isSavingThreads = true;
+		tgError = null;
+		try {
+			await notificationsApi.updateTelegram(tgEditing.id, {
+				name: tgEditing.name,
+				bot_token: tgBotToken.trim(),
+				chat_id: tgChatId.trim(),
+				event_thread_ids: parseEnvLines(tgThreadIds),
+			});
+			tgEditOpen = false;
+		} catch (err) {
+			tgError = err instanceof Error ? err.message : "Failed to save the Telegram threads";
+		} finally {
+			isSavingThreads = false;
+		}
+	}
 	const notifications = useQuery(() => notificationsApi.list());
 
 	const typeIcon: Record<string, typeof Bell> = {
@@ -165,6 +206,7 @@
 		formChannel = "";
 		formBotToken = "";
 		formChatId = "";
+		formThreadIds = "";
 		formSmtpServer = "";
 		formSmtpPort = "587";
 		formSmtpUser = "";
@@ -194,7 +236,7 @@
 				return formWebhookUrl.trim() ? { type: "discord", name, webhook_url: formWebhookUrl.trim() } : null;
 			case "telegram":
 				return formBotToken.trim() && formChatId.trim()
-					? { type: "telegram", name, bot_token: formBotToken.trim(), chat_id: formChatId.trim() }
+					? { type: "telegram", name, bot_token: formBotToken.trim(), chat_id: formChatId.trim(), ...(Object.keys(parseEnvLines(formThreadIds)).length ? { event_thread_ids: parseEnvLines(formThreadIds) } : {}) }
 					: null;
 			case "email": {
 				const to = splitAddresses(formToAddresses);
@@ -417,6 +459,11 @@
 									<Label for="notif-tg-chat">Chat ID</Label>
 									<Input id="notif-tg-chat" placeholder="-1001234567890" bind:value={formChatId} />
 								</div>
+								<div class="flex flex-col gap-2">
+									<Label for="notif-tg-threads">Thread per event (optional)</Label>
+									<Textarea id="notif-tg-threads" placeholder="app_deploy=42" bind:value={formThreadIds} />
+									<p class="text-xs text-muted-foreground">One event=thread id a line. An event below lands in its forum topic instead of the chat.</p>
+								</div>
 							{:else if formType === "email"}
 								<div class="grid grid-cols-2 gap-3">
 									<div class="flex flex-col gap-2">
@@ -605,6 +652,7 @@
 											<Send class="size-4 mr-2" />
 											{isTesting && testingNotif?.id === notif.id ? "Sending..." : "Test"}
 										</DropdownMenuItem>
+										{#if notif.notification_type === "telegram"}<DropdownMenuItem onclick={() => openTelegramThreads(notif)}><Send class="size-4 mr-2" />Telegram threads</DropdownMenuItem>{/if}
 										<DropdownMenuItem onclick={() => openEdit(notif)}>
 											<Settings2 class="size-4 mr-2" />
 											Edit Events
@@ -623,6 +671,8 @@
 		</div>
 
 		<AlertHistory />
+
+		<NotificationExtras channels={notifications.data ?? []} />
 	</Card>
 </div>
 
@@ -666,6 +716,35 @@
 			<Button onclick={handleSaveEvents} disabled={isSavingEvents}>
 				{isSavingEvents ? "Saving..." : "Save"}
 			</Button>
+		</DialogFooter>
+	</DialogContent>
+</Dialog>
+
+<Dialog open={tgEditOpen} onOpenChange={(v) => (tgEditOpen = v)}>
+	<DialogContent class="sm:max-w-md">
+		<DialogHeader>
+			<DialogTitle>Telegram threads of "{tgEditing?.name}"</DialogTitle>
+			<DialogDescription>The thread each event lands in. The bot token is asked again: the API never reads it back.</DialogDescription>
+		</DialogHeader>
+		<div class="flex flex-col gap-4 py-4">
+			<div class="flex flex-col gap-2">
+				<Label for="tg-token">Bot Token</Label>
+				<Input id="tg-token" type="password" placeholder="123456:ABC-DEF..." bind:value={tgBotToken} />
+			</div>
+			<div class="flex flex-col gap-2">
+				<Label for="tg-chat">Chat ID</Label>
+				<Input id="tg-chat" placeholder="-1001234567890" bind:value={tgChatId} />
+			</div>
+			<div class="flex flex-col gap-2">
+				<Label for="tg-threads">Thread per event</Label>
+				<Textarea id="tg-threads" placeholder="app_deploy=42" bind:value={tgThreadIds} />
+				<p class="text-xs text-muted-foreground">One event=thread id a line. A blank value clears that event's thread.</p>
+			</div>
+			{#if tgError}<p role="alert" class="text-sm text-destructive">{tgError}</p>{/if}
+		</div>
+		<DialogFooter>
+			<DialogClose><Button variant="outline">Cancel</Button></DialogClose>
+			<Button onclick={handleSaveThreads} disabled={isSavingThreads}>{isSavingThreads ? "Saving..." : "Save threads"}</Button>
 		</DialogFooter>
 	</DialogContent>
 </Dialog>

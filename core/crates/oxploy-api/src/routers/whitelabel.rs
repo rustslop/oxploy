@@ -722,6 +722,96 @@ pub async fn upload_favicon(
     Ok(Json(stored.into()))
 }
 
+/// Remove the stored file of one slot, when it is inside the branding dir.
+async fn remove_stored_file(state: &AppState, image: &StoredImage) {
+    let dir = branding_dir(state);
+    let path = dir.join(&image.file);
+    if !path.starts_with(&dir) {
+        return;
+    }
+    if let Err(e) = tokio::fs::remove_file(&path).await
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(error = %e, file = %image.file, "branding file could not be removed");
+    }
+}
+
+/// Remove the custom logo (P17.S26): the file goes, and the reference to it.
+#[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/whitelabel/logo",
+    operation_id = "whitelabel_delete_logo",
+    tag = "whitelabel",
+    responses((status = OK, body = WhitelabelSettings)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn delete_logo(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<WhitelabelSettings>, ApiError> {
+    auth.require_admin()?;
+    let mut stored = load_stored(&state.db).await?;
+    let removed = stored.logo.take();
+    save_stored(&state.db, &stored).await?;
+    if let Some(image) = removed {
+        remove_stored_file(&state, &image).await;
+    }
+    Ok(Json(stored.into()))
+}
+
+/// Remove the custom favicon (P17.S26).
+#[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/whitelabel/favicon",
+    operation_id = "whitelabel_delete_favicon",
+    tag = "whitelabel",
+    responses((status = OK, body = WhitelabelSettings)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn delete_favicon(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<WhitelabelSettings>, ApiError> {
+    auth.require_admin()?;
+    let mut stored = load_stored(&state.db).await?;
+    let removed = stored.favicon.take();
+    save_stored(&state.db, &stored).await?;
+    if let Some(image) = removed {
+        remove_stored_file(&state, &image).await;
+    }
+    Ok(Json(stored.into()))
+}
+
+/// Reset the branding to the panel's own look (P17.S26): the defaults, with
+/// `configured` false, and both stored images removed.
+#[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/whitelabel",
+    operation_id = "whitelabel_reset_whitelabel",
+    tag = "whitelabel",
+    responses((status = OK, body = WhitelabelSettings)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn reset_whitelabel(
+    auth: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<WhitelabelSettings>, ApiError> {
+    auth.require_admin()?;
+    let previous = load_stored(&state.db).await?;
+    let stored = StoredWhitelabel::default();
+    save_stored(&state.db, &stored).await?;
+    if let Some(image) = &previous.logo {
+        remove_stored_file(&state, image).await;
+    }
+    if let Some(image) = &previous.favicon {
+        remove_stored_file(&state, image).await;
+    }
+    Ok(Json(stored.into()))
+}
+
 // ---------------------------------------------------------------------------
 // Handlers (public — the login page)
 // ---------------------------------------------------------------------------

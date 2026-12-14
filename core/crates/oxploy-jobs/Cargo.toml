@@ -39,6 +39,7 @@ nix = { version = "0.31", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
 oxploy-test-support = { path = "../oxploy-test-support" }
+wiremock = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [lints]

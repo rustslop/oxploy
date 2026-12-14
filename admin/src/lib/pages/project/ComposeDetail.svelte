@@ -52,6 +52,7 @@
 		DropdownMenuSeparator,
 	} from "$lib/components/ui/dropdown-menu";
 	import {
+		certificatesApi,
 		composeApi,
 		deploymentsApi,
 		destinationsApi,
@@ -60,6 +61,7 @@
 		backupApi,
 		volumeBackupApi,
 		schedulesApi,
+		trafficApi,
 		apiFetchRaw,
 		type Compose,
 		type Schedule,
@@ -71,6 +73,7 @@
 	import TerminalComponent from "$lib/components/Terminal.svelte";
 	import ComposeServices from "./ComposeServices.svelte";
 	import ComposeOptions from "./ComposeOptions.svelte";
+	import TrafficTable from "$lib/components/shared/TrafficTable.svelte";
 	import DomainDnsNote from "$lib/components/shared/DomainDnsNote.svelte";
 	import EnvVars from "$lib/components/shared/EnvVars.svelte";
 
@@ -97,6 +100,8 @@ let showDelete = $state(false);
 	let domainPath = $state("");
 	let domainHttps = $state(true);
 	let domainCertType = $state("none");
+	let domainCertificateId = $state("");
+	const certificatesQuery = useQuery(() => certificatesApi.list());
 
 	// Logs tab state
 	let selectedLogDeploymentId = $state<string | null>(null);
@@ -332,6 +337,8 @@ volumes:
 	// Domains
 	const domainsQuery = useQuery(() => domainsApi.listByCompose(serviceId));
 
+	const trafficQuery = useQuery(() => trafficApi.compose(serviceId));
+
 	const domains = $derived((domainsQuery.data as Domain[] | null) || []);
 
 	const createDomainMut = useMutation(
@@ -342,6 +349,7 @@ volumes:
 				path: domainPath || undefined,
 				https: domainHttps,
 				certificate_type: domainCertType !== "none" ? domainCertType : undefined,
+				certificate_id: domainCertType === "custom" && domainCertificateId ? domainCertificateId : undefined,
 				compose_id: serviceId,
 			}),
 		{
@@ -359,13 +367,35 @@ volumes:
 		{ onSuccess: () => domainsQuery.refetch() },
 	);
 
-	// Backups
-	const backupsQuery = useQuery(() => backupApi.listByService(serviceId));
+	const toggleDomainMut = useMutation(
+		(id: string) => domainsApi.toggle(id),
+		{ onSuccess: () => domainsQuery.refetch() },
+	);
+
+	const primaryDomainMut = useMutation(
+		(arg: { id: string; primary: boolean }) =>
+			arg.primary ? domainsApi.unsetPrimary(arg.id) : domainsApi.setPrimary(arg.id),
+		{ onSuccess: () => domainsQuery.refetch() },
+	);
+
+	// Backups (P17.S18): listed by the compose's app_name, the name the
+	// backup row keeps; the old service_id query was ignored by the API and
+	// listed every backup of the instance.
+	const backupsQuery = useQuery(async () => {
+		const appName = compose?.app_name;
+		if (!appName) return [] as Backup[];
+		return backupApi.listByApp(appName) as Promise<Backup[]>;
+	});
+	$effect(() => {
+		if (compose?.app_name) void backupsQuery.refetch();
+	});
 	const backups = $derived((backupsQuery.data as Backup[] | null) || []);
 
 	let showCreateBackup = $state(false);
 	let backupSchedule = $state("");
 	let backupDatabase = $state("");
+	let backupDestinationId = $state("");
+	let backupReplicaDestinationId = $state("");
 
 	const createBackupMut = useMutation(
 		(_v: void) => backupApi.create({
@@ -373,6 +403,8 @@ volumes:
 			service_id: serviceId,
 			database: backupDatabase || undefined,
 			schedule: backupSchedule || undefined,
+			destination_id: backupDestinationId || undefined,
+			replica_destination_id: backupReplicaDestinationId || undefined,
 		}),
 		{
 			onSuccess: () => {
@@ -380,6 +412,8 @@ volumes:
 				showCreateBackup = false;
 				backupSchedule = "";
 				backupDatabase = "";
+				backupDestinationId = "";
+				backupReplicaDestinationId = "";
 			},
 		},
 	);
@@ -608,6 +642,7 @@ volumes:
 		domainPath = "";
 		domainHttps = true;
 		domainCertType = "none";
+		domainCertificateId = "";
 	}
 
 	function openAddDomain() {
@@ -690,6 +725,7 @@ volumes:
 			<TabsPrimitive.Trigger value="backups" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Backups</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="volume-backups" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Vol. Backups</TabsPrimitive.Trigger>
 			<TabsPrimitive.Trigger value="schedules" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Schedules</TabsPrimitive.Trigger>
+			<TabsPrimitive.Trigger value="traffic" class="inline-flex items-center justify-center whitespace-nowrap rounded-md px-3 py-1 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow">Traffic</TabsPrimitive.Trigger>
 		</TabsPrimitive.List>
 
 		<TabsPrimitive.Content value="general" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
@@ -1006,6 +1042,8 @@ volumes:
 						</div>
 					{:else}
 						<div class="space-y-2">
+							{#if toggleDomainMut.error}<p role="alert" class="text-sm text-destructive">{toggleDomainMut.error}</p>{/if}
+							{#if primaryDomainMut.error}<p role="alert" class="text-sm text-destructive">{primaryDomainMut.error}</p>{/if}
 							{#each domains as domain (domain.id)}
 								<div class="flex items-center justify-between rounded-lg border p-4">
 									<div class="flex flex-col gap-1">
@@ -1021,11 +1059,16 @@ volumes:
 											{/if}
 											{#if domain.certificate_type}
 												<Badge variant="outline" class="text-xs">{domain.certificate_type}</Badge>
+												{#if domain.is_primary}<Badge>Primary</Badge>{/if}
+												{#if !domain.enabled}<Badge variant="destructive">Off</Badge>{/if}
 											{/if}
 										</div>
 										<span class="text-xs text-muted-foreground">Port: {domain.port}</span>
 									</div>
-									<Button
+																		<div class="flex items-center gap-1">
+										<Button variant="outline" size="sm" disabled={toggleDomainMut.isPending} onclick={() => toggleDomainMut.mutate(domain.id)}>{domain.enabled ? "Switch off" : "Switch on"}</Button>
+										<Button variant="outline" size="sm" disabled={primaryDomainMut.isPending} onclick={() => primaryDomainMut.mutate({ id: domain.id, primary: domain.is_primary })}>{domain.is_primary ? "Unset primary" : "Make primary"}</Button>
+										<Button
 										variant="ghost"
 										size="sm"
 										class="text-destructive hover:text-destructive"
@@ -1034,6 +1077,7 @@ volumes:
 									>
 										<Trash2 class="size-4" />
 									</Button>
+									</div>
 								</div>
 							{/each}
 						</div>
@@ -1139,6 +1183,10 @@ volumes:
 		</TabsPrimitive.Content>
 
 		<!-- Schedules Tab (plan task 13) -->
+		<TabsPrimitive.Content value="traffic" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
+			<TrafficTable title="Traffic" data={trafficQuery.data} loading={trafficQuery.isLoading} error={trafficQuery.error} />
+		</TabsPrimitive.Content>
+
 		<TabsPrimitive.Content value="schedules" class="mt-6 ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2">
 			<div class="flex flex-col gap-6">
 				<div class="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
@@ -1197,7 +1245,7 @@ volumes:
 					<div>
 						<CardTitle class="text-base">Backups</CardTitle>
 					</div>
-					<Button size="sm" onclick={() => { showCreateBackup = true; backupSchedule = ""; backupDatabase = ""; }}>
+					<Button size="sm" onclick={() => { showCreateBackup = true; backupSchedule = ""; backupDatabase = ""; backupDestinationId = ""; backupReplicaDestinationId = ""; createBackupMut.reset(); }}>
 						<Plus class="mr-1 size-3" /> Create Backup
 					</Button>
 				</CardHeader>
@@ -1307,6 +1355,25 @@ volumes:
 				<Label>Database Name</Label>
 				<Input placeholder="mydb" bind:value={backupDatabase} />
 			</div>
+			<div>
+				<Label>Destination</Label>
+				<select class="border-input focus-visible:border-ring focus-visible:ring-ring/50 flex h-9 w-full rounded-md border bg-transparent px-3 py-1 text-sm shadow-sm outline-none" bind:value={backupDestinationId}>
+					<option value="">Choose a destination</option>
+					{#each destinations as destination (destination.id)}
+						<option value={destination.id}>{destination.name}</option>
+					{/each}
+				</select>
+			</div>
+			<div>
+				<Label>Replica destination (optional)</Label>
+				<select class="border-input focus-visible:border-ring focus-visible:ring-ring/50 flex h-9 w-full rounded-md border bg-transparent px-3 py-1 text-sm shadow-sm outline-none" bind:value={backupReplicaDestinationId}>
+					<option value="">None</option>
+					{#each destinations as destination (destination.id)}
+						<option value={destination.id}>{destination.name}</option>
+					{/each}
+				</select>
+			</div>
+			{#if createBackupMut.error}<p role="alert" class="text-sm text-destructive">{createBackupMut.error}</p>{/if}
 		</div>
 		<DialogFooter>
 			<Button variant="outline" onclick={() => (showCreateBackup = false)}>Cancel</Button>
@@ -1441,6 +1508,15 @@ volumes:
 						<option value="letsencrypt">Let's Encrypt</option>
 						<option value="custom">Custom</option>
 					</select>
+				{#if domainCertType === "custom"}
+					<div class="space-y-2">
+						<Label class="text-sm font-medium">Uploaded Certificate</Label>
+						<select class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2" bind:value={domainCertificateId}>
+							<option value="">None named</option>
+							{#each certificatesQuery.data ?? [] as certificate (certificate.id)}<option value={certificate.id}>{certificate.name}</option>{/each}
+						</select>
+					</div>
+				{/if}
 				</div>
 			</div>
 		</div>

@@ -469,14 +469,15 @@ pub async fn update_auto_update(
             )]),
         });
     }
-    let mut active: web_server_settings::ActiveModel =
-        find_web_server_settings(&state.db, "default").await?.map_or_else(
-            || web_server_settings::ActiveModel {
-                id: sea_orm::Set("default".to_owned()),
-                ..Default::default()
-            },
-            Into::into,
-        );
+    let existing = find_web_server_settings(&state.db, "default").await?;
+    let creating = existing.is_none();
+    let mut active: web_server_settings::ActiveModel = match existing {
+        Some(model) => model.into(),
+        None => web_server_settings::ActiveModel {
+            id: sea_orm::Set("default".to_owned()),
+            ..Default::default()
+        },
+    };
     if let Some(enabled) = body.enabled {
         active.is_auto_update_enabled = sea_orm::Set(enabled);
     }
@@ -487,7 +488,8 @@ pub async fn update_auto_update(
     if let Some(backup) = body.backup_before_update {
         active.is_backup_before_update_enabled = sea_orm::Set(backup);
     }
-    let saved = active.update(&state.db).await?;
+    let saved =
+        if creating { active.insert(&state.db).await? } else { active.update(&state.db).await? };
     Ok(Json(view(Some(&saved))))
 }
 

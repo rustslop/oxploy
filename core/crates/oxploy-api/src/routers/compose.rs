@@ -4603,6 +4603,67 @@ fn apply_variables(
     compose
 }
 
+/// The values a template deploy would generate (P17.S17, UI-033), so the
+/// catalog form can show them, and the values it holds, before the deploy.
+///
+/// A value the request already holds is kept as it is, as the deploy keeps
+/// a stored one; sending the shown values back as the deploy's variables
+/// makes the edited ones the ones the containers get.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateGeneratedValuesRequest {
+    pub template_id: Option<String>,
+    pub format: Option<TemplateFormat>,
+    pub compose_content: Option<String>,
+    pub name: Option<String>,
+    #[serde(default)]
+    pub variables: std::collections::HashMap<String, String>,
+    pub server_ip: Option<String>,
+    pub server_id: Option<String>,
+}
+
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/templates/generated-values",
+    operation_id = "compose_template_generated_values",
+    tag = "compose",
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn template_generated_values(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<TemplateGeneratedValuesRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+    if let Some(name) = body.name.as_deref() {
+        super::validate_name_arg(name)?;
+    }
+    let base = match body.template_id.as_deref() {
+        Some(template_id) => bundled_or_registry_compose(&state, template_id, body.format).await?,
+        None => body.compose_content.unwrap_or_default(),
+    };
+    let scan = oxploy_templates::magic::scan_compose(&base)
+        .map_err(|e| ApiError::BadRequest(format!("the template compose: {e}")))?;
+    let app_name = body.name.clone().unwrap_or_else(|| "app".to_owned());
+    let server_ip = match body.server_ip.clone() {
+        Some(ip) if !ip.trim().is_empty() => ip,
+        _ => magic_server_ip(&state, body.server_id.as_deref()).await?,
+    };
+    let resolution = oxploy_templates::magic::resolve(
+        &scan,
+        &oxploy_templates::magic::MagicContext { app_name: &app_name, server_ip: &server_ip },
+        &body.variables,
+    );
+    Ok(Json(serde_json::json!({
+        "values": resolution.env.iter().map(|row| (row.key.clone(), row.value.clone())).collect::<std::collections::BTreeMap<_, _>>(),
+        "generated": resolution.env.iter().filter(|row| row.generated).map(|row| row.key.clone()).collect::<Vec<_>>(),
+        "domains": resolution.domains.iter().map(|d| serde_json::json!({"host": d.host, "port": d.port, "service_name": d.service_name})).collect::<Vec<_>>(),
+    })))
+}
+
 /// Deploy a template — create compose from a template of the one catalog
 /// (or raw compose content), persist the processed domains / mounts / env /
 /// icon, then deploy (compose-templates task 9).
@@ -4622,6 +4683,11 @@ pub struct DeployTemplateRequest {
     #[serde(default)]
     pub variables: Option<std::collections::HashMap<String, String>>,
     pub server_ip: Option<String>,
+    /// The environment the compose goes to (P17.S17); without it, the
+    /// project's default environment.
+    pub environment_id: Option<String>,
+    /// The server the compose runs on (P17.S17).
+    pub server_id: Option<String>,
     /// Override the isolated opt-out from the template config.
     pub isolated: Option<bool>,
 }
@@ -4642,6 +4708,17 @@ pub async fn deploy_template(
     Json(body): Json<DeployTemplateRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
+    // P17.S17 (UI-034): the name doubles as the docker compose project, so
+    // refuse what create_compose refuses, before anything is made.
+    super::validate_name_arg(&body.name)?;
+    super::require_attach_to_server(&auth, body.server_id.as_deref(), None)?;
+    let (resolved_server_id, _) = super::network::resolve_and_validate_target_network(
+        &state.db,
+        body.server_id.as_deref(),
+        None,
+        None,
+    )
+    .await?;
 
     let schema = oxploy_templates::helpers::Schema {
         server_ip: body.server_ip.clone().unwrap_or_else(|| "localhost".into()),
@@ -4722,18 +4799,30 @@ pub async fn deploy_template(
         )
     };
 
-    // Find the default environment for the project
-    let envs =
-        oxploy_infra::db::services::core::find_environments_by_project(&state.db, &body.project_id)
-            .await?;
-    let environment_id = envs
-        .iter()
-        .find(|e| e.is_default)
-        .or_else(|| envs.first())
-        .map(|e| e.environment_id.clone())
-        .ok_or_else(|| {
-            ApiError::Internal(format!("no environment found for project {}", body.project_id))
-        })?;
+    // The environment the deploy chooses (P17.S17), or the project's
+    // default one when it names none.
+    let environment_id = if let Some(eid) = body.environment_id.as_deref() {
+        oxploy_infra::db::services::core::find_environment_by_id(&state.db, eid)
+            .await?
+            .ok_or_else(|| ApiError::BadRequest(format!("environment {eid} not found")))?;
+        eid.to_owned()
+    } else {
+        let envs = oxploy_infra::db::services::core::find_environments_by_project(
+            &state.db,
+            &body.project_id,
+        )
+        .await?;
+        envs.iter()
+            .find(|e| e.is_default)
+            .or_else(|| envs.first())
+            .map(|e| e.environment_id.clone())
+            .ok_or_else(|| {
+                ApiError::BadRequest(format!(
+                    "no environment found for project {}",
+                    body.project_id
+                ))
+            })?
+    };
 
     // The policy of the project and the validation hold before the compose
     // exists, so a refused file leaves no row behind (CMP-021).
@@ -4759,15 +4848,36 @@ pub async fn deploy_template(
     {
         use sea_orm::Set;
         let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.clone().into();
-        if let Some(ref processed) = processed {
-            if !processed.envs.is_empty() {
-                // Template variables are already `KEY=VALUE` strings; every
-                // value is sealed before it is stored (P15.S03).
-                let text = processed.envs.join("\n");
+        // The values the form holds win (P17.S17): a SERVICE_* value the
+        // deploy generated and the user changed arrives in `variables`, and
+        // seeding the env with it is what the deploy materializes from, so
+        // the changed value is the one the container gets. The template's
+        // own envs come first; the request's variables override them.
+        {
+            let mut env_map: std::collections::BTreeMap<String, String> =
+                std::collections::BTreeMap::new();
+            if let Some(ref processed) = processed {
+                for line in &processed.envs {
+                    if let Some((k, v)) = line.split_once('=') {
+                        env_map.insert(k.trim().to_owned(), v.trim().to_owned());
+                    }
+                }
+            }
+            if let Some(vars) = body.variables.as_ref() {
+                for (k, v) in vars {
+                    env_map.insert(k.clone(), v.clone());
+                }
+            }
+            if !env_map.is_empty() {
+                // Every value is sealed before it is stored (P15.S03).
+                let text =
+                    env_map.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n");
                 let key = state.encryption_key.as_deref().map(Vec::as_slice);
                 active.env =
                     Set(Some(oxploy_infra::db::services::env_var::seal_env_text(key, &text)?));
             }
+        }
+        if processed.is_some() {
             // Template `isolated` opt-out (defaults to isolated upstream).
             if let Some(isolated) = body.isolated {
                 active.isolated_deployment = Set(isolated);
@@ -4775,6 +4885,9 @@ pub async fn deploy_template(
         }
         if let Some(icon) = icon {
             active.icon = Set(Some(icon));
+        }
+        if resolved_server_id.is_some() {
+            active.server_id = Set(resolved_server_id.clone());
         }
         compose = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
     }
@@ -5110,6 +5223,8 @@ pub async fn ai_deploy(
         compose_content: None,
         variables: body.variables,
         server_ip: body.server_ip,
+        environment_id: None,
+        server_id: None,
         isolated: None,
     };
     deploy_template(auth, State(state), Json(inner)).await

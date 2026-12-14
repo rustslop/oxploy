@@ -144,7 +144,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is(
             "source and target tree checksums match",
             checksums_match,
-            || format!("copied_volumes: {copied}"),
+            || format!("copied_volumes: {copied:?}"),
         );
         let transferred = copied.iter().filter_map(|record| record["bytes_transferred"].as_u64()).sum::<u64>();
         env.is(

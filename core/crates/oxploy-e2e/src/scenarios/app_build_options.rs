@@ -98,6 +98,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let answer = env.fetch(&static_app.host()).await;
         env.eq("what answers is still the old page", answer.body.as_str(), FIRST_PAGE);
 
+        env.section("A Caddy static image serves the same files");
+        patch(
+            &api,
+            &static_app.id,
+            json!({ "static_image": "caddy:2-alpine", "custom_nginx_configuration": "" }),
+        )
+        .await?;
+        let status = deploy_long(env, &api, &static_app).await?;
+        env.eq("the Caddy static application deploys", status.as_str(), "done");
+        let _ = env.wait_route(&static_app.host(), 200, 30).await;
+        let answer = env.fetch(&static_app.host()).await;
+        env.eq("what answers is still the old page", answer.body.as_str(), FIRST_PAGE);
+
         env.section("The source commit in the build, and debug output");
         let commit_url = env.git_url_of(COMMIT_REPO);
         let commit_app =

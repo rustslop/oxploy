@@ -684,7 +684,7 @@ pub async fn update_server(
         warn(&mut warning, text);
     }
 
-    server_traffic::ActiveModel {
+    let traffic_model = server_traffic::ActiveModel {
         server_id: Set(server_id.as_deref().map_or_else(|| LOCAL_SERVER.to_owned(), str::to_owned)),
         enabled: Set(enabled),
         ip_mode: Set(ip_mode.as_str().to_owned()),
@@ -710,9 +710,14 @@ pub async fn update_server(
             Set(serde_json::Value::Array(Vec::new()))
         },
         ..Default::default()
+    };
+    // A first PUT for this server makes the row; `save` alone would update
+    // a row that is not there and answer 500.
+    if saved.is_some() {
+        traffic_model.save(&state.db).await?;
+    } else {
+        traffic_model.insert(&state.db).await?;
     }
-    .save(&state.db)
-    .await?;
     let saved = saved_of(&state, server_id.as_deref()).await?;
     let mut response = response_for(&state, server_id.as_deref(), proxy_type, saved.as_ref());
     response.proxy_restarted = restarted;

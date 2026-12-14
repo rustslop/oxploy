@@ -368,15 +368,22 @@ fn detect_heredoc_opener(line: &str) -> Option<(String, bool)> {
 
 #[cfg(test)]
 mod tests {
+    fn ok<T>(result: Result<T, BuildOptionValidationError>) -> T {
+        match result {
+            Ok(value) => value,
+            Err(error) => {
+                assert!(error.message.is_empty(), "{error}");
+                unreachable!()
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
     fn build_options_static_image_validation_and_classification() {
-        assert_eq!(validate_static_image("  ").expect("empty is none"), None);
-        assert_eq!(
-            validate_static_image("nginx:alpine").expect("nginx"),
-            Some("nginx:alpine".to_owned())
-        );
+        assert_eq!(ok(validate_static_image("  ")), None);
+        assert_eq!(ok(validate_static_image("nginx:alpine")), Some("nginx:alpine".to_owned()));
         assert_eq!(classify_static_image("nginx:1.27-alpine"), StaticServerKind::Nginx);
         assert_eq!(classify_static_image("caddy:2-alpine"), StaticServerKind::Caddy);
         assert_eq!(classify_static_image("docker.io/library/httpd:2.4"), StaticServerKind::Httpd);
@@ -396,8 +403,15 @@ mod tests {
             validate_static_config_compatibility(None, Some(config)).is_ok(),
             "the default image is nginx"
         );
-        let error = validate_static_config_compatibility(Some("caddy:2"), Some(config))
-            .expect_err("caddy refuses nginx config");
+        let refused = validate_static_config_compatibility(Some("caddy:2"), Some(config));
+        assert!(refused.is_err(), "caddy refuses nginx config");
+        let error = match refused {
+            Err(error) => error,
+            Ok(()) => BuildOptionValidationError::new(
+                "custom_nginx_configuration",
+                "caddy refuses nginx config",
+            ),
+        };
         assert_eq!(error.field, "custom_nginx_configuration");
         assert!(validate_static_config_compatibility(Some("caddy:2"), None).is_ok());
     }
@@ -405,18 +419,18 @@ mod tests {
     #[test]
     fn build_options_command_overrides_and_contents_are_validated() {
         assert_eq!(
-            validate_build_command_override("build_command", "  make all ").expect("trimmed"),
+            ok(validate_build_command_override("build_command", "  make all ")),
             Some("make all".to_owned())
         );
-        assert_eq!(validate_build_command_override("build_command", "  ").expect("empty"), None);
+        assert_eq!(ok(validate_build_command_override("build_command", "  ")), None);
         assert!(validate_build_command_override("build_command", "bad\0cmd").is_err());
         assert_eq!(
-            validate_dockerfile_content("FROM busybox\n").expect("content"),
+            ok(validate_dockerfile_content("FROM busybox\n")),
             Some("FROM busybox\n".to_owned())
         );
-        assert_eq!(validate_dockerfile_content("   ").expect("empty"), None);
+        assert_eq!(ok(validate_dockerfile_content("   ")), None);
         assert!(validate_dockerfile_content("bad\0content").is_err());
-        assert_eq!(validate_custom_nginx_configuration("  \n").expect("empty"), None);
+        assert_eq!(ok(validate_custom_nginx_configuration("  \n")), None);
     }
 
     #[test]

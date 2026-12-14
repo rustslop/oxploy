@@ -7,7 +7,6 @@ use serde_json::Value;
 
 use crate::Failure;
 use crate::env::Env;
-use crate::nodes::Node;
 
 /// How many `Accepted publickey` lines node B's sshd log holds, asked on
 /// node B itself. `None` when the count could not be read.

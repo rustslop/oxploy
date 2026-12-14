@@ -53,14 +53,13 @@ async fn ws_until(
         match tokio::time::timeout(left, socket.next()).await {
             Ok(Some(Ok(Message::Text(text)))) => received.push_str(&text),
             Ok(Some(Ok(Message::Binary(bytes)))) => {
-                received.push_str(&String::from_utf8_lossy(&bytes))
+                received.push_str(&String::from_utf8_lossy(&bytes));
             }
             Ok(Some(Ok(_))) => {}
             Ok(Some(Err(error))) => {
                 return Err(format!("the socket failed: {error}; received {received:?}"));
             }
-            Ok(None) => break,
-            Err(_) => break,
+            Ok(None) | Err(_) => break,
         }
     }
     let _ = socket.close(None).await;
@@ -226,17 +225,18 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         );
 
         env.section("WebSocket stats from node B");
-        let stats_url = api.ws_url(&format!(
+        let stats_address = api.ws_url(&format!(
             "ws/listen-docker-stats-monitoring/{container}?server_id={}",
             server.id
         ))?;
-        let stats = ws_until(&stats_url, &cookie, None, "cpu_stats", Duration::from_secs(60)).await;
+        let stats_frames =
+            ws_until(&stats_address, &cookie, None, "cpu_stats", Duration::from_secs(60)).await;
         env.is(
             "container stats stream from node B",
-            stats
+            stats_frames
                 .as_ref()
                 .is_ok_and(|text| text.contains("cpu_stats") || text.contains("memory_stats")),
-            || match &stats {
+            || match &stats_frames {
                 Err(error) => error.clone(),
                 Ok(text) => format!("received {:?}", &text[..text.len().min(200)]),
             },

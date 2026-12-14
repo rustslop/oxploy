@@ -1085,19 +1085,21 @@ pub async fn leftover_networks(docker: &Docker, run_id: &str) -> Result<Vec<Stri
         .collect())
 }
 
+/// The test network's pinned subnet.
+///
+/// The host daemon's own default bridge commonly owns 172.18.0.0/16 — the
+/// address it would otherwise hand this network — and a container on that
+/// bridge then routes this subnet's addresses into the wrong bridge (node
+/// A's daemon could not reach a registry on the test network at all).
+/// 172.30.0.0/16 is outside every default allocation, so both daemons reach
+/// the network by IP directly.
+pub const TEST_NETWORK_SUBNET: &str = "172.30.0.0/16";
+
 /// Create the test network of a run, labelled like its containers.
 ///
 /// # Errors
 ///
 /// When the daemon cannot create the network.
-/// The test network's pinned subnet. The host daemon's own default bridge
-/// commonly owns 172.18.0.0/16 — the address it would otherwise hand this
-/// network — and a container on that bridge then routes this subnet's
-/// addresses into the wrong bridge (node A's daemon could not reach a
-/// registry on the test network at all). 172.30.0.0/16 is outside every
-/// default allocation, so both daemons reach the network by IP directly.
-pub const TEST_NETWORK_SUBNET: &str = "172.30.0.0/16";
-
 pub async fn create_network(docker: &Docker, name: &str, run_id: &str) -> Result<(), E2eError> {
     let pinned = NetworkCreateRequest {
         name: name.to_owned(),

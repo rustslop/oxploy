@@ -15,6 +15,7 @@ pub mod app_stop_start_delete;
 pub mod backup_history;
 pub mod backup_options;
 pub mod backup_restore_engines;
+pub mod backup_restore_newest;
 pub mod backup_restore_postgres;
 pub mod backup_safety_net;
 pub mod compose_raw_with_domain;
@@ -174,6 +175,11 @@ pub fn all() -> Vec<Scenario> {
             "The web-server restore log streams live while the archive extracts",
             webserver_restore_logs::run,
         ),
+        Scenario::runnable(
+            "backup_restore_newest",
+            "Web-server and compose backups restore with no file named, and a thousand-file folder answers with its newest",
+            backup_restore_newest::run,
+        ),
     ]
 }
 
@@ -257,6 +263,7 @@ mod tests {
         expected.push("backup_restore_engines");
         expected.push("volume_backup_schedule");
         expected.push("webserver_restore_logs");
+        expected.push("backup_restore_newest");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -320,6 +327,7 @@ mod tests {
                         | "backup_restore_engines"
                         | "volume_backup_schedule"
                         | "webserver_restore_logs"
+                        | "backup_restore_newest"
                 )
             })
             .collect();

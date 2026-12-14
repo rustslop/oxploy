@@ -61,6 +61,12 @@ test-admin:
 
 # Measure the panel's idle cost and the 100-application listing (P18.S03).
 # Needs a Postgres the bench may write to; OXPLOY_BENCH_DATABASE_URL names it.
+# The soak run (P18.S04): deploys, backups and restores while the panel and
+# node B are killed at random. Minutes from OXPLOY_E2E_SOAK_MINUTES (default
+# 30 in the scenario; 1440 is the plan's 24 hours).
+soak:
+    just e2e soak
+
 bench:
     #!/usr/bin/env bash
     set -euo pipefail

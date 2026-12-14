@@ -1469,53 +1469,51 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
             return Err(Failure::new("building the fake OIDC image failed"));
         }
     }
-    // Two-phase start: the issuer is the container's own address on
-    // the shared network, so oauth2-proxy's discovery needs no DNS
-    // (its Go resolver hung on this network's IPv6 answer where
-    // busybox wget, asking the same name, answered at once).
-    let first = crate::docker::start(
-        docker,
-        &crate::docker::Spec {
-            run_id: env.run_id().to_owned(),
-            role: "oidcfake",
-            image,
-            env: vec!["OIDC_ISSUER=http://127.0.0.1:8080".to_owned()],
-            cmd: Vec::new(),
-            privileged: false,
-            binds: Vec::new(),
-            ports: vec![8080],
-            network: Some("oxploy-network"),
-        },
-    )
-    .await?;
-    let ip =
-        first.address.ok_or_else(|| Failure::new("the fake OIDC reported no network address"))?;
-    let _ = docker
-        .remove_container(
-            &first.name,
-            Some(
-                bollard::query_parameters::RemoveContainerOptionsBuilder::default()
-                    .force(true)
-                    .build(),
-            ),
+    // Converge on the container's own address on the shared network
+    // as its issuer, so oauth2-proxy's discovery needs no DNS (its Go
+    // resolver hung on this network's IPv6 answer where busybox wget,
+    // asking the same name, answered at once). Docker may hand the
+    // restarted container a different address, so loop until the
+    // issuer baked into the running container is the address it has.
+    let mut issuer = "http://127.0.0.1:8080".to_owned();
+    let mut started = None;
+    for _attempt in 0..4 {
+        let now = crate::docker::start(
+            docker,
+            &crate::docker::Spec {
+                run_id: env.run_id().to_owned(),
+                role: "oidcfake",
+                image,
+                env: vec![format!("OIDC_ISSUER={issuer}")],
+                cmd: Vec::new(),
+                privileged: false,
+                binds: Vec::new(),
+                ports: vec![8080],
+                network: Some("oxploy-network"),
+            },
         )
-        .await;
-    let issuer = format!("http://{ip}:8080");
-    let started = crate::docker::start(
-        docker,
-        &crate::docker::Spec {
-            run_id: env.run_id().to_owned(),
-            role: "oidcfake",
-            image,
-            env: vec![format!("OIDC_ISSUER={issuer}")],
-            cmd: Vec::new(),
-            privileged: false,
-            binds: Vec::new(),
-            ports: vec![8080],
-            network: Some("oxploy-network"),
-        },
-    )
-    .await?;
+        .await?;
+        let ip =
+            now.address.ok_or_else(|| Failure::new("the fake OIDC reported no network address"))?;
+        let wanted = format!("http://{ip}:8080");
+        if wanted == issuer {
+            started = Some(now);
+            break;
+        }
+        issuer = wanted;
+        let _ = docker
+            .remove_container(
+                &now.name,
+                Some(
+                    bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                        .force(true)
+                        .build(),
+                ),
+            )
+            .await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    let started = started.ok_or_else(|| Failure::new("the fake OIDC address never settled"))?;
     let published = started
         .ports
         .get(&8080)
@@ -1523,7 +1521,6 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
         .ok_or_else(|| Failure::new("the fake OIDC published no port"))?;
     Ok((issuer, published))
 }
-
 /// The fake `cloudflared` program: `tunnel run` starts a metrics
 /// listener on `TUNNEL_METRICS`, `tunnel ready` answers from it.
 pub const FAKE_CLOUDFLARED_SH: &str = r##"#!/bin/sh

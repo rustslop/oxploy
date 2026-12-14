@@ -213,7 +213,7 @@ The first pass decided 17 rows and got six statements wrong. Each is corrected i
 ### P00.S10 — Prove CI red and green on real PRs
 - **Features:** REP-022
 - **Depends on:** P00.S01
-- **Do:** Once write access exists, run P00.S01's original red/green protocol: open a throwaway PR with a formatting error, a failing test and a broken plan link, and each must turn its CI job red; then a clean PR must go green. Probe: [missing](./p00-s10-missing-probe.md).
+- **Do:** Once write access exists, run P00.S01's original red/green protocol: open a throwaway PR with a formatting error, a failing test and a broken plan link, and each must turn its CI job red; then a clean PR must go green.
 - **Acceptance:** Those PRs are observed red, per job, and green.
 - **Verify:** `gh pr checks` output for both PRs.
 - **Size:** S

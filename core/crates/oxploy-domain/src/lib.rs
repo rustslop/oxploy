@@ -134,11 +134,3 @@ pub use validate::{
     validate_port,
 };
 pub use watch_paths::should_deploy;
-
-#[cfg(test)]
-mod p00_s10_ci_probe_tests {
-    #[test]
-    fn p00_s10_probe_fails_on_purpose() {
-        assert_eq!(1, 2, "P00.S10 probe: this test must fail so CI proves it can go red");
-    }
-}

@@ -55,6 +55,7 @@ pub mod two_node_backup_restore;
 pub mod two_node_compose_deploy;
 pub mod two_node_db;
 pub mod two_node_smoke;
+pub mod two_node_streams;
 pub mod two_node_validate;
 pub mod vault_secret_deploy;
 
@@ -200,6 +201,11 @@ pub fn all() -> Vec<Scenario> {
             "two_node_backup_restore",
             "A Postgres on node B is backed up to S3 from B and restored there",
             two_node_backup_restore::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_streams",
+            "Docker tools and WebSocket logs, stats and terminal stream from a container on node B",
+            two_node_streams::run,
         ),
         Scenario::runnable(
             "queue_concurrency",
@@ -396,6 +402,7 @@ mod tests {
         expected.push("two_node_compose_deploy");
         expected.push("two_node_db");
         expected.push("two_node_backup_restore");
+        expected.push("two_node_streams");
         expected.push("queue_concurrency");
         expected.push("queue_api");
         expected.push("deploy_cancel");
@@ -477,6 +484,7 @@ mod tests {
                         | "two_node_compose_deploy"
                         | "two_node_db"
                         | "two_node_backup_restore"
+                        | "two_node_streams"
                         | "queue_concurrency"
                         | "queue_api"
                         | "deploy_cancel"

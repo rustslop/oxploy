@@ -653,6 +653,28 @@ impl ApiClient {
         Ok(Response { status, body, set_cookie })
     }
 
+    /// The `Cookie` header this client sends, for a WebSocket handshake the
+    /// session cookie authenticates the same way a request does.
+    #[must_use]
+    pub fn cookie_header(&self) -> Option<String> {
+        self.cookie.as_ref().map(|cookie| format!("{SESSION_COOKIE}={cookie}"))
+    }
+
+    /// The WebSocket URL for `path` at the server root (the `/ws/...` routes
+    /// live beside `/api/v1`, not under it), on this client's origin.
+    ///
+    /// # Errors
+    ///
+    /// When the origin cannot be turned into a WebSocket URL.
+    pub fn ws_url(&self, path: &str) -> Result<String, E2eError> {
+        let mut url = self.base.clone();
+        url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
+            .map_err(|()| E2eError::Other("the API origin has no host".to_owned()))?;
+        url.set_path(path.trim_start_matches('/'));
+        url.set_query(None);
+        Ok(url.to_string())
+    }
+
     /// `GET path`.
     ///
     /// # Errors

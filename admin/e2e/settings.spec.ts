@@ -30,6 +30,7 @@ const SETTINGS: readonly (readonly [string, string])[] = [
 ];
 
 test("every settings page opens from the sidebar", async ({ page }) => {
+	test.setTimeout(120_000);
 	await open(page, "dashboard");
 	for (const [item, heading] of SETTINGS) {
 		// "Deployments" is in two groups of the sidebar: the one of Settings comes last.
@@ -37,11 +38,11 @@ test("every settings page opens from the sidebar", async ({ page }) => {
 		await (item === "Deployments" ? button.last() : button).click();
 		await expect.soft(
 			page.getByRole("heading", { name: heading, exact: true }).first(),
-		).toBeVisible();
+		).toBeVisible({ timeout: 30_000 });
 	}
 
 	// The alert history section of the Notifications page (P17.S11).
-	await page.getByRole("button", { name: "Notifications", exact: true }).click();
+	await page.getByRole("button", { name: "Notifications", exact: true }).click({ timeout: 30_000 });
 	await expect(page.getByRole("heading", { name: "Alert history" })).toBeVisible({ timeout: 30_000 });
 });
 

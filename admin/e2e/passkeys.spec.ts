@@ -10,6 +10,21 @@ test("register and sign in with a virtual passkey", async ({ page }) => {
 
 	// A virtual authenticator with user verification and automatic presence,
 	// the way Playwright's CDP WebAuthn domain offers one.
+	const failures: string[] = [];
+	page.on("response", async (response) => {
+		if (response.url().includes("/auth/passkey/register/")) {
+			let body = "";
+			try {
+				body = await response.text();
+			} catch {}
+			failures.push(`${response.status()} ${response.url()} ${body.slice(0, 400)}`);
+		}
+	});
+	page.on("console", (message) => {
+		if (message.type() === "error") failures.push(`console: ${message.text()}`);
+	});
+	page.on("pageerror", (error) => failures.push(`pageerror: ${error.message}`));
+
 	const cdp = await page.context().newCDPSession(page);
 	await cdp.send("WebAuthn.enable");
 	const authenticator = await cdp.send("WebAuthn.addVirtualAuthenticator", {
@@ -38,6 +53,13 @@ test("register and sign in with a virtual passkey", async ({ page }) => {
 	await page.getByRole("button", { name: "Add a passkey" }).click();
 	await page.getByLabel("Name", { exact: true }).fill("Virtual key");
 	await page.getByRole("button", { name: "Continue" }).click();
+	await page.waitForTimeout(5_000);
+	const alert = page.getByRole("alert").first();
+	if (await alert.isVisible().catch(() => false)) {
+		throw new Error(
+			`passkey registration failed: ${await alert.innerText()}\nnetwork:\n${failures.join("\n")}`,
+		);
+	}
 	await expect(page.getByText("Virtual key")).toBeVisible({ timeout: 30_000 });
 
 	// Sign out by clearing the session, then sign in with the passkey: type

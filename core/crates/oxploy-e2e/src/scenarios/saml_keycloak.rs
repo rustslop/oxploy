@@ -201,7 +201,13 @@ async fn kc_saml_response(
         let relay = input_value(&page.body, "RelayState").unwrap_or_default();
         return Ok((response, relay));
     }
-    let action = form_action(&page.body).ok_or_else(|| fail("Keycloak login page has no form"))?;
+    let action = form_action(&page.body).ok_or_else(|| {
+        fail(format!(
+            "Keycloak login page has no form (status {}, final body: {})",
+            page.status,
+            &page.body[..page.body.len().min(400)]
+        ))
+    })?;
     let mut fields = inputs(&page.body);
     fields.retain(|(n, _)| n != "username" && n != "password");
     fields.push(("username".to_owned(), KC_USER.to_owned()));
@@ -352,6 +358,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     "saml.server.signature": "true",
                     "saml_force_name_id": "false",
                     "saml.name.id.format": "email",
+                    "saml.client.signature": "false",
                     "saml.force.name.id.format": "true",
                 },
             }),

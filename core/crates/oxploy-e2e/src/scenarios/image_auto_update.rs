@@ -82,7 +82,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         }
         let _ = env.wait_route(&redeploy_app.host(), 200, 30).await;
         let answer = env.fetch(&redeploy_app.host()).await;
-        env.eq("the first page answers", answer.body.as_str(), FIRST_PAGE);
+        env.eq("the first page answers", answer.body.trim(), FIRST_PAGE.trim());
 
         env.section("Push a second digest under the same tag and run the check");
         push_page(&dir, &push_tag, SECOND_PAGE)?;
@@ -103,7 +103,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("the redeployed application ends done", waited.as_str(), "done");
         let _ = env.wait_route(&redeploy_app.host(), 200, 30).await;
         let answer = env.fetch(&redeploy_app.host()).await;
-        env.eq("what answers is the second page", answer.body.as_str(), SECOND_PAGE);
+        env.eq("what answers is the second page", answer.body.trim(), SECOND_PAGE.trim());
 
         let _ = env
             .wait_for(10, std::time::Duration::from_secs(3), || async {

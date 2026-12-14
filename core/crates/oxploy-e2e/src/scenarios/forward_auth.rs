@@ -130,12 +130,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        let auth_logs = match env.inner() {
-            Some(docker) => {
-                crate::docker::logs(docker, "oxploy-forward-auth", 15).await.unwrap_or_default()
-            }
-            None => String::new(),
-        };
+        let auth_logs = env.container_logs("oxploy-forward-auth", 15).await.unwrap_or_default();
         env.is("the auth service container is running", running, || {
             format!("container_status never running; oauth2-proxy logs: {auth_logs}")
         });
@@ -195,7 +190,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             matches!(first.status, 301 | 302) && first.location.contains("oauth2/start"),
             || {
                 format!(
-                    "status {} location {}; rendered {} has host={} forwardAuth={}: {}; traefik logs: {traefik_logs}",
+                    "status {} location {}; rendered {} has host={} forwardAuth={}: {}; traefik logs: {traefik_logs}; auth logs: {auth_logs2}; overview: {overview}",
                     first.status,
                     first.location,
                     rendered.len(),

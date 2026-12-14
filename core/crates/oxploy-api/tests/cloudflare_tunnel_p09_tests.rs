@@ -328,6 +328,7 @@ async fn tunnel_made_disable_deletes_record_and_tunnel_and_empties_the_row() {
             name: Set("ssh.example.com".to_owned()),
             content: Set("tun1.cfargotunnel.com".to_owned()),
             owned: Set(true),
+            created_at: Set("2026-12-14T00:00:00Z".to_owned()),
             ..Default::default()
         }
         .insert(db)

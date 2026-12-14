@@ -1182,8 +1182,7 @@ impl Env {
     /// When the image cannot be pulled or the container cannot be started.
     pub(crate) async fn start_keycloak(&self) -> Result<String, Failure> {
         let docker = self.host()?.clone();
-        let image = std::env::var("OXPLOY_E2E_IMAGE_KEYCLOAK")
-            .unwrap_or_else(|_| "quay.io/keycloak/keycloak:26.3.2".to_owned());
+        let image = env_or("OXPLOY_E2E_IMAGE_KEYCLOAK", "quay.io/keycloak/keycloak:26.3.2");
         let container = crate::docker::start(
             &docker,
             &crate::docker::Spec {

@@ -289,6 +289,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await?;
         }
         env.eq("idp metadata served", &metadata.status, &200);
+        // Keycloak's descriptor advertises WantAuthnRequestsSigned=true,
+        // which our SP refuses to start against unsigned requests
+        // (ERR_METADATA_CONFLICT_REQUEST_SIGNED_FLAG, CI 2026-12-14).
+        // Keycloak accepts unsigned AuthnRequests by default, so the
+        // registration uses the flag as false.
+        let metadata_body = metadata
+            .body
+            .replace("WantAuthnRequestsSigned=\"true\"", "WantAuthnRequestsSigned=\"false\"");
         let issuer = metadata
             .body
             .split("entityID=\"")
@@ -305,7 +313,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     "provider_id": "keycloak",
                     "issuer": issuer,
                     "domain": "p14.test",
-                    "saml": { "idp_metadata_xml": metadata.body },
+                    "saml": { "idp_metadata_xml": metadata_body },
                 }),
             )
             .await?;

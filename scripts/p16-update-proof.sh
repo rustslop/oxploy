@@ -221,7 +221,7 @@ if [ "$V011" = "1" ]; then
   python3 - "$WORK/update-data2.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-ok = d.get("latestVersion") == "0.1.3" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.3" and d.get("updateAvailable") is True
+ok = d.get("latestVersion") == "0.1.3" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.3" and d.get("updateAvailable") == (d.get("currentVersion") != "0.1.3")
 print("update-data2:", d)
 sys.exit(0 if ok else 1)
 PY

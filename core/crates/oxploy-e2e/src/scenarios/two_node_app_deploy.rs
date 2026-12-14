@@ -59,9 +59,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             format!("ended {status}: {tail}")
         });
         let service = app.service();
-        let running = env
-            .wait_for(TASK_STARTS.0, TASK_STARTS.1, || running_on_b(env, &service))
-            .await;
+        let running =
+            env.wait_for(TASK_STARTS.0, TASK_STARTS.1, || running_on_b(env, &service)).await;
         env.is("its task runs on node B", running, || {
             String::from("no 1/1 task of the service on node B within the wait")
         });

@@ -54,12 +54,7 @@ pub(crate) struct ClientHandler {
 impl ClientHandler {
     /// Create a new handler for host key verification.
     pub fn new(known_hosts_path: PathBuf, host: String, port: u16) -> Self {
-        Self {
-            known_hosts_path,
-            host,
-            port,
-            exit_statuses: Arc::default(),
-        }
+        Self { known_hosts_path, host, port, exit_statuses: Arc::default() }
     }
 
     /// The exit-status record this handler writes into, to be kept by the
@@ -291,7 +286,6 @@ impl SshStreamExec {
     }
 }
 
-
 /// The exit code of a finished command: `current` when the channel itself
 /// reported it, else the one the handler recorded for the channel, waited
 /// for briefly — the status packet can be processed after the channel's
@@ -302,19 +296,14 @@ async fn await_recorded_exit_status(
     channel: russh::ChannelId,
     current: i32,
 ) -> i32 {
-    let taken = statuses
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&channel);
+    let taken = statuses.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&channel);
     if current != -1 || taken.is_some() {
         return current.max(taken.unwrap_or(-1));
     }
     let deadline = tokio::time::Instant::now() + EXIT_STATUS_GRACE;
     loop {
-        if let Some(recorded) = statuses
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&channel)
+        if let Some(recorded) =
+            statuses.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&channel)
         {
             return recorded;
         }
@@ -724,7 +713,8 @@ impl SshClient {
             Err(e) => return Err(cloudflared_failed(hostname, e, stderr).await),
         };
 
-        Self::finish_key_auth(handle, host, port, username, Arc::new(key_pair), None, exit_statuses).await
+        Self::finish_key_auth(handle, host, port, username, Arc::new(key_pair), None, exit_statuses)
+            .await
     }
 
     /// Internal: authenticate an open russh handle with a public key and build `SshClient`.
@@ -805,7 +795,16 @@ impl SshClient {
             .await
             .map_err(|e| InfraError::Ssh(Box::new(e)))?;
 
-        Self::finish_key_auth(handle, host, port, username, key_pair, Some(jump_client), exit_statuses).await
+        Self::finish_key_auth(
+            handle,
+            host,
+            port,
+            username,
+            key_pair,
+            Some(jump_client),
+            exit_statuses,
+        )
+        .await
     }
 
     /// Returns `true` if this SSH session or its underlying jump session has closed.

@@ -236,34 +236,37 @@ test("an uploaded zip deploys the application made for it", async ({ page }) => 
 	expect(appId, "the application has an id").toBeTruthy();
 
 	const zip = zipStore("Dockerfile", new TextEncoder().encode("FROM traefik/whoami:v1.10\n"));
-	const uploaded = await page.request.post(`${stack.url}/api/v1/applications/${appId}/upload`, {
-		multipart: { file: { name: "app.zip", mimeType: "application/zip", buffer: zip } },
-		timeout: 30_000,
+	// Uploaded from the browser: the Source tab Upload picker takes the zip and
+	// Upload and deploy sends it, which queues the deployment asserted below.
+	await openService(page, "e2e-upload-app");
+	await page.getByRole("tab", { name: "Source", exact: true }).click();
+	const sourcePanel = page.getByRole("tabpanel", { name: "Source" });
+	await sourcePanel.locator('input[type="file"][accept=".zip"]').setInputFiles({
+		name: "app.zip",
+		mimeType: "application/zip",
+		buffer: zip,
 	});
-	expect(uploaded.ok(), await uploaded.text()).toBe(true);
-	const uploadBody = (await uploaded.json()) as { deploymentId?: string };
-	expect(uploadBody.deploymentId, "the upload queued its deployment").toBeTruthy();
+	await expect(sourcePanel.getByText("app.zip", { exact: true })).toBeVisible({ timeout: 30_000 });
+	await sourcePanel.getByRole("button", { name: "Upload and deploy" }).click({ timeout: 30_000 });
 
 	let lastStatus = "";
-	const deadline = Date.now() + 180_000;
-	while (Date.now() < deadline) {
-		const answer = await page.request
-			.get(`${stack.url}/api/v1/deployments/${uploadBody.deploymentId}`, { timeout: 10_000 })
-			.catch(() => null);
-		const body = (await answer?.json().catch(() => null)) as
-			| { status?: string; data?: { status?: string } }
-			| null;
-		lastStatus = body?.status ?? body?.data?.status ?? "";
-		if (lastStatus === "done" || lastStatus === "error" || lastStatus === "cancelled") break;
-		await page.waitForTimeout(5_000);
-	}
-	if (lastStatus !== "done") {
-		const logs = await page.request
-			.get(`${stack.url}/api/v1/deployments/${uploadBody.deploymentId}/logs`, { timeout: 30_000 })
-			.then(async (answer) => (await answer.text()).slice(-600))
-			.catch(() => "(no logs)");
-		expect(lastStatus, `the uploaded zip deployed (last status ${lastStatus}); log tail: ${logs}`).toBe("done");
-	}
+	await expect
+		.poll(
+			async () => {
+				const answer = await page.request
+					.get(stack.url + "/api/v1/deployments/application/" + appId!, { timeout: 10_000 })
+					.catch(() => null);
+				const body = (await answer?.json().catch(() => null)) as
+					| { id?: string; status?: string }[]
+					| { data?: { id?: string; status?: string }[] }
+					| null;
+				const rows = Array.isArray(body) ? body : (body?.data ?? []);
+				lastStatus = rows[0]?.status ?? "";
+				return lastStatus;
+			},
+			{ timeout: 180_000 },
+		)
+		.toBe("done");
 
 	const application = await page.request.get(`${stack.url}/api/v1/applications/${appId}`, {
 		timeout: 30_000,

@@ -26,6 +26,7 @@ use crate::docker::{ContainerExit, ExecResult, ServiceDetails, Throwaway};
 use crate::git::{GitRepo, GitServer};
 use crate::nodes::{Node, Placement, RemoteNode, RemoteServer, Topology};
 use crate::nodes::{REMOTE_ROLE, SSH_PORT, SSH_USER, SSHD_LOG};
+use crate::releases::Releases;
 use crate::report::Out;
 use crate::sink::Sink;
 use crate::{E2eError, Failure};
@@ -344,6 +345,7 @@ pub struct Env {
     postgres_port: Option<u16>,
     sink: Option<Sink>,
     git: Option<GitServer>,
+    releases: Option<Releases>,
     repos: HashMap<String, Arc<GitRepo>>,
     server: Option<Child>,
     admin: Option<ApiClient>,
@@ -390,6 +392,7 @@ impl Env {
             postgres_port: None,
             sink: None,
             git: None,
+            releases: None,
             repos: HashMap::new(),
             server: None,
             admin: None,
@@ -589,6 +592,16 @@ impl Env {
     #[must_use]
     pub fn api_base(&self) -> String {
         format!("{}/api/v1/", self.url())
+    }
+
+    /// The releases URL the panel is given: the stand-in's, or the fork's
+    /// own releases before the stand-in has started.
+    #[must_use]
+    pub fn releases_url(&self) -> String {
+        self.releases.as_ref().map_or_else(
+            || "https://api.github.com/repos/hmziqagent/oxploy/releases".to_owned(),
+            Releases::url,
+        )
     }
 
     /// Where the server under test reaches the webhook sink.
@@ -1787,6 +1800,7 @@ impl Env {
         self.repos = repos.iter().map(|(name, repo)| ((*name).to_owned(), repo.clone())).collect();
         self.git = Some(GitServer::start(&repos).await?);
         self.sink = Some(Sink::start().await?);
+        self.releases = Some(Releases::start().await?);
         Ok(())
     }
 
@@ -1801,16 +1815,13 @@ impl Env {
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
             ("OXPLOY_PROXY".to_owned(), self.options.proxy.clone()),
-            // The fork's own releases and image, so an update check in a run
-            // reads this fork's releases instead of the default upstream's.
-            (
-                "OXPLOY_RELEASES_URL".to_owned(),
-                "https://api.github.com/repos/hmziqagent/oxploy/releases".to_owned(),
-            ),
-            (
-                "OXPLOY_UPDATE_IMAGE_REPOSITORY".to_owned(),
-                "ghcr.io/hmziqagent/oxploy".to_owned(),
-            ),
+            // The releases the panel checks against: the stack's stand-in,
+            // reached through the same OXPLOY_RELEASES_URL override a fork
+            // deployment uses for its own releases, so a run never waits on
+            // the real host's rate limits. Before the stand-in starts, the
+            // fork's releases are the fallback.
+            ("OXPLOY_RELEASES_URL".to_owned(), self.releases_url()),
+            ("OXPLOY_UPDATE_IMAGE_REPOSITORY".to_owned(), "ghcr.io/hmziqagent/oxploy".to_owned()),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));
@@ -2226,6 +2237,9 @@ impl Env {
         }
         if let Some(sink) = self.sink.take() {
             sink.stop().await;
+        }
+        if let Some(releases) = self.releases.take() {
+            releases.stop().await;
         }
         match &self.host {
             None => self.out.line("== Teardown removed 0 container(s): no daemon was ever reached"),

@@ -142,8 +142,9 @@ test("the Web Server page lists the panel address after a move and a removal", a
 
 
 // P17.S10 (UI-020): the Updates page checks the releases the panel is pointed at
-// (the fork's, in this stack) and agrees with the panel on whether one is newer.
-test("the Updates page checks the fork releases and agrees with the panel", async ({ page }) => {
+// (a stand-in for them in this stack, so the check never waits on a rate limit)
+// and agrees with the panel on whether one is newer.
+test("the Updates page checks its releases and agrees with the panel", async ({ page }) => {
 	test.setTimeout(120_000);
 	await open(page, "dashboard");
 	await page.getByRole("button", { name: "Updates", exact: true }).click({ timeout: 30_000 });

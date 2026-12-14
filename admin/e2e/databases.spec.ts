@@ -123,6 +123,30 @@ test("a backup of this database runs, downloads and restores from its page", asy
 	);
 	expect(tested.ok(), await tested.text()).toBe(true);
 
+	// A second destination, in a second bucket of the same stand-in, as the replica.
+	const replicaBucket = await page.request.put(stack.s3 + "/e2e-backup-replica", { timeout: 30_000 });
+	expect([200, 201, 204, 409]).toContain(replicaBucket.status());
+	const replica = await page.request.post(stack.url + "/api/v1/destinations", {
+		data: {
+			name: "e2e-s3-replica",
+			access_key: "any",
+			secret_access_key: "any",
+			bucket: "e2e-backup-replica",
+			region: "us-east-1",
+			endpoint: stack.s3,
+			organization_id: project!.organization_id ?? "",
+		},
+		timeout: 30_000,
+	});
+	const replicaBody = (await replica.json().catch(() => null)) as
+		| { id?: string }
+		| { data?: { id: string } }
+		| null;
+	const replicaId =
+		"id" in (replicaBody ?? {}) ? replicaBody!.id : replicaBody?.data?.id;
+	expect(replica.ok(), await replica.text()).toBe(true);
+	expect(replicaId, "the replica destination is made").toBeTruthy();
+
 	// One backup per app_name is unique in the schema: clear any an earlier spec
 	// (compose.spec.ts) made for this database before making this spec's own.
 	const existing = await page.request.get(`${stack.url}/api/v1/backups?app_name=browser-db`, {
@@ -143,6 +167,7 @@ test("a backup of this database runs, downloads and restores from its page", asy
 			schedule: "0 3 * * *",
 			retention: 3,
 			destination_id: destinationId,
+			replica_destination_id: replicaId,
 		},
 		timeout: 30_000,
 	});
@@ -157,6 +182,7 @@ test("a backup of this database runs, downloads and restores from its page", asy
 				schedule: "0 3 * * *",
 				retention: 3,
 				destination_id: destinationId,
+				replica_destination_id: replicaId,
 			},
 			timeout: 30_000,
 		});
@@ -196,6 +222,24 @@ test("a backup of this database runs, downloads and restores from its page", asy
 		.toBeGreaterThan(0);
 	expect(fileKey, "the backup file is named").toBeTruthy();
 
+	// The run also copies the dump to the replica destination.
+	await expect
+		.poll(
+			async () => {
+				const answer = await page.request
+					.get(stack.url + "/api/v1/backups/" + backupId! + "/executions", { timeout: 10_000 })
+					.catch(() => null);
+				const body = (await answer?.json().catch(() => null)) as
+					| { replica_uploaded?: boolean | null }[]
+					| { data?: { replica_uploaded?: boolean | null }[] }
+					| null;
+				const rows = Array.isArray(body) ? body : (body?.data ?? []);
+				return rows.some((row) => row.replica_uploaded === true);
+			},
+			{ timeout: 180_000 },
+		)
+		.toBe(true);
+
 	const downloadAnswer = await page.request.get(
 		`${stack.url}/api/v1/backups/${backupId}/download-url?s3_key=${encodeURIComponent(fileKey)}`,
 		{ timeout: 30_000 },
@@ -209,6 +253,7 @@ test("a backup of this database runs, downloads and restores from its page", asy
 
 	await page.getByRole("button", { name: "History", exact: true }).first().click();
 	await expect(page.getByRole("button", { name: /Download/ }).first()).toBeVisible({ timeout: 60_000 });
+	await expect(page.getByText("Copied", { exact: true }).first()).toBeVisible({ timeout: 60_000 });
 
 	await page.getByRole("button", { name: "Restore", exact: true }).first().click();
 	await expect(page.getByRole("heading", { name: /Restore/ }).first()).toBeVisible({ timeout: 30_000 });
@@ -217,5 +262,6 @@ test("a backup of this database runs, downloads and restores from its page", asy
 		.getByRole("button", { name: "Restore", exact: true })
 		.click({ timeout: 30_000 });
 	await expect(page.getByRole("heading", { name: /Restore/ }).first()).toBeHidden({ timeout: 60_000 });
+	await expect(page.getByRole("heading", { name: "Log", exact: true })).toBeVisible({ timeout: 60_000 });
 	await expect.poll(statusOf, { timeout: 180_000 }).toBe("done");
 });

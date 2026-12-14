@@ -25,13 +25,13 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 599 | 339 | 173 | 87 | 57% |
-| Dokploy | 307 | 246 | 58 | 3 | 80% |
-| Coolify | 339 | 222 | 109 | 8 | 65% |
-| Komodo | 45 | 12 | 20 | 13 | 27% |
-| Pier | 40 | 12 | 9 | 19 | 30% |
-| Temps | 81 | 12 | 11 | 58 | 15% |
-| Ployer | 8 | 2 | 6 | 0 | 25% |
+| **All reference features** | 604 | 343 | 174 | 87 | 57% |
+| Dokploy | 314 | 250 | 59 | 5 | 80% |
+| Coolify | 344 | 224 | 111 | 9 | 65% |
+| Komodo | 84 | 45 | 26 | 13 | 54% |
+| Pier | 108 | 74 | 15 | 19 | 69% |
+| Temps | 129 | 55 | 16 | 58 | 43% |
+| Ployer | 38 | 28 | 10 | 0 | 74% |
 | Oxploy engineering (O) | 310 | 180 | 126 | 4 | 58% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
@@ -67,6 +67,8 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P24 | [Application services](plans/24-app-services.md) | 3 | 6 | 0 | 0 | 6 | 0% | 19 | P18, P23 |
 | P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 0 | 0 | 9 | 0% | 27 | P18 |
 | P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 0 | 0 | 9 | 0% | 61 | P18, P23 |
+
+Reference units mapped: **2017 of 2017** (708 Dokploy procedures; 311 Coolify route groups, actions, jobs and models; 341 Komodo API requests; 296 Pier routes and modules; 302 Temps crates and route groups; 59 Ployer routes and services). 67 are marked N/A with a written reason.
 
 **Rough effort to 1.0: 484 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 

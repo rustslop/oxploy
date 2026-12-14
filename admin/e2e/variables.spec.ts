@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { openService } from "./service";
-import { stack } from "./stack";
+import { open, stack } from "./stack";
 
 // P17.S09: variables saved through the API are listed when the Environment tab is reopened,
 // editing one from the page leaves the others as they were (UI-023), and pasting a .env
@@ -56,4 +56,10 @@ test("a saved variable survives an edit of another, and a pasted .env replaces t
 	variables = await variablesOf();
 	expect(variables.get("E2E_PASTED")).toBe("one");
 	expect(variables.get("E2E_GREETING")).toBe("hello-pasted");
+
+	// The shared variables page (P17.S09) opens on its own heading.
+	await open(page, "dashboard/settings/variables");
+	await expect(page.getByRole("heading", { name: "Shared Variables", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
 });

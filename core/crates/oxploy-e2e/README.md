@@ -287,7 +287,7 @@ serves, on a clean install with Swarm and the proxy up.
 4. One line says that the stack is ready, and what a browser needs to know:
 
    ```
-   OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com password=… project=browser application=browser-app compose=browser-compose database=browser-db proxy=http://127.0.0.1:8080
+   OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com password=… project=browser application=browser-app compose=browser-compose database=browser-db proxy=http://127.0.0.1:8080 s3=http://127.0.0.1:8333
    ```
 
    The proxy field is the Docker host's published web port, where a request

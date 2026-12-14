@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { expect, test } from "@playwright/test";
 import { open, stack } from "./stack";
 
@@ -57,4 +58,78 @@ test("the Notifications page lists a channel and shows digest, routes and test-a
 	// Test all channels answers with its tally, sent or failed per channel.
 	await page.getByRole("button", { name: "Test all channels" }).click();
 	await expect(page.getByText(/Sent to \d+ of \d+ channel\(s\); \d+ failed/)).toBeVisible({ timeout: 60_000 });
+});
+
+// P17.S23: a routing rule sends its event to its channels alone: a deployment of the
+// stack application delivers its notification to the stand-in webhook of the channel
+// the rule names.
+test("a routed deployment event reaches its channel alone", async ({ page }) => {
+	test.setTimeout(240_000);
+
+	const received: string[] = [];
+	const server = createServer((req, res) => {
+		let body = "";
+		req.on("data", (chunk) => {
+			body += chunk;
+		});
+		req.on("end", () => {
+			received.push(body);
+			res.writeHead(200, { "content-type": "application/json" });
+			res.end("{}");
+		});
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const port = (server.address() as { port: number }).port;
+
+	try {
+		const created = await page.request.post(`${stack.url}/api/v1/notifications/slack`, {
+			data: { name: "E2E Routed Slack", webhook_url: `http://127.0.0.1:${port}/hook` },
+			timeout: 30_000,
+		});
+		expect(created.ok(), await created.text()).toBe(true);
+
+		const channels = await page.request.get(`${stack.url}/api/v1/notifications`, {
+			timeout: 30_000,
+		});
+		const listBody = (await channels.json()) as
+			| { data?: { id: string; name?: string }[] }
+			| { id: string; name?: string }[];
+		const channel = (Array.isArray(listBody) ? listBody : (listBody.data ?? [])).find(
+			(row) => row.name === "E2E Routed Slack",
+		);
+		expect(channel, "the routed channel is listed").toBeTruthy();
+
+		const flags = await page.request.patch(`${stack.url}/api/v1/notifications/${channel!.id}`, {
+			data: { app_deploy: true },
+			timeout: 30_000,
+		});
+		expect(flags.ok(), await flags.text()).toBe(true);
+
+		const route = await page.request.post(`${stack.url}/api/v1/notifications/routes`, {
+			data: { name: "E2E routed deploy", channel_ids: [channel!.id], events: ["app_deploy"] },
+			timeout: 30_000,
+		});
+		expect(route.ok(), await route.text()).toBe(true);
+
+		const applications = await page.request.get(`${stack.url}/api/v1/applications`, {
+			timeout: 30_000,
+		});
+		const listed = (await applications.json()) as { data?: { id: string; name: string }[] };
+		const application = (listed.data ?? []).find((entry) => entry.name === stack.application);
+		expect(application, "the stack's application is listed").toBeTruthy();
+		const deployed = await page.request.post(
+			`${stack.url}/api/v1/applications/${application!.id}/deploy`,
+			{ timeout: 30_000 },
+		);
+		expect(deployed.ok()).toBe(true);
+
+		await expect
+			.poll(
+				() => received.some((body) => /deploy/i.test(body)),
+				{ timeout: 180_000 },
+			)
+			.toBe(true);
+	} finally {
+		server.close();
+	}
 });

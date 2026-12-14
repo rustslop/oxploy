@@ -30,6 +30,13 @@ const SETTINGS: readonly (readonly [string, string])[] = [
 
 test("every settings page opens from the sidebar", async ({ page }) => {
 	test.setTimeout(300_000);
+
+	const notImplemented: string[] = [];
+	const onResponse = (response: { status: () => number; url: () => string }) => {
+		if (response.status() === 501) notImplemented.push(response.url());
+	};
+	page.on("response", onResponse);
+
 	await open(page, "dashboard");
 	for (const [item, heading] of SETTINGS) {
 		// "Deployments" is in two groups of the sidebar: the one of Settings comes last.
@@ -43,6 +50,9 @@ test("every settings page opens from the sidebar", async ({ page }) => {
 	// The alert history section of the Notifications page (P17.S11).
 	await page.getByRole("button", { name: "Notifications", exact: true }).click({ timeout: 30_000 });
 	await expect(page.getByRole("heading", { name: "Alert history" })).toBeVisible({ timeout: 30_000 });
+
+	page.off("response", onResponse);
+	expect(notImplemented, "no visited control answers 501").toEqual([]);
 });
 
 // P17.S26: a logo uploaded from the Branding page is shown and removed from it, a name
@@ -130,3 +140,16 @@ test("the Web Server page lists the panel address after a move and a removal", a
 	if (oldAddress) await expect(page.getByRole("main")).not.toContainText(oldAddress);
 });
 
+
+// P17.S10 (UI-020): the Updates page checks the releases the panel is pointed at
+// (the fork's, in this stack) and finds the newer signed release there.
+test("the Updates page checks the fork releases and finds the newer one", async ({ page }) => {
+	test.setTimeout(120_000);
+	await open(page, "dashboard");
+	await page.getByRole("button", { name: "Updates", exact: true }).click({ timeout: 30_000 });
+	await expect(page.getByRole("heading", { name: "Updates", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+	await page.getByRole("button", { name: "Check for updates" }).click({ timeout: 30_000 });
+	await expect(page.getByText(/Version 0\.1\.1 is available/)).toBeVisible({ timeout: 60_000 });
+});

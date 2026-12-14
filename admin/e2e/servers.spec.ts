@@ -37,4 +37,34 @@ test("the Servers page opens and this host shows validation and traffic analytic
 	await expect(page.getByRole("heading", { name: "Servers", exact: true })).toBeVisible();
 	await page.locator("#server-detail-server").selectOption("local");
 	await expect(page.getByText(/Analytics are on for this server/)).toBeVisible({ timeout: 30_000 });
+
+	// Counting: a request through the proxy to the application (its domain was
+	// made by the requests spec) is counted in its traffic overview once the
+	// collector next reads the access log.
+	const applications = await page.request.get(`${stack.url}/api/v1/applications`, {
+		timeout: 30_000,
+	});
+	const listed = (await applications.json()) as { data?: { id: string; name: string }[] };
+	const application = (listed.data ?? []).find((entry) => entry.name === stack.application);
+	expect(application, "the stack's application is listed").toBeTruthy();
+	const counted = await page.request.get(`${stack.proxy}/analytics-probe`, {
+		headers: { Host: `${stack.application}.e2e.test` },
+		timeout: 30_000,
+	});
+	expect(counted.ok(), "the application answers through the proxy").toBe(true);
+
+	await expect
+		.poll(
+			async () => {
+				const answer = await page.request
+					.get(`${stack.url}/api/v1/applications/${application!.id}/traffic`, { timeout: 10_000 })
+					.catch(() => null);
+				const body = (await answer?.json().catch(() => null)) as
+					| { overview?: { requests?: number } }
+					| null;
+				return body?.overview?.requests ?? 0;
+			},
+			{ timeout: 150_000 },
+		)
+		.toBeGreaterThan(0);
 });

@@ -651,6 +651,12 @@ impl Env {
         self.traefik
     }
 
+    /// The S3 stand-in's address, where a destination under test points.
+    #[must_use]
+    pub fn s3(&self) -> Option<SocketAddr> {
+        self.s3
+    }
+
     /// An HTTP client for requests of the scenario's own, such as the proxy.
     #[must_use]
     pub fn http(&self) -> Client {
@@ -1795,6 +1801,16 @@ impl Env {
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
             ("OXPLOY_PROXY".to_owned(), self.options.proxy.clone()),
+            // The fork's own releases and image, so an update check in a run
+            // reads this fork's releases instead of the default upstream's.
+            (
+                "OXPLOY_RELEASES_URL".to_owned(),
+                "https://api.github.com/repos/hmziqagent/oxploy/releases".to_owned(),
+            ),
+            (
+                "OXPLOY_UPDATE_IMAGE_REPOSITORY".to_owned(),
+                "ghcr.io/hmziqagent/oxploy".to_owned(),
+            ),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));

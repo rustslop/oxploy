@@ -36,7 +36,7 @@ test("register and sign in with a virtual passkey", async ({ page }) => {
 	// Register on the Profile page.
 	await open(page, "dashboard/settings/profile");
 	await page.getByRole("button", { name: "Add a passkey" }).click();
-	await page.getByLabel("Name").fill("Virtual key");
+	await page.getByLabel("Name", { exact: true }).fill("Virtual key");
 	await page.getByRole("button", { name: "Continue" }).click();
 	await expect(page.getByText("Virtual key")).toBeVisible({ timeout: 30_000 });
 

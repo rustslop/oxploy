@@ -266,15 +266,28 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         .await?;
         env.eq("realm created", &status, &201);
 
-        let metadata = send(
+        // Keycloak serves the IdP entity descriptor at /descriptor (the
+        // /config path 404s on 26.x, found on CI 2026-12-14); accept either.
+        let mut metadata = send(
             &http,
             &mut kc_jar,
             reqwest::Method::GET,
-            &format!("{kc}/realms/{REALM}/protocol/saml/config"),
+            &format!("{kc}/realms/{REALM}/protocol/saml/descriptor"),
             None,
             None,
         )
         .await?;
+        if metadata.status != 200 {
+            metadata = send(
+                &http,
+                &mut kc_jar,
+                reqwest::Method::GET,
+                &format!("{kc}/realms/{REALM}/protocol/saml/config"),
+                None,
+                None,
+            )
+            .await?;
+        }
         env.eq("idp metadata served", &metadata.status, &200);
         let issuer = metadata
             .body

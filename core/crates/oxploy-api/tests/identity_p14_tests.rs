@@ -225,14 +225,9 @@ async fn expect(
     value
 }
 
-#[allow(dead_code)]
 struct Cast {
     state: AppState,
-    platform_id: String,
     owner1_id: String,
-    admin1_id: String,
-    member1_id: String,
-    outsider_id: String,
     org1: String,
     org2: String,
     owner1_token: String,
@@ -244,7 +239,6 @@ struct Cast {
     p2: String,
     p3: String,
     e1: String,
-    e2: String,
     app_p1_e1: String,
     app_p1_e2: String,
     app_p2: String,
@@ -366,11 +360,7 @@ async fn cast() -> Cast {
 
     Cast {
         state,
-        platform_id,
         owner1_id,
-        admin1_id,
-        member1_id,
-        outsider_id,
         org1,
         org2,
         owner1_token: "owner1-token".to_owned(),
@@ -382,7 +372,6 @@ async fn cast() -> Cast {
         p2,
         p3,
         e1,
-        e2,
         app_p1_e1,
         app_p1_e2,
         app_p2,
@@ -512,8 +501,25 @@ async fn rbac_scoped_member_matrix_and_cross_org_404() {
 
 /// The route table test (P14.S01 Do): every GET route in the OpenAPI table
 /// refuses an anonymous caller, except the checked-in public allow-list.
+const PUBLIC_ROUTES: &[&str] = &[
+    "/whitelabel/public",
+    "/auth/passkey/status",
+    "/auth/oauth/providers",
+    "/health",
+    "/api/openapi.json",
+    "/mcp",
+    "/metrics",
+    "/ready",
+    "/settings/cloud",
+    "/settings/health",
+    // Public by design: the proxy's ACME ask (no session exists there)
+    // and the uploaded branding files the login page prints.
+    "/tls/ask",
+    "/whitelabel/logo",
+    "/whitelabel/favicon",
+];
+
 #[tokio::test]
-#[allow(clippy::items_after_statements)]
 async fn rbac_route_table_anonymous_gets_are_refused() {
     if skip_without_database().await {
         return;
@@ -521,30 +527,13 @@ async fn rbac_route_table_anonymous_gets_are_refused() {
     // `/auth/oauth/*` is the public sign-in entry (authorize + callback);
     // `/api/openapi.json`, `/mcp` and `/metrics` are mounted by `app()` only,
     // not by the inner router this sweep drives, and answer there.
-    const PUBLIC: &[&str] = &[
-        "/whitelabel/public",
-        "/auth/passkey/status",
-        "/auth/oauth/providers",
-        "/health",
-        "/api/openapi.json",
-        "/mcp",
-        "/metrics",
-        "/ready",
-        "/settings/cloud",
-        "/settings/health",
-        // Public by design: the proxy's ACME ask (no session exists there)
-        // and the uploaded branding files the login page prints.
-        "/tls/ask",
-        "/whitelabel/logo",
-        "/whitelabel/favicon",
-    ];
     let state = AppState::new_test(create_test_db_core().await);
     let doc = oxploy_api::docs::openapi_json().unwrap();
     let paths = doc["paths"].as_object().unwrap();
     let mut problems = Vec::new();
     let mut checked = 0usize;
     for path in paths.keys() {
-        if PUBLIC.contains(&path.as_str())
+        if PUBLIC_ROUTES.contains(&path.as_str())
             || path.starts_with("/auth/oauth/")
             || (path.starts_with("/sso/") && path.ends_with("/callback"))
             // WebSocket routes mount in `app()`, not in the inner router this

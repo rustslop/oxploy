@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from "svelte";
 	import { push, router } from "svelte-spa-router";
 	import { tokenFromLink } from "$lib/link-token";
 	import OnboardingLayout from "$lib/layouts/OnboardingLayout.svelte";
@@ -36,6 +37,10 @@
 	}
 
 	// ── Fetch invitation details ─────────────────────────────────────────
+
+	onMount(() => {
+		void fetchInvitation();
+	});
 
 	async function fetchInvitation() {
 		const token = getToken();

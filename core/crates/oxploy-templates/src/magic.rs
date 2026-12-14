@@ -726,3 +726,104 @@ fn supabase_jwt(secret: &str, role: SupabaseRole) -> Option<String> {
     )
     .ok()
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// A file naming each form the catalog uses, bare, valued and by reference.
+    const FILE: &str = "services:\n  db:\n    image: postgres:16-alpine\n    environment:\n      - SERVICE_PASSWORD_DB\n      - SERVICE_USER_DB\n      - SERVICE_PASSWORD_64_API_KEY\n      - SERVICE_BASE64_TOKEN\n      - SERVICE_REALBASE64_64_SECRET\n      - SERVICE_HEX_64_HASH\n      - DATABASE_URL=postgres://$SERVICE_USER_DB:$SERVICE_PASSWORD_DB@db/app\n  web:\n    image: busybox\n    build:\n      args:\n        - SERVICE_PASSWORDWITHSYMBOLS_APP\n    environment:\n      - SERVICE_URL_MY_APP_3000=/v1\n      - SERVICE_FQDN_MY_APP_3000\n";
+
+    fn by_key<'a>(scan: &'a MagicScan, key: &str) -> &'a MagicVariable {
+        scan.variables.iter().find(|v| v.key == key).unwrap_or_else(|| panic!("no variable {key}"))
+    }
+
+    #[test]
+    fn magic_scan_reads_every_form() {
+        let scan = scan_compose(FILE).unwrap();
+        assert_eq!(
+            by_key(&scan, "SERVICE_PASSWORD_DB").kind,
+            MagicKind::Password { length: 16, symbols: false }
+        );
+        assert_eq!(
+            by_key(&scan, "SERVICE_PASSWORD_64_API_KEY").kind,
+            MagicKind::Password { length: 64, symbols: false }
+        );
+        assert_eq!(by_key(&scan, "SERVICE_USER_DB").kind, MagicKind::User { lowercase: false });
+        assert_eq!(by_key(&scan, "SERVICE_BASE64_TOKEN").kind, MagicKind::Random { length: 32 });
+        assert_eq!(
+            by_key(&scan, "SERVICE_REALBASE64_64_SECRET").kind,
+            MagicKind::RealBase64 { bytes: 64 }
+        );
+        assert_eq!(by_key(&scan, "SERVICE_HEX_64_HASH").kind, MagicKind::Hex { chars: 64 });
+        let symbols = by_key(&scan, "SERVICE_PASSWORDWITHSYMBOLS_APP");
+        assert_eq!(symbols.kind, MagicKind::Password { length: 16, symbols: true });
+        assert_eq!(symbols.service, "web");
+        let url = by_key(&scan, "SERVICE_URL_MY_APP_3000");
+        assert_eq!(url.kind, MagicKind::Url);
+        assert_eq!(url.name.as_deref(), Some("MY_APP"));
+        assert_eq!(url.port, Some(3000));
+        assert_eq!(url.path.as_deref(), Some("/v1"));
+        assert!(url.declared);
+        assert_eq!(by_key(&scan, "SERVICE_PASSWORD_DB").service, "db");
+    }
+
+    #[test]
+    fn magic_resolve_generates_once_and_keeps_what_is_stored() {
+        let scan = scan_compose(FILE).unwrap();
+        let ctx = MagicContext { app_name: "myapp", server_ip: "192.0.2.10" };
+        let mut existing: HashMap<String, String> = HashMap::new();
+        existing.insert("SERVICE_PASSWORD_DB".to_owned(), "kept-password".to_owned());
+        let first = resolve(&scan, &ctx, &existing);
+        let kept = first.env.iter().find(|r| r.key == "SERVICE_PASSWORD_DB").unwrap();
+        assert_eq!(kept.value, "kept-password");
+        assert!(!kept.generated);
+        assert!(kept.secret);
+        let api_key = first.env.iter().find(|r| r.key == "SERVICE_PASSWORD_64_API_KEY").unwrap();
+        assert_eq!(api_key.value.len(), 64);
+        assert!(api_key.value.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let secret = first.env.iter().find(|r| r.key == "SERVICE_REALBASE64_64_SECRET").unwrap();
+        assert_eq!(BASE64_STANDARD.decode(&secret.value).unwrap().len(), 64);
+        let hash = first.env.iter().find(|r| r.key == "SERVICE_HEX_64_HASH").unwrap();
+        assert_eq!(hash.value.len(), 64);
+        assert!(hash.value.bytes().all(|b| b.is_ascii_hexdigit()));
+        // A second resolve over the first one's rows generates nothing new.
+        let stored: HashMap<String, String> =
+            first.env.iter().map(|r| (r.key.clone(), r.value.clone())).collect();
+        let second = resolve(&scan, &ctx, &stored);
+        assert!(second.env.iter().all(|r| !r.generated));
+        // Every credential the first resolve made is kept as it was. (The
+        // host/URL rows are re-derived from their stored base pair, so
+        // only the keys both resolves answer are compared.)
+        for row in &second.env {
+            let before = first.env.iter().find(|r| r.key == row.key).unwrap();
+            assert_eq!(before.value, row.value, "{}", row.key);
+        }
+        // One domain for the name, on the port its key spells, with its path.
+        assert_eq!(first.domains.len(), 1);
+        let domain = &first.domains[0];
+        assert_eq!(domain.port, Some(3000));
+        assert_eq!(domain.path.as_deref(), Some("/v1"));
+        assert_eq!(domain.service_name, "web");
+        assert!(domain.host.contains("192-0-2-10.sslip.io"));
+        let url = first.env.iter().find(|r| r.key == "SERVICE_URL_MY_APP_3000").unwrap();
+        assert!(url.value.starts_with("http://"));
+        assert!(!url.secret);
+    }
+
+    #[test]
+    fn magic_uptime_kuma_shape_gets_a_domain_on_its_port() {
+        let file = "services:\n  uptime-kuma:\n    image: louislam/uptime-kuma:2\n    environment:\n      - SERVICE_FQDN_UPTIMEKUMA_3001\n    volumes:\n      - uptime-kuma-data:/app/data\n";
+        let scan = scan_compose(file).unwrap();
+        let var = by_key(&scan, "SERVICE_FQDN_UPTIMEKUMA_3001");
+        assert_eq!(var.kind, MagicKind::Fqdn);
+        assert_eq!(var.port, Some(3001));
+        let ctx = MagicContext { app_name: "kuma", server_ip: "192.0.2.10" };
+        let resolved = resolve(&scan, &ctx, &HashMap::new());
+        assert_eq!(resolved.domains.len(), 1);
+        assert_eq!(resolved.domains[0].port, Some(3001));
+        assert_eq!(resolved.domains[0].service_name, "uptime-kuma");
+    }
+}

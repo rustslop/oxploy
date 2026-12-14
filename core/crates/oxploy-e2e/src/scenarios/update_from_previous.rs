@@ -62,8 +62,8 @@ async fn panel_published_port(docker: &bollard::Docker, name: &str) -> Option<u1
 /// The scenario: previous image up with seeded data, update in place, healthy again on the new image.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
-        let previous = image_from("OXPLOY_E2E_PREVIOUS_IMAGE", "ghcr.io/hmziqagent/oxploy:v0.1.0");
-        let updated = image_from("OXPLOY_E2E_UPDATED_IMAGE", "ghcr.io/hmziqagent/oxploy:v0.1.1");
+        let previous = image_from("OXPLOY_E2E_PREVIOUS_IMAGE", "ghcr.io/hmziqagent/oxploy:v0.1.2");
+        let updated = image_from("OXPLOY_E2E_UPDATED_IMAGE", "ghcr.io/hmziqagent/oxploy:v0.1.3");
         let run_id = env.run_id().to_owned();
         let docker = env.host_docker()?.clone();
         let network = format!("oxploy-e2e-{run_id}-upd");

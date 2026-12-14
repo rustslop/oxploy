@@ -2306,7 +2306,7 @@ async fn hold_volume_still(
 
 /// The replicas of the Swarm service `service`, which has to be a replicated
 /// service: a global one has no replicas to come back to.
-async fn service_replicas(docker: &DockerClient, service: &str) -> JobResult<u64> {
+pub(crate) async fn service_replicas(docker: &DockerClient, service: &str) -> JobResult<u64> {
     let spec = docker
         .inspect_service(service)
         .await
@@ -2325,7 +2325,10 @@ async fn service_replicas(docker: &DockerClient, service: &str) -> JobResult<u64
 }
 
 /// Wait until no task of the Swarm service `service` is running any more.
-async fn wait_for_service_stopped(docker: &DockerClient, service: &str) -> JobResult<()> {
+pub(crate) async fn wait_for_service_stopped(
+    docker: &DockerClient,
+    service: &str,
+) -> JobResult<()> {
     let mut filters = std::collections::HashMap::new();
     filters.insert("service".to_owned(), vec![service.to_owned()]);
     let deadline = Instant::now() + SWARM_STOP_TIMEOUT;

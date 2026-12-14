@@ -1014,30 +1014,42 @@ async fn replace_cluster(
 /// Wait until the server of `container` has replayed the archive and left
 /// recovery, and say in `log` how long it takes. A server that is not running
 /// is given [`START_GRACE`] to come up; after that its last lines are the error.
+/// Where the server is a Swarm service its task is looked up again each pass,
+/// and the id of the task that left recovery is answered for the caller.
 async fn wait_out_of_recovery(
     docker: &DockerClient,
     container: &str,
+    service: Option<&str>,
     user: &str,
     password: &str,
     database: &str,
     log: &Log<'_>,
-) -> JobResult<()> {
+) -> JobResult<String> {
     let started = Instant::now();
     let mut said = Instant::now();
     loop {
+        let current = match service {
+            Some(service) => docker
+                .find_swarm_container(service)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| container.to_owned()),
+            None => container.to_owned(),
+        };
         if started.elapsed() >= RECOVERY_LIMIT {
-            let tail = docker.container_log_tail(container, 40).await.unwrap_or_default();
+            let tail = docker.container_log_tail(&current, 40).await.unwrap_or_default();
             return Err(JobError::RestoreFailed(format!(
                 "the server of {container} was still recovering after {} minutes. Its last lines:\n{tail}",
                 RECOVERY_LIMIT.as_secs() / 60
             )));
         }
-        let info = docker.inspect_container(container).await?;
+        let info = docker.inspect_container(&current).await?;
         let running = info.state.as_ref().and_then(|state| state.running).unwrap_or(false);
         if running {
             let asked = docker
                 .exec_output(
-                    container,
+                    &current,
                     &[
                         "psql",
                         "-U",
@@ -1060,10 +1072,10 @@ async fn wait_out_of_recovery(
                     started.elapsed().as_secs()
                 ))
                 .await;
-                return Ok(());
+                return Ok(current);
             }
         } else if started.elapsed() >= START_GRACE {
-            let tail = docker.container_log_tail(container, 60).await.unwrap_or_default();
+            let tail = docker.container_log_tail(&current, 60).await.unwrap_or_default();
             return Err(JobError::RestoreFailed(format!(
                 "the server of {container} is not running: the replay of the archive failed. Its \
                  last lines:\n{tail}"
@@ -1113,6 +1125,16 @@ async fn clean_up_after_recovery(
     }
 }
 
+/// The Swarm service of `container`, where it is a task of one: stopping
+/// such a container only has Swarm replace it, so a restore scales the
+/// service to zero instead of stopping its task.
+async fn swarm_service_of(docker: &DockerClient, container: &str) -> Option<String> {
+    let info = docker.inspect_container(container).await.ok()?;
+    info.config
+        .and_then(|config| config.labels)
+        .and_then(|labels| labels.get("com.docker.swarm.service.name").cloned())
+}
+
 /// Restore the database in `container` to `moment`: the server is stopped,
 /// its data directory is replaced with the base backup and the archived WAL,
 /// and when it is started again PostgreSQL replays the archive up to the
@@ -1151,8 +1173,27 @@ pub(crate) async fn restore_to_moment(
     log.say(format!("{shipped} WAL segment(s) shipped before the stop")).await;
 
     let mount = data_mount(docker, container).await?;
-    log.say(format!("Stopping {container}")).await;
-    docker.stop_container(container, Some(STOP_TIMEOUT_SECS)).await?;
+    // Stop the server for the replace: a Swarm service is scaled to zero
+    // (a stopped task is replaced at once, and the replacement would start
+    // on the half-replaced data directory), a plain container is stopped.
+    let service = swarm_service_of(docker, container).await;
+    let replicas = match &service {
+        Some(service) => {
+            let replicas = crate::backup::service_replicas(docker, service).await?;
+            log.say(format!("Scaling the Swarm service {service} from {replicas} to 0 replicas"))
+                .await;
+            docker.scale_service(service, 0).await.map_err(|e| {
+                JobError::Other(format!("failed to scale the Swarm service {service} to 0: {e}"))
+            })?;
+            crate::backup::wait_for_service_stopped(docker, service).await?;
+            replicas
+        }
+        None => {
+            log.say(format!("Stopping {container}")).await;
+            docker.stop_container(container, Some(STOP_TIMEOUT_SECS)).await?;
+            1
+        }
+    };
 
     let outcome = replace_cluster(docker, s3, &mount, moment, log).await;
     if let Err(e) = &outcome {
@@ -1168,15 +1209,28 @@ pub(crate) async fn restore_to_moment(
         moment.restore_to
     ))
     .await;
-    if let Err(e) = docker.start_container_by_name(container).await {
-        return Err(JobError::RestoreFailed(format!(
-            "{container} could not be started again after the restore: {e}"
-        )));
+    match &service {
+        Some(service) => {
+            docker.scale_service(service, replicas).await.map_err(|e| {
+                JobError::RestoreFailed(format!(
+                    "the Swarm service {service} could not be started again after the restore: {e}"
+                ))
+            })?;
+        }
+        None => {
+            if let Err(e) = docker.start_container_by_name(container).await {
+                return Err(JobError::RestoreFailed(format!(
+                    "{container} could not be started again after the restore: {e}"
+                )));
+            }
+        }
     }
     let bytes = outcome?;
 
-    wait_out_of_recovery(docker, container, user, password, database, log).await?;
-    clean_up_after_recovery(docker, container, &mount.data, user, password, database, log).await;
+    let started =
+        wait_out_of_recovery(docker, container, service.as_deref(), user, password, database, log)
+            .await?;
+    clean_up_after_recovery(docker, &started, &mount.data, user, password, database, log).await;
     Ok(bytes)
 }
 

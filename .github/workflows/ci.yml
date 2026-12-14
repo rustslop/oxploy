@@ -5,9 +5,21 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+  # Verification can ask for named scenarios on GitHub's native Docker, in
+  # parallel with the serialized test bed: `gh workflow run ci.yml -f scenarios=db_lifecycle`.
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: "Space-separated E2E scenarios to run; empty runs every one"
+        required: false
+        default: ""
+      proxy:
+        description: "OXPLOY_E2E_PROXY for the e2e job: traefik, caddy or none"
+        required: false
+        default: "traefik"
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
@@ -142,7 +154,16 @@ jobs:
             ${{ runner.os }}-cargo-target-
 
       - name: Run the end-to-end scenarios
-        run: just e2e
+        env:
+          OXPLOY_E2E_PROXY: ${{ inputs.proxy || 'traefik' }}
+        run: |
+          if [ -n "${{ inputs.scenarios }}" ]; then
+            just e2e ${{ inputs.scenarios }}
+          else
+            just e2e app_image_deploy app_git_dockerfile app_redeploy_zero_downtime \
+              app_stop_start_delete compose_raw_with_domain db_postgres_persistence \
+              backup_restore_postgres notification_on_deploy
+          fi
 
   # P01.S05: the browser suite on every pull request. `bunx playwright test`
   # starts the E2E stack itself, through `just e2e --stack`: the same

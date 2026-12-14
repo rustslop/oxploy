@@ -1274,15 +1274,19 @@ mod tests {
     impl russh::server::Handler for SshFixtureHandler {
         type Error = russh::Error;
 
-        async fn auth_publickey(
+        fn auth_publickey(
             &mut self,
             _user: &str,
             key: russh::server::VerifiedPublicKey<'_>,
-        ) -> Result<russh::server::Auth, russh::Error> {
-            if key.public_key.key_data() == self.expected.key_data() {
-                Ok(russh::server::Auth::Accept)
-            } else {
-                Ok(russh::server::Auth::reject())
+        ) -> impl std::future::Future<Output = Result<russh::server::Auth, russh::Error>> + Send
+        {
+            let expected = self.expected.clone();
+            async move {
+                if key.public_key.key_data() == expected.key_data() {
+                    Ok(russh::server::Auth::Accept)
+                } else {
+                    Ok(russh::server::Auth::reject())
+                }
             }
         }
 
@@ -1297,24 +1301,25 @@ mod tests {
             Ok(())
         }
 
-        async fn exec_request(
+        fn exec_request(
             &mut self,
             channel: russh::ChannelId,
             _data: &[u8],
             session: &mut russh::server::Session,
-        ) -> Result<(), russh::Error> {
+        ) -> impl std::future::Future<Output = Result<(), russh::Error>> + Send {
             let _ = session.channel_success(channel);
-            let Some(mut channel) = self.channel.take() else { return Ok(()) };
+            let Some(mut channel) = self.channel.take() else {
+                return std::future::ready(Ok(()));
+            };
             let repo = self.repo.clone();
             tokio::spawn(async move {
-                let mut child = match tokio::process::Command::new("git-upload-pack")
+                let Ok(mut child) = tokio::process::Command::new("git-upload-pack")
                     .arg(&repo)
                     .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::piped())
                     .spawn()
-                {
-                    Ok(child) => child,
-                    Err(_) => return,
+                else {
+                    return;
                 };
                 let Some(mut stdin) = child.stdin.take() else { return };
                 let Some(mut stdout) = child.stdout.take() else { return };
@@ -1327,7 +1332,7 @@ mod tests {
                 let _ = writer.shutdown().await;
                 let _ = child.wait().await;
             });
-            Ok(())
+            std::future::ready(Ok(()))
         }
     }
 
@@ -1380,7 +1385,7 @@ mod tests {
             &std::fs::read_to_string(dir.join("deploy.pub")).expect("deploy pub"),
         )
         .expect("deploy pub parses");
-        let user = std::env::var("USER").unwrap_or_else(|_| "root".to_owned());
+        let user = "git";
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let port = listener.local_addr().expect("addr").port();
         let config = std::sync::Arc::new(russh::server::Config {

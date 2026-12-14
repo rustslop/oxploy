@@ -157,7 +157,10 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// `the_plan_states_the_allowance_baseline_the_guard_holds` holds the two
 /// together: a commit that moves this constant updates the plan's statements
 /// of it in the same commit, or fails that test.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 512;
+// 513 since P08.S04 (2026-12-14): the missed-schedule test module in
+// oxploy-jobs/src/backup_safety.rs carries one allowance for its database
+// unwraps, its crate root having no test allowance of its own.
+const ALLOW_ATTRIBUTE_BASELINE: usize = 513;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:

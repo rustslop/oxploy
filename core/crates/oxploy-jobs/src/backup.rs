@@ -1512,17 +1512,8 @@ async fn stream_database_to_s3(
             .await
         }
         "sqlite" => {
-            dump_described_to_s3(
-                docker,
-                s3,
-                s3_key,
-                &container,
-                Engine::Sqlite,
-                &job.database,
-                job.compression_cpu_percentage,
-                log,
-            )
-            .await
+            dump_described_to_s3(docker, s3, s3_key, &container, Engine::Sqlite, &job.database, log)
+                .await
         }
         "clickhouse" => {
             dump_clickhouse_to_s3(docker, s3, s3_key, &container, &job.database, log).await
@@ -1716,7 +1707,6 @@ async fn dump_libsql_to_s3(
 
 /// Run the dump an engine describes, with the dump on the program's standard output, straight
 /// into S3.
-#[allow(clippy::too_many_arguments)]
 async fn dump_described_to_s3(
     docker: &DockerClient,
     s3: &ObjectStore,
@@ -1724,7 +1714,6 @@ async fn dump_described_to_s3(
     service_name: &str,
     engine: Engine,
     database: &str,
-    cpu: Option<i32>,
     log: &Log<'_>,
 ) -> JobResult<u64> {
     let Some(Dump::ToStdout { program, arguments, password_variable: _ }) = engine.dump() else {
@@ -1736,7 +1725,7 @@ async fn dump_described_to_s3(
     let args: Vec<String> =
         arguments.iter().map(|argument| argument.replace("$database", database)).collect();
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let cmd = dump_command(program, &arg_refs, cpu);
+    let cmd = dump_command(program, &arg_refs, None);
     let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
     let exec = docker
         .start_exec_output(service_name, &cmd, &[])
@@ -2813,7 +2802,6 @@ mod tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod dump_command_tests {
     use super::dump_command;
 

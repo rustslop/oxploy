@@ -8,8 +8,7 @@ use futures_util::future::BoxFuture;
 use serde_json::json;
 
 use super::steps::{
-    WHOAMI, create_domain_raw, deploy, image_app, project, self_signed_cert, start_oidc_fake,
-    upload_cert,
+    WHOAMI, create_domain_raw, deploy, image_app, self_signed_cert, start_oidc_fake, upload_cert,
 };
 use crate::Failure;
 use crate::env::Env;
@@ -18,20 +17,25 @@ struct Answer {
     status: u16,
     location: String,
     body: String,
+    cookies: Vec<String>,
 }
 
-async fn via_proxy(client: &reqwest::Client, env: &Env, host: &str, path: &str) -> Answer {
-    let Some(proxy) = env.traefik() else {
-        return Answer { status: 0, location: String::new(), body: String::new() };
-    };
-    let Ok(response) = client
-        .get(format!("http://{proxy}{path}"))
-        .header(reqwest::header::HOST, host)
-        .send()
-        .await
-    else {
-        return Answer { status: 0, location: String::new(), body: String::new() };
-    };
+async fn via_proxy(
+    client: &reqwest::Client,
+    env: &Env,
+    host: &str,
+    path: &str,
+    cookies: &[String],
+) -> Answer {
+    let empty =
+        Answer { status: 0, location: String::new(), body: String::new(), cookies: Vec::new() };
+    let Some(proxy) = env.traefik() else { return empty };
+    let mut request =
+        client.get(format!("http://{proxy}{path}")).header(reqwest::header::HOST, host);
+    if !cookies.is_empty() {
+        request = request.header(reqwest::header::COOKIE, cookies.join("; "));
+    }
+    let Ok(response) = request.send().await else { return empty };
     let status = response.status().as_u16();
     let location = response
         .headers()
@@ -39,8 +43,19 @@ async fn via_proxy(client: &reqwest::Client, env: &Env, host: &str, path: &str) 
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_owned();
+    // The session cookie, as a `name=value` pair for the next request.
+    // (reqwest here has no cookie store: the workspace builds it
+    // without the cookies feature, so the jar is kept by hand.)
+    let cookies = response
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|v| v.split(';').next())
+        .map(|pair| pair.trim().to_owned())
+        .collect();
     let body = response.text().await.unwrap_or_default();
-    Answer { status, location, body }
+    Answer { status, location, body, cookies }
 }
 
 fn path_of(location: &str) -> String {
@@ -141,11 +156,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("Sign-in flow");
         let client = reqwest::Client::builder()
-            .cookie_store(true)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| Failure::new(e.to_string()))?;
-        let first = via_proxy(&client, env, &app.host(), "/hello").await;
+        let first = via_proxy(&client, env, &app.host(), "/hello", &[]).await;
         env.is(
             "an unauthenticated request redirects to sign in",
             matches!(first.status, 301 | 302) && first.location.contains("oauth2/start"),
@@ -160,7 +174,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             auth_domain
         };
         let _ = auth_host;
-        let second = via_proxy(&client, env, auth_domain, &start_path).await;
+        let second = via_proxy(&client, env, auth_domain, &start_path, &[]).await;
         env.is(
             "the auth service redirects to the provider",
             matches!(second.status, 301 | 302) && second.location.contains("/authorize"),
@@ -190,13 +204,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             || format!("status {third_status} location {third_location}"),
         );
         let callback_path = path_of(&third_location);
-        let fourth = via_proxy(&client, env, auth_domain, &callback_path).await;
+        let fourth = via_proxy(&client, env, auth_domain, &callback_path, &[]).await;
+        let session_cookies = fourth.cookies.clone();
         env.is(
             "the callback signs in and redirects to the app",
             matches!(fourth.status, 301 | 302),
             || format!("status {} location {}", fourth.status, fourth.location),
         );
-        let fifth = via_proxy(&client, env, &app.host(), "/hello").await;
+        let fifth = via_proxy(&client, env, &app.host(), "/hello", &session_cookies).await;
         env.is(
             "after sign-in the app answers with the user header set",
             fifth.status == 200 && fifth.body.contains("e2e@example.com"),

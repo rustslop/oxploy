@@ -1387,7 +1387,7 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
             archive.append(&header, std::io::Cursor::new(bytes))?;
         }
         let context = archive.into_inner()?;
-        let options = bollard::models::BuildImageOptionsBuilder::default()
+        let options = bollard::query_parameters::BuildImageOptionsBuilder::default()
             .dockerfile("Dockerfile")
             .t(image)
             .rm(true)
@@ -1424,4 +1424,57 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
         .copied()
         .ok_or_else(|| Failure::new("the fake OIDC published no port"))?;
     Ok((issuer, published))
+}
+
+/// The fake `cloudflared` program: `tunnel run` starts a metrics
+/// listener on `TUNNEL_METRICS`, `tunnel ready` answers from it.
+pub const FAKE_CLOUDFLARED_SH: &str = r##"#!/bin/sh
+METRICS="${TUNNEL_METRICS:-127.0.0.1:60123}"
+for a in "$@"; do
+  case "$a" in *:*.*) METRICS="$a" ;; esac
+done
+case " $* " in
+  *" ready "*|*" ready")
+    wget -q -O /dev/null "http://$METRICS/" 2>/dev/null
+    exit $?
+    ;;
+esac
+PORT="${METRICS##*:}"
+python3 -m http.server "$PORT" >/dev/null 2>&1 &
+exec sleep 1000000
+"##;
+
+/// Build (once per daemon) the fake cloudflared image on `docker`.
+pub async fn ensure_cloudflared_fake(docker: &bollard::Docker) -> Result<(), Failure> {
+    let image = "oxploy-e2e-fake-cloudflared:latest";
+    if docker.inspect_image(image).await.is_ok() {
+        return Ok(());
+    }
+    let dockerfile = "FROM python:3-alpine\nCOPY cloudflared /usr/local/bin/cloudflared\nRUN chmod +x /usr/local/bin/cloudflared\n";
+    let mut archive = tar::Builder::new(Vec::new());
+    for (path, bytes) in
+        [("Dockerfile", dockerfile.as_bytes()), ("cloudflared", FAKE_CLOUDFLARED_SH.as_bytes())]
+    {
+        let mut header = tar::Header::new_gnu();
+        header.set_path(path)?;
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        archive.append(&header, std::io::Cursor::new(bytes))?;
+    }
+    let context = archive.into_inner()?;
+    let options = bollard::query_parameters::BuildImageOptionsBuilder::default()
+        .dockerfile("Dockerfile")
+        .t(image)
+        .rm(true)
+        .build();
+    let body = bollard::body_full(axum::body::Bytes::from(context));
+    let mut stream = docker.build_image(options, None, Some(body));
+    while let Some(event) = futures_util::StreamExt::next(&mut stream).await.transpose()? {
+        let _ = event;
+    }
+    if docker.inspect_image(image).await.is_err() {
+        return Err(Failure::new("building the fake cloudflared image failed"));
+    }
+    Ok(())
 }

@@ -28,6 +28,7 @@ pub mod backup_engines;
 pub mod backup_restore_postgres;
 pub mod certificate_update;
 pub mod cli_login;
+pub mod cloudflared_lifecycle;
 pub mod compose_raw_with_domain;
 pub mod container_metrics_history;
 pub mod crash_recovery;
@@ -413,6 +414,11 @@ pub fn all() -> Vec<Scenario> {
             proxy_switch_routes::run,
         ),
         Scenario::two_nodes(
+            "cloudflared_lifecycle",
+            "A Cloudflare Tunnel connector on a remote server: enable, update and disable with a fake connector image",
+            cloudflared_lifecycle::run,
+        ),
+        Scenario::two_nodes(
             "container_metrics_history",
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
             container_metrics_history::run,
@@ -535,6 +541,7 @@ mod tests {
         expected.push("proxy_port_overrides");
         expected.push("forward_auth");
         expected.push("proxy_switch_routes");
+        expected.push("cloudflared_lifecycle");
         expected.push("container_metrics_history");
         assert_eq!(names, expected);
         for scenario in &all {
@@ -621,6 +628,7 @@ mod tests {
                         | "two_node_agent_metrics"
                         | "provision_matrix"
                         | "container_metrics_history"
+                        | "cloudflared_lifecycle"
                         | "proxy_switch_routes"
                         | "forward_auth"
                         | "proxy_port_overrides"

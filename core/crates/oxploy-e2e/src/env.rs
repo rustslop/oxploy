@@ -1677,6 +1677,12 @@ impl Env {
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
             ("OXPLOY_PROXY".to_owned(), self.options.proxy.clone()),
+            // The connector image a tunnel scenario builds on the
+            // target daemon (see `ensure_cloudflared_fake`).
+            (
+                "OXPLOY_CLOUDFLARED_IMAGE".to_owned(),
+                "oxploy-e2e-fake-cloudflared:latest".to_owned(),
+            ),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));

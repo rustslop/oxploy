@@ -25,6 +25,7 @@ pub mod app_stop_start_delete;
 pub mod app_zip_upload;
 pub mod backup_engines;
 pub mod backup_restore_postgres;
+pub mod cli_login;
 pub mod compose_raw_with_domain;
 pub mod container_metrics_history;
 pub mod crash_recovery;
@@ -33,6 +34,7 @@ pub mod db_lifecycle;
 pub mod db_postgres_persistence;
 pub mod deploy_cancel;
 pub mod doctor;
+pub mod domain_basic;
 pub mod env_flags;
 pub mod git_options;
 pub mod global_variables;
@@ -40,13 +42,16 @@ pub mod network_isolation;
 pub mod notification_on_deploy;
 pub mod patch_workflow;
 pub mod provision_matrix;
+pub mod proxy_none;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
 pub mod restart_loop;
 pub mod service_dependencies;
+pub mod setup_token;
 pub mod smoke;
 pub mod status_reconcile;
+pub mod step_up;
 pub mod steps;
 pub mod task_history;
 pub mod two_node_agent_metrics;
@@ -142,16 +147,40 @@ pub fn all() -> Vec<Scenario> {
             "P02.S06",
             crash_recovery::run,
         ),
-        Scenario::waiting(
+        Scenario::runnable(
             "rbac_denied",
-            "A restricted member gets 403 on another project",
-            "P14.S01",
+            "A restricted member gets 404 on another project",
             rbac_denied::run,
         ),
         Scenario::two_nodes(
             "two_node_smoke",
             "The two-node topology: a remote node on the test network, registered over the API, and which node holds a service",
             two_node_smoke::run,
+        ),
+        Scenario::runnable(
+            "proxy_none",
+            "Setup with no proxy starts no proxy container, stores domains, and warns",
+            proxy_none::run,
+        ),
+        Scenario::runnable(
+            "domain_basic",
+            "An app routes through the chosen proxy, with a redirect and basic auth, and unsupported options are refused",
+            domain_basic::run,
+        ),
+        Scenario::runnable(
+            "setup_token",
+            "The setup token made the first admin; a second setup is refused and no new token is issued",
+            setup_token::run,
+        ),
+        Scenario::runnable(
+            "step_up",
+            "A destructive action needs the password confirmed again, then goes through with the grant",
+            step_up::run,
+        ),
+        Scenario::runnable(
+            "cli_login",
+            "A CLI sign-in completes through browser approval and hands its key over once",
+            cli_login::run,
         ),
         Scenario::runnable(
             "app_custom_command",
@@ -415,11 +444,8 @@ mod tests {
     ];
 
     /// The step each scenario waits for. Every other one must pass today.
-    const WAITS_FOR: [(&str, &str); 3] = [
-        ("crash_recovery", "P02.S06"),
-        ("rbac_denied", "P14.S01"),
-        ("preview_git_source_webhook", "P05.S29"),
-    ];
+    const WAITS_FOR: [(&str, &str); 2] =
+        [("crash_recovery", "P02.S06"), ("preview_git_source_webhook", "P05.S29")];
 
     fn repo_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -460,6 +486,11 @@ mod tests {
         let mut expected = vec!["doctor", "smoke"];
         expected.extend(CORE);
         expected.push("two_node_smoke");
+        expected.push("proxy_none");
+        expected.push("domain_basic");
+        expected.push("setup_token");
+        expected.push("step_up");
+        expected.push("cli_login");
         expected.push("app_custom_command");
         expected.push("app_bad_healthcheck_keeps_old");
         expected.push("app_crash_reports_error");
@@ -559,6 +590,11 @@ mod tests {
                     "doctor"
                         | "smoke"
                         | "two_node_smoke"
+                        | "proxy_none"
+                        | "domain_basic"
+                        | "setup_token"
+                        | "step_up"
+                        | "cli_login"
                         | "db_lifecycle"
                         | "two_node_validate"
                         | "queue_concurrency"

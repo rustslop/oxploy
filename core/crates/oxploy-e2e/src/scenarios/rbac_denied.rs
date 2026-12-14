@@ -1,10 +1,11 @@
-//! A member who may touch one project gets 403 on another: its own page,
+//! A member who may touch one project gets 404 on another (the panel does
+//! not confirm another project's existence): its own page,
 //! its applications, and their deploys.
 //!
 //! Nobody is in an organization until they accept an invitation to it, so
 //! the member is created, invited and joins before being restricted.
 //!
-//! It waits for P14.S01: today every member reads every project by its id.
+//! Runs since P14.S01 (handler scope checks + the deploy guard).
 
 use futures_util::future::BoxFuture;
 use serde_json::json;
@@ -67,12 +68,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("The other project");
         let response = restricted.get(&format!("projects/{others}")).await?;
-        env.eq("another project answers 403", &response.code(), &403);
+        env.eq("another project answers 404", &response.code(), &404);
         let response = restricted.get(&format!("applications/{}", app.id)).await?;
-        env.eq("an application of another project answers 403", &response.code(), &403);
+        env.eq("an application of another project answers 404", &response.code(), &404);
         let response =
             restricted.post(&format!("applications/{}/deploy", app.id), json!({})).await?;
-        env.eq("deploying an application of another project answers 403", &response.code(), &403);
+        env.eq("deploying an application of another project answers 404", &response.code(), &404);
 
         env.section("Its own project");
         let response = restricted.get(&format!("projects/{theirs}")).await?;

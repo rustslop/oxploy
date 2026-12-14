@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { open } from "./stack";
+import { open, stack } from "./stack";
 
 // What each page under /dashboard/settings is called in the sidebar (the Servers
 // and the Settings group hold them), and the heading it opens with.
@@ -39,3 +39,88 @@ test("every settings page opens from the sidebar", async ({ page }) => {
 		).toBeVisible();
 	}
 });
+
+// P17.S26: a logo uploaded from the Branding page is shown and removed from it, a name
+// saved there reaches the panel look, and Reset all branding restores the defaults.
+test("Branding uploads and removes a logo, and a reset restores the panel look", async ({ page }) => {
+	test.setTimeout(180_000);
+
+	const publicBranding = async () => {
+		const answer = await page.request.get(`${stack.url}/api/v1/whitelabel/public`);
+		return (await answer.json()) as { app_name: string; logo_url: string | null; configured: boolean };
+	};
+
+	await open(page, "dashboard");
+	await page.getByRole("button", { name: "Branding", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Branding", exact: true })).toBeVisible({ timeout: 30_000 });
+
+	await page.locator("#brand-logo").setInputFiles({
+		name: "logo.svg",
+		mimeType: "image/svg+xml",
+		buffer: new TextEncoder().encode(
+			'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>',
+		),
+	});
+	await page.getByRole("button", { name: "Upload logo" }).click();
+	await expect(page.getByAltText("Logo as uploaded")).toBeVisible({ timeout: 30_000 });
+	expect((await publicBranding()).logo_url).toBeTruthy();
+
+	await page.getByRole("button", { name: "Remove logo" }).click();
+	await expect(page.getByAltText("Logo as uploaded")).toBeHidden({ timeout: 30_000 });
+	await expect.poll(async () => (await publicBranding()).logo_url).toBeNull();
+
+	await page.getByLabel("Name", { exact: true }).fill("E2E Panel");
+	await page.getByRole("button", { name: "Save branding" }).click();
+	await expect(page.getByText("E2E Panel").first()).toBeVisible({ timeout: 30_000 });
+	await expect.poll(async () => (await publicBranding()).app_name).toBe("E2E Panel");
+
+	await page.getByRole("button", { name: "Reset all branding" }).click();
+	await page.getByLabel("Type reset to confirm").fill("reset");
+	await page.getByRole("button", { name: "Reset branding" }).click();
+	await expect.poll(async () => (await publicBranding()).app_name, { timeout: 30_000 }).toBe("Oxploy");
+	const reset = await publicBranding();
+	expect(reset.logo_url).toBeNull();
+	expect(reset.configured).toBe(false);
+});
+
+// P17.S27: the panel is moved to a domain through POST /settings/panel-domain and its
+// old address removed through DELETE; the Web Server page then lists the new address
+// and not the old one.
+test("the Web Server page lists the panel address after a move and a removal", async ({ page }) => {
+	test.setTimeout(120_000);
+
+	const beforeAnswer = await page.request.get(`${stack.url}/api/v1/settings/panel-domain`);
+	expect(beforeAnswer.ok(), await beforeAnswer.text()).toBe(true);
+	const before = (await beforeAnswer.json()) as { addresses: string[] };
+	const oldAddress = before.addresses[0];
+
+	const moved = await page.request.post(`${stack.url}/api/v1/settings/panel-domain`, {
+		data: {
+			host: "browser-panel.e2e.test",
+			https: false,
+			certificate_type: "none",
+			create_dns_record: false,
+		},
+	});
+	expect(moved.ok(), await moved.text()).toBe(true);
+	const afterMove = (await moved.json()) as { addresses: string[] };
+	expect(afterMove.addresses).toContain("browser-panel.e2e.test");
+
+	let current = afterMove.addresses;
+	if (oldAddress && oldAddress !== "browser-panel.e2e.test") {
+		const removed = await page.request.delete(
+			`${stack.url}/api/v1/settings/panel-domain/${oldAddress}`,
+		);
+		expect(removed.ok(), await removed.text()).toBe(true);
+		current = ((await removed.json()) as { addresses: string[] }).addresses;
+	}
+	expect(current).toContain("browser-panel.e2e.test");
+	if (oldAddress) expect(current).not.toContain(oldAddress);
+
+	await open(page, "dashboard");
+	await page.getByRole("button", { name: "Web Server", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Web Server", exact: true }).first()).toBeVisible();
+	await expect(page.getByRole("main")).toContainText("browser-panel.e2e.test");
+	if (oldAddress) await expect(page.getByRole("main")).not.toContainText(oldAddress);
+});
+

@@ -175,6 +175,9 @@ use crate::state::AppState;
         crate::routers::auth::oauth_callback,
 
         crate::routers::organization::accept_invitation,
+        crate::routers::organization::get_invitation_by_token,
+        crate::routers::organization::accept_invitation_by_token,
+        crate::routers::organization::decline_invitation_by_token,
 
         crate::routers::sso::sso_login,
         crate::routers::sso::sso_callback,

@@ -200,6 +200,96 @@ async fn account_lifecycle_registration_toggle_invites_and_admin_credentials() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// UI-043: the Accept Invitation page reads and answers an invitation by
+/// its token alone — `GET /invitations/{token}` names the invited email,
+/// and accepting it for the account that already exists under that email
+/// makes the membership; a spent token is refused.
+#[tokio::test]
+async fn invitation_token_routes_read_and_accept() {
+    if skip_without_database().await {
+        return;
+    }
+    let c = cast().await;
+    let s = &c.state;
+
+    let created = expect(
+        s,
+        "POST",
+        "/users/with-credentials",
+        &c.platform_token,
+        Some(&json!({ "email": "token-invitee@p14.test", "password": PASSWORD }).to_string()),
+        StatusCode::OK,
+    )
+    .await;
+    let user_id = created["id"].as_str().expect("created user id").to_owned();
+
+    let invite = expect(
+        s,
+        "POST",
+        &format!("/organizations/{}/invitations", c.org1),
+        &c.owner1_token,
+        Some(&json!({ "email": "token-invitee@p14.test", "role": "member" }).to_string()),
+        StatusCode::OK,
+    )
+    .await;
+    let invite_url = invite["invite_url"].as_str().expect("invite url");
+    let token = invite_url
+        .split_once('?')
+        .and_then(|(_, q)| q.split('&').find_map(|p| p.strip_prefix("token=")))
+        .expect("invitation token in url")
+        .to_owned();
+
+    let (status, body) = call(s, "GET", &format!("/invitations/{token}"), None, None).await;
+    assert_eq!(status, StatusCode::OK, "invitation by token: {body}");
+    assert_eq!(body["email"], "token-invitee@p14.test", "{body}");
+    assert_eq!(body["status"], "pending", "{body}");
+    assert!(
+        body["invited_by"].as_str().is_some_and(|by| !by.is_empty()),
+        "invited_by named: {body}"
+    );
+
+    let (status, body) =
+        call(s, "POST", &format!("/invitations/{token}/accept"), None, Some("{}")).await;
+    assert_eq!(status, StatusCode::OK, "accept by token: {body}");
+    assert_eq!(body["ok"], true, "{body}");
+
+    let members = expect(
+        s,
+        "GET",
+        &format!("/organizations/{}/members", c.org1),
+        &c.owner1_token,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert!(members.to_string().contains(&user_id), "the accepted invitee is a member: {members}");
+
+    let (status, _) =
+        call(s, "POST", &format!("/invitations/{token}/accept"), None, Some("{}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a spent token is refused");
+
+    // Decline spends a fresh invitation without making a membership.
+    let second = expect(
+        s,
+        "POST",
+        &format!("/organizations/{}/invitations", c.org1),
+        &c.owner1_token,
+        Some(&json!({ "email": "token-decliner@p14.test", "role": "member" }).to_string()),
+        StatusCode::OK,
+    )
+    .await;
+    let second_url = second["invite_url"].as_str().expect("second invite url");
+    let second_token = second_url
+        .split_once('?')
+        .and_then(|(_, q)| q.split('&').find_map(|p| p.strip_prefix("token=")))
+        .expect("second invitation token in url")
+        .to_owned();
+    let (status, body) =
+        call(s, "POST", &format!("/invitations/{second_token}/decline"), None, Some("{}")).await;
+    assert_eq!(status, StatusCode::OK, "decline by token: {body}");
+    let (status, _) = call(s, "GET", &format!("/invitations/{second_token}"), None, None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a declined token no longer reads");
+}
 /// IAM-027: a forced password reset blocks every non-exempt route with 403
 /// until the password is changed; changing it (even to the same value is
 /// refused) clears the block.

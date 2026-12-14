@@ -1,23 +1,71 @@
 import { expect, test } from "@playwright/test";
 import { open, stack } from "./stack";
 
-// P17.S11: the Builds page of an environment and the Terminals page open. A build is not run
-// here (that needs a source); the pages and their forms are the smoke.
+// P17.S11: the Builds page of an environment, the Terminals page, the Groups page and
+// the alert history open; a build made through the API runs from the page and produces
+// a version, and a command executed through the terminals API answers what it wrote.
 test("the Builds page of the stack environment and the Terminals page open", async ({ page }) => {
-	test.setTimeout(120_000);
+	test.setTimeout(300_000);
 	const projects = await page.request.get(`${stack.url}/api/v1/projects`);
-	const projectList = (await projects.json()) as { data?: { id: string; name: string }[] };
-	const project = (projectList.data ?? []).find((entry) => entry.name === stack.project);
+	const projectList = (await projects.json()) as { data?: { id: string; name: string }[] } | { id: string; name: string }[];
+	const projectsRows = Array.isArray(projectList) ? projectList : (projectList.data ?? []);
+	const project = projectsRows.find((entry) => entry.name === stack.project);
 	expect(project, "the stack's project is listed").toBeTruthy();
 	const envs = await page.request.get(`${stack.url}/api/v1/projects/${project!.id}/environments`);
-	const envBody = (await envs.json()) as { data?: { id: string }[] } | { id: string }[];
-	const envsList = Array.isArray(envBody) ? envBody : (envBody.data ?? []);
+	const envBody = (await envs.json()) as { data?: { id: string }[] } | { id: string }[] | { id: string };
+	const envsList = Array.isArray(envBody) ? envBody : (Array.isArray(envBody.data) ? envBody.data : [envBody]);
 	const envId = envsList[0]?.id;
 	expect(envId, "the project has an environment").toBeTruthy();
 
+	const executed = await page.request.post(`${stack.url}/api/v1/terminals/execute`, {
+		data: { command: "echo e2e-terminal-proof" },
+	});
+	expect(executed.ok(), await executed.text()).toBe(true);
+	const executedBody = (await executed.json()) as { stdout?: string; exit_code?: number | null };
+	expect(executedBody.stdout).toContain("e2e-terminal-proof");
+	expect(executedBody.exit_code).toBe(0);
+
+	const build = await page.request.post(`${stack.url}/api/v1/builds`, {
+		data: {
+			name: "e2e-build",
+			environmentId: envId,
+			config: {
+				buildType: "dockerfile",
+				sourceType: "dockerfile",
+				dockerfileContent: "FROM hello-world:latest\n",
+			},
+		},
+	});
+	expect(build.ok(), await build.text()).toBe(true);
+	const buildBody = (await build.json()) as { id: string };
+
 	await open(page, `dashboard/project/${project!.id}/environment/${envId}/builds`);
 	await expect(page.getByRole("heading", { name: "Builds", exact: true })).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText("e2e-build", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
+
+	await page.getByRole("button", { name: "Run e2e-build" }).click();
+	await expect(page.getByText(/Run queued as job/)).toBeVisible({ timeout: 30_000 });
+
+	let versions = 0;
+	const deadline = Date.now() + 180_000;
+	while (Date.now() < deadline) {
+		const answer = await page.request.get(`${stack.url}/api/v1/builds/${buildBody.id}/versions`);
+		const body = (await answer.json().catch(() => null)) as { data?: unknown[] } | unknown[] | null;
+		versions = Array.isArray(body) ? body.length : (body?.data?.length ?? 0);
+		if (versions > 0) break;
+		await page.waitForTimeout(5_000);
+	}
+	expect(versions, "the run produced a version").toBeGreaterThan(0);
+
+	await page.getByRole("button", { name: "Versions of e2e-build" }).click();
+	await expect(page.getByText("No run has produced a version yet.")).toBeHidden({ timeout: 30_000 });
 
 	await open(page, "dashboard/settings/terminals");
 	await expect(page.getByRole("heading", { name: "Terminals", exact: true })).toBeVisible();
+
+	await open(page, "dashboard/settings/groups");
+	await expect(page.getByRole("heading", { name: "Groups", exact: true })).toBeVisible();
+
+	await open(page, "dashboard/settings/notifications");
+	await expect(page.getByRole("heading", { name: "Alert history" })).toBeVisible();
 });

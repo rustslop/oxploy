@@ -348,6 +348,7 @@ jobs:
         run: cargo test --workspace --features billing --lib --tests
 
   # P18.S03: the performance budget. The panel runs against a Postgres
+  # service on the runner Docker daemon: 20 concurrent deploys and 10
   # service; the 100-application listing is timed and the idle cost read from
   # /proc. A metric 20% worse than docs/status/performance.json fails.
   bench:
@@ -400,12 +401,21 @@ jobs:
         working-directory: core
         run: cargo build -p oxploy-cli
 
+      - name: Swarm for the deploy section
+        # The panel deploys to the runner's Docker daemon; like `oxploy
+        # setup`, the bench host needs Swarm and the overlay network.
+        run: |
+          docker swarm init --advertise-addr 127.0.0.1
+          docker network create --driver overlay --attachable oxploy-network
+
       - name: Measure
         env:
           OXPLOY_BIN: core/target/debug/oxploy
           OXPLOY_BENCH_DATABASE_URL: postgres://oxploy:oxploy@127.0.0.1:5432/oxploy_test
           OXPLOY_BENCH_OUT: /tmp/bench.json
           OXPLOY_BENCH_MD: /tmp/bench.md
+          OXPLOY_BENCH_DEPLOYS: "20"
+          OXPLOY_BENCH_WS_STREAMS: "10"
         run: python3 scripts/bench.py
 
       - name: Check the budget

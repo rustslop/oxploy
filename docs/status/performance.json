@@ -1,15 +1,25 @@
 {
-  "measured_at": "2026-12-12T18:12:35Z",
-  "commit": "99c66473fa",
-  "database": "postgres://***@127.0.0.1:5432/oxploy_test",
-  "idle_rss_mib": 145.6,
-  "idle_cpu_percent": 3.2,
+  "measured_at": "2026-12-14T08:01:48Z",
+  "commit": "c5cd54ffdd",
+  "database": "postgres://***@127.0.0.1:55432/oxploy_test",
+  "idle_rss_mib": 140.6,
+  "idle_cpu_percent": 1.2,
   "applications": 100,
-  "list_p50_ms": 25.3,
-  "list_p95_ms": 27.8,
-  "not_measured": [
-    "20 concurrent deploys (needs a Docker daemon and a deploy target)",
-    "WebSocket log streams under load (needs a deployed application)",
-    "SSH tunnel count (needs a remote server)"
-  ]
+  "list_p50_ms": 58.1,
+  "list_p95_ms": 76.6,
+  "rounds": 3,
+  "deploy20_requested": 20,
+  "deploy20_accepted": 20,
+  "deploy20_succeeded": 20,
+  "deploy20_wall_ms": 334245.4,
+  "ws_streams_requested": 10,
+  "ws_streams_open": 10,
+  "ws_log_bytes_total": 5500,
+  "not_measured": [],
+  "local": {
+    "measured_at": "2026-12-14T08:01:28Z",
+    "ssh_target": "axent@127.0.0.1:22022",
+    "ssh_prerequisites_ok": 5,
+    "ssh_tunnels_max": 3
+  }
 }

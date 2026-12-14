@@ -43,18 +43,28 @@ exists and only fills what is missing.
 ## 2. Run the panel
 
 Create `/etc/oxploy/oxploy.env` with a session secret of your own. Generate
-one with `openssl rand -hex 32`:
+one with `openssl rand -hex 32`. Use the same data directory `setup` used
+(`/etc/oxploy` here): the panel writes the proxy configuration under its data
+directory, and the proxy container `setup` started reads the one it was given,
+so the two must agree or added domains are never routed. For the password of
+the Postgres `setup` deployed, read `/etc/oxploy/.postgres-connection`, which
+holds the connection string it made:
 
 ```bash
-cat >/etc/oxploy/oxploy.env <<'EOF'
-OXPLOY_SECRET=<64-hex-characters>
-OXPLOY_DATA_DIR=/var/lib/oxploy
+DBURL=$(cat /etc/oxploy/.postgres-connection)
+cat >/etc/oxploy/oxploy.env <<EOF
+OXPLOY_SECRET=$(openssl rand -hex 32)
+OXPLOY_DATA_DIR=/etc/oxploy
 OXPLOY_ADMIN_URL=https://panel.example.com
-DATABASE_URL=postgres://oxploy:oxploy@127.0.0.1:5432/oxploy
-OXPLOY_DATA_KEY=<64-hex-characters>
+DATABASE_URL=$DBURL
+OXPLOY_DATA_KEY=$(openssl rand -hex 32)
 EOF
 chmod 600 /etc/oxploy/oxploy.env
 ```
+
+(With your own Postgres from step 1, put its URL in `DATABASE_URL` instead.)
+Every `oxploy` command below reads its database from the environment, so
+source the file first in each shell: `set -a; . /etc/oxploy/oxploy.env; set +a`.
 
 `OXPLOY_DATA_KEY` is the AES-256-GCM key for secrets at rest. Set it before
 the first secret is saved: AI provider keys and GitHub App credentials are
@@ -66,7 +76,7 @@ Run the server:
 
 ```bash
 set -a; . /etc/oxploy/oxploy.env; set +a
-oxploy serve --bind 0.0.0.0:3000 --data-dir /var/lib/oxploy
+oxploy serve --bind 0.0.0.0:3000 --data-dir /etc/oxploy
 ```
 
 A systemd unit is the usual way to keep it up:
@@ -80,7 +90,7 @@ Requires=docker.service
 
 [Service]
 EnvironmentFile=/etc/oxploy/oxploy.env
-ExecStart=/usr/local/bin/oxploy serve --bind 0.0.0.0:3000 --data-dir /var/lib/oxploy
+ExecStart=/usr/local/bin/oxploy serve --bind 0.0.0.0:3000 --data-dir /etc/oxploy
 Restart=always
 RestartSec=3
 

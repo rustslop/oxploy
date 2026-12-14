@@ -1,8 +1,10 @@
-//! Log drains (P12.S04): a Fluent Bit drain the panel starts on node B
-//! forwards what an opted-in compose service writes to a fake HTTP sink
-//! (a small Python server the runner puts on node B), for each generated
-//! kind; a service that did not opt in stays out; `kind: none` removes
-//! the container; and no key is in the panel's log.
+//! Log drains (P12.S04).
+//!
+//! A Fluent Bit drain the panel starts on node B forwards what an
+//! opted-in compose service writes to a fake HTTP sink (a small Python
+//! server the runner puts on node B), for each generated kind; a
+//! service that did not opt in stays out; `kind: none` removes the
+//! container; and no key is in the panel's log.
 //!
 //! The sink runs on node B because the drain runs there: it is published
 //! on the loopback of node B's network namespace, where the drain's
@@ -136,6 +138,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let sink_port = sink.ports.get(&8080).map_or(0, |addr| addr.port());
         env.is("the sink published its port", sink_port > 0, || "it published none".to_owned());
         let base = format!("http://127.0.0.1:{sink_port}");
+
+        // The drain's config directory on node B, made before the panel
+        // writes into it over SFTP.
+        let remote_name = env.need("node B container name", env.remote_container())?;
+        let drain_dir = env.data_dir().join("log-drain").to_string_lossy().into_owned();
+        let made = env.host_exec(&remote_name, &[], &["mkdir", "-p", &drain_dir]).await?;
+        env.is("node B holds the drain config dir", made.succeeded(), || made.output());
 
         env.section("Axiom, with the compose deployed to node B");
         save_drain(

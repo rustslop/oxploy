@@ -56,7 +56,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             format!("the runs listed are {runs:?}")
         });
         let kept =
-            runs.iter().all(|run| run["output"].as_str().map_or(true, |text| text.len() <= 65_600));
+            runs.iter().all(|run| run["output"].as_str().is_none_or(|text| text.len() <= 65_600));
         env.is("the output a row keeps is cut at the limit", kept, || {
             "a row keeps more than the limit".to_owned()
         });

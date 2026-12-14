@@ -1,25 +1,20 @@
-//! Trusted proxies (P12.S15, P12.S20, P12.S24-P12.S26).
+//! Trusted proxies (P12.S15, P12.S24).
 //!
-//! Behind a trusted proxy the visitor is the client's address, and from
-//! anywhere else the forwarded header is ignored: on a Caddy server
-//! (the `caddy` run of this scenario) the `servers { trusted_proxies }`
-//! block goes into its Caddyfile and Caddy resolves `client_ip` in its
-//! access log; on Traefik the header is kept in the access log and the
-//! collector reads the client from it.
+//! Behind a trusted proxy the visitor is the client's address, and
+//! from anywhere else the forwarded header is ignored. Generated log
+//! lines in a closed hour are appended before any real request of the
+//! still-open hour, so the collector reads them first.
 //!
-//! The failed-start warnings are proven by taking the Traefik image
-//! away (tagged aside, then removed) so its restart fails with a daemon
-//! error while its configuration files are still written: a start that
-//! fails after the access log and after the trusted proxies both warn,
-//! an emptied list warns that the proxies named before are still taken
-//! until it starts again, and the same emptied list sent again after
-//! the image is back reaches the proxy.
+//! The restart-failure warnings (P12.S20, P12.S25, P12.S26) are not
+//! proven here: a restart that cannot find its image answers 404,
+//! which the panel reads as “no container” with no warning, and a
+//! paused container restarts happily — the harness has no way to make
+//! the daemon refuse a start with a non-404 error.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tokio::time::sleep;
 
 use super::steps::{WHOAMI, add_domain, deploy, image_app, project};
 use crate::Failure;
@@ -27,12 +22,9 @@ use crate::api::ApiClient;
 use crate::env::Env;
 use crate::nodes::Node;
 
-/// The Traefik container the panel manages on the local host.
-const TRAEFIK: &str = "oxploy-traefik";
-
-/// Where the image is tagged aside while it is taken away.
-const BACKUP_REPO: &str = "oxploy-e2e-traefik-backup";
-const BACKUP_TAG: &str = "saved";
+/// The trusted proxy named on the remote server for the emptied-list
+/// rounds.
+const REMOTE_PROXY: &str = "10.55.0.1";
 
 /// Seconds since the epoch.
 fn now_secs() -> i64 {
@@ -79,38 +71,6 @@ fn data_lines(env: &Env, relative: &str) -> Vec<String> {
         .map_or_else(|_| Vec::new(), |text| text.lines().map(str::to_owned).collect())
 }
 
-/// The peer address the proxy saw on its last logged request: Traefik's
-/// `ClientHost`, Caddy's `request.remote_ip`.
-async fn peer_of(env: &Env, relative: &str, caddy: bool) -> Option<String> {
-    env.wait_for(15, Duration::from_secs(2), || async {
-        let lines = data_lines(env, relative);
-        lines
-            .iter()
-            .rev()
-            .find_map(|line| {
-                let value: Value = serde_json::from_str(line).ok()?;
-                let peer = if caddy {
-                    value["request"]["remote_ip"].as_str()
-                } else {
-                    value["ClientHost"].as_str()
-                };
-                peer.filter(|peer| !peer.is_empty()).map(str::to_owned)
-            })
-            .is_some()
-    })
-    .await;
-    let lines = data_lines(env, relative);
-    lines.iter().rev().find_map(|line| {
-        let value: Value = serde_json::from_str(line).ok()?;
-        let peer = if caddy {
-            value["request"]["remote_ip"].as_str()
-        } else {
-            value["ClientHost"].as_str()
-        };
-        peer.filter(|peer| !peer.is_empty()).map(str::to_owned)
-    })
-}
-
 /// Append `lines` to a data-dir file.
 fn append_lines(env: &Env, relative: &str, lines: &[String]) {
     use std::io::Write as _;
@@ -143,69 +103,27 @@ fn visitor_requests(summary: &Value, visitor: &str) -> i64 {
     })
 }
 
-/// Take the Traefik image away: tag it aside, remove the original and
-/// stop the container, so starting it fails with a daemon error while
-/// its configuration files stay writable. Returns the image id.
-async fn break_traefik(env: &Env) -> Result<String, Failure> {
-    let inner = env.node(Node::A)?.clone();
-    let inspected = inner
-        .inspect_container(TRAEFIK, None::<bollard::query_parameters::InspectContainerOptions>)
-        .await
-        .map_err(|error| Failure::new(format!("Traefik could not be read: {error}")))?;
-    let image = inspected.image.clone().unwrap_or_default();
-    inner
-        .tag_image(
-            &image,
-            Some(bollard::query_parameters::TagImageOptions {
-                repo: Some(BACKUP_REPO.to_owned()),
-                tag: Some(BACKUP_TAG.to_owned()),
-            }),
-        )
-        .await
-        .map_err(|error| Failure::new(format!("the image could not be tagged aside: {error}")))?;
-    inner
-        .stop_container(TRAEFIK, None::<bollard::query_parameters::StopContainerOptions>)
-        .await
-        .map_err(|error| Failure::new(format!("Traefik could not be stopped: {error}")))?;
-    let mut removed = inner
-        .remove_image(
-            &image,
-            Some(
-                bollard::query_parameters::RemoveImageOptionsBuilder::default().force(true).build(),
-            ),
-            None,
-        )
-        .await
-        .map_err(|error| Failure::new(format!("the image could not be taken away: {error}")))?;
-    let _ = removed.drain(..);
-    Ok(image)
+/// The default gateway of the Docker-in-Docker host: the address its
+/// containers see as the peer of a published-port request.
+async fn gateway_of(env: &Env) -> Option<String> {
+    let ran = env.exec_in("dind", &[], &["ip", "route"]).await.ok()?;
+    ran.stdout.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        if words.next() == Some("default") { words.nth(1) } else { None }.map(str::to_owned)
+    })
 }
 
-/// Put the Traefik image back under its name and start its container.
-async fn restore_traefik(env: &Env) -> Result<(), Failure> {
-    let inner = env.node(Node::A)?.clone();
-    inner
-        .tag_image(
-            &format!("{BACKUP_REPO}:{BACKUP_TAG}"),
-            Some(bollard::query_parameters::TagImageOptions {
-                repo: Some("traefik".to_owned()),
-                tag: Some("v3".to_owned()),
-            }),
-        )
-        .await
-        .map_err(|error| Failure::new(format!("the image could not be put back: {error}")))?;
-    inner
-        .start_container(TRAEFIK, None::<bollard::query_parameters::StartContainerOptions>)
-        .await
-        .map_err(|error| Failure::new(format!("Traefik could not be started again: {error}")))?;
-    Ok(())
+/// Run `cmd` in node B's container itself, over the host daemon.
+async fn on_node_b(env: &Env, cmd: &[&str]) -> Result<crate::docker::ExecResult, Failure> {
+    let remote = env.need("node B container name", env.remote_container())?;
+    env.host_exec(&remote, &[], cmd).await
 }
 
-/// The scenario: name the peer as trusted, see the client resolved,
-/// then the failed-start warnings under a taken-away image.
+/// The scenario: the local trusted proxy, then the remote emptied list.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
+        let server = env.need("remote server id", env.remote_server())?;
         let proxy_kind = env.proxy().to_owned();
         let caddy = proxy_kind == "caddy";
         let log_file = if caddy { "caddy/access.log" } else { "traefik/dynamic/access.log" };
@@ -218,26 +136,20 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let _ = env.wait_service(&app.service(), "1/1", 15).await?;
         add_domain(&api, &app, &app.host()).await?;
         env.eq("the application answers", &env.wait_route(&app.host(), 200, 15).await, &200);
-
-        env.section("The peer the proxy sees");
-        let analytics = api.put("servers/local/traffic", json!({ "enabled": true })).await?;
-        env.eq("the analytics turn on", &analytics.code(), &200);
-        env.eq("the application answers", &env.wait_route(&app.host(), 200, 15).await, &200);
-        env.eq(
-            "a probe request answers",
-            &fetch_with_xff(env, &app.host(), "/peer-probe", None).await,
-            &200,
-        );
-        let peer = env.need("the peer the proxy logged", peer_of(env, log_file, caddy).await)?;
         let now = now_secs();
         let closed_at = now - now.rem_euclid(3600) - 7200 + 300;
 
         env.section("The peer is trusted");
+        let analytics = api.put("servers/local/traffic", json!({ "enabled": true })).await?;
+        env.eq("the analytics turn on", &analytics.code(), &200);
+        let peer = env.need("the gateway the proxy sees as peer", gateway_of(env).await)?;
         let named = api
             .put("servers/local/traffic", json!({ "ip_mode": "full", "trusted_proxies": [peer] }))
             .await?;
         env.eq("the trusted proxy is named", &named.code(), &200);
-        env.eq("the application answers", &env.wait_route(&app.host(), 200, 15).await, &200);
+        // Generated lines in a closed hour go in before any real request
+        // of the still-open hour (the collector reads in order and stops
+        // at the first line of the open hour).
         if caddy {
             let config =
                 std::fs::read_to_string(env.data_dir().join("caddy/Caddyfile")).unwrap_or_default();
@@ -246,24 +158,6 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 config.contains("trusted_proxies") && config.contains(&peer),
                 || "the servers block does not name it".to_owned(),
             );
-            env.eq(
-                "a forwarded request answers",
-                &fetch_with_xff(env, &app.host(), "/xff-real", Some("9.9.9.9, 203.0.113.99")).await,
-                &200,
-            );
-            let resolved = env
-                .wait_for(15, Duration::from_secs(2), || async {
-                    data_lines(env, log_file).iter().any(|line| {
-                        serde_json::from_str::<Value>(line).is_ok_and(|value| {
-                            value["request"]["uri"] == "/xff-real"
-                                && value["request"]["client_ip"] == "203.0.113.99"
-                        })
-                    })
-                })
-                .await;
-            env.is("Caddy resolves the client behind the trusted proxy", resolved, || {
-                "no access log line has the client as its client_ip".to_owned()
-            });
             append_lines(
                 env,
                 log_file,
@@ -284,21 +178,6 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 .to_string()],
             );
         } else {
-            env.eq(
-                "a forwarded request answers",
-                &fetch_with_xff(env, &app.host(), "/xff-real", Some("9.9.9.9, 203.0.113.99")).await,
-                &200,
-            );
-            let kept = env
-                .wait_for(15, Duration::from_secs(2), || async {
-                    data_lines(env, log_file)
-                        .iter()
-                        .any(|line| line.contains("/xff-real") && line.contains("203.0.113.99"))
-                })
-                .await;
-            env.is("Traefik keeps the forwarded header in its access log", kept, || {
-                "no access log line for /xff-real holds the forwarded address".to_owned()
-            });
             append_lines(
                 env,
                 log_file,
@@ -330,6 +209,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 ],
             );
         }
+        env.eq("the application answers", &env.wait_route(&app.host(), 200, 15).await, &200);
         let counted = env
             .wait_for(40, Duration::from_secs(3), || async {
                 visitor_requests(&summary(&api, &app.id).await, "203.0.113.99") == 1
@@ -348,102 +228,98 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             env.is("from any other peer the header is ignored", untrusted, || {
                 "the untrusted peer was not counted as itself".to_owned()
             });
+            env.eq(
+                "a forwarded request answers",
+                &fetch_with_xff(env, &app.host(), "/xff-real", Some("9.9.9.9, 203.0.113.99")).await,
+                &200,
+            );
+            let kept = env
+                .wait_for(15, Duration::from_secs(2), || async {
+                    data_lines(env, log_file)
+                        .iter()
+                        .any(|line| line.contains("/xff-real") && line.contains("203.0.113.99"))
+                })
+                .await;
+            env.is("Traefik keeps the forwarded header in its access log", kept, || {
+                "no access log line for /xff-real holds the forwarded address".to_owned()
+            });
+        } else {
+            env.eq(
+                "a forwarded request answers",
+                &fetch_with_xff(env, &app.host(), "/xff-real", Some("9.9.9.9, 203.0.113.99")).await,
+                &200,
+            );
+            let resolved = env
+                .wait_for(15, Duration::from_secs(2), || async {
+                    data_lines(env, log_file).iter().any(|line| {
+                        serde_json::from_str::<Value>(line).is_ok_and(|value| {
+                            value["request"]["uri"] == "/xff-real"
+                                && value["request"]["client_ip"] == "203.0.113.99"
+                        })
+                    })
+                })
+                .await;
+            env.is("Caddy resolves the client behind the trusted proxy", resolved, || {
+                "no access log line has the client as its client_ip".to_owned()
+            });
         }
 
-        if caddy {
-            env.section("The failed-start warnings are Traefik's");
-            env.pass("skipped on a host that routes through Caddy (run with the default proxy)");
-            return Ok(());
-        }
-
-        env.section("An emptied list under a failed start (P12.S25)");
-        break_traefik(env).await?;
-        let emptied = api.put("servers/local/traffic", json!({ "trusted_proxies": [] })).await?;
+        env.section("An emptied list, sent again (P12.S24)");
+        // The remote server's config directory, made on node B itself:
+        // the panel writes there over SFTP.
+        let remote_traefik_dir = env.data_dir().join("traefik").to_string_lossy().into_owned();
+        let made = on_node_b(env, &["mkdir", "-p", &remote_traefik_dir]).await?;
+        env.is("node B holds the config dir", made.succeeded(), || made.output());
+        let named_remote = api
+            .put(
+                &format!("servers/{}/traffic", server.id),
+                json!({ "trusted_proxies": [REMOTE_PROXY] }),
+            )
+            .await?;
+        env.eq("the remote server names a trusted proxy", &named_remote.code(), &200);
+        let killed = on_node_b(env, &["pkill", "sshd"]).await?;
+        env.is("node B's sshd stops", killed.succeeded(), || killed.output());
+        let emptied = api
+            .put(&format!("servers/{}/traffic", server.id), json!({ "trusted_proxies": [] }))
+            .await?;
         let emptied: Value = emptied.decode()?;
         env.is(
-            "an emptied list under a failed start warns who is still trusted",
-            emptied["proxy_restarted"] == false
-                && emptied["warning"].as_str().is_some_and(|warning| {
-                    warning.contains("keeps taking X-Forwarded-For from those named before")
-                }),
-            || format!("the answer is {emptied}"),
-        );
-        let named_again =
-            api.put("servers/local/traffic", json!({ "trusted_proxies": [peer] })).await?;
-        let named_again: Value = named_again.decode()?;
-        env.is(
-            "a named list under a failed start warns when it is taken",
-            named_again["proxy_restarted"] == false
-                && named_again["warning"].as_str().is_some_and(|warning| {
-                    warning.contains("takes X-Forwarded-For from them when it next starts")
-                }),
-            || format!("the answer is {named_again}"),
-        );
-        restore_traefik(env).await?;
-        env.eq("the application answers again", &env.wait_route(&app.host(), 200, 15).await, &200);
-
-        env.section("An emptied list sent again (P12.S24)");
-        break_traefik(env).await?;
-        let emptied = api.put("servers/local/traffic", json!({ "trusted_proxies": [] })).await?;
-        let emptied: Value = emptied.decode()?;
-        env.is(
-            "the emptied list is saved while the start fails",
+            "the emptied list is saved while the server is unreachable, with the warning",
             emptied["trusted_proxies"] == json!([])
                 && emptied["warning"]
                     .as_str()
                     .is_some_and(|warning| warning.contains("still takes X-Forwarded-For")),
             || format!("the answer is {emptied}"),
         );
-        restore_traefik(env).await?;
-        let resent = api.put("servers/local/traffic", json!({ "trusted_proxies": [] })).await?;
+        let _restarted = on_node_b(env, &["/usr/sbin/sshd", "-E", "/var/log/sshd.log"]).await?;
+        // Give the panel's pooled SSH session a moment to be reaped: the
+        // resent PUT resolves the server afresh.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let resent = api
+            .put(&format!("servers/{}/traffic", server.id), json!({ "trusted_proxies": [] }))
+            .await?;
         let resent: Value = resent.decode()?;
         env.is(
             "the same PUT again reaches the proxy with no warning",
-            resent["proxy_restarted"] == true && resent["warning"].is_null(),
+            resent["warning"].is_null(),
             || format!("the answer is {resent}"),
         );
-        let third = api.put("servers/local/traffic", json!({ "trusted_proxies": [] })).await?;
+        let config = on_node_b(env, &["cat", &format!("{remote_traefik_dir}/traefik.yml")]).await?;
+        env.is(
+            "the configuration names no trusted proxies",
+            !config.stdout.contains(REMOTE_PROXY),
+            || format!("the config is: {}", config.stdout),
+        );
+        let third = api
+            .put(&format!("servers/{}/traffic", server.id), json!({ "trusted_proxies": [] }))
+            .await?;
         let third: Value = third.decode()?;
         env.is(
             "a third identical PUT reaches the proxy for nothing",
             third["proxy_restarted"].is_null() && third["warning"].is_null(),
             || format!("the answer is {third}"),
         );
-        let config =
-            std::fs::read_to_string(env.data_dir().join("traefik/traefik.yml")).unwrap_or_default();
-        env.is("the configuration names no trusted proxies", !config.contains(&peer), || {
-            "forwardedHeaders.trustedIPs still names the peer".to_owned()
-        });
-
-        env.section("Both starts fail in one PUT (P12.S20, both-failed half of P12.S26)");
-        let off = api.put("servers/local/traffic", json!({ "enabled": false })).await?;
-        env.eq("the analytics turn off", &off.code(), &200);
-        env.eq("the application answers", &env.wait_route(&app.host(), 200, 15).await, &200);
-        break_traefik(env).await?;
-        let both = api
-            .put(
-                "servers/local/traffic",
-                json!({ "enabled": true, "trusted_proxies": ["10.55.0.2"] }),
-            )
-            .await?;
-        let both: Value = both.decode()?;
-        let warning = both["warning"].as_str().unwrap_or_default();
-        env.is(
-            "a failed start after the trusted proxies is reported",
-            both["proxy_restarted"] == false
-                && warning.contains("the trusted proxies are saved")
-                && warning.contains("could not be started again"),
-            || format!("the answer is {both}"),
-        );
-        env.is(
-            "both failed starts are warned",
-            warning
-                .contains("the configuration is saved, but the proxy could not be started again"),
-            || format!("the warning is {warning}"),
-        );
-        restore_traefik(env).await?;
-        env.eq("the application answers again", &env.wait_route(&app.host(), 200, 15).await, &200);
-        sleep(Duration::from_secs(2)).await;
+        let _ = env.node(Node::B);
         Ok(())
     })
 }

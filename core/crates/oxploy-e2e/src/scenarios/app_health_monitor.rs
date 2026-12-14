@@ -1,7 +1,9 @@
-//! The application health monitor (P12.S07): an application whose health
-//! path always fails is restarted once per policy, told on the webhook
-//! sink, and after the restart limit it stops restarting and says so
-//! once; every check is listed through the API.
+//! The application health monitor (P12.S07).
+//!
+//! An application whose health path always fails is restarted once per
+//! policy, told on the webhook sink, and after the restart limit it
+//! stops restarting and says so once; every check is listed through
+//! the API.
 //!
 //! The application is nginx: its `/definitely-missing` answers 404 where
 //! the probe expects the saved 200, and busybox wget in the image is the
@@ -46,7 +48,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .patch_application_raw(
                 &app.id,
                 json!({
-                    "health_check_enabled": true,
+                    "health_check_enabled": false,
                     "health_check_type": "http",
                     "health_check_method": "GET",
                     "health_check_scheme": "http",

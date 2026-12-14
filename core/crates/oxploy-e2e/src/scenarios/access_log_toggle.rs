@@ -1,12 +1,12 @@
-//! The access log toggle (P12.S10, Traefik half).
+//! The access log toggle (P12.S10).
 //!
-//! `POST /settings/requests/toggle` writes the `accessLog` block into the
-//! host's `traefik.yml` and starts Traefik again: a request to an
-//! application then shows in `GET /monitoring/access-logs`. Turning it
-//! off takes the block out and the next request is not logged; while the
-//! traffic analytics of the host count the log the switch refuses with
-//! 409, and turning the analytics off with the switch on leaves the
-//! block in.
+//! `POST /settings/requests/toggle` writes the `accessLog` block into
+//! the host's `traefik.yml` (or the `log` directive into Caddy's sites)
+//! and starts the proxy again: a request to an application then shows
+//! in `GET /monitoring/access-logs`. Turning it off takes the log out
+//! and the next request is not logged; while the traffic analytics of
+//! the host count the log the switch refuses with 409, and turning the
+//! analytics off with the switch on leaves the log in.
 //!
 //! The Caddy half is P12.S14, under this same scenario name.
 
@@ -119,11 +119,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             active["enabled"] == true && active["request_log_on"] == true,
             || format!("the switch answers {active}"),
         );
-        env.eq(
-            "the request to the third marker answers",
-            &fetch_path(env, &app.host(), "/logged-marker-3").await,
-            &200,
-        );
+        env.eq("the application answers", &env.wait_route(&app.host(), 200, 15).await, &200);
+        let answered = env
+            .wait_for(15, Duration::from_secs(2), || async {
+                fetch_path(env, &app.host(), "/logged-marker-3").await == 200
+            })
+            .await;
+        env.is("the request to the third marker answers", answered, || {
+            "it never answered 200".to_owned()
+        });
         let seen = env
             .wait_for(15, Duration::from_secs(2), || async {
                 logged(env, &api, "/logged-marker-3").await

@@ -1,10 +1,8 @@
 //! CPU of a container from two samples (P12.S12).
 //!
-//! A container of the panel host busy for a minute shows the load in a
-//! reading taken during it (`GET /swarm/apps/{service}/stats`, which reads
-//! through `collect_one`'s two samples), and next to nothing in one taken
-//! after it stops: the CPU in use, not the average since the container
-//! started.
+//! A busy container shows its load in a reading taken during the load
+//! (`GET /swarm/apps/{service}/stats`, through `collect_one`'s two
+//! samples), and next to nothing in one taken after it stops.
 
 use std::time::Duration;
 

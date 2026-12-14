@@ -171,6 +171,22 @@ async fn switch_to(env: &mut Env, host: &str, to: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Switch the local server's proxy to `to` without asking it a request
+/// yet: generated lines for the new proxy are appended first, so the
+/// collector reads them ahead of any line of the still-open hour.
+async fn switch_to_nowait(env: &mut Env, to: &str) -> Result<(), Failure> {
+    let api = env.api()?;
+    let switched =
+        api.post("servers/local/proxy", json!({ "proxy_type": to, "confirm": true })).await?;
+    let switched: Value = switched.decode()?;
+    env.is(
+        &format!("the proxy switches to {to}"),
+        switched["changed"] == true && switched["proxy_type"] == to,
+        || format!("the answer is {switched}"),
+    );
+    Ok(())
+}
+
 /// The scenario: analytics on under Traefik, switch to Caddy and back,
 /// the hour of the switches counted, then the request-log switch.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
@@ -194,8 +210,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("Analytics on under Traefik");
         let analytics = api.put("servers/local/traffic", json!({ "enabled": true })).await?;
         env.eq("the analytics turn on", &analytics.code(), &200);
-        env.eq("the application answers", &env.wait_route(&app.host(), 200, 15).await, &200);
-        env.eq("a real request answers", &fetch_path(env, &app.host(), "/real-before").await, &200);
+        // Generated lines in a closed hour go in before any real request
+        // of the still-open hour: the collector reads the log in order
+        // and stops at the first line of the hour that is still open.
         let traefik_log = env.data_dir().join("traefik/dynamic/access.log");
         append_lines(
             &traefik_log,
@@ -205,6 +222,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 traefik_line(closed_hour_at + 120, &app.host(), "/series-a"),
             ],
         )?;
+        env.eq("the application answers", &env.wait_route(&app.host(), 200, 15).await, &200);
         let counted = wait_path_requests(env, &api, &app.id, "/series-a", 3).await;
         let seen_now = summary(&api, &app.id).await;
         env.is("generated Traefik traffic is counted", counted, || {
@@ -223,7 +241,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             read_data(env, "traefik/traefik.yml").contains(PROXY_IP),
             || "forwardedHeaders.trustedIPs does not name it".to_owned(),
         );
-        switch_to(env, &app.host(), "caddy").await?;
+        switch_to_nowait(env, "caddy").await?;
         let config = read_data(env, "traefik/traefik.yml");
         env.is(
             "no accessLog block is left in traefik.yml (P12.S17)",
@@ -244,6 +262,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             ],
         )?;
         append_lines(&caddy_log, &[caddy_line(hour + 300, &app.host(), "/switch-hour-new")])?;
+        env.eq(
+            "the application answers through caddy",
+            &env.wait_route(&app.host(), 200, 20).await,
+            &200,
+        );
         let counted = wait_path_requests(env, &api, &app.id, "/series-b", 2).await;
         let seen_now = summary(&api, &app.id).await;
         env.is("generated Caddy traffic is counted after the switch", counted, || {

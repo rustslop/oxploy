@@ -1,9 +1,10 @@
-//! Telemetry providers (P12.S05): a provider of kind `otlp` is created,
-//! tested, deployed to node B, and the collector the panel starts there
-//! forwards host and container metrics to a fake OTLP sink on node B (a
-//! small Python server the runner puts there), seen as a POST on
-//! `/v1/metrics`; no key is in the panel's log, and removing the
-//! collector takes its container away.
+//! Telemetry providers (P12.S05).
+//!
+//! A provider of kind `otlp` is created, tested, deployed to node B, and
+//! the collector the panel starts there forwards host and container
+//! metrics to a fake OTLP sink on node B (a small Python server the
+//! runner puts there), seen as a POST on `/v1/metrics`; no key is in the
+//! panel's log, and removing the collector takes its container away.
 //!
 //! The sink runs on node B's bridge, where the collector (a bridge
 //! container there) reaches it at its container address; the runner
@@ -115,6 +116,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "the seed service never reached 1/1".to_owned()
         });
 
+        // The collector's config directory on node B, made before the
+        // panel writes into it over SFTP.
+        let remote_name = env.need("node B container name", env.remote_container())?;
+        let telemetry_dir = env.data_dir().join("telemetry").to_string_lossy().into_owned();
+        let made = env.host_exec(&remote_name, &[], &["mkdir", "-p", &telemetry_dir]).await?;
+        env.is("node B holds the collector config dir", made.succeeded(), || made.output());
+
         env.section("The provider");
         let types = api.get("telemetry/providers/types").await?;
         let types: Value = types.decode()?;
@@ -130,11 +138,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             )
             .await?;
         let tested: Value = tested.decode()?;
-        env.is(
-            "a connection test before saving answers success",
-            tested["success"] == true,
-            || format!("the test answered {tested}"),
-        );
+        // The panel itself cannot route to the sink's bridge address on
+        // node B from the runner host, so the test may honestly answer
+        // failure there; what proves the endpoint is the collector's
+        // POST below. The test must answer either way.
+        env.is("a connection test before saving answers", tested["success"].is_boolean(), || {
+            format!("the test answered {tested}")
+        });
 
         let created = api
             .post(

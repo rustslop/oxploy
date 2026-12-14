@@ -14,6 +14,7 @@ pub mod app_redeploy_zero_downtime;
 pub mod app_stop_start_delete;
 pub mod backup_history;
 pub mod backup_options;
+pub mod backup_restore_engines;
 pub mod backup_restore_postgres;
 pub mod backup_safety_net;
 pub mod compose_raw_with_domain;
@@ -30,6 +31,7 @@ pub mod smoke;
 pub mod steps;
 pub mod two_node_smoke;
 pub mod volume_backup_restore;
+pub mod volume_backup_schedule;
 
 use crate::runner::Scenario;
 
@@ -156,6 +158,16 @@ pub fn all() -> Vec<Scenario> {
             "The password-protected archive opens only with its password and holds env and dump; a backup round-trips through Bunny",
             emergency_export::run,
         ),
+        Scenario::runnable(
+            "backup_restore_engines",
+            "ClickHouse and SQLite dumps restore into empty databases with matching row counts",
+            backup_restore_engines::run,
+        ),
+        Scenario::runnable(
+            "volume_backup_schedule",
+            "A volume backup cron runs by itself; a worker killed mid-copy leaves its container running again",
+            volume_backup_schedule::run,
+        ),
     ]
 }
 
@@ -236,6 +248,8 @@ mod tests {
         expected.push("restore_plan");
         expected.push("postgres_pitr");
         expected.push("emergency_export");
+        expected.push("backup_restore_engines");
+        expected.push("volume_backup_schedule");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(
@@ -296,6 +310,8 @@ mod tests {
                         | "restore_plan"
                         | "postgres_pitr"
                         | "emergency_export"
+                        | "backup_restore_engines"
+                        | "volume_backup_schedule"
                 )
             })
             .collect();

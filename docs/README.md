@@ -32,7 +32,7 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 | Pier | 40 | 10 | 11 | 19 | 25% |
 | Temps | 81 | 11 | 12 | 58 | 14% |
 | Ployer | 8 | 1 | 7 | 0 | 12% |
-| Oxploy engineering (O) | 310 | 171 | 133 | 6 | 55% |
+| Oxploy engineering (O) | 310 | 172 | 132 | 6 | 55% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -42,7 +42,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 27 | 43 | 40 | 2 | 1 | 93% | 3 | — |
 | P01 | [Test harness](plans/01-test-harness.md) | 22 | 29 | 27 | 2 | 0 | 93% | 4 | P00 |
-| P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 32 | 1 | 0 | 97% | 1 | P00, P01 |
+| P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 33 | 0 | 0 | 100% | 0 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 8 | 12 | 0 | 40% | 24 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 39 | 33 | 6 | 0 | 85% | 32 | P00, P01, P02, P03 |
 | P05 | [Applications and builds](plans/05-applications.md) | 33 | 91 | 50 | 41 | 0 | 55% | 51 | P00, P01, P02, P03, P04, P10 |
@@ -68,7 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 0 | 0 | 9 | 0% | 27 | P18 |
 | P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 0 | 0 | 9 | 0% | 61 | P18, P23 |
 
-**Rough effort to 1.0: 554 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 553 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

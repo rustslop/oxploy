@@ -8792,7 +8792,6 @@ mod tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
 mod auth_for_image_tests {
     use super::*;
 
@@ -8817,14 +8816,22 @@ mod auth_for_image_tests {
         );
         let image = "registry.example.com/my/img:1";
         // The application's own registry wins over every attached one.
-        let picked_app =
-            auth_for_image(Some(&app_auth), std::slice::from_ref(&attached_match), image).unwrap();
+        let app_picked =
+            auth_for_image(Some(&app_auth), std::slice::from_ref(&attached_match), image);
+        assert!(app_picked.is_some());
+        let Some(picked_app) = app_picked else {
+            return;
+        };
         assert_eq!(picked_app.username, "appuser");
         assert_eq!(picked_app.registry_url, "https://app.example.com");
         // Without one, the attached registry that serves the image is picked,
         // skipping registries that serve something else and invalid ones.
         let attached = [attached_other, attached_invalid, attached_match];
-        let picked = auth_for_image(None, &attached, image).unwrap();
+        let picked_opt = auth_for_image(None, &attached, image);
+        assert!(picked_opt.is_some());
+        let Some(picked) = picked_opt else {
+            return;
+        };
         assert_eq!(picked.username, "bot");
         assert_eq!(picked.registry_url, "https://registry.example.com");
         // No registry serves the image: none.

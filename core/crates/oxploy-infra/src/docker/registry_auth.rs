@@ -221,7 +221,6 @@ mod tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)]
 mod serves_image_tests {
     use super::*;
 

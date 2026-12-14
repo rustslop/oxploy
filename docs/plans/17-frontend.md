@@ -141,7 +141,7 @@
 - **Implemented:** 2026-12-10. Verification is deferred to the final pass (D-21). Check first, on the Log Drains page, that an Axiom drain saved to a server which reaches a fake HTTP sink starts its container and the page shows it running, then that a channel added with one event turned on receives that event alone and that the toggles still show it after a reload; the `notifications` spec the Verify line names is not written, and `e2e/monitoring.spec.ts` only opens the Monitoring page. Revisit 2026-12-14: Browser suite run [49297496932](https://github.com/hmziqagent/oxploy/actions/runs/49297496932), 31 passed in 2.8m: `monitoring.spec.ts` and `notifications.spec.ts` save thresholds, answer a test alert, enable the digest and test every channel; a drain against a sink remains open, so UI-016 and UI-017 stay yellow.
 
 ### P17.S09 — Identity and variable pages
-- **Features:** UI-018, UI-019, UI-023, UI-027
+- **Features:** UI-018, UI-019, UI-027
 - **Depends on:** P17.S01, P14.S04, P14.S08, P15.S05
 - **Do:** Add token scopes, OAuth and SSO settings, SCIM tokens and passkeys. Add the page that approves or denies a CLI sign-in, the prompt that confirms a destructive action, and the switch of that setting. Add a per-variable table with flags, plus paste-as-`.env`, shared variables and secret manager links, and a button that fills the table from the repository's `.env.example` (`POST …/env-vars/prefill`, ENV-012).
 - **Acceptance:** Create a scoped token, and it is limited as expected. Paste a `.env` and see correct rows. Reopen the page, and saved variables are still there.
@@ -202,7 +202,7 @@
 - **Size:** S
 
 ### P17.S16 — What the application page still lacks
-- **Features:** UI-030, UI-031, UI-032
+- **Features:** UI-030, UI-031
 - **Depends on:** P17.S03
 - **Do:** Add `heroku_version`, `railpack_version`, `dockerfile`, `docker_context_path`, `docker_build_stage`, `publish_directory` and `is_static_spa` to `ApplicationResponse`, regenerate both clients with `just gen-api`, and add the fields to the Builder form of the application page. Make the Upload tab of the source picker send the archive to `POST /applications/{id}/upload` instead of saying it is unavailable. Make `health_check_port` and `stop_grace_period_swarm` clearable, as the other nullable fields of the same request are, and drop the note under the two fields of the application page. No new dependencies.
 - **Acceptance:** A Heroku version saved from the browser is still shown after a reload, and the build uses that builder image. A zip uploaded from the browser is deployed. A cleared health-check port is empty after a reload.
@@ -211,7 +211,7 @@
 - **Size:** M
 
 ### P17.S17 — What a template deploy still lacks
-- **Features:** UI-033, UI-034
+- **Features:** UI-033
 - **Depends on:** P17.S04
 - **Do:** Add `environment_id` and `server_id` to `DeployTemplateRequest`, so the deploy form of the catalog page chooses them, and a route that answers the values a template deploy would generate, so the form shows them before the deploy. Make `deploy_template` refuse a name `create_compose` refuses. No new dependencies.
 - **Acceptance:** A template deployed into a chosen environment and server lands there, a value changed in the form is the one its container gets, and a name with a space is refused.
@@ -220,7 +220,7 @@
 - **Size:** M
 
 ### P17.S18 — The environment and compose pages still name six engines and every backup
-- **Features:** UI-035, UI-036
+- **Features:** UI-036
 - **Depends on:** P17.S05
 - **Do:** Make the environment page read `GET /database-engines`: its listings, its create form and its type filter cover every engine, so a database of any engine can be created there and opened on its page. Make the Compose page list its backups by `app_name`, and give its create form a destination and a replica destination. No new dependencies.
 - **Acceptance:** A KeyDB database created from the environment page opens on the database page, and the Compose page lists its own backups alone.

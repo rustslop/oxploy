@@ -191,6 +191,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the released registry deploy is picked up again and ends", released, || {
             format!("it is {ended:?}; {tail}")
         });
+        // A changed sleep step keeps this build out of the cache the released
+        // run warmed: the login and clone must be there to be swept.
+        env.need("the repository", env.git_repo(DOCKERFILE_REPO))?.commit(
+            &[("Dockerfile", &SLOW_DOCKERFILE.replace("sleep 90", "sleep 93"))],
+            "A slower still version",
+        )?;
         let job2 = ask_deploy(env, &api, &app.id).await?;
         let deployment2 =
             env.need("the second registry deployment", wait_deployment(env, &api, &job2).await)?;

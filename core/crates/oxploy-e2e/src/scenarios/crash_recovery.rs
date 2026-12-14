@@ -181,7 +181,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         env.section("The server is killed during a deploy (P02.S06)");
-        repo.commit(&[(PAGE, THIRD_PAGE)], "The third version")?;
+        repo.commit(
+            &[(PAGE, THIRD_PAGE), ("Dockerfile", &SLOW_DOCKERFILE.replace("sleep 90", "sleep 91"))],
+            "The third version",
+        )?;
         let job = ask_deploy(env, &api, &app.id).await?;
         let deployment =
             env.need("the third deployment", wait_deployment(env, &api, &app.id, &job).await)?;
@@ -234,7 +237,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         env.section("Killed, requeued, then cancelled (P02.S15, JOB-026)");
-        repo.commit(&[(PAGE, FOURTH_PAGE), ("Dockerfile", SLOW_DOCKERFILE)], "The fourth version")?;
+        repo.commit(
+            &[
+                (PAGE, FOURTH_PAGE),
+                ("Dockerfile", &SLOW_DOCKERFILE.replace("sleep 90", "sleep 92")),
+            ],
+            "The fourth version",
+        )?;
         let job = ask_deploy(env, &api, &app.id).await?;
         let deployment =
             env.need("the fourth deployment", wait_deployment(env, &api, &app.id, &job).await)?;
@@ -382,6 +391,10 @@ async fn registry_phases(env: &mut Env, api: &ApiClient, project: &str) -> Resul
     env.is("the released registry deploy is picked up again and ends", released, || {
         format!("it is {ended:?}")
     });
+    env.need("the repository", env.git_repo(DOCKERFILE_REPO))?.commit(
+        &[("Dockerfile", &SLOW_DOCKERFILE.replace("sleep 90", "sleep 94"))],
+        "A slower still version",
+    )?;
     let job2 = ask_deploy(env, api, &regapp.id).await?;
     let deployment2 = env.need(
         "the second registry deployment",

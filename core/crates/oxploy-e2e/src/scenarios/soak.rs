@@ -55,6 +55,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let deadline = Instant::now() + Duration::from_secs(minutes * 60);
         let api = env.api()?;
         let remote = env.need("remote server id", env.remote_server())?;
+        // Swarm on node B, as provisioning does: the product deploys services there.
+        let node_b = env.node(Node::B)?.clone();
+        crate::docker::init_swarm(&node_b, remote.address).await?;
         let project = project(env, &api, "soak").await?;
         let environment = env.need_id("environment id", environment_of(&api, &project).await)?;
 
@@ -222,9 +225,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     env.restart_server().await?;
                 }
                 2 => {
-                    let _ = env.kill_container_on(Node::A, &node_b_name).await;
-                    tokio::time::sleep(Duration::from_secs(10)).await;
                     let docker = env.node(Node::A)?;
+                    let _ = docker
+                        .stop_container(
+                            &node_b_name,
+                            None::<bollard::query_parameters::StopContainerOptions>,
+                        )
+                        .await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                     let started = docker
                         .start_container(
                             &node_b_name,

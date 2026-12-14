@@ -52,6 +52,19 @@ pub const DOCKERFILE: &str = "FROM busybox:1.37\n\
      COPY index.html /www/index.html\n\
      CMD [\"/bin/busybox\", \"httpd\", \"-f\", \"-p\", \"80\", \"-h\", \"/www\"]\n";
 
+/// The repository with the env_flags Dockerfile (P15.S02).
+///
+/// Its Dockerfile writes the build arguments it was given into the page it
+/// serves: BUILD_ONLY and BOTH are declared ARG, RUNTIME_ONLY is not, so
+/// the page says what the build got.
+pub const ENVFLAGS_REPO: &str = "envflags";
+
+/// The Dockerfile of [`ENVFLAGS_REPO`].
+pub const ENVFLAGS_DOCKERFILE: &str = "FROM busybox:1.37\n\
+     ARG BUILD_ONLY\n\
+     ARG BOTH\n\
+     RUN mkdir -p /www && printf 'BUILD_ONLY=%s BOTH=%s RUNTIME_ONLY=%s\\n' \"$BUILD_ONLY\" \"$BOTH\" \"$RUNTIME_ONLY\" > /www/index.html\n\
+     CMD [\"/bin/busybox\", \"httpd\", \"-f\", \"-p\", \"80\", \"-h\", \"/www\"]\n";
 /// A repository whose Dockerfile writes the build's SOURCE_COMMIT as
 /// its page, for the include-source-commit build option.
 pub const COMMIT_REPO: &str = "commitapp";

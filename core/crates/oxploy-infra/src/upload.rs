@@ -836,7 +836,7 @@ mod tests {
     fn upload_rejects_traversal_entry_names() {
         for name in ["../evil.txt", "a/../../evil.txt", "/etc/evil.txt"] {
             let archive = archive_with(&[(name, b"x", None)]);
-            let error = validate_archive(std::io::Cursor::new(archive)).err().expect("rejected");
+            let error = validate_archive(std::io::Cursor::new(archive)).expect_err("rejected");
             assert!(
                 error.to_string().contains("traversal")
                     || error.to_string().contains("escapes")
@@ -850,7 +850,7 @@ mod tests {
     fn upload_rejects_symlink_that_escapes() {
         // A symlink entry (unix mode 0o120777) pointing outside the tree.
         let archive = archive_with(&[("link", b"/etc", Some(0o120777))]);
-        let error = validate_archive(std::io::Cursor::new(archive)).err().expect("rejected");
+        let error = validate_archive(std::io::Cursor::new(archive)).expect_err("rejected");
         assert!(error.to_string().contains("symlink"), "{error}");
     }
 
@@ -862,7 +862,7 @@ mod tests {
             "a special file entry is refused"
         );
         let archive = archive_with(&[("bad\0name", b"x", None)]);
-        let error = validate_archive(std::io::Cursor::new(archive)).err().expect("rejected");
+        let error = validate_archive(std::io::Cursor::new(archive)).expect_err("rejected");
         assert!(error.to_string().contains("null"), "{error}");
     }
 
@@ -898,7 +898,7 @@ mod tests {
         let dir = base.join("out");
         std::fs::create_dir_all(&dir).expect("output dir");
         let archive = archive_with(&[("good.txt", b"x", None), ("../evil.txt", b"y", None)]);
-        let error = extract_archive(std::io::Cursor::new(archive), &dir).err().expect("rejected");
+        let error = extract_archive(std::io::Cursor::new(archive), &dir).expect_err("rejected");
         assert!(error.to_string().contains("traversal"), "{error}");
         assert!(!base.join("evil.txt").exists());
         let _ = std::fs::remove_dir_all(&base);

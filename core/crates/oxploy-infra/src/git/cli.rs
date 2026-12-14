@@ -545,7 +545,6 @@ fn write_temp_key(content: &str) -> Result<PathBuf, InfraError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 

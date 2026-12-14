@@ -1,8 +1,8 @@
 //! A repository with no Dockerfile, built with Railpack.
 //!
 //! It builds, and the image that was built serves the page through the
-//! proxy. The test bed has less than the 4 GiB Railpack asks for, so
-//! the deploy log says so.
+//! proxy. The test bed has less than the 4 GiB Railpack asks for, so the
+//! deploy log says so.
 
 use futures_util::future::BoxFuture;
 

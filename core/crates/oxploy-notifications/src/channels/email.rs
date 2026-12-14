@@ -26,6 +26,11 @@ pub struct EmailConfig {
     pub to_addresses: Vec<String>,
 }
 
+/// Escape the characters that carry special meaning in HTML markup.
+fn html_escape(value: &str) -> String {
+    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
 /// Parse an email address string (e.g., "user@example.com") into a lettre Address.
 fn parse_address(addr: &str) -> Result<lettre::Address, String> {
     let (user, domain) =
@@ -78,6 +83,43 @@ impl EmailSender {
 
         Ok(Self { mailer, from_address: config.from_address, to_addresses: config.to_addresses })
     }
+
+    /// Build the HTML body of the email for message: its title and body,
+    /// a table of its fields, and a details link where it carries one.
+    ///
+    /// Title, body, field keys and values, and the link URL are HTML-escaped:
+    /// they carry resource names and run output, which must not be able to
+    /// inject markup into a recipient's mailbox.
+    #[must_use]
+    pub fn build_html_body(message: &NotificationMessage) -> String {
+        let mut html_body = format!(
+            "<h2>{} {}</h2>\n<p>{}</p>",
+            message.severity.emoji(),
+            html_escape(&message.title),
+            html_escape(&message.body),
+        );
+
+        if !message.fields.is_empty() {
+            html_body.push_str("<table style=\"margin-top: 12px;\">");
+            for (key, value) in &message.fields {
+                html_body.push_str(&format!(
+                    "<tr><td style=\"font-weight: bold; padding: 4px 8px;\">{}:</td><td style=\"padding: 4px 8px;\">{}</td></tr>",
+                    html_escape(key),
+                    html_escape(value)
+                ));
+            }
+            html_body.push_str("</table>");
+        }
+
+        if let Some(url) = &message.url {
+            html_body.push_str(&format!(
+                "<p style=\"margin-top: 12px;\"><a href=\"{}\">View Details</a></p>",
+                html_escape(url)
+            ));
+        }
+
+        html_body
+    }
 }
 
 #[async_trait::async_trait]
@@ -102,29 +144,7 @@ impl NotificationSender for EmailSender {
             email = email.to(lettre::message::Mailbox { name: None, email: addr });
         }
 
-        // Build HTML body
-        let mut html_body = format!(
-            "<h2>{} {}</h2>\n<p>{}</p>",
-            message.severity.emoji(),
-            message.title,
-            message.body,
-        );
-
-        if !message.fields.is_empty() {
-            html_body.push_str("<table style=\"margin-top: 12px;\">");
-            for (key, value) in &message.fields {
-                html_body.push_str(&format!(
-                    "<tr><td style=\"font-weight: bold; padding: 4px 8px;\">{key}:</td><td style=\"padding: 4px 8px;\">{value}</td></tr>"
-                ));
-            }
-            html_body.push_str("</table>");
-        }
-
-        if let Some(url) = &message.url {
-            html_body.push_str(&format!(
-                "<p style=\"margin-top: 12px;\"><a href=\"{url}\">View Details</a></p>"
-            ));
-        }
+        let html_body = Self::build_html_body(message);
 
         let email = email
             .header(ContentType::TEXT_HTML)

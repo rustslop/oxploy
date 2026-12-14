@@ -1,11 +1,17 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import {
+		applicationsApi,
 		certificatesApi,
+		composeApi,
 		dnsProvidersApi,
 		serverProxyApi,
+		serverSettingsApi,
 		type AcmeCertificate,
+		type AcmeSnapshot,
+		type DiscoveredRouter,
 		type AcmeCertificates,
 		type CloudflareTunnel,
 		type ForwardAuthStatus,
@@ -15,6 +21,7 @@
 	import ResourceForm, { type Field } from "$lib/components/shared/ResourceForm.svelte";
 	import ResourceTable, { type Column } from "$lib/components/shared/ResourceTable.svelte";
 	import SettingsForm from "$lib/components/shared/SettingsForm.svelte";
+	import TypedConfirm from "$lib/components/shared/TypedConfirm.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import {
 		Dialog,
@@ -98,8 +105,10 @@
 	const acme = useQuery((): Promise<AcmeCertificates | null> =>
 		proxy.data?.proxy_type === "traefik" ? serverProxyApi.acmeCertificates(serverId) : Promise.resolve(null),
 	);
+	// untrack (P17.S21): refetch reads the query's own state before its first
+	// await, so untracked it cannot make this effect run again on its answer.
 	$effect(() => {
-		if (proxy.data?.proxy_type === "traefik") void acme.refetch();
+		if (proxy.data?.proxy_type === "traefik") untrack(() => void acme.refetch());
 	});
 
 	function expiry(certificate: AcmeCertificate): string | null {
@@ -127,6 +136,149 @@
 			onSuccess: () => {
 				deletingCertificate = null;
 				void acme.refetch();
+			},
+		},
+	);
+
+	// ── Rebuild, checks (PRX-020, DOM-012) ──────────────────────────────
+
+	let reconcileNote = $state<string | null>(null);
+	const reconcileMut = useMutation(
+		() => serverProxyApi.reconcile(serverId),
+		{
+			onSuccess: (result) => {
+				reconcileNote = `Writing every route again is queued (job ${result.job_id}).`;
+			},
+		},
+	);
+
+	let expiryReport = $state<{ checked: number; expiring: number; alerted: number } | null>(null);
+	const expiryMut = useMutation(() => serverProxyApi.checkCertificateExpiry(), { onSuccess: (r) => (expiryReport = r) });
+	let proxyVersionReport = $state<{ checked: number; outdated: number } | null>(null);
+	const proxyVersionMut = useMutation(() => serverSettingsApi.checkProxyVersions(), { onSuccess: (r) => (proxyVersionReport = r) });
+
+	// ── The wildcard domain (DOM-013) ───────────────────────────────────
+
+	const wildcard = useQuery(() => serverProxyApi.wildcardDomain(serverId));
+	type WildcardValues = { wildcard_domain: string };
+	let wildcardValues = $state<WildcardValues>({ wildcard_domain: "" });
+	let wildcardPrimed = $state(false);
+	$effect(() => {
+		if (wildcard.data && !wildcardPrimed) {
+			wildcardPrimed = true;
+			wildcardValues = { wildcard_domain: wildcard.data.wildcard_domain ?? "" };
+		}
+	});
+	const wildcardFields: Field<WildcardValues>[] = [
+		{
+			kind: "text",
+			name: "wildcard_domain",
+			label: "Wildcard domain",
+			placeholder: "example.com",
+			help: "Every default URL of this server is a subdomain of it. Empty goes back to the default. Only URLs made from now on use it.",
+		},
+	];
+	const saveWildcardMut = useMutation(
+		(v: WildcardValues) => serverProxyApi.setWildcardDomain(serverId, v.wildcard_domain.trim() || null),
+		{
+			onSuccess: () => void wildcard.refetch(),
+		},
+	);
+
+	// ── Snapshots of acme.json (DOM-011) ─────────────────────────────────
+
+	const snapshots = useQuery((): Promise<AcmeSnapshot[] | null> =>
+		proxy.data?.proxy_type === "traefik" ? serverProxyApi.acmeSnapshots(serverId) : Promise.resolve(null),
+	);
+	$effect(() => {
+		if (proxy.data?.proxy_type === "traefik") untrack(() => void snapshots.refetch());
+	});
+	const snapshotColumns: Column<AcmeSnapshot & { id: string }>[] = [
+		{ label: "Snapshot", value: (row) => row.name, class: "font-mono text-xs" },
+		{ label: "Made at", value: (row) => row.created_at },
+		{ label: "Size", value: (row) => `${row.size_bytes} bytes` },
+	];
+	const createSnapshotMut = useMutation(() => serverProxyApi.createAcmeSnapshot(serverId), {
+		onSuccess: () => void snapshots.refetch(),
+	});
+	let snapshotToRestore = $state<string | null>(null);
+	const restoreSnapshotMut = useMutation((name: string) => serverProxyApi.restoreAcmeSnapshot(serverId, name), {
+		onSuccess: () => {
+			snapshotToRestore = null;
+			void snapshots.refetch();
+			void acme.refetch();
+		},
+	});
+	let snapshotToDelete = $state<string | null>(null);
+	const deleteSnapshotMut = useMutation((name: string) => serverProxyApi.deleteAcmeSnapshot(serverId, name), {
+		onSuccess: () => {
+			snapshotToDelete = null;
+			void snapshots.refetch();
+		},
+	});
+
+	// ── Routers of an existing Traefik (PRX-021) ─────────────────────────
+
+	let discovered = $state<DiscoveredRouter[] | null>(null);
+	const readDiscoveryMut = useMutation(
+		() => serverProxyApi.discovery(serverId),
+		{
+			onSuccess: (result) => {
+				discovered = result.routers;
+				chosenRouters = new Set(result.routers.filter((router) => router.importable).map((router) => router.name));
+			},
+		},
+	);
+	let chosenRouters = $state<Set<string>>(new Set());
+	function toggleRouter(name: string) {
+		const next = new Set(chosenRouters);
+		if (next.has(name)) next.delete(name);
+		else next.add(name);
+		chosenRouters = next;
+	}
+	const routerColumns: Column<DiscoveredRouter & { id: string }>[] = [
+		{ label: "Router", value: (row) => row.name, class: "font-mono text-xs" },
+		{ label: "Hosts", value: (row) => row.hosts.join(", ") },
+		{ label: "HTTPS", value: (row) => (row.https ? "Yes" : "No") },
+		{ label: "Importable", value: (row) => (row.importable ? "Yes" : (row.reason ?? "No")) },
+	];
+	const ownerApps = useQuery(() => applicationsApi.list());
+	const ownerComposes = useQuery(() => composeApi.list());
+	const appOwners = $derived(
+		(ownerApps.data ?? []).filter((app) => (serverId === "local" ? !app.server_id : app.server_id === serverId)),
+	);
+	const composeOwners = $derived(
+		(ownerComposes.data ?? []).filter((compose) => (serverId === "local" ? !compose.server_id : compose.server_id === serverId)),
+	);
+	type ImportValues = { owner: string };
+	let importValues = $state<ImportValues>({ owner: "" });
+	const importFields = $derived<Field<ImportValues>[]>([
+		{
+			kind: "select",
+			name: "owner",
+			label: "Domains belong to",
+			required: true,
+			options: [
+				...appOwners.map((app) => ({ value: `app:${app.id}`, label: `Application ${app.name}` })),
+				...composeOwners.map((compose) => ({ value: `compose:${compose.id}`, label: `Compose ${compose.name}` })),
+			],
+			help: "Each chosen router becomes a domain of this application or compose.",
+		},
+	]);
+	let importNote = $state<string | null>(null);
+	const importRoutersMut = useMutation(
+		(v: ImportValues) => {
+			const [kind, ownerId] = v.owner.split(":");
+			return serverProxyApi.importRouters(serverId, {
+				...(kind === "app" ? { application_id: ownerId } : { compose_id: ownerId }),
+				confirm: true,
+				routers: [...chosenRouters].map((name) => ({ name })),
+			});
+		},
+		{
+			onSuccess: (result) => {
+				importNote = `Imported ${result.imported.length} router(s); skipped ${result.skipped.length}. ${result.note}`;
+				void readDiscoveryMut.mutate();
 			},
 		},
 	);
@@ -369,6 +521,23 @@
 			{/if}
 		</div>
 	{/if}
+	<div class="flex flex-wrap items-center gap-2">
+		<Button variant="outline" size="sm" disabled={reconcileMut.isPending} onclick={() => reconcileMut.mutate()}>{reconcileMut.isPending ? "Queuing…" : "Rebuild every route"}</Button>
+		<Button variant="outline" size="sm" disabled={expiryMut.isPending} onclick={() => expiryMut.mutate()}>{expiryMut.isPending ? "Checking…" : "Run the certificate expiry check"}</Button>
+		<Button variant="outline" size="sm" disabled={proxyVersionMut.isPending} onclick={() => proxyVersionMut.mutate()}>{proxyVersionMut.isPending ? "Checking…" : "Check proxy versions"}</Button>
+	</div>
+	{#if reconcileNote}<p role="status" class="text-sm text-muted-foreground">{reconcileNote}</p>{/if}
+	{#if reconcileMut.error}<p role="alert" class="text-sm text-destructive">{reconcileMut.error}</p>{/if}
+	{#if expiryReport}<p role="status" class="text-sm text-muted-foreground">Checked {expiryReport.checked} certificates: {expiryReport.expiring} expiring, {expiryReport.alerted} alerts sent.</p>{/if}
+	{#if expiryMut.error}<p role="alert" class="text-sm text-destructive">{expiryMut.error}</p>{/if}
+	{#if proxyVersionReport}<p role="status" class="text-sm text-muted-foreground">Checked {proxyVersionReport.checked} proxies: {proxyVersionReport.outdated} outdated.</p>{/if}
+	{#if proxyVersionMut.error}<p role="alert" class="text-sm text-destructive">{proxyVersionMut.error}</p>{/if}
+</section>
+
+<section class={section} aria-labelledby="wildcard-domain">
+	<h2 id="wildcard-domain" class="text-sm font-semibold">Wildcard domain</h2>
+	{#if wildcard.data}<p class="text-sm text-muted-foreground">Default URLs are generated under {wildcard.data.effective_domain} ({wildcard.data.source === "server" ? "this server’s domain" : "the default"}).</p>{/if}
+	<ResourceForm class="max-w-md" fields={wildcardFields} bind:values={wildcardValues} submitLabel="Save wildcard domain" pending={saveWildcardMut.isPending} error={saveWildcardMut.error} fieldErrors={saveWildcardMut.fields} onsubmit={(v) => saveWildcardMut.mutate(v)} />
 </section>
 
 {#if proxy.data?.proxy_type === "traefik"}
@@ -398,7 +567,36 @@
 			{/snippet}
 		</ResourceTable>
 	</section>
+
+	<section class={section} aria-labelledby="acme-snapshots">
+	<h2 id="acme-snapshots" class="text-sm font-semibold">Snapshots of acme.json</h2>
+	<p class="text-sm text-muted-foreground">Backups of the certificates file. Restoring replaces it and restarts Traefik; the current file is snapshotted first.</p>
+	<div><Button variant="outline" size="sm" disabled={createSnapshotMut.isPending} onclick={() => createSnapshotMut.mutate()}>{createSnapshotMut.isPending ? "Snapshotting…" : "Snapshot now"}</Button></div>
+	{#if createSnapshotMut.error}<p role="alert" class="text-sm text-destructive">{createSnapshotMut.error}</p>{/if}
+	<ResourceTable columns={snapshotColumns} rows={snapshots.data?.map((snapshot) => ({ ...snapshot, id: snapshot.name })) ?? null} loading={snapshots.isLoading} error={snapshots.error} emptyText="No snapshot yet." onRetry={() => snapshots.refetch()}>
+		{#snippet actions(snapshot)}
+			<Button variant="outline" size="sm" aria-label="Restore snapshot {snapshot.name}" onclick={() => (snapshotToRestore = snapshot.name)}>Restore</Button>
+			<Button variant="ghost" size="sm" class="text-destructive hover:text-destructive" aria-label="Delete snapshot {snapshot.name}" onclick={() => (snapshotToDelete = snapshot.name)}>Delete</Button>
+		{/snippet}
+	</ResourceTable>
+	</section>
 {/if}
+
+<section class={section} aria-labelledby="traefik-discovery">
+	<h2 id="traefik-discovery" class="text-sm font-semibold">Routers of an existing Traefik</h2>
+	<p class="text-sm text-muted-foreground">Read the HTTP routers a Traefik on this server already holds, and import the ones you choose as domains.</p>
+	<div><Button variant="outline" size="sm" disabled={readDiscoveryMut.isPending} onclick={() => readDiscoveryMut.mutate()}>{readDiscoveryMut.isPending ? "Reading…" : "Read the routers"}</Button></div>
+	{#if readDiscoveryMut.error}<p role="alert" class="text-sm text-destructive">{readDiscoveryMut.error}</p>{/if}
+	{#if discovered}
+		<ResourceTable columns={routerColumns} rows={discovered.map((router) => ({ ...router, id: router.name }))} emptyText="The Traefik holds no HTTP router.">
+			{#snippet actions(router)}
+				{#if router.importable}<label class="flex items-center gap-2 text-sm"><input type="checkbox" class="size-4" checked={chosenRouters.has(router.name)} onchange={() => toggleRouter(router.name)} /> Import</label>{/if}
+			{/snippet}
+		</ResourceTable>
+		<ResourceForm class="max-w-md" fields={importFields} bind:values={importValues} title="Import the chosen routers" submitLabel="Import routers" pending={importRoutersMut.isPending} error={importRoutersMut.error} fieldErrors={importRoutersMut.fields} onsubmit={(v) => importRoutersMut.mutate(v)} />
+		{#if importNote}<p role="status" class="text-sm text-muted-foreground">{importNote}</p>{/if}
+	{/if}
+</section>
 
 {#if !local}
 	<section class={section} aria-labelledby="cloudflare-tunnel">
@@ -629,3 +827,27 @@
 		</DialogFooter>
 	</DialogContent>
 </Dialog>
+
+<TypedConfirm
+	open={snapshotToRestore !== null}
+	title="Restore this snapshot?"
+	description="It replaces acme.json and restarts Traefik. The current file is snapshotted first."
+	expected={snapshotToRestore ?? ""}
+	confirmLabel="Restore snapshot"
+	pending={restoreSnapshotMut.isPending}
+	error={restoreSnapshotMut.error}
+	onconfirm={() => snapshotToRestore && restoreSnapshotMut.mutate(snapshotToRestore)}
+	onopenchange={(open) => { if (!open) snapshotToRestore = null; }}
+/>
+
+<TypedConfirm
+	open={snapshotToDelete !== null}
+	title="Delete this snapshot?"
+	description="Deleting a snapshot cannot be undone."
+	expected={snapshotToDelete ?? ""}
+	confirmLabel="Delete snapshot"
+	pending={deleteSnapshotMut.isPending}
+	error={deleteSnapshotMut.error}
+	onconfirm={() => snapshotToDelete && deleteSnapshotMut.mutate(snapshotToDelete)}
+	onopenchange={(open) => { if (!open) snapshotToDelete = null; }}
+/>

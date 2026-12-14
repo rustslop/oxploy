@@ -908,6 +908,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/compose/templates/process", post(compose::process_template))
         .route("/compose/templates/preview", post(compose::preview_template))
         .route("/compose/templates/deploy", post(compose::deploy_template))
+        .route("/compose/templates/generated-values", post(compose::template_generated_values))
         .route("/compose/import", post(compose::import_compose))
         // AI compose suggestions (compose-templates task 10)
         .route("/compose/ai/suggest", post(compose::ai_suggest))
@@ -1961,9 +1962,17 @@ fn build_enterprise_routes(state: &AppState) -> Router<AppState> {
         .route("/license/features", get(license::get_license_features))
         // Whitelabel (the public branding reads for the login page live in
         // build_whitelabel_public_routes below)
-        .route("/whitelabel", get(whitelabel::get_whitelabel).put(whitelabel::update_whitelabel))
-        .route("/whitelabel/logo", post(whitelabel::upload_logo))
-        .route("/whitelabel/favicon", post(whitelabel::upload_favicon))
+        .route(
+            "/whitelabel",
+            get(whitelabel::get_whitelabel)
+                .put(whitelabel::update_whitelabel)
+                .delete(whitelabel::reset_whitelabel),
+        )
+        .route("/whitelabel/logo", post(whitelabel::upload_logo).delete(whitelabel::delete_logo))
+        .route(
+            "/whitelabel/favicon",
+            post(whitelabel::upload_favicon).delete(whitelabel::delete_favicon),
+        )
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state.clone())
 }

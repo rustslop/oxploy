@@ -411,15 +411,40 @@ pub struct Environment {
 }
 
 /// One deployment.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Deployment {
     /// Identifier.
-    #[serde(alias = "deploymentId")]
+    #[serde(default, alias = "deploymentId", alias = "id")]
     pub deployment_id: Option<String>,
     /// `running`, `done`, `error`, `cancelled`, ...
     pub status: Option<String>,
     /// When it was created.
     pub created_at: String,
+    /// Why it failed, when it did.
+    #[serde(default)]
+    pub error_message: Option<String>,
+    /// The deployment this one is one part of, on a multi-server deploy.
+    #[serde(default)]
+    pub parent_deployment_id: Option<String>,
+    /// This deployment's own status on each server it deployed to.
+    #[serde(default)]
+    pub servers: Vec<DeploymentPart>,
+}
+
+/// One server's part of a deployment (RUN-025).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DeploymentPart {
+    /// The part's own deployment id.
+    pub deployment_id: String,
+    /// The server it ran on, when named.
+    pub server_id: Option<String>,
+    /// How the server is named in answers.
+    pub server_name: String,
+    /// Its status.
+    pub status: Option<String>,
+    /// Why it failed, when it did.
+    #[serde(default)]
+    pub error_message: Option<String>,
 }
 
 /// `GET /backups/{id}/files`.
@@ -1876,6 +1901,9 @@ mod tests {
             deployment_id: Some(format!("d-{created_at}")),
             created_at: created_at.to_owned(),
             status: Some(status.to_owned()),
+            error_message: None,
+            parent_deployment_id: None,
+            servers: Vec::new(),
         };
         let deployments = [
             deployment("2026-11-23 10:00:00", "done"),

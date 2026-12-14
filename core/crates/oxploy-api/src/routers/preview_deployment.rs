@@ -620,7 +620,10 @@ fn hosted_pull_request_url(
         RepositorySource::Git | RepositorySource::NoRepository => return None,
     };
     let path = repository_path(owner, repository, nested)?;
-    Some(format!("{}{path}{pull_requests}/{pr_number}", hosts.pages_of(source)?))
+    Some(format!(
+        "{}/{path}{pull_requests}/{pr_number}",
+        hosts.pages_of(source)?.trim_end_matches('/')
+    ))
 }
 
 /// The address of the pull request `pr_number` of an application that GitHub

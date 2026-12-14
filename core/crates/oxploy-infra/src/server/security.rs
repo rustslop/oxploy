@@ -170,14 +170,16 @@ pub fn is_ip_or_cidr(value: &str) -> bool {
 #[must_use]
 pub fn ip_allowed(allow_list: &[String], ip: IpAddr) -> bool {
     let ip = ip.to_canonical();
-    allow_list.iter().any(|entry| {
-        entry
-            .trim()
-            .split_once('/')
-            .and_then(|(address, prefix)| {
-                Some((address.parse::<IpAddr>().ok()?, prefix.parse::<u32>().ok()?))
-            })
-            .is_some_and(|(network, prefix)| in_network(ip, network, prefix))
+    if allow_list.is_empty() {
+        return true;
+    }
+    allow_list.iter().any(|entry| match entry.trim().split_once('/') {
+        Some((address, prefix)) => address
+            .parse::<IpAddr>()
+            .ok()
+            .and_then(|network| prefix.parse::<u32>().ok().map(|bits| (network, bits)))
+            .is_some_and(|(network, bits)| in_network(ip, network, bits)),
+        None => entry.trim().parse::<IpAddr>().is_ok_and(|address| address.to_canonical() == ip),
     })
 }
 
@@ -1561,4 +1563,47 @@ fi
     );
     run(ctx, &script).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn ip_allowed_matches_plain_addresses_and_networks() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+        assert!(ip_allowed(&["10.0.0.5".to_owned()], v4));
+        assert!(!ip_allowed(&["10.0.0.6".to_owned()], v4));
+        assert!(ip_allowed(&["10.0.0.0/24".to_owned()], v4));
+        assert!(!ip_allowed(&["10.0.1.0/24".to_owned()], v4));
+        assert!(ip_allowed(&[], v4));
+        assert!(!ip_allowed(&["not-an-ip".to_owned()], v4));
+        let v6_mapped =
+            IpAddr::V6(Ipv6Addr::from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 0, 0, 5]));
+        assert!(ip_allowed(&["10.0.0.5".to_owned()], v6_mapped));
+    }
+
+    #[test]
+    fn address_validators() {
+        assert!(is_ip("127.0.0.1"));
+        assert!(is_ip("::1"));
+        assert!(!is_ip("127.0.0.1/32"));
+        assert!(!is_ip("999.0.0.1"));
+        assert!(is_ip_or_cidr("10.0.0.0/8"));
+        assert!(is_ip_or_cidr("2001:db8::/32"));
+        assert!(!is_ip_or_cidr("10.0.0.0/33"));
+        assert!(!is_ip_or_cidr("10.0.0.0/-1"));
+        assert!(!is_ip_or_cidr("10.0.0.0/"));
+        assert!(is_jail_name("oxploy-manual"));
+        assert!(!is_jail_name("bad jail"));
+        assert!(!is_jail_name(""));
+        assert!(is_fingerprint(&format!("SHA256:{}", "a".repeat(43))));
+        assert!(!is_fingerprint("SHA256:short"));
+        assert!(!is_fingerprint(&"a".repeat(43)));
+        assert!(is_terminal("pts/0"));
+        assert!(is_terminal("tty1"));
+        assert!(!is_terminal("pts/"));
+        assert!(!is_terminal("../pts/0"));
+    }
 }

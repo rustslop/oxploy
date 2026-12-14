@@ -123,6 +123,18 @@ test("a backup of this database runs, downloads and restores from its page", asy
 	);
 	expect(tested.ok(), await tested.text()).toBe(true);
 
+	// One backup per app_name is unique in the schema: clear any an earlier spec
+	// (compose.spec.ts) made for this database before making this spec's own.
+	const existing = await page.request.get(`${stack.url}/api/v1/backups?app_name=browser-db`, {
+		timeout: 30_000,
+	});
+	const existingBody = (await existing.json().catch(() => null)) as
+		| { data?: { id: string }[] }
+		| { id: string }[]
+		| null;
+	for (const row of Array.isArray(existingBody) ? existingBody : (existingBody?.data ?? [])) {
+		await page.request.delete(`${stack.url}/api/v1/backups/${row.id}`, { timeout: 30_000 });
+	}
 	let backup = await page.request.post(`${stack.url}/api/v1/backups`, {
 		data: {
 			service_type: "postgres",

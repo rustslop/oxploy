@@ -111,13 +111,25 @@ test("a CLI sign-in is approved in the browser and polls back approved", async (
 		timeout: 30_000,
 	});
 
-	const polled = await device.post("/api/v1/auth/cli/poll", {
-		data: { device_code: start.device_code },
-		timeout: 30_000,
-	});
-	expect(polled.ok(), await polled.text()).toBe(true);
-	const pollBody = (await polled.json()) as { status?: string; key?: string };
-	expect(pollBody.status).toBe("approved");
-	expect(pollBody.key, "the approved key is answered once").toMatch(/^oxploy_/);
+	let pollKey = "";
+	await expect
+		.poll(
+			async () => {
+				const answer = await device
+					.post("/api/v1/auth/cli/poll", {
+						data: { device_code: start.device_code },
+						timeout: 10_000,
+					})
+					.catch(() => null);
+				const body = (await answer?.json().catch(() => null)) as
+					| { status?: string; key?: string }
+					| null;
+				pollKey = body?.key ?? "";
+				return body?.status ?? "";
+			},
+			{ timeout: 60_000 },
+		)
+		.toBe("approved");
+	expect(pollKey, "the approved key is answered once").toMatch(/^oxploy_/);
 	await device.dispose();
 });

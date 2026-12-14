@@ -3005,6 +3005,7 @@ mod tests {
             metadata: None,
             wal_archiving: None,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -3027,6 +3028,7 @@ mod tests {
             metadata: None,
             wal_archiving: None,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
         };
         assert!(req.validate().is_err());
     }
@@ -3049,6 +3051,7 @@ mod tests {
             metadata: None,
             wal_archiving: None,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
         };
         // databases-backups task 2: empty service_id is now VALID — upstream
         // sends "" for compose/web-server backups (no linked engine entity).
@@ -3073,6 +3076,7 @@ mod tests {
             metadata: None,
             wal_archiving: None,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
         };
         assert!(req.validate().is_err());
     }
@@ -3095,6 +3099,7 @@ mod tests {
             metadata: None,
             wal_archiving: None,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -3117,6 +3122,7 @@ mod tests {
             metadata: None,
             wal_archiving: None,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -3139,6 +3145,7 @@ mod tests {
             metadata: None,
             wal_archiving: None,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
         };
         assert!(req.validate().is_err());
     }
@@ -3161,6 +3168,7 @@ mod tests {
             metadata: None,
             wal_archiving: None,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
         };
         assert!(req.validate().is_err());
     }
@@ -3183,6 +3191,7 @@ mod tests {
             metadata: None,
             wal_archiving: None,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
         };
         assert!(req.validate().is_err());
     }
@@ -3206,6 +3215,7 @@ mod tests {
             metadata: None,
             wal_archiving: None,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
         };
         assert!(req.validate().is_ok());
     }

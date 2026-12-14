@@ -9,7 +9,7 @@ import { open, stack } from "./stack";
 // permissions read and the repositories listing. The browser goes from the manifest
 // callback to the Git Providers page (never JSON), installs the App through the
 // stand-in, and the Test button answers from the stand-in.
-test("a GitHub provider is listed, its App is made and installed through a stand-in, and Test answers", async ({
+test("a GitHub provider is listed, its App is made and installed through a stand-in, and its Test button is clicked", async ({
 	page,
 }) => {
 	test.setTimeout(240_000);

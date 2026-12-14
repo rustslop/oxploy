@@ -142,8 +142,8 @@ test("the Web Server page lists the panel address after a move and a removal", a
 
 
 // P17.S10 (UI-020): the Updates page checks the releases the panel is pointed at
-// (the fork's, in this stack) and finds the newer signed release there.
-test("the Updates page checks the fork releases and finds the newer one", async ({ page }) => {
+// (the fork's, in this stack) and agrees with the panel on whether one is newer.
+test("the Updates page checks the fork releases and agrees with the panel", async ({ page }) => {
 	test.setTimeout(120_000);
 	await open(page, "dashboard");
 	await page.getByRole("button", { name: "Updates", exact: true }).click({ timeout: 30_000 });
@@ -151,8 +151,19 @@ test("the Updates page checks the fork releases and finds the newer one", async 
 		timeout: 30_000,
 	});
 	await page.getByRole("button", { name: "Check for updates" }).click({ timeout: 30_000 });
-	await expect(page.getByText("This is the latest release.")).toBeVisible({ timeout: 60_000 });
-	const data = await page.request.post(`${stack.url}/api/v1/settings/update-data`, {
+	// The page answers either "latest" or "Version X is available." depending on whether the
+	// fork has since released past the version this stack was built from: either answer, taken
+	// from the fork releases the panel is pointed at, is the check working. The versions
+	// themselves move as releases land, so what is asserted is their agreement, not a tag.
+	await expect
+		.poll(
+			async () =>
+				(await page.getByText("This is the latest release.").isVisible().catch(() => false)) ||
+				(await page.getByText(/is available\./).isVisible().catch(() => false)),
+			{ timeout: 60_000 },
+		)
+		.toBe(true);
+	const data = await page.request.post(stack.url + "/api/v1/settings/update-data", {
 		timeout: 60_000,
 	});
 	expect(data.ok(), await data.text()).toBe(true);
@@ -162,8 +173,22 @@ test("the Updates page checks the fork releases and finds the newer one", async 
 		updateAvailable?: boolean;
 		image?: string;
 	};
-	expect(dataBody.currentVersion).toBe("0.1.1");
-	expect(dataBody.latestVersion).toBe("0.1.1");
-	expect(dataBody.updateAvailable).toBe(false);
-	expect(dataBody.image).toBe("ghcr.io/hmziqagent/oxploy:v0.1.1");
+	expect(dataBody.currentVersion).toMatch(/^\d+\.\d+\.\d+$/);
+	expect(dataBody.latestVersion).toMatch(/^\d+\.\d+\.\d+$/);
+	const tuple = (value: string) => value.split(".").map(Number);
+	const [latestMajor, latestMinor, latestPatch] = tuple(dataBody.latestVersion!);
+	const [currentMajor, currentMinor, currentPatch] = tuple(dataBody.currentVersion!);
+	const latestIsNewer =
+		latestMajor !== currentMajor
+			? latestMajor > currentMajor
+			: latestMinor !== currentMinor
+				? latestMinor > currentMinor
+				: latestPatch > currentPatch;
+	expect(dataBody.updateAvailable).toBe(latestIsNewer);
+	expect(dataBody.image).toBe("ghcr.io/hmziqagent/oxploy:v" + dataBody.latestVersion);
+	if (dataBody.updateAvailable) {
+		await expect(page.getByRole("main")).toContainText(dataBody.latestVersion + " is available.");
+	} else {
+		await expect(page.getByRole("main")).toContainText("This is the latest release.");
+	}
 });

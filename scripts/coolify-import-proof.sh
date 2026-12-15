@@ -107,7 +107,8 @@ APP_URL=http://127.0.0.1:$COOLIFY_PORT
 DB_USERNAME=coolify
 DB_PASSWORD=$COOLIFY_DB_PASSWORD
 DB_DATABASE=coolify
-DB_HOST=postgres
+DB_HOST=coolify-db
+REDIS_HOST=coolify-redis
 REDIS_PASSWORD=$REDIS_PASSWORD
 PUSHER_APP_ID=coolify
 PUSHER_APP_KEY=coolify
@@ -121,7 +122,7 @@ cat > "$WORK/coolify-compose.yml" <<EOF
 services:
   postgres:
     image: postgres:15-alpine
-    container_name: coolify-proof-db
+    container_name: coolify-db
     restart: "no"
     environment:
       POSTGRES_USER: coolify
@@ -137,7 +138,7 @@ services:
     networks: [coolify]
   redis:
     image: redis:7-alpine
-    container_name: coolify-proof-redis
+    container_name: coolify-redis
     restart: "no"
     command: ["redis-server", "--save", "20", "1", "--loglevel", "warning", "--requirepass", "$REDIS_PASSWORD"]
     volumes:
@@ -202,12 +203,14 @@ D compose -p coolifyproof -f "$WORK/coolify-compose.yml" pull >"$WORK/logs/cooli
 need "coolify images pulled ($COOLIFY_IMAGE)" "$?" "$(tail -n 5 $WORK/logs/coolify-pull.log)"
 D compose -p coolifyproof -f "$WORK/coolify-compose.yml" up -d >"$WORK/logs/coolify-up.log" 2>&1
 need "coolify compose up" "$?" "$(tail -n 10 $WORK/logs/coolify-up.log)"
+sleep 5
+echo "dns from coolify container: $(D exec coolify getent hosts coolify-redis coolify-db 2>&1 | tr '\n' ' ')"
 
 echo "== wait for Coolify HTTP readiness (up to ~15 min) =="
 COOL_OK=0
 COOL_CODE=""
 n=0
-while [ $n -lt 90 ]; do
+while [ $n -lt 60 ]; do
   COOL_CODE=$(curl -sS -m 8 -o "$WORK/logs/health.json" -w "%{http_code}" "http://127.0.0.1:$COOLIFY_PORT/api/v1/health" 2>/dev/null || echo 000)
   if [ "$COOL_CODE" != "200" ]; then
     COOL_CODE2=$(curl -sS -m 8 -o "$WORK/logs/health.json" -w "%{http_code}" "http://127.0.0.1:$COOLIFY_PORT/api/health" 2>/dev/null || echo 000)

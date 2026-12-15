@@ -217,6 +217,40 @@ fn ci_has_the_six_jobs_the_pr_checks_surface_reports() {
     }
 }
 
+/// The focused dispatch selector (P20+ lanes): `only` lets one workflow_dispatch
+/// run just the job group it asks for instead of the whole suite.
+#[test]
+fn workflow_dispatch_only_selects_the_job_groups() {
+    let text = workflow_text();
+    assert!(text.contains("only:"), "ci.yml has no only input for workflow_dispatch");
+    let lines: Vec<&str> = text.lines().collect();
+    for (job, group) in [
+        ("e2e", "e2e"),
+        ("browser", "browser"),
+        ("admin", "admin"),
+        ("lint", "lint"),
+        ("plan", "plan"),
+        ("check", "check"),
+        ("test", "test"),
+        ("billing", "billing"),
+        ("panel-update-proof", "proofs"),
+        ("coolify-import-proof", "proofs"),
+        ("browser-ssh", "browser-ssh"),
+    ] {
+        let block = job_block(&lines, job);
+        assert!(!block.is_empty(), "ci.yml has no {job} job");
+        assert!(
+            block.iter().any(|line| line.trim().starts_with("if:") && line.contains(group)),
+            "the `{job}` job does not honor the `{group}` group of `only`:
+{}",
+            block.join(
+                "
+"
+            )
+        );
+    }
+}
+
 /// P18.S10 / REL-008: the real-Coolify import proof runs only on manual
 /// dispatch (the test bed is too small for Coolify's PHP-FPM), through
 /// `scripts/coolify-import-proof.sh`, from a panel built in the same job
@@ -233,7 +267,9 @@ fn coolify_import_proof_job_runs_only_on_manual_dispatch() {
         job_ids(&text)
     );
     assert!(
-        block.iter().any(|line| line.trim() == "if: github.event_name == 'workflow_dispatch'"),
+        block
+            .iter()
+            .any(|line| line.trim().starts_with("if: github.event_name == 'workflow_dispatch'")),
         "the `coolify-import-proof` job must stay manual-only (workflow_dispatch); its block:\n{}",
         block.join("\n")
     );
@@ -272,7 +308,9 @@ fn browser_ssh_job_proves_the_suite_over_ssh_on_manual_dispatch() {
         job_ids(&text)
     );
     assert!(
-        block.iter().any(|line| line.trim() == "if: github.event_name == 'workflow_dispatch'"),
+        block
+            .iter()
+            .any(|line| line.trim().starts_with("if: github.event_name == 'workflow_dispatch'")),
         "the `browser-ssh` job must stay manual-only (workflow_dispatch); its block:\n{}",
         block.join("\n")
     );

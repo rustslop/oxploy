@@ -1195,6 +1195,109 @@ impl Env {
         }
         Ok(format!("{address}:5000"))
     }
+    /// Start a registry on the test network that refuses anyone without
+    /// credentials, whose htpasswd line is `htpasswd_line`
+    /// (`<user>:<bcrypt hash>`), and attach node A's daemon container to
+    /// that network as [`Env::start_registry_on_network`] does. Answers the
+    /// registry's `address:5000` and the name of the volume holding its
+    /// htpasswd file, which the caller removes when it is done: the volume
+    /// is how the file reaches a container of the host daemon without
+    /// either side knowing the other's filesystem.
+    ///
+    /// # Errors
+    ///
+    /// When there is no node B, the volume or containers cannot be started,
+    /// or the file cannot be written.
+    pub async fn start_auth_registry_on_network(
+        &self,
+        htpasswd_line: &str,
+    ) -> Result<(String, String), Failure> {
+        let network = self.network.clone().ok_or_else(|| Failure::new(NOT_TWO_NODES))?;
+        let host = self.host()?.clone();
+        let volume = format!("oxploy-e2e-{}-regauth", self.run_id);
+        crate::docker::create_volume(&host, &volume).await?;
+        let writer = crate::docker::start(
+            &host,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "regauth-write",
+                image: "busybox:stable",
+                env: Vec::new(),
+                cmd: vec!["sleep".to_owned(), "300".to_owned()],
+                privileged: false,
+                binds: vec![format!("{volume}:/auth")],
+                ports: Vec::new(),
+                network: None,
+                static_ip: None,
+                fixed_ports: false,
+            },
+        )
+        .await?;
+        self.note_started(&writer);
+        let written = crate::docker::exec(
+            &host,
+            &writer.name,
+            &[],
+            &["sh", "-c", &format!("printf '%s\\n' '{htpasswd_line}' > /auth/htpasswd")],
+        )
+        .await?;
+        if !written.succeeded() {
+            return Err(Failure::new(format!(
+                "writing the registry htpasswd file failed: {}",
+                written.output()
+            )));
+        }
+        let _ = host
+            .remove_container(
+                &writer.name,
+                Some(
+                    bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                        .force(true)
+                        .build(),
+                ),
+            )
+            .await;
+        let started = crate::docker::start(
+            &host,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "authregistry",
+                image: "registry:2",
+                env: vec![
+                    "REGISTRY_AUTH=htpasswd".to_owned(),
+                    "REGISTRY_AUTH_HTPASSWD_REALM=registry".to_owned(),
+                    "REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd".to_owned(),
+                ],
+                cmd: Vec::new(),
+                privileged: false,
+                binds: vec![format!("{volume}:/auth:ro")],
+                ports: Vec::new(),
+                network: Some(&network),
+                static_ip: None,
+                fixed_ports: false,
+            },
+        )
+        .await?;
+        self.note_started(&started);
+        let address = started.address.ok_or_else(|| {
+            Failure::new(format!("{} reported no address on {network}", started.name))
+        })?;
+        let dind = format!("oxploy-e2e-{}-dind", self.run_id);
+        let request = bollard::models::NetworkConnectRequest {
+            container: dind.clone(),
+            endpoint_config: None,
+        };
+        match host.connect_network(&network, request).await {
+            Ok(()) => {}
+            Err(error) => {
+                if !error.to_string().contains("already exists") {
+                    return Err(Failure::new(format!("node A could not join {network}: {error}")));
+                }
+            }
+        }
+        Ok((format!("{address}:5000"), volume))
+    }
+
     /// Node B's container name (`oxploy-e2e-<run id>-remote`), `None` on one node.
     #[must_use]
     pub fn remote_container(&self) -> Option<String> {

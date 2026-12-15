@@ -134,6 +134,7 @@ pub mod webserver_restore_logs;
 pub mod app_build_options;
 pub mod app_github_deploy;
 pub mod app_github_patch_repo;
+pub mod build_cache_remote;
 pub mod build_resource;
 pub mod image_auto_update;
 pub mod preview_deploy_log_path;
@@ -149,6 +150,10 @@ pub mod preview_public_no_secrets;
 pub mod preview_status_own;
 pub mod preview_teardown_race;
 pub mod server_bulk_actions;
+pub mod server_health_jobs;
+pub mod server_registries;
+pub mod swarm_resources;
+pub mod swarm_service_update_auth;
 pub mod terminal_controls;
 pub mod terminal_execute_bounds;
 pub mod terminal_resize;
@@ -892,6 +897,31 @@ pub fn all() -> Vec<Scenario> {
             "A command run through the API on node B is bounded to 64 KiB and ended when the API stops waiting",
             terminal_execute_bounds::run,
         ),
+        Scenario::two_nodes(
+            "swarm_resources",
+            "Swarm secrets and configs are created, rotated and removed, stacks listed and removed, services and tasks read, and a node updated, all on node B",
+            swarm_resources::run,
+        ),
+        Scenario::two_nodes(
+            "build_cache_remote",
+            "The build cache route answers the records of the named remote server and none of the panel host's",
+            build_cache_remote::run,
+        ),
+        Scenario::two_nodes(
+            "server_health_jobs",
+            "A filled disk alerts once and queues a recorded threshold cleanup; a stopped node alerts unreachable once and alerts recovered on return",
+            server_health_jobs::run,
+        ),
+        Scenario::two_nodes(
+            "server_registries",
+            "A private image pulls on node B with the registry credentials attached to that server, and no credential reaches the deploy log",
+            server_registries::run,
+        ),
+        Scenario::three_nodes(
+            "swarm_service_update_auth",
+            "A secret rotation stores the registry credentials of a private-image service, and draining its node moves the task to a node that pulls the image with them",
+            swarm_service_update_auth::run,
+        ),
     ]
 }
 
@@ -1090,6 +1120,11 @@ mod tests {
         expected.push("terminal_sessions");
         expected.push("terminal_resize");
         expected.push("terminal_execute_bounds");
+        expected.push("swarm_resources");
+        expected.push("build_cache_remote");
+        expected.push("server_health_jobs");
+        expected.push("server_registries");
+        expected.push("swarm_service_update_auth");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

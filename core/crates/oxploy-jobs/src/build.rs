@@ -1863,7 +1863,7 @@ mod tests {
         // image's own site (whose welcome page answered in its place).
         let (df, cfg) =
             static_build_files(".", "caddy:2-alpine", StaticServerKind::Caddy, false, None);
-        let (_, conf) = cfg.expect("non-SPA caddy writes a Caddyfile");
+        let (_, conf) = cfg.unwrap();
         assert!(conf.contains("root * /usr/share/caddy"), "{conf}");
         assert!(!conf.contains("try_files"), "non-SPA has no fallback: {conf}");
         assert!(df.contains("COPY . /usr/share/caddy"), "{df}");

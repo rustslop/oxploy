@@ -2010,29 +2010,25 @@ async fn stream_drawer_logs(
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                let inside = data_resolved
-                    .as_ref()
-                    .is_some_and(|base| path_resolves_inside(base, &full_path));
-                match inside.then(|| tokio::fs::read_to_string(&full_path)).transpose().await {
-                    Ok(Some(Ok(content))) => {
-                        let bytes = content.len() as u64;
-                        if bytes > offset {
-                            let new_content = &content[offset as usize..];
-                            if !new_content.is_empty() {
-                                if socket
-                                    .send(Message::Text(new_content.to_owned().into()))
-                                    .await
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                            offset = bytes;
-                        }
+                // Outside the data dir, unresolvable, or not created yet:
+                // read nothing, keep polling.
+                let content = match data_resolved.as_ref() {
+                    Some(base) if path_resolves_inside(base, &full_path) => {
+                        tokio::fs::read_to_string(&full_path).await.ok()
                     }
-                    // Outside the data dir, unresolvable, or not created yet:
-                    // keep polling, read nothing.
-                    Ok(None) | Ok(Some(Err(_))) | Err(_) => {}
+                    _ => None,
+                };
+                if let Some(content) = content {
+                    let bytes = content.len() as u64;
+                    if bytes > offset {
+                        let new_content = &content[offset as usize..];
+                        if !new_content.is_empty()
+                            && socket.send(Message::Text(new_content.to_owned().into())).await.is_err()
+                        {
+                            break;
+                        }
+                        offset = bytes;
+                    }
                 }
             }
             _ = ping_interval.tick() => {

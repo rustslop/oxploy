@@ -92,10 +92,17 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             )));
         };
         let done = wait_transfer(env, &api, &transfer_id).await?;
-        env.eq(
+        env.is(
             "the move completes",
-            done.get("status").and_then(Value::as_str).unwrap_or_default(),
-            "completed",
+            done.get("status").and_then(Value::as_str) == Some("completed"),
+            || {
+                format!(
+                    "status={:?} phase={:?} error={:?}",
+                    done.get("status"),
+                    done.get("phase"),
+                    done.get("error"),
+                )
+            },
         );
         env.assert_only_on(&app.service(), Node::B).await?;
         let on_b = read_marker(env, Node::B, &app.service()).await;

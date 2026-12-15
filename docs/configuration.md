@@ -135,6 +135,8 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | OXPLOY_OAUTH_{PROVIDER}_CLIENT_ID | unset | OAuth client id per provider, e.g. OXPLOY_OAUTH_GITHUB_CLIENT_ID (auth router) |
 | OXPLOY_OAUTH_{PROVIDER}_CLIENT_SECRET | unset | OAuth client secret per provider (auth router) |
 | STRIPE_WEBHOOK_SECRET | unset | Stripe webhook signature secret (billing router; billing is scheduled for removal at 1.0, decision O-2) |
+| OXPLOY_SMTP_ALLOW_PLAIN | unset (STARTTLS required) | Set to 1/true/yes to allow notification email over a plain unencrypted SMTP relay (notifications email channel) |
+| OXPLOY_TELEGRAM_API_BASE | https://api.telegram.org | Base URL of the Telegram Bot API for notification channels, or of a stand-in in tests (notifications telegram channel) |
 | TZ | container default (UTC) | Inherited by child processes for their own formatting. The instance-level timezone for cron and display is the `instance_timezone` setting (P16.S03), not this variable |
 | OXPLOY_RUNTIME_TARGET | swarm | What the local server runs on, `swarm` or `standalone`; anything else is the default (server/context.rs) |
 | OXPLOY_SSH_POOL_IDLE_SECS | 300 | Seconds a connection of the SSH pool no one uses stays open, a whole number above 0 (ssh/pool.rs) |

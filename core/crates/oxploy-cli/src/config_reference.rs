@@ -130,6 +130,18 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                               scheduled for removal at 1.0, decision O-2)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_SMTP_ALLOW_PLAIN",
+                default: "unset (STARTTLS required)",
+                description: "Set to 1/true/yes to allow notification email over a plain \
+                              unencrypted SMTP relay (notifications email channel)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_TELEGRAM_API_BASE",
+                default: "https://api.telegram.org",
+                description: "Base URL of the Telegram Bot API for notification channels, or \
+                              of a stand-in in tests (notifications telegram channel)",
+            },
+            RuntimeEnvVar {
                 name: "TZ",
                 default: "container default (UTC)",
                 description: "Inherited by child processes for their own formatting. The \

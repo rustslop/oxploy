@@ -2,11 +2,13 @@
 //!
 //! The domain is written to node B's Traefik config while node A's config has
 //! no entry for it. Provisioning node B through the API starts its proxy.
+//! The scenario then switches node B's proxy to Caddy (P09.S13, PRX-025):
+//! the container is replaced on B and the domain answers through it.
 
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::steps::{self, WHOAMI, WHOAMI_ANSWERS, add_domain, project};
 use crate::Failure;
@@ -120,6 +122,92 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         };
         env.is(
             "node B's proxy answers the domain",
+            code == 200 && body.contains(WHOAMI_ANSWERS),
+            || format!("status {code}, body {:?}", &body[..body.len().min(200)]),
+        );
+
+        env.section("Switch node B's proxy to Caddy (P09.S13)");
+        // The image pull and container replacement on B happen inside the
+        // request, so it gets minutes, not the default seconds.
+        let switched = api
+            .send(
+                reqwest::Method::POST,
+                &format!("servers/{}/proxy", server.id),
+                Some(json!({ "proxy_type": "caddy", "confirm": true }).to_string()),
+                Duration::from_mins(10),
+            )
+            .await?;
+        env.is(
+            "switching node B to Caddy is accepted",
+            (200..300).contains(&switched.code()),
+            || switched.problem(),
+        );
+        let switched_result: Value = switched.decode()?;
+        env.is(
+            "the switch replaced node B's proxy container",
+            switched_result["proxy_container_replaced"] == Value::Bool(true),
+            || format!("switch answered {switched_result}"),
+        );
+
+        env.section("Node B runs Caddy and routes through it");
+        let mut names = String::new();
+        for _ in 0..30 {
+            if let Ok(ps) = env
+                .host_exec(&b_container, &[], &["sh", "-c", "docker ps --format '{{.Names}}'"])
+                .await
+            {
+                names = ps.stdout;
+                if names.contains("oxploy-caddy") {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        env.is("node B runs oxploy-caddy", names.contains("oxploy-caddy"), || {
+            format!("docker ps on node B answered {names:?}")
+        });
+        env.is("node B no longer runs oxploy-traefik", !names.contains("oxploy-traefik"), || {
+            format!("docker ps on node B answered {names:?}")
+        });
+        let sites_b = format!("{}/caddy/sites", data_dir.display());
+        let on_sites_b = env
+            .host_exec(
+                &b_container,
+                &[],
+                &["sh", "-c", &format!("grep -rl {host} {sites_b} 2>/dev/null || true")],
+            )
+            .await;
+        env.is(
+            "node B's Caddy sites hold the domain",
+            on_sites_b
+                .as_ref()
+                .is_ok_and(|result| result.succeeded() && !result.stdout.trim().is_empty()),
+            || match &on_sites_b {
+                Err(error) => format!("grep on node B could not run: {error}"),
+                Ok(result) => format!("grep answered {:?}", result.output()),
+            },
+        );
+        let mut code = 0;
+        let mut body = String::new();
+        for _ in 0..30 {
+            match http.get(&url).header("host", &host).timeout(Duration::from_secs(10)).send().await
+            {
+                Ok(response) => {
+                    code = response.status().as_u16();
+                    body = response.text().await.unwrap_or_default();
+                }
+                Err(error) => {
+                    code = 0;
+                    body = error.to_string();
+                }
+            }
+            if code == 200 && body.contains(WHOAMI_ANSWERS) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        env.is(
+            "node B's Caddy answers the domain",
             code == 200 && body.contains(WHOAMI_ANSWERS),
             || format!("status {code}, body {:?}", &body[..body.len().min(200)]),
         );

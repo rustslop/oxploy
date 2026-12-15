@@ -1611,9 +1611,9 @@ impl Engine {
         let quoted = |variable: &str| {
             format!("\"$(cat {PROBE_PASSWORD_FILE} 2>/dev/null || echo \"${variable}\")\"")
         };
-        // The image's `redis-cli` speaks TLS. It is not given the CA: the certificate names the
-        // container and its server, not loopback.
-        let dragonfly_tls = if tls { "--tls --insecure " } else { "" };
+        // The image's `redis-cli` speaks TLS and verifies the server against the CA mounted
+        // beside its certificate: `--insecure` is not a flag this binary knows.
+        let dragonfly_tls = if tls { "--tls --cacert /etc/dragonfly/certs/ca.crt " } else { "" };
         // The image ships `curl`; the certificate names the container and its server, not loopback.
         let rustfs_scheme = if tls { "https" } else { "http" };
         let rustfs_insecure = if tls { "k" } else { "" };

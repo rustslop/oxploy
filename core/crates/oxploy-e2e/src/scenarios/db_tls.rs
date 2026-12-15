@@ -83,6 +83,23 @@ async fn tls_database(
     env.is(&format!("{}: the TLS deploy ends done", kind.as_str()), done, || {
         String::from("it did not end done; its probe is part of the deploy")
     });
+    if !done {
+        let logs = env.container_logs(name, 40).await.unwrap_or_default();
+        env.is(&format!("{}: diagnostic container logs", kind.as_str()), false, || logs);
+        let shown = env
+            .exec_in(
+                name,
+                &[],
+                &[
+                    "sh",
+                    "-c",
+                    "ls -la /etc/postgresql/certs /etc/dragonfly/certs /etc/clickhouse-server/certs /etc/mysql/certs 2>&1 | head -30",
+                ],
+            )
+            .await
+            .unwrap_or_default();
+        env.is(&format!("{}: diagnostic certs listing", kind.as_str()), false, || shown.output());
+    }
     let (ca, connection) = ca_and_connection(env, api, kind, &id).await?;
     Ok((id, ca, connection))
 }
@@ -145,7 +162,7 @@ async fn dragonfly_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Res
         .exec_in(
             "tls-dragonfly",
             std::slice::from_ref(&auth),
-            &["redis-cli", "--tls", "--insecure", "ping"],
+            &["redis-cli", "--tls", "--cacert", "/etc/dragonfly/certs/ca.crt", "ping"],
         )
         .await
         .unwrap_or_default();
@@ -250,6 +267,25 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
         || format!("it was {internal}"),
     );
     let ca_b64 = BASE64.encode(ca.as_bytes());
+    if let Some(docker) = env.inner() {
+        if let Ok(Some(cid)) = env.container("tls-libsql-tls").await {
+            if let Ok(inspect) = docker
+                .inspect_container(&cid, None::<bollard::query_parameters::InspectContainerOptions>)
+                .await
+            {
+                let nets: Vec<String> = inspect
+                    .network_settings
+                    .and_then(|settings| settings.networks)
+                    .map(|networks| networks.keys().cloned().collect())
+                    .unwrap_or_default();
+                env.is(
+                    "the listener is on oxploy-network (diagnostic)",
+                    nets.iter().any(|net| net == "oxploy-network"),
+                    || format!("listener networks: {nets:?}"),
+                );
+            }
+        }
+    }
     let written = libsql_https(env, "tls-libsql-tls", &ca_b64, "create table keeps(x int)").await;
     env.is("a statement over https creates the table", written.contains("\"ok\""), || {
         written.clone()

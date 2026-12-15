@@ -86,6 +86,15 @@ async fn clickhouse(env: &mut Env, api: &ApiClient, environment: &str) -> Result
 
     let changed = api.change_database_password(DatabaseKind::Clickhouse, &id, "Chan\\ged1").await?;
     accepted("the backslash password change", &changed)?;
+    let users = env
+        .exec_in(name, &[], &["sh", "-c", "cat /etc/clickhouse-server/users.d/default-user.xml"])
+        .await
+        .unwrap_or_default();
+    env.is(
+        "the users.d file holds the changed password (diagnostic)",
+        users.stdout.contains("Chan\\ged1"),
+        || users.output(),
+    );
     let healthy = healthy_again(env, name).await;
     env.is("the container is healthy again with no deploy", healthy, || {
         String::from("it did not read healthy within a minute of the change")

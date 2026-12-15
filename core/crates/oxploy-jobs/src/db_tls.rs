@@ -158,6 +158,13 @@ async fn locate(
             names.push(listener);
         }
     }
+    // Loopback, which the container's own health probe and clients on the host use: without it
+    // a verifying client that dials 127.0.0.1 or localhost fails the certificate, however sound.
+    for loopback in ["localhost", "127.0.0.1"] {
+        if !names.iter().any(|name| name == loopback) {
+            names.push(loopback.to_owned());
+        }
+    }
     Ok(Located { server_id, names, key })
 }
 

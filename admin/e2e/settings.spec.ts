@@ -93,16 +93,22 @@ test("Branding uploads and removes a logo, and a reset restores the panel look",
 	await page.getByRole("button", { name: "Reset all branding" }).click();
 	await page.getByLabel("Type reset to confirm").fill("reset");
 	await page.getByRole("button", { name: "Reset branding" }).click();
-	// One healthy read says all three: the name is the default, no
-	// logo stands (absent, as after a reset, reads as none), and nothing is
-	// configured. Requiring the name in the same read keeps an error answer
-	// from passing for a reset.
+	// The reset end-state on the authenticated read (the same stored
+	// settings the public read serves, without that route's governor): the
+	// default name, no logo, nothing configured. A healthy read is required
+	// in the same response, so an error answer cannot pass for a reset.
 	await expect
 		.poll(
 			async () => {
-				const branding = await publicBranding();
+				const answer = await page.request.get(`${stack.url}/api/v1/whitelabel`, {
+					timeout: 10_000,
+				});
+				const branding = (await answer.json().catch(() => null)) as
+					| { app_name?: string; logo_url?: string | null; configured?: boolean }
+					| null;
 				return (
-					branding.app_name === "Oxploy" &&
+					answer.ok() &&
+					branding?.app_name === "Oxploy" &&
 					(branding.logo_url ?? null) === null &&
 					(branding.configured ?? false) === false
 				);

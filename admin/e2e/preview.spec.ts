@@ -185,13 +185,22 @@ test("a pull request preview is created by its webhook and redeployed from the p
 		await expect.poll(previewStatus, { timeout: 180_000 }).toBe("running");
 		expect(previewId, "the preview row stands").toBeTruthy();
 
-		const served = await page.request.get(stack.proxy! + "/", {
-			headers: { Host: "7.browser-preview.e2e.test" },
-			timeout: 15_000,
-		});
-		const servedText = await served.text();
-		expect(served.ok(), servedText).toBe(true);
-		expect(servedText).toContain("oxploy-e2e first");
+		// Through the proxy the preview answers once its route stands.
+		await expect
+			.poll(
+				async () => {
+					const answer = await page.request
+						.get(stack.proxy! + "/", {
+							headers: { Host: "7.browser-preview.e2e.test" },
+							timeout: 15_000,
+						})
+						.catch(() => null);
+					if (!answer || !answer.ok()) return false;
+					return (await answer.text()).includes("oxploy-e2e first");
+				},
+				{ timeout: 120_000 },
+			)
+		.toBe(true);
 
 		// The Preview tab lists the preview, and its Redeploy button builds it again.
 		await page.getByRole("tab", { name: "Preview", exact: true }).click({ timeout: 30_000 });

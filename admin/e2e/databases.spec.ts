@@ -345,6 +345,7 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 		timeout: 30_000,
 	});
 	// The TLS line and the connection strings stand on the General tab.
+	await page.getByRole("button", { name: "General", exact: true }).click({ timeout: 30_000 });
 	await expect(page.getByText(/TLS: require\./)).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByText(/sslmode=require/).first()).toBeVisible({ timeout: 30_000 });
 

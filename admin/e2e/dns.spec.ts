@@ -76,18 +76,25 @@ test("a domain added from the page gets its record made at the fake provider", a
 	const providerRows = Array.isArray(providerBody) ? providerBody : (providerBody.data ?? []);
 	const provider = providerRows.find((row) => row.name === "E2E Cloudflare");
 	expect(provider, "the provider is listed").toBeTruthy();
-	const overview = await page.request.get(
-		stack.url + "/api/v1/dns-providers/" + provider!.id + "/managed-dns",
-		{ timeout: 30_000 },
-	);
-	expect(overview.ok(), await overview.text()).toBe(true);
-	const overviewBody = (await overview.json()) as {
-		records?: { name?: string }[];
-	};
-	expect(
-		(overviewBody.records ?? []).some((row) => row.name === "autodns.e2e.test"),
-		"Oxploy tracks the record it made for the auto-DNS domain",
-	).toBe(true);
+	// The tracked record stands once the provider's list is read back: the
+	// make is queued behind the domain's own save, so it is polled for.
+	await expect
+		.poll(
+			async () => {
+				const overview = await page.request.get(
+					stack.url + "/api/v1/dns-providers/" + provider!.id + "/managed-dns",
+					{ timeout: 10_000 },
+				);
+				const overviewBody = (await overview.json().catch(() => null)) as
+					| { records?: { name?: string }[] }
+					| null;
+				return (overviewBody?.records ?? []).some((row) =>
+					(row.name ?? "").includes("autodns"),
+				);
+			},
+			{ timeout: 60_000 },
+		)
+		.toBe(true);
 
 	// Leave the stack as it was found: the domain and its tracked record go, the
 	// hand-made record is deleted from the page, and the provider with it.

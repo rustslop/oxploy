@@ -83,27 +83,6 @@ async fn tls_database(
     env.is(&format!("{}: the TLS deploy ends done", kind.as_str()), done, || {
         String::from("it did not end done; its probe is part of the deploy")
     });
-    if kind == DatabaseKind::Libsql
-        && let Some(docker) = env.inner()
-    {
-        let listed = docker
-            .list_containers(Some(
-                bollard::query_parameters::ListContainersOptionsBuilder::default()
-                    .all(true)
-                    .build(),
-            ))
-            .await
-            .unwrap_or_default();
-        let found: Vec<String> = listed
-            .iter()
-            .map(|container| format!("{:?} state={:?}", container.names, container.state))
-            .collect();
-        env.is(
-            "the containers right after the libsql deploy (diagnostic)",
-            found.iter().any(|entry| entry.contains("tls-libsql-tls")),
-            || found.join("; "),
-        );
-    }
     if !done {
         let status = api.database_status(kind, &id).await.unwrap_or_default();
         let state = match (env.inner(), env.container(name).await) {
@@ -345,40 +324,6 @@ async fn libsql_https(env: &Env, host: &str, ca_b64: &str, sql: &str) -> String 
 /// LibSQL: HTTPS through its listener, and a replica with TLS on following it (P07.S21, S22).
 async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result<(), Failure> {
     env.section("libsql: TLS through its listener");
-    // Hear what happens to the listener container from the daemon's own events: created by
-    // the deploy, checked, and then gone without a trace in the container list.
-    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    if let Some(docker) = env.inner() {
-        use futures_util::StreamExt as _;
-        let docker = docker.clone();
-        let heard = heard.clone();
-        let since = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or_default(|span| span.as_secs().to_string());
-        tokio::spawn(async move {
-            let mut stream = docker.events(Some(
-                bollard::query_parameters::EventsOptionsBuilder::default().since(&since).build(),
-            ));
-            while let Some(event) = stream.next().await {
-                let Ok(event) = event else { continue };
-                if let Some(actor) = event.actor {
-                    let name = actor
-                        .attributes
-                        .and_then(|attributes| attributes.get("name").cloned())
-                        .unwrap_or_default();
-                    if name.contains("libsql")
-                        && let Ok(mut held) = heard.lock()
-                    {
-                        held.push(format!(
-                            "{} {name} {}",
-                            event.action.as_deref().unwrap_or_default(),
-                            actor.id.as_deref().unwrap_or_default()
-                        ));
-                    }
-                }
-            }
-        });
-    }
     let (id, ca, connection) =
         tls_database(env, api, DatabaseKind::Libsql, "tls-libsql", environment).await?;
     let internal = connection["internal_url"].as_str().unwrap_or_default().to_owned();
@@ -388,88 +333,7 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
         || format!("it was {internal}"),
     );
     let ca_b64 = BASE64.encode(ca.as_bytes());
-    if let Some(docker) = env.inner() {
-        let listed = docker
-            .list_containers(Some(
-                bollard::query_parameters::ListContainersOptionsBuilder::default()
-                    .all(true)
-                    .build(),
-            ))
-            .await
-            .unwrap_or_default();
-        let found: Vec<String> = listed
-            .iter()
-            .map(|container| format!("{:?} state={:?}", container.names, container.state))
-            .collect();
-        env.is(
-            "the libsql containers (diagnostic)",
-            found.iter().any(|entry| entry.contains("tls-libsql-tls")),
-            || found.join("; "),
-        );
-        let listener_logs = env.container_logs("tls-libsql-tls", 20).await;
-        env.is("the listener logs (diagnostic)", listener_logs.is_ok(), || match &listener_logs {
-            Ok(logs) => logs.clone(),
-            Err(error) => error.message.clone(),
-        });
-    }
-    {
-        let heard_now = heard.lock().map_or_default(|held| held.clone());
-        env.is(
-            "the listener events (diagnostic)",
-            !heard_now
-                .iter()
-                .any(|entry| entry.starts_with("destroy ") || entry.starts_with("die ")),
-            || heard_now.join("; "),
-        );
-        if env.container("tls-libsql-tls").await.ok().flatten().is_none() {
-            let log_tail = async {
-                let list = api.get("deployments").await.ok()?;
-                let decoded = list.decode::<Value>().ok()?;
-                let rows = match &decoded {
-                    Value::Array(rows) => rows.clone(),
-                    Value::Object(map) => {
-                        map.get("data").and_then(Value::as_array).cloned().unwrap_or_default()
-                    }
-                    _ => return None,
-                };
-                let row = rows.iter().find(|row| {
-                    row["title"].as_str().is_some_and(|title| title.contains("tls-libsql"))
-                })?;
-                let log_path = row["log_path"].as_str().unwrap_or_default().to_owned();
-                let body = std::fs::read_to_string(&log_path).ok()?;
-                Some(format!(
-                    "{log_path}: {}",
-                    body.chars()
-                        .rev()
-                        .take(2500)
-                        .collect::<String>()
-                        .chars()
-                        .rev()
-                        .collect::<String>()
-                ))
-            }
-            .await
-            .unwrap_or_default();
-            env.is("the libsql deployment log (diagnostic)", false, || log_tail);
-        }
-    }
     let written = libsql_https(env, "tls-libsql-tls", &ca_b64, "create table keeps(x int)").await;
-    if !written.contains("\"ok\"") {
-        let dns = env
-            .run_once(
-                "oxploy-network",
-                "python:3-alpine",
-                &[
-                    "python3",
-                    "-c",
-                    "import socket; print(socket.getaddrinfo('tls-libsql-tls', 8443)); print(open('/etc/resolv.conf').read())",
-                ],
-                &[],
-            )
-            .await
-            .unwrap_or_default();
-        env.is("the listener DNS (diagnostic)", false, || dns);
-    }
     env.is("a statement over https creates the table", written.contains("\"ok\""), || {
         written.clone()
     });
@@ -515,35 +379,6 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
         let listener_logs =
             env.container_logs("tls-libsql-replica-tls", 20).await.unwrap_or_default();
         env.is("the replica listener logs (diagnostic)", false, || listener_logs);
-        let cert_path = env.data_dir().join("databases/tls-libsql/tls/server.crt");
-        let cert_sans = match std::process::Command::new("openssl")
-            .args(["x509", "-in"])
-            .arg(&cert_path)
-            .args(["-noout", "-subject", "-ext", "subjectAltName"])
-            .output()
-        {
-            Ok(out) => format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ),
-            Err(error) => format!("openssl unavailable: {error}"),
-        };
-        env.is("the primary certificate names (diagnostic)", false, || cert_sans);
-        let probe = env
-            .run_once(
-                "oxploy-network",
-                "python:3-alpine",
-                &[
-                    "python3",
-                    "-c",
-                    "import base64,os,ssl,socket; open('/tmp/ca.crt','wb').write(base64.b64decode(os.environ['CA_B64'])); ctx=ssl.create_default_context(cafile='/tmp/ca.crt'); s=ctx.wrap_socket(socket.create_connection(('tls-libsql',5001),timeout=10),server_hostname='tls-libsql'); print(s.getpeercert().get('subjectAltName')); print('CONNECTED')",
-                ],
-                &[format!("CA_B64={ca_b64}")],
-            )
-            .await
-            .unwrap_or_default();
-        env.is("a verifying TLS connect to the primary port (diagnostic)", false, || probe);
     }
     delete_database(env, api, DatabaseKind::Libsql, &replica_id, "tls-libsql-replica").await?;
     delete_database(env, api, DatabaseKind::Libsql, &id, "tls-libsql").await

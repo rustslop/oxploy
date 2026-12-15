@@ -112,7 +112,7 @@ REDIS_PASSWORD=$REDIS_PASSWORD
 PUSHER_APP_ID=coolify
 PUSHER_APP_KEY=coolify
 PUSHER_APP_SECRET=$PUSHER_SECRET
-ROOT_USERNAME=Root User
+ROOT_USERNAME=RootUser
 ROOT_USER_EMAIL=root@coolify-proof.test
 ROOT_USER_PASSWORD=$ROOT_USER_PASSWORD
 REGISTRY_URL=docker.io
@@ -209,6 +209,10 @@ COOL_CODE=""
 n=0
 while [ $n -lt 90 ]; do
   COOL_CODE=$(curl -sS -m 8 -o "$WORK/logs/health.json" -w "%{http_code}" "http://127.0.0.1:$COOLIFY_PORT/api/v1/health" 2>/dev/null || echo 000)
+  if [ "$COOL_CODE" != "200" ]; then
+    COOL_CODE2=$(curl -sS -m 8 -o "$WORK/logs/health.json" -w "%{http_code}" "http://127.0.0.1:$COOLIFY_PORT/api/health" 2>/dev/null || echo 000)
+    if [ "$COOL_CODE2" = "200" ]; then COOL_CODE=200; fi
+  fi
   if [ "$COOL_CODE" = "200" ]; then COOL_OK=1; break; fi
   if [ $((n % 6)) = 5 ]; then
     echo "still waiting ($n): health code=$COOL_CODE body=$(head -c 200 $WORK/logs/health.json 2>/dev/null)"
@@ -217,7 +221,7 @@ while [ $n -lt 90 ]; do
   n=$((n+1)); sleep 10
 done
 echo "coolify health: code=$COOL_CODE body=$(cat $WORK/logs/health.json 2>/dev/null | head -c 300)"
-need "real Coolify answers /api/v1/health" "$COOL_OK" "code=$COOL_CODE; logs above"
+need "real Coolify answers /api/v1/health" "$((1-COOL_OK))" "code=$COOL_CODE; logs above"
 D inspect coolify --format 'image={{.Config.Image}} created={{.Created}}' 2>&1 | tee "$WORK/logs/coolify-image.txt"
 D exec coolify php -r 'echo "php ok\n";' >/dev/null 2>&1
 check "coolify container php runs" "$?" "docker exec php failed"
@@ -400,7 +404,7 @@ while [ $n -lt 30 ]; do
   if D exec oxploy-proof-pg pg_isready -U oxploy >/dev/null 2>&1; then PG_OK=1; break; fi
   n=$((n+1)); sleep 2
 done
-need "oxploy postgres ready" "$PG_OK" "pg_isready never succeeded"
+need "oxploy postgres ready" "$((1-PG_OK))" "pg_isready never succeeded"
 
 echo "== swarm + overlay network (panel deploys) =="
 if D swarm init --advertise-addr 127.0.0.1 >"$WORK/logs/swarm.log" 2>&1; then
@@ -429,7 +433,7 @@ while [ $n -lt 60 ]; do
   if ! kill -0 "$PANEL_PID" 2>/dev/null; then break; fi
   n=$((n+1)); sleep 2
 done
-need "panel healthy" "$PANEL_OK" "panel log: $(tail -n 10 $WORK/logs/panel.log)"
+need "panel healthy" "$((1-PANEL_OK))" "panel log: $(tail -n 10 $WORK/logs/panel.log)"
 "$BIN" setup-admin --email admin@oxproof.test --password "OxProofPass1!" --database-url "$OXDB" >"$WORK/logs/setup-admin.log" 2>&1
 need "setup-admin" "$?" "$(tail -n 5 $WORK/logs/setup-admin.log)"
 JAR="$WORK/logs/cookies.txt"
@@ -588,10 +592,10 @@ def try_psql(cid, user, password=None, tcp=False):
     cmd = ["docker", "exec"]
     if password:
         cmd += ["-e", "PGPASSWORD=%s" % password]
-    cmd += [cid, "psql", "-U", user, "-d", "coolapp", "-Atc",
-            "CREATE TABLE IF NOT EXISTS import_proof(msg text); DELETE FROM import_proof; INSERT INTO import_proof VALUES ('from-coolify-import'); SELECT msg FROM import_proof;"]
+    cmd += [cid, "psql", "-U", user, "-d", "coolapp"]
     if tcp:
         cmd += ["-h", "127.0.0.1"]
+    cmd += ["-Atc", "CREATE TABLE IF NOT EXISTS import_proof(msg text); DELETE FROM import_proof; INSERT INTO import_proof VALUES ('from-coolify-import'); SELECT msg FROM import_proof;"]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     return r.returncode == 0 and "from-coolify-import" in r.stdout, (r.stdout + r.stderr).strip()[:300]
 

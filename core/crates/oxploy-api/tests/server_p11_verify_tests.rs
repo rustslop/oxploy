@@ -2882,7 +2882,13 @@ async fn ws_read_until(socket: &mut TestSocket, needle: &str, wait: std::time::D
 }
 
 async fn ws_close(mut socket: TestSocket) {
+    // Send the close frame and take the server's reply before dropping
+    // the socket: dropped at once, the stream can end before the server
+    // reads the frame, and it then audits "the connection was lost"
+    // instead of "closed by the client".
+    use futures_util::StreamExt as _;
     let _ = socket.close(None).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), socket.next()).await;
 }
 
 fn run_tty_container(clean: &mut DockerCleanup, name: &str) -> String {

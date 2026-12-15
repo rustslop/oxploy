@@ -1143,7 +1143,7 @@ umask 077
 mkdir -p "$HOME/.ssh"
 f="$HOME/.ssh/authorized_keys"
 touch "$f"
-key=__KEY__
+key="__KEY__"
 lock=0
 if command -v flock >/dev/null 2>&1; then
     exec 9>"$f.oxploy.lock"
@@ -1414,6 +1414,14 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authorize_key_script_quotes_the_key_it_lets_in() {
+        // The key line holds spaces ("ssh-ed25519 AAAA... oxploy-import"):
+        // unquoted, the shell would run the blob as a command instead of
+        // assigning it.
+        assert!(AUTHORIZE_KEY.contains("key=\"__KEY__\""), "{AUTHORIZE_KEY}");
+    }
 
     #[test]
     fn fingerprint_matches_ssh_keygen() {

@@ -51,13 +51,12 @@ fn refused_literal_host(host: &str) -> bool {
 ///
 /// A config error naming the refusal, never the URL: a webhook URL is
 /// itself a credential and must not reach a log through an error.
-pub(crate) fn check_outbound_url(channel: &str, raw: &str) -> Result<(), NotificationError> {
+pub fn check_outbound_url(channel: &str, raw: &str) -> Result<(), NotificationError> {
     let refuse = |why: &str| {
         Err(NotificationError::config(channel, format!("destination URL refused: {why}")))
     };
-    let url = match reqwest::Url::parse(raw.trim()) {
-        Ok(url) => url,
-        Err(_) => return refuse("it is not a URL"),
+    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
+        return refuse("it is not a URL");
     };
     if !matches!(url.scheme(), "http" | "https") {
         return refuse("only http and https can be notification destinations");

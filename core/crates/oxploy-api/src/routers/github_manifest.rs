@@ -80,12 +80,15 @@ fn wants_html(headers: &HeaderMap) -> bool {
 /// Where a browser navigation is sent instead of a JSON document: the Git
 /// Providers page, whose GitHub App section says what became of the App and
 /// of its installation (P17.S19, UI-037).
-fn git_providers_redirect(state: &AppState) -> Response {
-    let panel = state.config.admin_url().trim_end_matches('/');
-    let location = format!("{panel}/#/dashboard/settings/git-providers");
-    let value = HeaderValue::from_str(&location)
-        .unwrap_or_else(|_| HeaderValue::from_static("/#/dashboard/settings/git-providers"));
-    (StatusCode::SEE_OTHER, [(header::LOCATION, value)]).into_response()
+fn git_providers_redirect() -> Response {
+    // Relative to the origin the browser is on: the panel's public URL can
+    // differ from the request host (a test stack, an alias or a health URL),
+    // and the SPA route is the same hash path on every origin.
+    (
+        StatusCode::SEE_OTHER,
+        [(header::LOCATION, HeaderValue::from_static("/#/dashboard/settings/git-providers"))],
+    )
+        .into_response()
 }
 
 /// Check the state of a step: signed, still valid, issued for this provider
@@ -540,7 +543,7 @@ pub async fn manifest_callback(
     tracing::info!(provider = %id, app_id, "a GitHub App was made from a manifest and stored");
 
     if wants_html(&headers) {
-        return Ok(git_providers_redirect(&state));
+        return Ok(git_providers_redirect());
     }
     Ok(Json(ManifestMade {
         ok: true,
@@ -698,7 +701,7 @@ pub async fn manifest_installed(
             )));
         };
         if wants_html(&headers) {
-            return Ok(git_providers_redirect(&state));
+            return Ok(git_providers_redirect());
         }
         return Ok(Json(ManifestInstalled {
             ok: true,
@@ -770,7 +773,7 @@ pub async fn manifest_installed(
     tracing::info!(provider = %id, installation, "a GitHub App was installed");
 
     if wants_html(&headers) {
-        return Ok(git_providers_redirect(&state));
+        return Ok(git_providers_redirect());
     }
     Ok(Json(ManifestInstalled {
         ok: true,

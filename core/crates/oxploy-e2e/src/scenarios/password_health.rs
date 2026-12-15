@@ -12,7 +12,7 @@ use futures_util::future::BoxFuture;
 
 use super::steps::{
     DB_PASSWORD, accepted, delete_database, deploy_database, project, project_environment,
-    wait_database_done,
+    wait_database_done, wait_database_redeployed,
 };
 use crate::Failure;
 use crate::api::{ApiClient, CreateDatabase, DatabaseKind};
@@ -191,7 +191,7 @@ async fn mysql_first_password(
     env.is("the unescaped password is refused", !escaped.succeeded(), || escaped.output());
     let response = api.rebuild_database(DatabaseKind::Mysql, &id, Duration::from_mins(15)).await?;
     accepted("the mysql redeploy", &response)?;
-    let done = wait_database_done(env, api, DatabaseKind::Mysql, &id).await;
+    let done = wait_database_redeployed(env, api, DatabaseKind::Mysql, &id).await;
     env.is("the redeploy ends done", done, || String::from("it did not end done"));
     let (argv, _owned) = query(app_password, "select x from keeps");
     let cmd: Vec<&str> = argv.iter().map(String::as_str).collect();

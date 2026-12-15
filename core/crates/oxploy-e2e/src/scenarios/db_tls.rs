@@ -108,7 +108,14 @@ async fn tls_database(
         env.is(&format!("{}: diagnostic container logs", kind.as_str()), false, || logs);
         let deployment = async {
             let list = api.get("deployments").await.ok()?;
-            let Value::Array(rows) = list.decode::<Value>().ok()? else { return None };
+            let decoded = list.decode::<Value>().ok()?;
+            let rows = match &decoded {
+                Value::Array(rows) => rows.clone(),
+                Value::Object(map) => {
+                    map.get("data").and_then(Value::as_array).cloned().unwrap_or_default()
+                }
+                _ => return None,
+            };
             let row = rows
                 .iter()
                 .find(|row| row["title"].as_str().is_some_and(|title| title.contains(name)))?;
@@ -308,35 +315,31 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
     );
     let ca_b64 = BASE64.encode(ca.as_bytes());
     if let Some(docker) = env.inner() {
-        if let Ok(Some(cid)) = env.container("tls-libsql-tls").await {
-            if let Ok(inspect) = docker
-                .inspect_container(&cid, None::<bollard::query_parameters::InspectContainerOptions>)
-                .await
-            {
-                let nets: Vec<String> = inspect
-                    .network_settings
-                    .and_then(|settings| settings.networks)
-                    .map(|networks| networks.keys().cloned().collect())
-                    .unwrap_or_default();
-                let running =
-                    inspect.state.as_ref().and_then(|state| state.running).unwrap_or(false);
-                let exit_code =
-                    inspect.state.as_ref().and_then(|state| state.exit_code).unwrap_or(-1);
-                env.is(
-                    "the listener is on oxploy-network (diagnostic)",
-                    nets.iter().any(|net| net == "oxploy-network"),
-                    || format!("listener networks: {nets:?} running={running} exit={exit_code}"),
-                );
-                env.is("the listener is running (diagnostic)", running, || {
-                    format!("running={running} exit={exit_code}")
-                });
-                let listener_logs =
-                    env.container_logs("tls-libsql-tls", 20).await.unwrap_or_default();
-                env.is("the listener logs (diagnostic)", listener_logs.is_empty(), || {
-                    listener_logs
-                });
-            }
-        }
+        let listed = docker
+            .list_containers(Some(
+                bollard::query_parameters::ListContainersOptionsBuilder::default()
+                    .all(true)
+                    .build(),
+            ))
+            .await
+            .unwrap_or_default();
+        let found: Vec<String> = listed
+            .iter()
+            .filter(|container| {
+                container
+                    .names
+                    .as_ref()
+                    .is_some_and(|names| names.iter().any(|name| name.contains("libsql")))
+            })
+            .map(|container| format!("{:?} state={:?}", container.names, container.state))
+            .collect();
+        env.is(
+            "the libsql containers (diagnostic)",
+            found.iter().any(|entry| entry.contains("tls-libsql-tls")),
+            || found.join("; "),
+        );
+        let listener_logs = env.container_logs("tls-libsql-tls", 20).await.unwrap_or_default();
+        env.is("the listener logs (diagnostic)", listener_logs.is_empty(), || listener_logs);
     }
     let written = libsql_https(env, "tls-libsql-tls", &ca_b64, "create table keeps(x int)").await;
     if !written.contains("\"ok\"") {

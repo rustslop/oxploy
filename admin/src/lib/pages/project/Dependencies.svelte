@@ -83,13 +83,13 @@
 		// was asked, so one database otherwise arrives once per environment and
 		// the options' duplicate values break the form's keyed render (found in
 		// CI: the form froze on Loading… with each_key_duplicate in the console).
-		return out.filter(
-			(service, at) =>
-				out.findIndex(
-					(other) =>
-						other.type === service.type && other.engine === service.engine && other.id === service.id,
-				) === at,
-		);
+		const seen = new Set<string>();
+		return out.filter((service) => {
+			const key = `${service.type}:${service.type === "database" ? service.engine : ""}:${service.id}`;
+			if (seen.has(key)) return false;
+			seen.add(key);
+			return true;
+		});
 	});
 
 	function label(service: ProjectService): string {

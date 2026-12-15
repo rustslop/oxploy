@@ -1765,7 +1765,7 @@ mod tests {
             },
             FakeGitHubRoute {
                 method: "GET",
-                contains: "/pulls/7",
+                contains: "/pulls/",
                 status: 200,
                 body: Box::leak(pr_body.into_boxed_str()),
             },

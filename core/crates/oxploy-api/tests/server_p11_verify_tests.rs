@@ -3392,7 +3392,7 @@ impl P11dSshMachine {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("authorized_keys"), public_key).unwrap();
         let dockerfile = if with_dockerd {
-            "FROM docker:dind\nRUN apk add --no-cache openssh-server\nRUN ssh-keygen -A\nRUN mkdir -p /root/.ssh && chmod 700 /root/.ssh\nCOPY authorized_keys /root/.ssh/authorized_keys\nRUN chmod 600 /root/.ssh/authorized_keys\nCMD [\"sh\", \"-c\", \"/usr/sbin/sshd -E /var/log/sshd.log -o PermitRootLogin=prohibit-password -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowStreamLocalForwarding=yes -o AllowTcpForwarding=yes; exec /usr/local/bin/dockerd-entrypoint.sh --tls=false --insecure-registry=172.16.0.0/12 --insecure-registry=10.0.0.0/8 --insecure-registry=192.168.0.0/16\"]\n"
+            "FROM docker:28-dind\nRUN apk add --no-cache openssh-server\nRUN ssh-keygen -A\nRUN mkdir -p /root/.ssh && chmod 700 /root/.ssh\nCOPY authorized_keys /root/.ssh/authorized_keys\nRUN chmod 600 /root/.ssh/authorized_keys\nCMD [\"sh\", \"-c\", \"/usr/sbin/sshd -E /var/log/sshd.log -o PermitRootLogin=prohibit-password -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowStreamLocalForwarding=yes -o AllowTcpForwarding=yes; exec /usr/local/bin/dockerd-entrypoint.sh --tls=false --insecure-registry=172.16.0.0/12 --insecure-registry=10.0.0.0/8 --insecure-registry=192.168.0.0/16\"]\n"
         } else {
             "FROM alpine:3.21\nRUN apk add --no-cache openssh-server openssh-client\nRUN ssh-keygen -A\nRUN mkdir -p /root/.ssh && chmod 700 /root/.ssh\nCOPY authorized_keys /root/.ssh/authorized_keys\nRUN chmod 600 /root/.ssh/authorized_keys\nCMD [\"/usr/sbin/sshd\", \"-D\", \"-E\", \"/var/log/sshd.log\", \"-o\", \"PermitRootLogin=prohibit-password\", \"-o\", \"PasswordAuthentication=no\", \"-o\", \"KbdInteractiveAuthentication=no\"]\n"
         };
@@ -3641,6 +3641,21 @@ async fn p11d_transfer_body() {
         )
         .await;
     });
+
+    // The check the job will make of the target, called directly first:
+    // its exact error (if any) is the difference between the target's
+    // import_check and a generic 500 from the route.
+    match oxploy_infra::server::transfer::import_check(&target.db, "srv-transfer", &target_org)
+        .await
+    {
+        Ok(check) => oxploy_test_support::containers::say(&format!(
+            "p11d-transfer: direct import_check ok, export {}",
+            check.export_id
+        )),
+        Err(error) => oxploy_test_support::containers::say(&format!(
+            "p11d-transfer: direct import_check failed: {error}"
+        )),
+    }
 
     // The route queues the transfer; the job then runs it, as the queued
     // worker would.

@@ -9,10 +9,12 @@
 //! The sink runs on node B because the drain runs there: it is published
 //! on the loopback of node B's network namespace, where the drain's
 //! host-network container reaches it, and the runner reads what it took
-//! from its Docker log. New Relic gets a second, TLS sink: the nrlogs
-//! plugin dials TLS whatever its config says, so no plain-HTTP sink can
-//! ever take its POSTs (OBS-015); the drain is told not to verify the
-//! sink's self-signed certificate, by its loopback address (OBS-015).
+//! from its Docker log. New Relic and CloudWatch get a second, TLS
+//! sink: nrlogs dials TLS whatever its config says, and
+//! cloudwatch_logs hands its TLS context to the AWS client either
+//! way, so no plain-HTTP sink can ever take their POSTs
+//! (OBS-015/016); the drain is told not to verify the sink's
+//! self-signed certificate, by its loopback address.
 
 use std::time::Duration;
 
@@ -135,7 +137,8 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 pass
         text = body.decode('utf-8', 'replace')
-        print('SINKPOST ' + self.path + ' body=' + text[:2000], flush=True)
+        target = self.headers.get('X-Amz-Target', '')
+        print('SINKPOST ' + self.path + ' target=' + target + ' body=' + text[:2000], flush=True)
         self.send_response(202)
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
@@ -381,13 +384,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     "secret_access_key": AWS_SECRET,
                     "region": "us-east-1",
                     "group": "oxploy-e2e",
-                    "endpoint": base,
+                    "endpoint": base_tls,
                 },
             }),
         )
         .await?;
-        let reached = wait_sink(env, &[MARKER, "PutLogEvents"]).await;
-        let sink_seen = sink_log(env).await;
+        let reached = wait_tls_sink(env, &[MARKER, "PutLogEvents"]).await;
+        let sink_seen = tls_sink_log(env).await;
         let drain_log_cw =
             crate::docker::logs(&node_b, "oxploy-log-drain", 100).await.unwrap_or_default();
         env.is("the logs reach the CloudWatch sink as PutLogEvents", reached, || {

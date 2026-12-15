@@ -518,10 +518,13 @@ fn check_cloudwatch(cloudwatch: Option<&Cloudwatch>) -> Result<(), Refused> {
             "1 to 256 of letters, digits, '_', '-', '.', '/' and '#'",
         ));
     }
-    if cloudwatch.endpoint.as_deref().is_some_and(|endpoint| !is_url(endpoint, false)) {
+    // The cloudwatch_logs plugin hands its TLS context to the AWS
+    // client either way, so it dials TLS to every endpoint and a plain
+    // http:// one could never be reached: only an https address.
+    if cloudwatch.endpoint.as_deref().is_some_and(|endpoint| !is_url(endpoint, true)) {
         return Err(refused(
             "cloudwatch.endpoint",
-            "an http or https address, such as https://logs.us-east-1.amazonaws.com",
+            "an https address, such as https://logs.us-east-1.amazonaws.com",
         ));
     }
     Ok(())
@@ -968,14 +971,11 @@ fn cloudwatch_output(cloudwatch: &Cloudwatch, env: &mut HashMap<String, String>)
             lines.push_str(&port);
             lines.push('\n');
         }
-        // Over https no `tls` line is written: the plugin's flags carry
-        // no FLB_IO_TLS, so a `tls On` there is a config error ("does
-        // not support TLS") in Fluent Bit 5.1, and the default is what
-        // every working CloudWatch drain already runs with. Over http
-        // the TLS is turned off so the plain endpoint is dialled plain.
-        if !https {
-            lines.push_str("    tls               Off\n");
-        }
+        // No `tls` line is written: the plugin's flags carry no
+        // FLB_IO_TLS, so a `tls On` there is a config error ("does not
+        // support TLS") in Fluent Bit 5.1, and the plugin dials TLS
+        // through the context it hands the AWS client either way. A
+        // plain http:// endpoint is refused in `check_cloudwatch`.
         if https && is_loopback_host(&host) {
             lines.push_str("    tls.verify        Off\n    tls.verify_hostname Off\n");
         }
@@ -1281,15 +1281,30 @@ mod tests {
     }
 
     #[test]
-    fn cloudwatch_an_http_endpoint_is_a_bare_host_with_its_port_apart() {
+    fn cloudwatch_an_http_endpoint_is_refused() {
+        // The plugin dials TLS to every endpoint, so a plain one could
+        // never be reached: it is refused rather than saved to lose
+        // every record.
+        let refused = cloudwatch(Some("http://127.0.0.1:9999")).check();
+        assert_eq!(
+            refused,
+            Err(Refused {
+                field: "cloudwatch.endpoint",
+                reason: "must be an https address, such as https://logs.us-east-1.amazonaws.com"
+                    .to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn cloudwatch_an_https_endpoint_is_a_bare_host_with_its_port_apart() {
         // The plugin dials `endpoint` as the host and takes the port
         // from `Port`: a host:port endpoint only makes it look up a
         // host named after both, and no request leaves.
-        let drain = cloudwatch(Some("http://127.0.0.1:9999"));
+        let drain = cloudwatch(Some("https://127.0.0.1:9999"));
         let generated = generate(&drain, "srv").expect("a generated config");
         assert!(generated.config.contains("endpoint          127.0.0.1\n"), "{}", generated.config);
         assert!(generated.config.contains("Port              9999"), "{}", generated.config);
-        assert!(generated.config.contains("tls               Off"), "{}", generated.config);
         assert!(!generated.config.contains("127.0.0.1:9999"), "{}", generated.config);
     }
 

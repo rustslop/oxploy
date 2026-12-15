@@ -1216,6 +1216,49 @@ pub(crate) async fn spawn_matching_previews(
     author: Option<&str>,
     vouched: Vouched<'_>,
 ) -> Result<PreviewSpawn, ApiError> {
+    spawn_matching_previews_with_filter(
+        state,
+        provider_label,
+        owner,
+        repo,
+        base_branch,
+        came_from,
+        pr_number,
+        pr_branch,
+        pr_title,
+        pr_url,
+        head_sha,
+        from_fork,
+        author,
+        vouched,
+        &super::github::on_github_itself,
+    )
+    .await
+}
+
+/// [`spawn_matching_previews`] with the GitHub accounts to ask given
+/// instead of only those on GitHub itself: the seam the in-crate tests
+/// spawn through a fake enterprise account with. Production asks
+/// through [`super::github::on_github_itself`] alone, as documented
+/// there.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn spawn_matching_previews_with_filter(
+    state: &AppState,
+    provider_label: &str,
+    owner: &str,
+    repo: &str,
+    base_branch: &str,
+    came_from: Option<&str>,
+    pr_number: u64,
+    pr_branch: &str,
+    pr_title: &str,
+    pr_url: &str,
+    head_sha: Option<&str>,
+    from_fork: bool,
+    author: Option<&str>,
+    vouched: Vouched<'_>,
+    ask_accounts: &(dyn Fn(&oxploy_infra::db::entities::github::Model) -> bool + Sync),
+) -> Result<PreviewSpawn, ApiError> {
     use sea_orm::TransactionTrait;
 
     let applications = match vouched {
@@ -1245,7 +1288,17 @@ pub(crate) async fn spawn_matching_previews(
     let account = if asks_github
         && matching.iter().any(|app| git_source_of_pull_request(app, owner, repo, base_branch))
     {
-        Some(super::github::webhook_account(state, owner, repo, came_from, pr_number).await)
+        Some(
+            super::github::webhook_account_with(
+                state,
+                owner,
+                repo,
+                came_from,
+                pr_number,
+                ask_accounts,
+            )
+            .await,
+        )
     } else {
         None
     };
@@ -1624,5 +1677,242 @@ mod tests {
             user_id: String::new(),
         };
         assert!(req.validate().is_err());
+    }
+
+    /// PRV-026: a pull-request webhook spawns the preview of a `git`
+    /// source on github.com with the GitHub account asked of the pull
+    /// request, and skips it reported when no account may be asked.
+    /// The ask predicate is the seam's: production passes
+    /// `on_github_itself`, which in-crate tests cannot stand a fake
+    /// enterprise account in for (its API is the fake's, its pages are
+    /// not github.com's).
+    #[tokio::test]
+    async fn spawn_git_source_preview_carries_the_asked_account() {
+        let _ = rustls::crypto::CryptoProvider::install_default(
+            rustls::crypto::ring::default_provider(),
+        );
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::enums::{
+            ApplicationStatus, BuildType, CertificateType, GitProviderType, SourceType,
+        };
+        use oxploy_test_support::fixtures::{FakeGitHub, FakeGitHubRoute};
+        use sea_orm::{ActiveModelTrait as _, EntityTrait as _, Set};
+        let state = AppState::new_test(oxploy_test_support::db::create_test_db_core().await);
+        oxploy_test_support::fixtures::seed_user_org(&state.db, "user-spawn", "org-spawn")
+            .await
+            .unwrap();
+        let stamp = chrono::Utc::now().naive_utc().format("%Y-%m-%dT%H:%M:%S%.fZ").to_string();
+        oxploy_infra::db::entities::project::ActiveModel {
+            project_id: Set("prj-spawn".to_owned()),
+            name: Set("Spawn Project".to_owned()),
+            description: Set(None),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp.clone()),
+            organization_id: Set("org-spawn".to_owned()),
+            env: Set(String::new()),
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::environment::ActiveModel {
+            environment_id: Set("env-spawn".to_owned()),
+            name: Set("production".to_owned()),
+            description: Set(None),
+            created_at: Set(stamp.clone()),
+            env: Set(String::new()),
+            project_id: Set("prj-spawn".to_owned()),
+            is_default: Set(true),
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::application::ActiveModel {
+            application_id: Set("app-spawn".to_owned()),
+            name: Set("spawnapp".to_owned()),
+            app_name: Set("spawnapp".to_owned()),
+            source_type: Set(SourceType::Git),
+            build_type: Set(BuildType::Nixpacks),
+            application_status: Set(ApplicationStatus::Idle),
+            preview_certificate_type: Set(CertificateType::None),
+            replicas: Set(1),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp.clone()),
+            environment_id: Set("env-spawn".to_owned()),
+            custom_git_url: Set(Some("https://github.com/org/api.git".to_owned())),
+            repository: Set(Some("https://github.com/org/api.git".to_owned())),
+            custom_git_branch: Set(Some("main".to_owned())),
+            branch: Set(Some("main".to_owned())),
+            is_preview_deployments_active: Set(Some(true)),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        let head_sha = "c".repeat(40);
+        let pr_body = format!(
+            "{{\"number\":7,\"title\":\"Feat\",\"html_url\":\"https://github.com/org/api/pull/7\",\"state\":\"open\",\"base\":{{\"ref\":\"main\",\"sha\":\"{}\",\"repo\":{{\"full_name\":\"org/api\",\"id\":111,\"fork\":false}}}},\"head\":{{\"ref\":\"feat-x\",\"sha\":\"{}\",\"repo\":{{\"full_name\":\"org/api\",\"id\":111,\"fork\":false}}}},\"user\":{{\"login\":\"dev\"}}}}",
+            "b".repeat(40),
+            head_sha
+        );
+        let fake = FakeGitHub::start(vec![
+            FakeGitHubRoute {
+                method: "POST",
+                contains: "/access_tokens",
+                status: 201,
+                body: "{\"token\":\"fake-token\"}",
+            },
+            FakeGitHubRoute {
+                method: "GET",
+                contains: "/pulls/7",
+                status: 200,
+                body: Box::leak(pr_body.into_boxed_str()),
+            },
+        ])
+        .await;
+        oxploy_infra::db::entities::git_provider::ActiveModel {
+            git_provider_id: Set("gp-spawn".to_owned()),
+            name: Set("gp-spawn".to_owned()),
+            provider_type: Set(GitProviderType::Github),
+            created_at: Set(chrono::Utc::now().to_rfc3339()),
+            organization_id: Set("org-spawn".to_owned()),
+            user_id: Set("user-spawn".to_owned()),
+            shared_with_organization: Set(false),
+            broken_reason: Set(None),
+            broken_at: Set(None),
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::github::ActiveModel {
+            github_id: Set("gh-spawn".to_owned()),
+            github_app_name: Set(None),
+            github_app_id: Set(Some(4242)),
+            github_client_id: Set(None),
+            github_client_secret: Set(None),
+            github_installation_id: Set(Some("333".to_owned())),
+            github_private_key: Set(Some(oxploy_test_support::fixtures::TEST_RSA_PEM.to_owned())),
+            github_webhook_secret: Set(None),
+            git_provider_id: Set("gp-spawn".to_owned()),
+            github_url: Set(fake.base_url()),
+            github_app_permissions: Set(None),
+            github_app_events: Set(None),
+            github_missing_permissions: Set(None),
+            github_permissions_synced_at: Set(None),
+            github_permissions_sync_error: Set(None),
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+
+        let spawn = spawn_matching_previews_with_filter(
+            &state,
+            "github",
+            "org",
+            "api",
+            "main",
+            Some("github.com"),
+            7,
+            "feat-x",
+            "Feat",
+            "https://github.com/org/api/pull/7",
+            Some(head_sha.as_str()),
+            false,
+            Some("dev"),
+            Vouched::App,
+            &|_| true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(spawn.previews.len(), 1, "no preview spawned: {:?}", spawn.skipped);
+        let jobs = oxploy_infra::db::entities::job::Entity::find().all(&state.db).await.unwrap();
+        let job = jobs
+            .iter()
+            .find(|row| {
+                row.payload.get("application_id").and_then(|v| v.as_str()) == Some("app-spawn")
+            })
+            .expect("the preview queued a job");
+        assert_eq!(
+            job.payload.get("github_id").and_then(|v| v.as_str()),
+            Some("gh-spawn"),
+            "{}",
+            job.payload
+        );
+        assert_eq!(
+            job.payload.get("repository").and_then(|v| v.as_str()),
+            Some("https://github.com/org/api.git"),
+            "{}",
+            job.payload
+        );
+
+        // PRV-028: the same spawn finds a `git` source whose URL is the
+        // SSH form with its host in another case.
+        oxploy_infra::db::entities::application::ActiveModel {
+            application_id: Set("app-spawn2".to_owned()),
+            name: Set("spawncase".to_owned()),
+            app_name: Set("spawncase".to_owned()),
+            source_type: Set(SourceType::Git),
+            build_type: Set(BuildType::Nixpacks),
+            application_status: Set(ApplicationStatus::Idle),
+            preview_certificate_type: Set(CertificateType::None),
+            replicas: Set(1),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp.clone()),
+            environment_id: Set("env-spawn".to_owned()),
+            custom_git_url: Set(Some("git@GitHub.com:org/api.git".to_owned())),
+            custom_git_branch: Set(Some("main".to_owned())),
+            branch: Set(Some("main".to_owned())),
+            repository: Set(Some("git@GitHub.com:org/api.git".to_owned())),
+            is_preview_deployments_active: Set(Some(true)),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        let cased = spawn_matching_previews_with_filter(
+            &state,
+            "github",
+            "org",
+            "api",
+            "main",
+            Some("github.com"),
+            9,
+            "feat-x",
+            "Feat three",
+            "https://github.com/org/api/pull/9",
+            Some(head_sha.as_str()),
+            false,
+            Some("dev"),
+            Vouched::App,
+            &|_| true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cased.previews.len(), 2, "both git-source apps spawned: {:?}", cased.skipped);
+        let skipped = spawn_matching_previews_with_filter(
+            &state,
+            "github",
+            "org",
+            "api",
+            "main",
+            Some("github.com"),
+            8,
+            "feat-x",
+            "Feat two",
+            "https://github.com/org/api/pull/8",
+            Some(head_sha.as_str()),
+            false,
+            Some("dev"),
+            Vouched::App,
+            &|_| false,
+        )
+        .await
+        .unwrap();
+        assert!(skipped.previews.is_empty(), "a preview spawned with no account asked");
+        assert_eq!(
+            skipped.skipped.first().map(|(reason, _, _)| *reason),
+            Some("no_github_account")
+        );
     }
 }

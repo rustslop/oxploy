@@ -312,8 +312,37 @@ async fn github_preview_build(
     branch: &str,
     commit_sha: Option<String>,
 ) -> Result<(oxploy_providers::github::PullRequest, PreviewBuild), ApiError> {
+    github_preview_build_with_filter(
+        state,
+        app,
+        owner,
+        repo,
+        pr_number,
+        branch,
+        commit_sha,
+        &crate::routers::github::on_github_itself,
+    )
+    .await
+}
+
+/// [`github_preview_build`] with the GitHub accounts to ask given
+/// instead of only those on GitHub itself: the seam the in-crate tests
+/// ask through a fake enterprise account with. Production asks through
+/// [`crate::routers::github::on_github_itself`] alone.
+#[allow(clippy::too_many_arguments)]
+async fn github_preview_build_with_filter(
+    state: &AppState,
+    app: &ApplicationModel,
+    owner: &str,
+    repo: &str,
+    pr_number: u64,
+    branch: &str,
+    commit_sha: Option<String>,
+    ask: &(dyn Fn(&oxploy_infra::db::entities::github::Model) -> bool + Sync),
+) -> Result<(oxploy_providers::github::PullRequest, PreviewBuild), ApiError> {
     let (pull_request, account) =
-        crate::routers::github::pull_request_of(state, app, owner, repo, pr_number).await?;
+        crate::routers::github::pull_request_of_with(state, app, owner, repo, pr_number, ask)
+            .await?;
     let mut build = PreviewBuild {
         branch: pull_request.head_branch.clone().unwrap_or_else(|| branch.to_owned()),
         commit_sha: commit_sha.clone(),
@@ -1454,5 +1483,161 @@ mod tests {
         }
         assert!(github_url_repository("git@GitLab.com:org/api.git").is_none());
         assert!(github_url_repository("https://github.com/org/api/extra").is_none());
+    }
+
+    /// PRV-022: a manual preview of a `git` source on github.com is
+    /// asked of GitHub through an account, and a fork's head pins the
+    /// build to that head with the account carried on it, where the
+    /// author may write. The ask predicate is the seam's Permissive
+    /// form: production passes `on_github_itself`.
+    #[tokio::test]
+    async fn github_preview_build_pins_a_fork_head_through_the_asked_account() {
+        let _ = rustls::crypto::CryptoProvider::install_default(
+            rustls::crypto::ring::default_provider(),
+        );
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_infra::db::entities::enums::{
+            ApplicationStatus, BuildType, CertificateType, GitProviderType, SourceType,
+        };
+        use oxploy_test_support::fixtures::{FakeGitHub, FakeGitHubRoute};
+        use sea_orm::{ActiveModelTrait as _, EntityTrait as _, Set};
+        let state = AppState::new_test(oxploy_test_support::db::create_test_db_core().await);
+        oxploy_test_support::fixtures::seed_user_org(&state.db, "user-prev", "org-prev")
+            .await
+            .unwrap();
+        let stamp = chrono::Utc::now().naive_utc().format("%Y-%m-%dT%H:%M:%S%.fZ").to_string();
+        oxploy_infra::db::entities::project::ActiveModel {
+            project_id: Set("prj-prev".to_owned()),
+            name: Set("Prev Project".to_owned()),
+            description: Set(None),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp.clone()),
+            organization_id: Set("org-prev".to_owned()),
+            env: Set(String::new()),
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::environment::ActiveModel {
+            environment_id: Set("env-prev".to_owned()),
+            name: Set("production".to_owned()),
+            description: Set(None),
+            created_at: Set(stamp.clone()),
+            env: Set(String::new()),
+            project_id: Set("prj-prev".to_owned()),
+            is_default: Set(true),
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::application::ActiveModel {
+            application_id: Set("app-prev".to_owned()),
+            name: Set("prevapp".to_owned()),
+            app_name: Set("prevapp".to_owned()),
+            source_type: Set(SourceType::Git),
+            build_type: Set(BuildType::Nixpacks),
+            application_status: Set(ApplicationStatus::Idle),
+            preview_certificate_type: Set(CertificateType::None),
+            replicas: Set(1),
+            created_at: Set(stamp.clone()),
+            updated_at: Set(stamp.clone()),
+            environment_id: Set("env-prev".to_owned()),
+            custom_git_url: Set(Some("https://github.com/acme/api.git".to_owned())),
+            custom_git_branch: Set(Some("main".to_owned())),
+            branch: Set(Some("main".to_owned())),
+            repository: Set(Some("https://github.com/acme/api.git".to_owned())),
+            is_preview_deployments_active: Set(Some(true)),
+            ..Default::default()
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        let app = oxploy_infra::db::entities::application::Entity::find_by_id("app-prev")
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let head_sha = "a".repeat(40);
+        let pr_body = format!(
+            "{{\"number\":7,\"title\":\"Fork feat\",\"html_url\":\"https://github.com/acme/api/pull/7\",\"state\":\"open\",\"base\":{{\"ref\":\"main\",\"sha\":\"{}\",\"repo\":{{\"full_name\":\"acme/api\",\"id\":111,\"fork\":false}}}},\"head\":{{\"ref\":\"feat-x\",\"sha\":\"{}\",\"repo\":{{\"full_name\":\"outsider/api\",\"id\":222,\"fork\":true}}}},\"user\":{{\"login\":\"outsider\"}}}}",
+            "b".repeat(40),
+            head_sha
+        );
+        let fake = FakeGitHub::start(vec![
+            FakeGitHubRoute {
+                method: "POST",
+                contains: "/access_tokens",
+                status: 201,
+                body: "{\"token\":\"fake-token\"}",
+            },
+            FakeGitHubRoute {
+                method: "GET",
+                contains: "/pulls/7",
+                status: 200,
+                body: Box::leak(pr_body.into_boxed_str()),
+            },
+            FakeGitHubRoute {
+                method: "GET",
+                contains: "/collaborators/outsider/permission",
+                status: 200,
+                body: "{\"permission\":\"write\"}",
+            },
+        ])
+        .await;
+        oxploy_infra::db::entities::git_provider::ActiveModel {
+            git_provider_id: Set("gp-prev".to_owned()),
+            name: Set("gp-prev".to_owned()),
+            provider_type: Set(GitProviderType::Github),
+            created_at: Set(chrono::Utc::now().to_rfc3339()),
+            organization_id: Set("org-prev".to_owned()),
+            user_id: Set("user-prev".to_owned()),
+            shared_with_organization: Set(false),
+            broken_reason: Set(None),
+            broken_at: Set(None),
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::github::ActiveModel {
+            github_id: Set("gh-prev022".to_owned()),
+            github_app_name: Set(None),
+            github_app_id: Set(Some(7722)),
+            github_client_id: Set(None),
+            github_client_secret: Set(None),
+            github_installation_id: Set(Some("71".to_owned())),
+            github_private_key: Set(Some(oxploy_test_support::fixtures::TEST_RSA_PEM.to_owned())),
+            github_webhook_secret: Set(None),
+            git_provider_id: Set("gp-prev".to_owned()),
+            github_url: Set(fake.base_url()),
+            github_app_permissions: Set(None),
+            github_app_events: Set(None),
+            github_missing_permissions: Set(None),
+            github_permissions_synced_at: Set(None),
+            github_permissions_sync_error: Set(None),
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+
+        let (pr, build) = github_preview_build_with_filter(
+            &state,
+            &app,
+            "acme",
+            "api",
+            7,
+            "feat-x",
+            Some(head_sha.clone()),
+            &|_| true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(pr.head_sha.as_deref(), Some(head_sha.as_str()));
+        assert_eq!(build.branch, "feat-x");
+        assert_eq!(build.commit_sha.as_deref(), Some(head_sha.as_str()));
+        assert_eq!(build.pull_request_head, Some(7));
+        assert_eq!(build.github_id.as_deref(), Some("gh-prev022"));
+        assert!(!build.is_public_pull_request, "a writer's fork build is no public one");
     }
 }

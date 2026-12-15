@@ -908,7 +908,7 @@ pub(crate) struct RepositoryAccount {
 
 /// Whether the App of an account is on GitHub's own, as opposed to GitHub
 /// Enterprise: only such an installation can read a repository on github.com.
-fn on_github_itself(account: &github::Model) -> bool {
+pub(crate) fn on_github_itself(account: &github::Model) -> bool {
     oxploy_providers::github_app::api_base_of(&account.github_url)
         == oxploy_providers::github_app::GITHUB_API_BASE
 }
@@ -969,6 +969,7 @@ enum NoAnswer {
 async fn pull_request_in_turn(
     state: &AppState,
     own: impl Fn(&github::Model) -> bool,
+    ask: &(dyn Fn(&github::Model) -> bool + Sync),
     owner: &str,
     repo: &str,
     pr_number: u64,
@@ -983,7 +984,7 @@ async fn pull_request_in_turn(
     let mut asked = 0;
     let mut refused = Vec::new();
     let mut failed = Vec::new();
-    for account in ordered.into_iter().filter(|account| on_github_itself(account)) {
+    for account in ordered.into_iter().filter(|account| ask(account)) {
         asked += 1;
         let client = match installation_client(state.encryption_key.as_deref(), account) {
             Ok(client) => client,
@@ -1058,6 +1059,21 @@ pub(crate) async fn pull_request_of(
     repo: &str,
     pr_number: u64,
 ) -> Result<(oxploy_providers::github::PullRequest, RepositoryAccount), ApiError> {
+    pull_request_of_with(state, app, owner, repo, pr_number, &on_github_itself).await
+}
+
+/// [`pull_request_of`] with the accounts to ask given instead of only
+/// those on GitHub itself: the seam the in-crate tests ask through a
+/// fake enterprise account with. Production asks through
+/// [`on_github_itself`] alone, as documented there.
+pub(crate) async fn pull_request_of_with(
+    state: &AppState,
+    app: &ApplicationModel,
+    owner: &str,
+    repo: &str,
+    pr_number: u64,
+    ask: &(dyn Fn(&github::Model) -> bool + Sync),
+) -> Result<(oxploy_providers::github::PullRequest, RepositoryAccount), ApiError> {
     let repository = format!("{owner}/{repo}");
     let unaskable = |why: String| {
         ApiError::Upstream(format!(
@@ -1081,6 +1097,7 @@ pub(crate) async fn pull_request_of(
     pull_request_in_turn(
         state,
         |account: &github::Model| Some(account.github_id.as_str()) == app.github_id.as_deref(),
+        ask,
         owner,
         repo,
         pr_number,
@@ -1128,6 +1145,21 @@ pub(crate) async fn webhook_account(
     came_from: Option<&str>,
     pr_number: u64,
 ) -> Result<RepositoryAccount, ApiError> {
+    webhook_account_with(state, owner, repo, came_from, pr_number, &on_github_itself).await
+}
+
+/// [`webhook_account`] with the accounts to ask given instead of only
+/// those on GitHub itself: the seam the in-crate tests ask through a
+/// fake enterprise account with. Production asks through
+/// [`on_github_itself`] alone, as documented there.
+pub(crate) async fn webhook_account_with(
+    state: &AppState,
+    owner: &str,
+    repo: &str,
+    came_from: Option<&str>,
+    pr_number: u64,
+    ask: &(dyn Fn(&github::Model) -> bool + Sync),
+) -> Result<RepositoryAccount, ApiError> {
     let full_name = format!("{owner}/{repo}");
     let (owner, repo) = split_repo(&full_name)?;
     let applications = oxploy_infra::db::services::core::find_all_applications(&state.db).await?;
@@ -1161,6 +1193,7 @@ pub(crate) async fn webhook_account(
         |account: &github::Model| {
             apps.iter().any(|app| Some(account.github_id.as_str()) == app.github_id.as_deref())
         },
+        ask,
         owner,
         repo,
         pr_number,
@@ -1960,5 +1993,168 @@ mod tests {
             serde_json::from_str(json).expect("deserialize empty-payload GithubWebhookRequest");
         assert_eq!(req.event, "delete");
         assert!(req.payload.as_object().expect("payload is object").is_empty());
+    }
+
+    fn github_account_model(url: &str) -> github::Model {
+        github::Model {
+            github_id: "gh-test".to_owned(),
+            github_app_name: None,
+            github_app_id: None,
+            github_client_id: None,
+            github_client_secret: None,
+            github_installation_id: None,
+            github_private_key: None,
+            github_webhook_secret: None,
+            git_provider_id: "gp-test".to_owned(),
+            github_url: url.to_owned(),
+            github_app_permissions: None,
+            github_app_events: None,
+            github_missing_permissions: None,
+            github_permissions_synced_at: None,
+            github_permissions_sync_error: None,
+        }
+    }
+
+    #[test]
+    fn on_github_itself_only_for_githubs_own_api() {
+        // PRV-023: the production ask predicate is this function, so it
+        // alone decides which accounts a github.com pull request is
+        // asked through in turn.
+        assert!(on_github_itself(&github_account_model("https://github.com")));
+        assert!(on_github_itself(&github_account_model("")));
+        assert!(on_github_itself(&github_account_model("https://api.github.com")));
+        assert!(!on_github_itself(&github_account_model("https://ghe.example.com")));
+        assert!(!on_github_itself(&github_account_model("http://127.0.0.1:4321")));
+    }
+
+    async fn insert_turn_account(
+        db: &sea_orm::DatabaseConnection,
+        provider_id: &str,
+        account_id: &str,
+        installation: &str,
+        url: String,
+        org: &str,
+        user: &str,
+    ) {
+        use sea_orm::{ActiveModelTrait as _, Set};
+        oxploy_infra::db::entities::git_provider::ActiveModel {
+            git_provider_id: Set(provider_id.to_owned()),
+            name: Set(provider_id.to_owned()),
+            provider_type: Set(oxploy_infra::db::entities::enums::GitProviderType::Github),
+            created_at: Set(chrono::Utc::now().to_rfc3339()),
+            organization_id: Set(org.to_owned()),
+            user_id: Set(user.to_owned()),
+            shared_with_organization: Set(false),
+            broken_reason: Set(None),
+            broken_at: Set(None),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+        oxploy_infra::db::entities::github::ActiveModel {
+            github_id: Set(account_id.to_owned()),
+            github_app_name: Set(None),
+            github_app_id: Set(Some(4242)),
+            github_client_id: Set(None),
+            github_client_secret: Set(None),
+            github_installation_id: Set(Some(installation.to_owned())),
+            github_private_key: Set(Some(oxploy_test_support::fixtures::TEST_RSA_PEM.to_owned())),
+            github_webhook_secret: Set(None),
+            git_provider_id: Set(provider_id.to_owned()),
+            github_url: Set(url),
+            github_app_permissions: Set(None),
+            github_app_events: Set(None),
+            github_missing_permissions: Set(None),
+            github_permissions_synced_at: Set(None),
+            github_permissions_sync_error: Set(None),
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+
+    /// PRV-023: asked in turn, a pull request goes to the account whose
+    /// installation answers it (the first account asked 404s), and to
+    /// none where every account asked does, or none may be asked.
+    #[tokio::test]
+    async fn pull_request_in_turn_asks_until_one_answers() {
+        let _ = rustls::crypto::CryptoProvider::install_default(
+            rustls::crypto::ring::default_provider(),
+        );
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        use oxploy_test_support::fixtures::{FakeGitHub, FakeGitHubRoute};
+        let state = AppState::new_test(oxploy_test_support::db::create_test_db_core().await);
+        oxploy_test_support::fixtures::seed_user_org(&state.db, "user-turn", "org-turn")
+            .await
+            .unwrap();
+        let head_sha = "a".repeat(40);
+        let pr_body = format!(
+            "{{\"number\":7,\"title\":\"Feat\",\"html_url\":\"https://github.com/acme/api/pull/7\",\"state\":\"open\",\"base\":{{\"ref\":\"main\",\"sha\":\"{}\",\"repo\":{{\"full_name\":\"acme/api\",\"id\":111,\"fork\":false}}}},\"head\":{{\"ref\":\"feat-x\",\"sha\":\"{}\",\"repo\":{{\"full_name\":\"acme/api\",\"id\":111,\"fork\":false}}}},\"user\":{{\"login\":\"dev\"}}}}",
+            "b".repeat(40),
+            head_sha
+        );
+        let mint = FakeGitHubRoute {
+            method: "POST",
+            contains: "/access_tokens",
+            status: 201,
+            body: "{\"token\":\"fake-token\"}",
+        };
+        let fake_a = FakeGitHub::start(vec![
+            mint.clone(),
+            FakeGitHubRoute {
+                method: "GET",
+                contains: "/pulls/7",
+                status: 404,
+                body: "{\"message\":\"Not Found\"}",
+            },
+        ])
+        .await;
+        let fake_b = FakeGitHub::start(vec![
+            mint,
+            FakeGitHubRoute {
+                method: "GET",
+                contains: "/pulls/7",
+                status: 200,
+                body: Box::leak(pr_body.clone().into_boxed_str()),
+            },
+        ])
+        .await;
+        insert_turn_account(
+            &state.db,
+            "gp-turn-a",
+            "gh-turn-a",
+            "111",
+            fake_a.base_url(),
+            "org-turn",
+            "user-turn",
+        )
+        .await;
+        insert_turn_account(
+            &state.db,
+            "gp-turn-b",
+            "gh-turn-b",
+            "222",
+            fake_b.base_url(),
+            "org-turn",
+            "user-turn",
+        )
+        .await;
+
+        let (pr, account) = pull_request_in_turn(&state, |_| false, &|_| true, "acme", "api", 7)
+            .await
+            .unwrap_or_else(|_| panic!("a pull request was answered"));
+        assert_eq!(account.github_id, "gh-turn-b");
+        assert_eq!(pr.head_sha.as_deref(), Some(head_sha.as_str()));
+        assert!(fake_a.seen().await.contains("/pulls/7"), "the first account was asked first");
+        assert!(fake_b.seen().await.contains("/pulls/7"), "the second account was asked next");
+
+        // Where the predicate admits no account, none is asked and the
+        // pull request is unknown: the production predicate admits only
+        // accounts on GitHub itself (on_github_itself, tested above).
+        let none_asked =
+            pull_request_in_turn(&state, |_| false, &|_| false, "acme", "api", 7).await;
+        assert!(matches!(&none_asked, Err(NoAnswer::Unaskable(why)) if why.contains("github.com")));
     }
 }

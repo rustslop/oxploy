@@ -73,13 +73,20 @@ impl EmailSender {
 
         let credentials = Credentials::new(config.username.clone(), config.password);
 
-        let mailer = AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&config.smtp_server)
-            .map_err(|e| {
-                NotificationError::config("email", format!("failed to create mailer: {e}"))
-            })?
-            .port(config.smtp_port)
-            .credentials(credentials)
-            .build();
+        // STARTTLS is the default. A relay on a private network that offers no
+        // STARTTLS (a sidecar Postfix, a mail catcher in development) can be
+        // reached in the clear where the deployment opts in with
+        // `OXPLOY_SMTP_ALLOW_PLAIN=1`: the mail then crosses that network
+        // unencrypted, so the opt-in is the deployment's to make.
+        let transport =
+            if smtp_plain_allowed(std::env::var("OXPLOY_SMTP_ALLOW_PLAIN").ok().as_deref()) {
+                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&config.smtp_server)
+            } else {
+                AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&config.smtp_server).map_err(
+                    |e| NotificationError::config("email", format!("failed to create mailer: {e}")),
+                )?
+            };
+        let mailer = transport.port(config.smtp_port).credentials(credentials).build();
 
         Ok(Self { mailer, from_address: config.from_address, to_addresses: config.to_addresses })
     }
@@ -122,6 +129,11 @@ impl EmailSender {
     }
 }
 
+/// Whether `OXPLOY_SMTP_ALLOW_PLAIN` opts in to a plain (unencrypted) relay.
+fn smtp_plain_allowed(raw: Option<&str>) -> bool {
+    matches!(raw.map(str::trim), Some("1" | "true" | "TRUE" | "yes" | "YES"))
+}
+
 #[async_trait::async_trait]
 impl NotificationSender for EmailSender {
     fn name(&self) -> &str {
@@ -157,5 +169,21 @@ impl NotificationSender for EmailSender {
             .map_err(|e| NotificationError::send("email", format!("failed to send email: {e}")))?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::smtp_plain_allowed;
+
+    #[test]
+    fn plain_smtp_needs_the_env_opt_in() {
+        assert!(!smtp_plain_allowed(None));
+        assert!(!smtp_plain_allowed(Some("")));
+        assert!(!smtp_plain_allowed(Some("0")));
+        assert!(!smtp_plain_allowed(Some("false")));
+        assert!(smtp_plain_allowed(Some("1")));
+        assert!(smtp_plain_allowed(Some("true")));
+        assert!(smtp_plain_allowed(Some(" TRUE ")));
     }
 }

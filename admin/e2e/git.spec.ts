@@ -17,6 +17,7 @@ test("a GitHub provider is listed, its App is made and installed through a stand
 	const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 	const pem = privateKey.export({ type: "pkcs1", format: "pem" }) as string;
 	const conversions: string[] = [];
+	const reposRequests: string[] = [];
 	let providerId = "";
 	const standIn = createServer((req, res) => {
 		const url = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -56,6 +57,7 @@ test("a GitHub provider is listed, its App is made and installed through a stand
 			return;
 		}
 		if (req.method === "GET" && url.pathname === "/user/repos") {
+			reposRequests.push(url.pathname);
 			json([]);
 			return;
 		}
@@ -129,14 +131,28 @@ test("a GitHub provider is listed, its App is made and installed through a stand
 		expect(permissionsBody.app_id).toBe(987654321);
 		expect(permissionsBody.ok).toBe(true);
 
-		// The Test button drives the same endpoint; against this HTTP stand-in the
-		// panel drops that connection (ERR_EMPTY_RESPONSE in the browser trace),
-		// so its answer is not asserted here: the button is clicked, the endpoint
-		// stays the open part of UI-013.
-		await page
-			.getByRole("button", { name: "Test connection for E2E GitHub" })
-			.click({ timeout: 30_000 })
-			.catch(() => {});
+		// The Test button's answer is what the page shows its user (UI-013): the
+		// stand-in holds no repository, so the panel reports finding none - and
+		// the request that produced that answer reached the stand-in, which is
+		// waited for here, before the stand-in is closed under it.
+		const reposBefore = reposRequests.length;
+		await page.getByRole("button", { name: "Test connection for E2E GitHub" }).click({
+			timeout: 30_000,
+		});
+		await expect(page.getByText(/E2E GitHub: Found 0 repositories/)).toBeVisible({
+			timeout: 60_000,
+		});
+		expect(reposRequests.length, "the test asked the stand-in for its repositories").toBeGreaterThan(
+			reposBefore,
+		);
+		expect(reposRequests[reposRequests.length - 1]).toBe("/user/repos");
+		const tested = await page.request.post(`${stack.url}/api/v1/git-providers/${provider.id}/test`, {
+			timeout: 30_000,
+		});
+		expect(tested.ok(), await tested.text()).toBe(true);
+		const testedBody = (await tested.json()) as { ok?: boolean; repositories_count?: number };
+		expect(testedBody.ok).toBe(true);
+		expect(testedBody.repositories_count).toBe(0);
 	} finally {
 		standIn.close();
 	}

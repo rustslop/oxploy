@@ -285,3 +285,94 @@ test("an uploaded zip deploys the application made for it", async ({ page }) => 
 	});
 	expect(removed.ok(), await removed.text()).toBe(true);
 });
+
+// P17.S03 (UI-007): the Resources tab forms - Limits, Container Options and GPU - save
+// from the page, show the saved values after a reload, and clear again to empty. Each
+// form is restored to blank at the end, so the stack application deploys as it did.
+test("the Resources forms save limits, container options and GPU and clear again", async ({
+	page,
+}) => {
+	test.setTimeout(300_000);
+
+	const applications = await page.request.get(stack.url + "/api/v1/applications");
+	const listed = (await applications.json()) as { data?: { id: string; name: string }[] };
+	const application = (listed.data ?? []).find((entry) => entry.name === stack.application);
+	expect(application, "the stack's application is listed").toBeTruthy();
+	const appId = application!.id;
+
+	const applicationOf = async () => {
+		const answer = await page.request.get(stack.url + "/api/v1/applications/" + appId);
+		return (await answer.json()) as Record<string, unknown>;
+	};
+	const openTab = async (name: string) => {
+		await openService(page, stack.application);
+		await page.getByRole("tab", { name, exact: true }).click({ timeout: 30_000 });
+	};
+
+	// Limits: a CPU and a memory limit saved here are shown after a reload.
+	await openTab("Resources");
+	await page.getByLabel("CPU limit (cores)").fill("0.5", { timeout: 30_000 });
+	await page.getByLabel("Memory limit (MB)").fill("512", { timeout: 30_000 });
+	await page.getByRole("button", { name: "Save Limits" }).click({ timeout: 30_000 });
+	await expect.poll(async () => (await applicationOf()).cpu_limit, { timeout: 30_000 }).toBe("0.5");
+	await expect.poll(async () => (await applicationOf()).memory_limit, { timeout: 30_000 }).toBe("512");
+	await openTab("Resources");
+	await expect(page.getByLabel("CPU limit (cores)")).toHaveValue("0.5");
+	await expect(page.getByLabel("Memory limit (MB)")).toHaveValue("512");
+
+	// Clearing a limit leaves it empty after a reload (a blank clears, as UI-032).
+	await page.getByLabel("CPU limit (cores)").fill("");
+	await page.getByLabel("Memory limit (MB)").fill("");
+	await page.getByRole("button", { name: "Save Limits" }).click({ timeout: 30_000 });
+	await expect
+		.poll(async () => !(await applicationOf()).cpu_limit, { timeout: 30_000 })
+		.toBe(true);
+	await openTab("Resources");
+	await expect(page.getByLabel("CPU limit (cores)")).toHaveValue("");
+
+	// Container Options: a label and a network alias saved here are shown after a reload.
+	await page.getByLabel("Custom labels").fill('{"team": "e2e"}', { timeout: 30_000 });
+	await page.getByLabel("Network aliases").fill('["e2eapi"]', { timeout: 30_000 });
+	await page.getByRole("button", { name: "Save Container Options" }).click({ timeout: 30_000 });
+	await expect
+		.poll(
+			async () => JSON.stringify((await applicationOf()).custom_labels).includes("e2e"),
+			{ timeout: 30_000 },
+		)
+		.toBe(true);
+	await openTab("Resources");
+	await expect(page.getByLabel("Custom labels")).toHaveValue(/e2e/);
+	await expect(page.getByLabel("Network aliases")).toHaveValue(/e2eapi/);
+
+	await page.getByLabel("Custom labels").fill("");
+	await page.getByLabel("Network aliases").fill("");
+	await page.getByRole("button", { name: "Save Container Options" }).click({ timeout: 30_000 });
+	await expect
+		.poll(async () => !(await applicationOf()).custom_labels, { timeout: 30_000 })
+		.toBe(true);
+	await openTab("Resources");
+	await expect(page.getByLabel("Custom labels")).toHaveValue("");
+
+	// GPU: the access switch, driver and count saved here are shown after a reload,
+	// then switched back off so no later deploy asks this host for a GPU.
+	const gpuSwitch = page.getByRole("checkbox", { name: "Give the container GPU access" });
+	await gpuSwitch.click({ timeout: 30_000 });
+	await page.getByLabel("GPU driver").fill("nvidia", { timeout: 30_000 });
+	await page.getByLabel("Number of GPUs").fill("1", { timeout: 30_000 });
+	await page.getByLabel("GPU device IDs").fill('["GPU-e2e"]', { timeout: 30_000 });
+	await page.getByRole("button", { name: "Save GPU" }).click({ timeout: 30_000 });
+	await expect.poll(async () => (await applicationOf()).gpu_enabled, { timeout: 30_000 }).toBe(true);
+	await openTab("Resources");
+	await expect(page.getByRole("checkbox", { name: "Give the container GPU access" })).toBeChecked();
+	await expect(page.getByLabel("GPU driver")).toHaveValue("nvidia");
+	await expect(page.getByLabel("Number of GPUs")).toHaveValue("1");
+
+	await page.getByRole("checkbox", { name: "Give the container GPU access" }).click({ timeout: 30_000 });
+	await page.getByLabel("GPU driver").fill("");
+	await page.getByLabel("Number of GPUs").fill("");
+	await page.getByLabel("GPU device IDs").fill("");
+	await page.getByRole("button", { name: "Save GPU" }).click({ timeout: 30_000 });
+	await expect.poll(async () => (await applicationOf()).gpu_enabled, { timeout: 30_000 }).toBe(false);
+	await openTab("Resources");
+	await expect(page.getByRole("checkbox", { name: "Give the container GPU access" })).not.toBeChecked();
+});

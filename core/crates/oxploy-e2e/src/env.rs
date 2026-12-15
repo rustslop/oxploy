@@ -1886,6 +1886,9 @@ impl Env {
             // fork's releases are the fallback.
             ("OXPLOY_RELEASES_URL".to_owned(), self.releases_url()),
             ("OXPLOY_UPDATE_IMAGE_REPOSITORY".to_owned(), "ghcr.io/hmziqagent/oxploy".to_owned()),
+            // A browser spec fake SMTP speaks plain (no STARTTLS): the panel is
+            // opted in for the harness, as a deployment with a private relay would.
+            ("OXPLOY_SMTP_ALLOW_PLAIN".to_owned(), "1".to_owned()),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));

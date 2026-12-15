@@ -133,3 +133,77 @@ test("a routed deployment event reaches its channel alone", async ({ page }) => 
 		server.close();
 	}
 });
+
+// P17.S08 (UI-017): the per-channel event toggles of the Add Channel and Edit Events
+// dialogs are what a channel is saved with: turning App Deploy and Database Backup on
+// and Container Status Changed off in the create dialog saves exactly that, and the
+// edit dialog's changes are the ones shown after a reload.
+test("a channel made and edited through its event toggles saves the toggles as shown", async ({
+	page,
+}) => {
+	test.setTimeout(240_000);
+
+	const eventsOf = async (name: string) => {
+		const answer = await page.request.get(stack.url + "/api/v1/notifications");
+		const body = (await answer.json()) as
+			| { data?: Record<string, unknown>[] }
+			| Record<string, unknown>[];
+		const rows = Array.isArray(body) ? body : (body.data ?? []);
+		return rows.find((row) => row.name === name);
+	};
+
+	await open(page, "dashboard/settings/notifications");
+	await expect(page.getByRole("heading", { name: "Notifications", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+
+	// The Add Channel dialog starts from the two events a channel has always had.
+	await page.getByRole("button", { name: "Add Channel" }).first().click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog.getByRole("heading", { name: "Add Notification Channel" })).toBeVisible();
+	await dialog.getByLabel("Name", { exact: true }).fill("E2E Toggle Slack");
+	await dialog.getByLabel("Slack Webhook URL").fill("https://hooks.slack.com/services/e2e-toggle");
+	const appDeploy = dialog.getByRole("switch", { name: "App Deploy" });
+	await expect(appDeploy).toHaveAttribute("aria-checked", "false");
+	await appDeploy.click();
+	await dialog.getByRole("switch", { name: "Database Backup" }).click();
+	const containerStatus = dialog.getByRole("switch", { name: "Container Status Changed" });
+	await expect(containerStatus).toHaveAttribute("aria-checked", "true");
+	await containerStatus.click();
+	await dialog.getByRole("button", { name: "Add Channel" }).click();
+
+	const card = page.locator("div.rounded-xl.border.bg-transparent", { hasText: "E2E Toggle Slack" }).first();
+	await expect(card).toContainText("3 of 25 events on", { timeout: 30_000 });
+	let row = await eventsOf("E2E Toggle Slack");
+	expect(row?.app_deploy, "the create dialog saved App Deploy on").toBe(true);
+	expect(row?.database_backup, "the create dialog saved Database Backup on").toBe(true);
+	const containerFlag = row?.container_status_changed;
+	expect(containerFlag === false || containerFlag === undefined, "the create dialog saved Container Status Changed off").toBe(true);
+	expect(row?.restart_limit_reached, "the untouched toggle stays on").toBe(true);
+
+	// The Edit Events dialog changes the same flags: App Deploy off, two more on.
+	await card.getByRole("button").click();
+	await page.getByRole("menuitem", { name: "Edit Events" }).click();
+	const editDialog = page.getByRole("dialog");
+	await expect(
+		editDialog.getByRole("heading", { name: "Edit Notification Events" }),
+	).toBeVisible();
+	await editDialog.getByRole("switch", { name: "App Deploy" }).click();
+	await editDialog.getByRole("switch", { name: "Weekly Digest" }).click();
+	await editDialog.getByRole("switch", { name: "Scheduled Task" }).click();
+	await editDialog.getByRole("button", { name: "Save", exact: true }).click();
+
+	await expect(card).toContainText("4 of 25 events on", { timeout: 30_000 });
+	row = await eventsOf("E2E Toggle Slack");
+	expect(row?.app_deploy, "the edit dialog saved App Deploy off").toBe(false);
+	expect(row?.weekly_digest, "the edit dialog saved Weekly Digest on").toBe(true);
+	expect(row?.scheduled_task, "the edit dialog saved Scheduled Task on").toBe(true);
+	expect(row?.database_backup, "an untouched toggle keeps its saved state").toBe(true);
+
+	// And the saved flags are the ones the page shows after a reload.
+	await page.reload();
+	const reloaded = page
+		.locator("div.rounded-xl.border.bg-transparent", { hasText: "E2E Toggle Slack" })
+		.first();
+	await expect(reloaded).toContainText("4 of 25 events on", { timeout: 30_000 });
+});

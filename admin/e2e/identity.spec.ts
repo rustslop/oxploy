@@ -89,3 +89,69 @@ test("a destructive action asks for the step-up confirmation and then goes throu
 		expect(disabled?.ok(), "step-up is turned off again").toBe(true);
 	}
 });
+
+// P17.S09 (UI-018): an SSO provider made from the Authentication page's SSO form is
+// listed and answered by the API, and the Audit Logs page lists the sign-ins and
+// changes of this stack under the admin's address. (Passkeys are proven on their own
+// page by passkeys.spec.ts.)
+test("an SSO provider made from the page is listed, and the audit log lists this admin", async ({
+	page,
+}) => {
+	test.setTimeout(240_000);
+
+	await open(page, "dashboard/settings/authentication");
+	await expect(page.getByRole("heading", { name: "Authentication", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+	await expect(page.getByRole("heading", { name: "Add an SSO provider" })).toBeVisible({
+		timeout: 30_000,
+	});
+
+	// The OpenID Connect form: the least a provider needs to be listed.
+	await page.getByLabel("Provider ID", { exact: true }).fill("e2e-idp");
+	await page.getByLabel("Issuer", { exact: true }).fill("https://idp.example.com");
+	await page.getByLabel("Email domain", { exact: true }).fill("example.com");
+	await page.getByLabel("Client ID", { exact: true }).fill("e2e-client");
+	await page.getByLabel("Client secret", { exact: true }).fill("e2e-secret");
+	await page.getByLabel("Authorization URL", { exact: true }).fill("https://idp.example.com/authorize");
+	await page.getByLabel("Token URL", { exact: true }).fill("https://idp.example.com/token");
+	await page.getByRole("button", { name: "Save", exact: true }).click();
+
+	await expect(page.getByText("Saved.", { exact: true })).toBeVisible({ timeout: 30_000 });
+	await expect(page.locator("table").first()).toContainText("e2e-idp", { timeout: 30_000 });
+	await expect(page.locator("table").first()).toContainText("OIDC");
+
+	const providers = await page.request.get(stack.url + "/api/v1/sso/providers");
+	expect(providers.ok(), await providers.text()).toBe(true);
+	const providerRows = (await providers.json()) as { provider_id?: string; protocol?: string }[];
+	const made = (Array.isArray(providerRows) ? providerRows : []).find(
+		(row) => row.provider_id === "e2e-idp",
+	);
+	expect(made, "the API lists the provider made from the page").toBeTruthy();
+	expect(String(made?.protocol).toLowerCase()).toContain("oidc");
+
+	// The audit log: searching the admin's address lists its rows.
+	await open(page, "dashboard/settings/audit-logs");
+	await expect(page.getByRole("heading", { name: "Audit Logs", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+	await page.getByPlaceholder("Search by user or action...").fill(stack.email);
+	await page.keyboard.press("Enter");
+	const firstRow = page.locator("table tbody tr").first();
+	await expect(firstRow).toBeVisible({ timeout: 30_000 });
+	await expect(firstRow).toContainText(stack.email);
+
+	const audited = await page.request.get(
+		stack.url + "/api/v1/audit-logs?search=" + encodeURIComponent(stack.email),
+	);
+	expect(audited.ok(), await audited.text()).toBe(true);
+	const auditBody = (await audited.json()) as
+		| { data?: { user_email?: string }[] }
+		| { user_email?: string }[];
+	const auditRows = Array.isArray(auditBody) ? auditBody : (auditBody.data ?? []);
+	expect(auditRows.length, "the audit log holds rows for this admin").toBeGreaterThan(0);
+
+	// The provider is the stack's to forget again: no later spec signs in with it.
+	const removed = await page.request.delete(stack.url + "/api/v1/sso/providers/e2e-idp");
+	expect(removed.ok(), await removed.text()).toBe(true);
+});

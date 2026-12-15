@@ -2224,12 +2224,12 @@ mod tests {
     use sea_orm::ActiveModelTrait;
 
     fn at(text: &str) -> DateTime<Utc> {
-        match DateTime::parse_from_rfc3339(text) {
-            Ok(parsed) => parsed.with_timezone(&Utc),
-            Err(error) => {
-                assert!(false, "unparsable test time {text}: {error}");
-                DateTime::<Utc>::UNIX_EPOCH
-            }
+        let parsed = DateTime::parse_from_rfc3339(text);
+        assert!(parsed.is_ok(), "unparsable test time {text}: {parsed:?}");
+        if let Ok(parsed) = parsed {
+            parsed.with_timezone(&Utc)
+        } else {
+            DateTime::<Utc>::UNIX_EPOCH
         }
     }
 
@@ -2245,13 +2245,9 @@ mod tests {
     async fn stored(
         db: &DatabaseConnection,
     ) -> Vec<oxploy_infra::db::entities::traffic_rollup::Model> {
-        match traffic_rollup::Entity::find().all(db).await {
-            Ok(rows) => rows,
-            Err(error) => {
-                assert!(false, "the rollup rows: {error:?}");
-                Vec::new()
-            }
-        }
+        let found = traffic_rollup::Entity::find().all(db).await;
+        assert!(found.is_ok(), "the rollup rows: {found:?}");
+        if let Ok(rows) = found { rows } else { Vec::new() }
     }
 
     #[tokio::test]
@@ -2353,32 +2349,20 @@ mod tests {
     #[test]
     fn traffic_removing_the_last_trusted_ip_takes_forwarded_headers_out() {
         let config = b"entryPoints:\n  web:\n    address: ':80'\n    forwardedHeaders:\n      trustedIPs: [\"10.55.0.1\"]\n";
-        let written = match TrustedProxy::parse("10.55.0.1") {
-            Some(proxy) => {
-                match with_trusted_ips(Path::new("traefik.yml"), config, &[], &[proxy]) {
-                    Ok(Some(written)) => written,
-                    Ok(None) => {
-                        assert!(false, "something changed");
-                        Vec::new()
-                    }
-                    Err(error) => {
-                        assert!(false, "the config rewrites: {error:?}");
-                        Vec::new()
-                    }
+        let parsed = TrustedProxy::parse("10.55.0.1");
+        assert!(parsed.is_some(), "a proxy");
+        let mut text = String::new();
+        if let Some(proxy) = parsed {
+            let rewritten = with_trusted_ips(Path::new("traefik.yml"), config, &[], &[proxy]);
+            assert!(matches!(&rewritten, Ok(Some(_))), "something changed: {rewritten:?}");
+            if let Ok(Some(written)) = rewritten {
+                let decoded = String::from_utf8(written);
+                assert!(decoded.is_ok(), "utf8: {decoded:?}");
+                if let Ok(decoded) = decoded {
+                    text = decoded;
                 }
             }
-            None => {
-                assert!(false, "a proxy");
-                Vec::new()
-            }
-        };
-        let text = match String::from_utf8(written) {
-            Ok(text) => text,
-            Err(error) => {
-                assert!(false, "utf8: {error}");
-                String::new()
-            }
-        };
+        }
         assert!(!text.contains("forwardedHeaders"), "{text}");
         assert!(!text.contains("10.55.0.1"), "{text}");
     }

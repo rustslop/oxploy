@@ -657,7 +657,7 @@ mod tests {
             .iter()
             .find(|row| row.bucket == bucket && row.dimension == dimension && row.value == value);
         assert!(found.is_some(), "no {dimension:?} row {value:?} at {bucket} in {rows:?}");
-        found.unwrap_or_else(|| &rows[0])
+        if let Some(row) = found { row } else { &rows[0] }
     }
 
     #[test]

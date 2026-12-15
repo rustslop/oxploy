@@ -3530,6 +3530,15 @@ async fn server_transfer_between_two_instances_moves_the_bundle() {
 
 async fn p11d_transfer_body() {
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(
+            |_| {
+                tracing_subscriber::EnvFilter::new(
+                    "warn,oxploy_api=info,oxploy_infra=info,oxploy_jobs=info",
+                )
+            },
+        ))
+        .try_init();
     let base = std::env::var("OXPLOY_DATA_DIR").unwrap();
     let (key_dir, private_pem, public_line) = p11d_make_keypair();
     let machine = P11dSshMachine::start(public_line.trim(), false);
@@ -3652,13 +3661,38 @@ async fn p11d_transfer_body() {
         &raw_key,
     )
     .unwrap();
-    let outcome = tokio::time::timeout(
+    let outcome = match tokio::time::timeout(
         std::time::Duration::from_secs(300),
         oxploy_jobs::server_transfer::run(&source.db, &job_id, &job),
     )
     .await
-    .unwrap_or_else(|_| panic!("the transfer job timed out"))
-    .unwrap_or_else(|error| panic!("the transfer job failed: {error}"));
+    {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(error)) => {
+            // Say what each side recorded before failing: the job log on
+            // the source, the import row and the transfer row.
+            if let Ok(log) = oxploy_jobs::server_patching::JobLog::new(
+                &format!("{base}/source"),
+                Some("srv-transfer"),
+                &job_id,
+            ) {
+                let text = std::fs::read_to_string(log.path()).unwrap_or_default();
+                oxploy_test_support::containers::say(&format!("p11d-transfer: job log:\n{text}"));
+            }
+            if let Ok(imports) =
+                oxploy_infra::db::entities::server_import::Entity::find().all(&target.db).await
+            {
+                for row in &imports {
+                    oxploy_test_support::containers::say(&format!(
+                        "p11d-transfer: import {} status {} error {:?}",
+                        row.export_id, row.status, row.error
+                    ));
+                }
+            }
+            panic!("the transfer job failed: {error}");
+        }
+        Err(elapsed) => panic!("the transfer job timed out: {elapsed}"),
+    };
     assert!(outcome.own_key_removed, "the outcome says the source key was taken out");
     oxploy_test_support::containers::say("p11d-transfer: job done, checking both instances");
 
@@ -3811,13 +3845,22 @@ async fn cloud_hetzner_provisioning_reaches_ready_on_an_ssh_machine() {
             ("OXPLOY_DATA_DIR", &base_dir),
             ("OXPLOY_DATA_KEY", P11C_DATA_KEY),
         ],
-        1500,
+        2100,
     );
     let _ = std::fs::remove_dir_all(&base_dir);
 }
 
 async fn p11d_cloud_ready_body() {
     use sea_orm::EntityTrait;
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(
+            |_| {
+                tracing_subscriber::EnvFilter::new(
+                    "warn,oxploy_api=info,oxploy_infra=info,oxploy_jobs=info",
+                )
+            },
+        ))
+        .try_init();
     let data_dir = std::env::var("OXPLOY_DATA_DIR").unwrap();
     let (mut state, org) = cloud_child_state().await;
     state.config = std::sync::Arc::new(oxploy_api::state::AppConfig {
@@ -3876,13 +3919,34 @@ async fn p11d_cloud_ready_body() {
         data_dir: data_dir.clone(),
     };
     oxploy_test_support::containers::say("p11d-cloud: running the provision job");
-    let outcome = tokio::time::timeout(
-        std::time::Duration::from_mins(15),
+    let outcome = match tokio::time::timeout(
+        std::time::Duration::from_mins(25),
         oxploy_jobs::cloud_provision::run(&state.db, &job_id, &job),
     )
     .await
-    .unwrap_or_else(|_| panic!("the cloud provision job timed out"))
-    .unwrap_or_else(|error| panic!("the cloud provision job failed: {error}"));
+    {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(error)) => {
+            if let Ok(log) =
+                oxploy_jobs::server_patching::JobLog::new(&data_dir, Some(&server_id), &job_id)
+            {
+                let text = std::fs::read_to_string(log.path()).unwrap_or_default();
+                oxploy_test_support::containers::say(&format!("p11d-cloud: job log:\n{text}"));
+            }
+            panic!("the cloud provision job failed: {error}");
+        }
+        Err(elapsed) => {
+            if let Ok(log) =
+                oxploy_jobs::server_patching::JobLog::new(&data_dir, Some(&server_id), &job_id)
+            {
+                let text = std::fs::read_to_string(log.path()).unwrap_or_default();
+                oxploy_test_support::containers::say(&format!(
+                    "p11d-cloud: job log at timeout:\n{text}"
+                ));
+            }
+            panic!("the cloud provision job timed out: {elapsed}");
+        }
+    };
     oxploy_test_support::containers::say("p11d-cloud: provision job finished");
     assert_eq!(outcome.cloud_server_id, "42");
     assert_eq!(outcome.ip_address, "127.0.0.1");

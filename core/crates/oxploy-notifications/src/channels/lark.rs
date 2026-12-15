@@ -7,6 +7,7 @@
 //! with `markdown` content components and `button` link components using
 //! `behaviors: [{"type": "open_url", "default_url": ...}]`.
 
+use crate::channels::url_guard::check_outbound_url;
 use crate::error::NotificationError;
 use crate::types::{NotificationMessage, Severity};
 
@@ -31,6 +32,7 @@ impl LarkSender {
         if webhook_url.is_empty() {
             return Err(NotificationError::config("lark", "webhook URL is required"));
         }
+        check_outbound_url("lark", &webhook_url)?;
         Ok(Self { client, webhook_url })
     }
 

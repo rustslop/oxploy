@@ -3,6 +3,7 @@
 #![allow(clippy::unnecessary_literal_bound, clippy::format_push_string)]
 
 use crate::channels::NotificationSender;
+use crate::channels::url_guard::check_outbound_url;
 use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
@@ -38,6 +39,7 @@ impl NtfySender {
         if topic.is_empty() {
             return Err(NotificationError::config("ntfy", "topic is required"));
         }
+        check_outbound_url("ntfy", &server_url)?;
         Ok(Self { client, server_url, topic, access_token, priority })
     }
 

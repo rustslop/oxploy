@@ -25,14 +25,14 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 604 | 458 | 61 | 85 | 76% |
-| Dokploy | 314 | 287 | 22 | 5 | 91% |
-| Coolify | 344 | 293 | 44 | 7 | 85% |
-| Komodo | 84 | 67 | 4 | 13 | 80% |
-| Pier | 108 | 84 | 5 | 19 | 78% |
-| Temps | 129 | 66 | 5 | 58 | 51% |
-| Ployer | 38 | 36 | 2 | 0 | 95% |
-| Oxploy engineering (O) | 313 | 262 | 48 | 3 | 84% |
+| **All reference features** | 599 | 453 | 61 | 85 | 76% |
+| Dokploy | 307 | 282 | 22 | 3 | 92% |
+| Coolify | 339 | 290 | 43 | 6 | 86% |
+| Komodo | 45 | 30 | 2 | 13 | 67% |
+| Pier | 40 | 17 | 4 | 19 | 42% |
+| Temps | 81 | 20 | 3 | 58 | 25% |
+| Ployer | 8 | 7 | 1 | 0 | 88% |
+| Oxploy engineering (O) | 313 | 269 | 41 | 3 | 86% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -45,7 +45,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 33 | 0 | 0 | 100% | 0 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 20 | 0 | 0 | 100% | 0 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 39 | 38 | 1 | 0 | 97% | 8 | P00, P01, P02, P03 |
-| P05 | [Applications and builds](plans/05-applications.md) | 33 | 91 | 84 | 7 | 0 | 92% | 23 | P00, P01, P02, P03, P04, P10 |
+| P05 | [Applications and builds](plans/05-applications.md) | 33 | 91 | 90 | 1 | 0 | 99% | 18 | P00, P01, P02, P03, P04, P10 |
 | P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 56 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 22 | 49 | 13 | 34 | 2 | 27% | 69 | P00, P01, P02, P03, P04, P09 |
 | P08 | [Backups and restore](plans/08-backups.md) | 12 | 30 | 30 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P07, P13 |
@@ -58,7 +58,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 9 | 24 | 24 | 0 | 0 | 100% | 0 | P00, P01, P02, P03 |
 | P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 16 | 35 | 35 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P08, P14 |
 | P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 30 | 48 | 31 | 17 | 0 | 65% | 37 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
-| P18 | [Release 1.0](plans/18-release.md) | 10 | 10 | 8 | 1 | 1 | 80% | 11 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
+| P18 | [Release 1.0](plans/18-release.md) | 10 | 10 | 9 | 0 | 1 | 90% | 3 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
 | P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 0 | 0 | 11 | 0% | 45 | P18 |
 | P21 | [Agents, mesh and federation](plans/21-mesh-federation.md) | 7 | 13 | 0 | 0 | 13 | 0% | 84 | P18 |
@@ -68,9 +68,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 0 | 0 | 9 | 0% | 27 | P18 |
 | P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 0 | 0 | 9 | 0% | 61 | P18, P23 |
 
-Reference units mapped: **2017 of 2017** (708 Dokploy procedures; 311 Coolify route groups, actions, jobs and models; 341 Komodo API requests; 296 Pier routes and modules; 302 Temps crates and route groups; 59 Ployer routes and services). 67 are marked N/A with a written reason.
-
-**Rough effort to 1.0: 242 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 229 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 
@@ -214,6 +212,7 @@ When you finish a step: update its feature rows, then run `python3 scripts/check
 | Doc | Purpose |
 |---|---|
 | [evidence](status/evidence.md) | What was tested, what was found, and the limits of this audit |
+| [threat model](status/threat-model.md) | Who attacks Oxploy, what stops each of them, and the test that pins it (P18.S01) |
 | [reference coverage](status/upstream-coverage.md) | Every unit from all six reference projects, mapped to a feature |
 | [decisions](decisions.md) | Locked decisions with reasons, and open questions |
 | [architecture](architecture.md) | Crates, data model, deploy flow, security boundaries |

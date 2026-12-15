@@ -5697,3 +5697,253 @@ async fn gitlab_gitea_account_webhook() {
         "manual-secret push no longer deploys: {value}"
     );
 }
+
+/// P05.S26 (PRV-022 gate): a manual preview of a `git` source on
+/// github.com is asked of GitHub through the accounts on github.com
+/// itself only, so with only a fake enterprise account configured it
+/// answers 502 naming that, queues nothing, and never asks the
+/// enterprise account of github.com. The asked-through path itself is
+/// proven by the in-crate seam tests (pull_request_in_turn, spawn).
+#[tokio::test]
+async fn manual_git_source_preview_without_github_account_refused() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+    let head_sha = "a".repeat(40);
+    let fake = FakeHttp::start(vec![]).await;
+    insert_provider(&state.db, "gp-prv022", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-prv022".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(7722)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("71".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(None),
+        git_provider_id: Set("gp-prv022".to_owned()),
+        github_url: Set(fake.base_url()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let app_id = make_project_env_app(&state, "prv022neg-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://github.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.repository = Set(Some("https://github.com/acme/api.git".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+
+    let (status, value, _) = send(
+        &state,
+        MAKER_TOKEN,
+        "POST",
+        &format!("/applications/{app_id}/preview-deploy"),
+        Some(json!({"branch": "feat-x", "commit_sha": head_sha, "pull_request_number": 7})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{value}");
+    assert!(
+        value["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no GitHub App is configured for github.com"),
+        "{value}"
+    );
+    assert!(
+        previews_of(&state, &app_id).await.is_empty(),
+        "a preview was queued with no account on github.com"
+    );
+    assert_eq!(fake.count().await, 0, "the enterprise account was asked of github.com");
+}
+
+/// P05.S28 (PRV-025 named path): a fork pull request whose author the
+/// named account's installation says may only read is blocked, the
+/// permission is asked through that account, and the blocked comment
+/// is left through it.
+#[tokio::test]
+async fn webhook_fork_blocked_comment_through_named_account() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+    let fake = FakeHttp::start(vec![
+        route("POST", "/app/installations/72/access_tokens", 201, r#"{"token":"ghs_prv025"}"#),
+        route(
+            "GET",
+            "/repos/acme/api/collaborators/outsider/permission",
+            200,
+            r#"{"permission":"read"}"#,
+        ),
+        route("POST", "/repos/acme/api/issues/31/comments", 201, r#"{"id":1}"#),
+    ])
+    .await;
+    insert_provider(&state.db, "gp-prv025", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-prv025".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(7725)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("72".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(Some("whsec-prv025".to_owned())),
+        git_provider_id: Set("gp-prv025".to_owned()),
+        github_url: Set(fake.base_url()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let app_id = make_project_env_app(&state, "prv025-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Github);
+        a.owner = Set(Some("acme".to_owned()));
+        a.repository = Set(Some("api".to_owned()));
+        a.branch = Set(Some("main".to_owned()));
+        a.github_id = Set(Some("gh-prv025".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+
+    let body = json!({
+        "action": "opened",
+        "number": 31,
+        "pull_request": {
+            "number": 31,
+            "title": "Fork feat",
+            "html_url": format!("{}/acme/api/pull/31", fake.base_url()),
+            "base": {"ref": "main", "repo": {"full_name": "acme/api"}},
+            "head": {"ref": "feat-x", "sha": "abc123", "repo": {"full_name": "outsider/api", "fork": true}},
+            "user": {"login": "outsider"}
+        },
+        "repository": {"full_name": "acme/api", "html_url": format!("{}/acme/api", fake.base_url())}
+    })
+    .to_string();
+    let sig = sign("whsec-prv025", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(
+        previews_of(&state, &app_id).await.is_empty(),
+        "blocked fork queued a preview: {value}"
+    );
+    assert_eq!(value["skipped"][0]["reason"], "blocked", "{value}");
+    for _ in 0..200 {
+        let seen = fake.seen().await;
+        if seen.contains("/collaborators/outsider/permission")
+            && seen.contains("/issues/31/comments")
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let seen = fake.seen().await;
+    assert!(
+        seen.contains("/collaborators/outsider/permission"),
+        "author not asked through the named account: {seen}"
+    );
+    assert!(
+        seen.contains("/issues/31/comments"),
+        "blocked comment not left through the named account: {seen}"
+    );
+}
+
+/// P05.S29 (PRV-026 gate): a pull-request webhook for a `git` source
+/// on github.com that names no account finds the application, asks
+/// for an account on github.com itself, and — with only an enterprise
+/// account configured, which may not be asked of github.com — queues
+/// nothing and lists the application skipped `no_github_account`.
+#[tokio::test]
+async fn webhook_git_source_no_account_on_github_skipped() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    use oxploy_infra::db::entities::enums::SourceType;
+    let fake = FakeHttp::start(vec![]).await;
+    insert_provider(&state.db, "gp-prv026", GitProviderType::Github, MAKER, false).await;
+    oxploy_infra::db::entities::github::ActiveModel {
+        github_id: Set("gh-prv026".to_owned()),
+        github_app_name: Set(None),
+        github_app_id: Set(Some(7726)),
+        github_client_id: Set(None),
+        github_client_secret: Set(None),
+        github_installation_id: Set(Some("73".to_owned())),
+        github_private_key: Set(Some(TEST_RSA_PEM.to_owned())),
+        github_webhook_secret: Set(Some("whsec-prv026".to_owned())),
+        git_provider_id: Set("gp-prv026".to_owned()),
+        github_url: Set(fake.base_url()),
+        github_app_permissions: Set(None),
+        github_app_events: Set(None),
+        github_missing_permissions: Set(None),
+        github_permissions_synced_at: Set(None),
+        github_permissions_sync_error: Set(None),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    let app_id = make_project_env_app(&state, "prv026neg-app").await;
+    update_app(&state, &app_id, |a| {
+        a.source_type = Set(SourceType::Git);
+        a.custom_git_url = Set(Some("https://github.com/acme/api.git".to_owned()));
+        a.custom_git_branch = Set(Some("main".to_owned()));
+        a.repository = Set(Some("https://github.com/acme/api.git".to_owned()));
+        a.is_preview_deployments_active = Set(Some(true));
+    })
+    .await;
+
+    let body = json!({
+        "action": "opened",
+        "number": 9,
+        "pull_request": {
+            "number": 9,
+            "title": "Feat",
+            "html_url": "https://github.com/acme/api/pull/9",
+            "base": {"ref": "main", "repo": {"full_name": "acme/api"}},
+            "head": {"ref": "feat-x", "sha": "abc123", "repo": {"full_name": "acme/api", "fork": false}},
+            "user": {"login": "dev"}
+        },
+        "repository": {"full_name": "acme/api", "html_url": "https://github.com/acme/api"}
+    })
+    .to_string();
+    let sig = sign("whsec-prv026", &body);
+    let (status, value, _) = send_raw(
+        &state,
+        "POST",
+        "/github/webhook",
+        &[("x-github-event", "pull_request"), ("x-hub-signature-256", &sig)],
+        &body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert!(
+        previews_of(&state, &app_id).await.is_empty(),
+        "preview queued with no account on github.com: {value}"
+    );
+    assert_eq!(value["skipped"][0]["reason"], "no_github_account", "{value}");
+    assert_eq!(value["skipped"][0]["application"], "prv026neg-app", "{value}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(fake.count().await, 0, "the enterprise account was asked of github.com");
+}

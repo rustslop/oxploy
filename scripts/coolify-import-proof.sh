@@ -236,6 +236,10 @@ require '/var/www/html/vendor/autoload.php';
 $app = require '/var/www/html/bootstrap/app.php';
 $kernel = $app->make(Illuminate\Contracts\Console\Kernel::class);
 $kernel->bootstrap();
+// Production Coolify ships with is_api_enabled=false (403 "API is disabled.");
+// a self-hoster enabling the API in Settings>Advanced lands the same row.
+$settings = \App\Models\InstanceSettings::find(0);
+if ($settings) { $settings->forceFill(['is_api_enabled' => true])->save(); }
 $user = \App\Models\User::find(0);
 if (! $user) { fwrite(STDERR, "no root user (id 0)\n"); exit(1); }
 $abilities = ['root', 'read', 'write', 'deploy', 'read:sensitive', 'write:sensitive'];

@@ -68,7 +68,7 @@ async fn security_dispatcher_does_not_follow_redirect() {
         .mount(&server)
         .await;
 
-    let dispatcher = NotificationDispatcher::new();
+    let mut dispatcher = NotificationDispatcher::new();
     dispatcher
         .register_webhook("hook", format!("{}/hook", server.uri()), BTreeMap::new())
         .expect("loopback webhook registers");

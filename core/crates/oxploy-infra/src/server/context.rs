@@ -488,7 +488,28 @@ impl ServerContext {
         let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
 
-        self.files().write(&tmp_path, data).await?;
+        // An SFTP write can fail on a server whose sftp subsystem does
+        // not create the temp file where the shell can (`No such file`
+        // although the parent was just made): fall back to writing the
+        // bytes over the exec channel, base64-armoured, then rename as
+        // below. The original error is kept when the fallback also fails.
+        if let Err(write_err) = self.files().write(&tmp_path, data).await {
+            if self.is_local() {
+                return Err(write_err);
+            }
+            use base64::Engine as _;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+            let tmp_str = path_str(&tmp_path)?;
+            let command = format!(
+                "printf %s {} | base64 -d > {}",
+                shell_quote(&encoded),
+                shell_quote(tmp_str)
+            );
+            match self.executor().exec(&command).await {
+                Ok(out) if out.exit_code == 0 => {}
+                _ => return Err(write_err),
+            }
+        }
 
         if let Err(rename_err) = self.files().rename(&tmp_path, path).await {
             if self.is_local() {

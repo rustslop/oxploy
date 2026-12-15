@@ -36,12 +36,16 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
         let project = project(env, &api, "health").await?;
-        let _notification = env.need_id(
+        let notification = env.need_id(
             "notification id",
             api.create_custom_notification("sink", &format!("{}/hook", env.sink_url()))
                 .await
                 .map(|notification| notification.notification_id),
         )?;
+        let enabled = api
+            .patch(&format!("notifications/{notification}"), json!({ "app_unhealthy": true }))
+            .await?;
+        env.eq("the channel is opted into unhealthy events", &enabled.code(), &200);
 
         let app = image_app(env, &api, &project, NAME, "nginx:alpine").await?;
         let patched = api

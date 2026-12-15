@@ -370,7 +370,7 @@ pub fn all() -> Vec<Scenario> {
             "Traffic analytics follow a switch of proxy, the switch hour counts for both, and the request log follows",
             proxy_switch_traffic::run,
         ),
-        Scenario::runnable(
+        Scenario::two_nodes(
             "traffic_trusted_proxies",
             "Behind a trusted proxy the visitor is the client, and failed starts warn as they should",
             traffic_trusted_proxies::run,

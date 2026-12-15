@@ -566,15 +566,43 @@ impl SshClient {
     ///
     /// `SftpSession::write` opens without `CREATE`, so it fails on a new
     /// file and leaves a stale tail on a shorter rewrite; `create` is the
-    /// create-and-truncate open this means.
+    /// create-and-truncate open this means. The parent directory is made
+    /// first, and where the SFTP write still answers `No such file` the
+    /// bytes go over the exec channel instead, base64-armoured. The SFTP
+    /// error is kept when the fallback also fails.
     #[instrument(skip(self, data))]
     pub async fn upload_file(&self, remote_path: &str, data: &[u8]) -> Result<(), InfraError> {
         use tokio::io::AsyncWriteExt as _;
 
+        fn quoted(text: &str) -> String {
+            format!("'{}'", text.replace('\'', "'\\''"))
+        }
+        if let Some(parent) =
+            Path::new(remote_path).parent().filter(|parent| !parent.as_os_str().is_empty())
+        {
+            let _ = self
+                .execute_command(&format!("mkdir -p {}", quoted(&parent.to_string_lossy())))
+                .await;
+        }
         let sftp = self.open_sftp().await?;
-        let mut file = sftp.create(remote_path).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
-        file.write_all(data).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
-        Ok(())
+        let write_via_sftp = async {
+            let mut file = sftp.create(remote_path).await?;
+            file.write_all(data).await?;
+            Ok::<(), russh_sftp::client::error::Error>(())
+        };
+        match write_via_sftp.await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                use base64::Engine as _;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+                let command =
+                    format!("printf %s {} | base64 -d > {}", quoted(&encoded), quoted(remote_path));
+                match self.execute_command(&command).await {
+                    Ok(out) if out.exit_code == 0 => Ok(()),
+                    _ => Err(InfraError::Sftp(Box::new(error))),
+                }
+            }
+        }
     }
 
     /// Download a file via SFTP.

@@ -125,8 +125,10 @@ pub struct Axiom {
     pub api_key: String,
     /// Name of the dataset.
     pub dataset: String,
-    /// The domain of the Axiom API, `api.axiom.co` when `None`; another for
-    /// a self-hosted Axiom.
+    /// Where the Axiom API is: `api.axiom.co` when `None`. A host name is
+    /// taken over TLS on port 443, as Axiom answers; an `http://` or
+    /// `https://` address, with its port and path where there are any, is
+    /// for a self-hosted Axiom (or a stand-in) on another port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
 }
@@ -449,8 +451,13 @@ fn check_axiom(axiom: Option<&Axiom>) -> Result<(), Refused> {
     if !only(&axiom.dataset, token) {
         return Err(refused("axiom.dataset", "letters, digits, '_', '-' and '.' only"));
     }
-    if axiom.domain.as_deref().is_some_and(|domain| !hostname(domain)) {
-        return Err(refused("axiom.domain", "a host name, such as api.axiom.co"));
+    if axiom.domain.as_deref().is_some_and(|domain| {
+        !(hostname(domain) || (domain.contains("://") && is_url(domain, false)))
+    }) {
+        return Err(refused(
+            "axiom.domain",
+            "a host name, such as api.axiom.co, or an http or https address",
+        ));
     }
     Ok(())
 }
@@ -463,10 +470,10 @@ fn check_newrelic(newrelic: Option<&NewRelic>) -> Result<(), Refused> {
             "a key without whitespace or control characters",
         ));
     }
-    if newrelic.base_uri.as_deref().is_some_and(|uri| !is_url(uri, true)) {
+    if newrelic.base_uri.as_deref().is_some_and(|uri| !is_url(uri, false)) {
         return Err(refused(
             "newrelic.base_uri",
-            "an https address, such as https://log-api.newrelic.com/log/v1",
+            "an http or https address, such as https://log-api.newrelic.com/log/v1",
         ));
     }
     Ok(())
@@ -702,7 +709,9 @@ pub fn check_custom(text: &str, parsers_only: bool) -> Option<String> {
         let key = parts.next().unwrap_or_default().to_ascii_lowercase();
         let mut chars = key.chars();
         if !chars.next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
-            || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+            || !chars.all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-' || c == '_'
+            })
         {
             return Some(format!("line {at} has an invalid key"));
         }
@@ -820,55 +829,94 @@ fn head(server_name: &str) -> String {
     )
 }
 
+/// Where an Axiom drain sends: the host, the port, whether TLS is on and
+/// the path the ingest route hangs from. A bare host name is Axiom's own,
+/// over TLS on 443; an address with a scheme names its port (443 over
+/// HTTPS, 80 over HTTP where none is written) and any path it is served
+/// under, as a self-hosted Axiom or a stand-in is.
+fn axiom_where(domain: Option<&str>) -> (String, String, bool, String) {
+    let Some(domain) = domain.map(str::trim).filter(|domain| !domain.is_empty()) else {
+        return ("api.axiom.co".to_owned(), "443".to_owned(), true, String::new());
+    };
+    let Some((scheme, rest)) = domain.split_once("://") else {
+        return (domain.to_owned(), "443".to_owned(), true, String::new());
+    };
+    let tls = scheme.eq_ignore_ascii_case("https");
+    let (authority, path) = match rest.split_once('/') {
+        Some((authority, path)) => (authority, format!("/{}", path.trim_matches('/'))),
+        None => (rest, String::new()),
+    };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+            (host.to_owned(), port.to_owned())
+        }
+        _ => (authority.to_owned(), if tls { "443" } else { "80" }.to_owned()),
+    };
+    let path = if path == "/" { String::new() } else { path };
+    (host, port, tls, path)
+}
+
 fn axiom_output(axiom: &Axiom, env: &mut HashMap<String, String>) -> String {
     env.insert("AXIOM_API_KEY".to_owned(), axiom.api_key.clone());
-    env.insert(
-        "AXIOM_DOMAIN".to_owned(),
-        axiom.domain.clone().unwrap_or_else(|| "api.axiom.co".to_owned()),
-    );
+    let (host, port, tls, prefix) = axiom_where(axiom.domain.as_deref());
+    env.insert("AXIOM_HOST".to_owned(), host);
+    env.insert("AXIOM_PORT".to_owned(), port);
     env.insert("AXIOM_DATASET".to_owned(), axiom.dataset.clone());
-    "[OUTPUT]
+    format!(
+        "[OUTPUT]
     Name            http
     Match           *
-    Host            ${AXIOM_DOMAIN}
-    Port            443
-    URI             /v1/ingest/${AXIOM_DATASET}
-    Header          Authorization Bearer ${AXIOM_API_KEY}
+    Host            ${{AXIOM_HOST}}
+    Port            ${{AXIOM_PORT}}
+    URI             {prefix}/v1/ingest/${{AXIOM_DATASET}}
+    Header          Authorization Bearer ${{AXIOM_API_KEY}}
     compress        gzip
     format          json
     json_date_key   _time
     json_date_format iso8601
-    tls             On
-"
-    .to_owned()
+    tls             {}
+",
+        if tls { "On" } else { "Off" }
+    )
 }
 
 fn newrelic_output(newrelic: &NewRelic, env: &mut HashMap<String, String>) -> String {
     env.insert("LICENSE_KEY".to_owned(), newrelic.license_key.clone());
-    env.insert(
-        "BASE_URI".to_owned(),
-        newrelic
-            .base_uri
-            .clone()
-            .unwrap_or_else(|| "https://log-api.newrelic.com/log/v1".to_owned()),
-    );
-    "[OUTPUT]
+    let base_uri = newrelic
+        .base_uri
+        .clone()
+        .unwrap_or_else(|| "https://log-api.newrelic.com/log/v1".to_owned());
+    env.insert("BASE_URI".to_owned(), base_uri.clone());
+    // The nrlogs plugin starts TLS even to an http:// base_uri ("wrong
+    // version number" against a plain sink): where the address is
+    // plain HTTP, say so in the config the plugin reads.
+    let tls_off = if base_uri.starts_with("http://") { "    tls         Off\n" } else { "" };
+    format!(
+        "[OUTPUT]
     Name        nrlogs
     Match       *
-    license_key ${LICENSE_KEY}
-    base_uri    ${BASE_URI}
-"
-    .to_owned()
+    license_key ${{LICENSE_KEY}}
+    base_uri    ${{BASE_URI}}
+{tls_off}"
+    )
 }
 
 fn cloudwatch_output(cloudwatch: &Cloudwatch, env: &mut HashMap<String, String>) -> String {
     env.insert("AWS_ACCESS_KEY_ID".to_owned(), cloudwatch.access_key_id.clone());
     env.insert("AWS_SECRET_ACCESS_KEY".to_owned(), cloudwatch.secret_access_key.clone());
     env.insert("AWS_REGION".to_owned(), cloudwatch.region.clone());
-    let endpoint = cloudwatch
-        .endpoint
-        .as_deref()
-        .map_or_default(|endpoint| format!("    endpoint          {endpoint}\n"));
+    // The cloudwatch plugin takes an endpoint host (with port), not a
+    // URL: a scheme in it makes it dial a host named after the scheme
+    // and no request ever leaves. Strip it; the plugin's own TLS
+    // handling then decides from what is left.
+    let endpoint = cloudwatch.endpoint.as_deref().map_or_default(|endpoint| {
+        let bare = endpoint
+            .strip_prefix("https://")
+            .or_else(|| endpoint.strip_prefix("http://"))
+            .unwrap_or(endpoint)
+            .trim_end_matches('/');
+        format!("    endpoint          {bare}\n")
+    });
     format!(
         "[OUTPUT]
     Name               cloudwatch_logs
@@ -1052,4 +1100,90 @@ fn container_of(found: &ContainerInspectResponse) -> DrainContainer {
 /// The lower-case name Docker gives a state, as its API writes it.
 fn named<T: Serialize>(value: &T) -> Option<String> {
     serde_json::to_value(value).ok().and_then(|value| value.as_str().map(str::to_ascii_lowercase))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn axiom(domain: Option<&str>) -> LogDrain {
+        LogDrain {
+            kind: Kind::Axiom,
+            axiom: Some(Axiom {
+                api_key: "test-key".to_owned(),
+                dataset: "logs".to_owned(),
+                domain: domain.map(str::to_owned),
+            }),
+            newrelic: None,
+            cloudwatch: None,
+            custom: None,
+        }
+    }
+
+    #[test]
+    fn axiom_bare_host_still_sends_over_tls_to_443() {
+        let generated = generate(&axiom(None), "srv").expect("a generated config");
+        assert_eq!(generated.env.get("AXIOM_HOST").map(String::as_str), Some("api.axiom.co"));
+        assert_eq!(generated.env.get("AXIOM_PORT").map(String::as_str), Some("443"));
+        assert!(generated.config.contains("tls             On"), "{}", generated.config);
+        assert!(generated.config.contains("URI             /v1/ingest/"), "{}", generated.config);
+    }
+
+    #[test]
+    fn axiom_an_http_address_names_its_host_port_and_path_without_tls() {
+        let drain = axiom(Some("http://127.0.0.1:9999/self-hosted"));
+        let generated = generate(&drain, "srv").expect("a generated config");
+        assert_eq!(generated.env.get("AXIOM_HOST").map(String::as_str), Some("127.0.0.1"));
+        assert_eq!(generated.env.get("AXIOM_PORT").map(String::as_str), Some("9999"));
+        assert!(generated.config.contains("tls             Off"), "{}", generated.config);
+        assert!(
+            generated.config.contains("URI             /self-hosted/v1/ingest/"),
+            "{}",
+            generated.config
+        );
+    }
+
+    #[test]
+    fn axiom_an_https_address_defaults_to_443() {
+        let (host, port, tls, prefix) = axiom_where(Some("https://axiom.example.test"));
+        assert_eq!(host, "axiom.example.test");
+        assert_eq!(port, "443");
+        assert!(tls);
+        assert_eq!(prefix, "");
+    }
+
+    #[test]
+    fn new_relic_an_http_base_uri_turns_tls_off() {
+        let drain = LogDrain {
+            kind: Kind::NewRelic,
+            axiom: None,
+            newrelic: Some(NewRelic {
+                license_key: "test-key".to_owned(),
+                base_uri: Some("http://127.0.0.1:9999/log/v1".to_owned()),
+            }),
+            cloudwatch: None,
+            custom: None,
+        };
+        let generated = generate(&drain, "srv").expect("a generated config");
+        assert!(generated.config.contains("tls         Off"), "{}", generated.config);
+    }
+
+    #[test]
+    fn new_relic_an_http_base_uri_is_taken() {
+        let drain = LogDrain {
+            kind: Kind::NewRelic,
+            axiom: None,
+            newrelic: Some(NewRelic {
+                license_key: "test-key".to_owned(),
+                base_uri: Some("http://127.0.0.1:9999/log/v1".to_owned()),
+            }),
+            cloudwatch: None,
+            custom: None,
+        };
+        let generated = generate(&drain, "srv").expect("a generated config");
+        assert_eq!(
+            generated.env.get("BASE_URI").map(String::as_str),
+            Some("http://127.0.0.1:9999/log/v1")
+        );
+    }
 }

@@ -295,7 +295,7 @@ pub async fn collect_host() -> MonitorResult<HostMetrics> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use bollard::models::{
@@ -406,5 +406,40 @@ mod tests {
         let host = result.unwrap();
         // Just verify the struct is populated; exact values depend on host.
         assert_ne!(format!("{host:?}"), "");
+    }
+    #[tokio::test]
+    async fn collect_host_rises_under_a_load_and_falls_after_it() {
+        // One attempt can land on a host another process is loading; the
+        // reading is what it is, so a miss is retried rather than trusted.
+        for _attempt in 0..3 {
+            let idle_before = collect_host().await.expect("host metrics");
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let threads =
+                std::thread::available_parallelism().map_or(2, |count| count.get().min(8));
+            let mut handles = Vec::new();
+            for _ in 0..threads {
+                let stop = std::sync::Arc::clone(&stop);
+                handles.push(std::thread::spawn(move || {
+                    let mut value = 0_u64;
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        value = value.wrapping_add(1);
+                    }
+                    std::hint::black_box(value);
+                }));
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let loaded = collect_host().await.expect("host metrics under load");
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            for handle in handles {
+                let _ = handle.join();
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let idle_after = collect_host().await.expect("host metrics after load");
+            let lowest_idle = idle_before.cpu_percent.min(idle_after.cpu_percent);
+            if loaded.cpu_percent > lowest_idle + 15.0 && loaded.cpu_percent >= 40.0 {
+                return;
+            }
+        }
+        panic!("the host CPU did not rise under a load and fall after it in three attempts");
     }
 }

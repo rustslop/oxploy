@@ -4723,6 +4723,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxploy-import"
+version = "0.1.4"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+]
+
+[[package]]
 name = "oxploy-infra"
 version = "0.1.4"
 dependencies = [

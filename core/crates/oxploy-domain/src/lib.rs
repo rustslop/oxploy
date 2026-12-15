@@ -53,6 +53,7 @@ pub mod build_type;
 pub mod cdn;
 pub mod cloud_builder;
 pub mod command;
+pub mod devtools;
 pub mod compose;
 pub mod constants;
 pub mod container_options;

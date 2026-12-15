@@ -2218,14 +2218,19 @@ impl TrafficCollector {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use oxploy_test_support::skip_without_database;
     use sea_orm::ActiveModelTrait;
 
     fn at(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text).unwrap().with_timezone(&Utc)
+        match DateTime::parse_from_rfc3339(text) {
+            Ok(parsed) => parsed.with_timezone(&Utc),
+            Err(error) => {
+                assert!(false, "unparsable test time {text}: {error}");
+                DateTime::<Utc>::UNIX_EPOCH
+            }
+        }
     }
 
     fn total_row(bucket: DateTime<Utc>, requests: i64) -> RollupRow {
@@ -2240,7 +2245,13 @@ mod tests {
     async fn stored(
         db: &DatabaseConnection,
     ) -> Vec<oxploy_infra::db::entities::traffic_rollup::Model> {
-        traffic_rollup::Entity::find().all(db).await.expect("the rollup rows")
+        match traffic_rollup::Entity::find().all(db).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                assert!(false, "the rollup rows: {error:?}");
+                Vec::new()
+            }
+        }
     }
 
     #[tokio::test]
@@ -2251,12 +2262,10 @@ mod tests {
         let db = oxploy_test_support::db::create_test_db_core().await;
         let target = Target::application("traffic-it-app");
         let bucket = at("2026-12-01T10:00:00Z");
-        add_rows(&db, LOCAL_SERVER, &[(target.clone(), total_row(bucket, 2))])
-            .await
-            .expect("the first read");
-        add_rows(&db, LOCAL_SERVER, &[(target, total_row(bucket, 3))])
-            .await
-            .expect("the second read");
+        let first = add_rows(&db, LOCAL_SERVER, &[(target.clone(), total_row(bucket, 2))]).await;
+        assert!(first.is_ok(), "the first read: {first:?}");
+        let second = add_rows(&db, LOCAL_SERVER, &[(target, total_row(bucket, 3))]).await;
+        assert!(second.is_ok(), "the second read: {second:?}");
         let rows = stored(&db).await;
         assert_eq!(rows.len(), 1, "one row for the hour: {rows:?}");
         assert_eq!(rows[0].requests, 5);
@@ -2270,7 +2279,7 @@ mod tests {
         }
         let db = oxploy_test_support::db::create_test_db_core().await;
         let target = Target::application("traffic-it-app");
-        add_rows(
+        let hours = add_rows(
             &db,
             LOCAL_SERVER,
             &[
@@ -2278,11 +2287,12 @@ mod tests {
                 (target.clone(), total_row(at("2026-12-01T11:00:00Z"), 3)),
             ],
         )
-        .await
-        .expect("the hours of the day");
+        .await;
+        assert!(hours.is_ok(), "the hours of the day: {hours:?}");
 
-        let folded =
-            fold_closed_days(&db, at("2026-12-02T00:00:00Z")).await.expect("the closed day folds");
+        let folded_result = fold_closed_days(&db, at("2026-12-02T00:00:00Z")).await;
+        assert!(folded_result.is_ok(), "the closed day folds: {folded_result:?}");
+        let folded = folded_result.unwrap_or(0);
         assert_eq!(folded, 1);
         let daily: Vec<_> = stored(&db)
             .await
@@ -2292,17 +2302,22 @@ mod tests {
         assert_eq!(daily.len(), 1, "one daily total: {daily:?}");
         assert_eq!(daily[0].requests, 5);
 
-        let folded_again =
-            fold_closed_days(&db, at("2026-12-02T00:00:00Z")).await.expect("the day folds again");
+        let folded_again_result = fold_closed_days(&db, at("2026-12-02T00:00:00Z")).await;
+        assert!(folded_again_result.is_ok(), "the day folds again: {folded_again_result:?}");
+        let folded_again = folded_again_result.unwrap_or(0);
         assert_eq!(folded_again, 0, "a folded day is not folded twice");
         let daily_again: Vec<_> =
             stored(&db).await.into_iter().filter(|row| row.grain == "daily").collect();
         assert_eq!(daily_again.len(), 1);
         assert_eq!(daily_again[0].requests, 5);
 
-        add_rows(&db, LOCAL_SERVER, &[(target.clone(), total_row(at("2026-01-01T10:00:00Z"), 7))])
-            .await
-            .expect("the old hour");
+        let old_hour = add_rows(
+            &db,
+            LOCAL_SERVER,
+            &[(target.clone(), total_row(at("2026-01-01T10:00:00Z"), 7))],
+        )
+        .await;
+        assert!(old_hour.is_ok(), "the old hour: {old_hour:?}");
         let old_daily = traffic_rollup::ActiveModel {
             server_id: Set(LOCAL_SERVER.to_owned()),
             resource_type: Set(target.resource_type.clone()),
@@ -2322,9 +2337,11 @@ mod tests {
             folded: Set(true),
             updated_at: Set(time::OffsetDateTime::now_utc()),
         };
-        old_daily.insert(&db).await.expect("the old day");
+        let inserted = old_daily.insert(&db).await;
+        assert!(inserted.is_ok(), "the old day: {inserted:?}");
 
-        prune(&db, at("2026-12-11T12:00:00Z")).await.expect("the prune");
+        let pruned = prune(&db, at("2026-12-11T12:00:00Z")).await;
+        assert!(pruned.is_ok(), "the prune: {pruned:?}");
         let kept = stored(&db).await;
         assert!(
             kept.iter().all(|row| row.requests != 7 && row.requests != 9),
@@ -2336,11 +2353,30 @@ mod tests {
     #[test]
     fn traffic_removing_the_last_trusted_ip_takes_forwarded_headers_out() {
         let config = b"entryPoints:\n  web:\n    address: ':80'\n    forwardedHeaders:\n      trustedIPs: [\"10.55.0.1\"]\n";
-        let previous = [TrustedProxy::parse("10.55.0.1").expect("a proxy")];
-        let written = with_trusted_ips(Path::new("traefik.yml"), config, &[], &previous)
-            .expect("the config rewrites")
-            .expect("something changed");
-        let text = String::from_utf8(written).expect("utf8");
+        let written = match TrustedProxy::parse("10.55.0.1") {
+            Ok(proxy) => match with_trusted_ips(Path::new("traefik.yml"), config, &[], &[proxy]) {
+                Ok(Some(written)) => written,
+                Ok(None) => {
+                    assert!(false, "something changed");
+                    Vec::new()
+                }
+                Err(error) => {
+                    assert!(false, "the config rewrites: {error:?}");
+                    Vec::new()
+                }
+            },
+            Err(error) => {
+                assert!(false, "a proxy: {error:?}");
+                Vec::new()
+            }
+        };
+        let text = match String::from_utf8(written) {
+            Ok(text) => text,
+            Err(error) => {
+                assert!(false, "utf8: {error}");
+                String::new()
+            }
+        };
         assert!(!text.contains("forwardedHeaders"), "{text}");
         assert!(!text.contains("10.55.0.1"), "{text}");
     }

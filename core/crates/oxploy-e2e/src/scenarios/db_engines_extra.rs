@@ -216,8 +216,11 @@ async fn postgis_and_timescale(
                 deploy_database(env, api, kind, &request(kind, clone_name, environment)).await?;
             let done = wait_database_done(env, api, kind, &clone_id).await;
             env.is("the import target deploy ends done", done, || String::from("it did not"));
+            // The PostGIS image initializes its extension in a new database, so the target
+            // already holds the extension's objects: the import overwrites what the dump
+            // names, as a dump taken with `--clean` does.
             let response =
-                api.import_database(kind, &clone_id, dumped.stdout.as_bytes(), false).await?;
+                api.import_database(kind, &clone_id, dumped.stdout.as_bytes(), true).await?;
             accepted("the postgis import", &response)?;
             let job_id = response
                 .decode::<Value>()
@@ -391,8 +394,50 @@ async fn cassandra_and_scylla(
     let done = wait_database_done(env, api, kind, &id).await;
     env.is(&format!("{slug}: the deploy ends done"), done, || String::from("it did not end done"));
     if !done {
-        let logs = env.container_logs(name, 40).await.unwrap_or_default();
-        env.is(&format!("{slug}: diagnostic container logs"), false, || logs);
+        // A stopped or restarting container has no running-container log to read through
+        // `container_logs`, so ask the inner daemon directly: every container, running or
+        // not, its inspect state, and its log by id.
+        let status = api.database_status(kind, &id).await.unwrap_or_default();
+        let diagnostic = async {
+            let docker = env.inner()?;
+            let listed = docker
+                .list_containers(Some(
+                    bollard::query_parameters::ListContainersOptionsBuilder::default()
+                        .all(true)
+                        .build(),
+                ))
+                .await
+                .ok()?;
+            let exact = format!("/{name}");
+            let cid = listed
+                .iter()
+                .find(|container| {
+                    container
+                        .names
+                        .as_ref()
+                        .is_some_and(|names| names.iter().any(|candidate| candidate == &exact))
+                })
+                .and_then(|container| container.id.clone())?;
+            let inspect = docker
+                .inspect_container(
+                    &cid,
+                    None::<bollard::query_parameters::InspectContainerOptions>,
+                )
+                .await
+                .ok()?;
+            let state = inspect.state.as_ref();
+            let logs = crate::docker::logs(docker, &cid, 40).await.unwrap_or_default();
+            Some(format!(
+                "status={status} container_status={:?} running={:?} exit={:?} error={:?} logs={logs}",
+                state.and_then(|state| state.status),
+                state.and_then(|state| state.running),
+                state.and_then(|state| state.exit_code),
+                state.and_then(|state| state.error.clone()),
+            ))
+        }
+        .await
+        .unwrap_or_else(|| format!("status={status} container=none found"));
+        env.is(&format!("{slug}: diagnostic container logs"), false, || diagnostic);
     }
     let unauthenticated = cql(env, kind, name, "", "DESCRIBE KEYSPACES").await;
     env.is(

@@ -186,7 +186,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let status = env.wait_deploy(DeploymentKind::Compose, &stack, 40).await?;
         if status != "done" {
             let logs = api.get(&format!("compose/{stack}/logs")).await?;
-            let mut detail = logs.body.clone();
+            let mut detail = logs.body;
             let root = env.data_dir().join("deployments");
             if let Ok(entries) = std::fs::read_dir(&root) {
                 for entry in entries.flatten() {

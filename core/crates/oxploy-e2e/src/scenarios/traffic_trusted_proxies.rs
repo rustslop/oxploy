@@ -81,9 +81,8 @@ fn append_lines(env: &Env, relative: &str, lines: &[String]) -> bool {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let mut file = match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        Ok(file) => file,
-        Err(_) => return false,
+    let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) else {
+        return false;
     };
     lines.iter().all(|line| writeln!(file, "{line}").is_ok())
 }
@@ -258,35 +257,6 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     .to_string(),
                 ],
             );
-        }
-        let landed = data_lines(env, log_file).iter().any(|line| line.contains("/xff-counted"));
-        env.is("the generated lines landed in the access log", landed, || {
-            "the access log holds no /xff-counted line".to_owned()
-        });
-        env.eq("the application answers", &env.wait_route(&app.host(), 200, 15).await, &200);
-        let counted = env
-            .wait_for(40, Duration::from_secs(3), || async {
-                visitor_requests(&summary(&api, &app.id).await, "203.0.113.99") == 1
-            })
-            .await;
-        let seen_now = summary(&api, &app.id).await;
-        let panel_traffic: String = std::fs::read_to_string(env.work_dir().join("server.log"))
-            .unwrap_or_default()
-            .lines()
-            .filter(|line| line.contains("traffic"))
-            .take(20)
-            .collect::<Vec<_>>()
-            .join(" | ");
-        let settings_now = api
-            .get("servers/local/traffic")
-            .await
-            .map_or_else(|_| String::new(), |r| r.body.clone());
-        let log_head: String =
-            data_lines(env, log_file).iter().take(3).cloned().collect::<Vec<_>>().join(" | ");
-        env.is("the forwarded client is the visitor that is counted", counted, || {
-            format!("the summary is {seen_now}; the traffic settings are {settings_now}; the access log starts: {}; panel traffic lines: {}", log_head.chars().take(900).collect::<String>(), panel_traffic)
-        });
-        if !caddy {
             let untrusted = env
                 .wait_for(10, Duration::from_secs(3), || async {
                     visitor_requests(&summary(&api, &app.id).await, "198.51.100.4") == 1
@@ -326,7 +296,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                         .collect::<String>()
                 )
             });
-        } else {
+        }
+        if caddy {
             env.eq(
                 "a forwarded request answers",
                 &fetch_with_xff(env, &app.host(), "/xff-real", Some("9.9.9.9, 203.0.113.99")).await,
@@ -346,6 +317,31 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 "no access log line has the client as its client_ip".to_owned()
             });
         }
+        let landed = data_lines(env, log_file).iter().any(|line| line.contains("/xff-counted"));
+        env.is("the generated lines landed in the access log", landed, || {
+            "the access log holds no /xff-counted line".to_owned()
+        });
+        env.eq("the application answers", &env.wait_route(&app.host(), 200, 15).await, &200);
+        let counted = env
+            .wait_for(40, Duration::from_secs(3), || async {
+                visitor_requests(&summary(&api, &app.id).await, "203.0.113.99") == 1
+            })
+            .await;
+        let seen_now = summary(&api, &app.id).await;
+        let panel_traffic: String = std::fs::read_to_string(env.work_dir().join("server.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("traffic"))
+            .take(20)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let settings_now =
+            api.get("servers/local/traffic").await.map_or_else(|_| String::new(), |r| r.body);
+        let log_head: String =
+            data_lines(env, log_file).iter().take(3).cloned().collect::<Vec<_>>().join(" | ");
+        env.is("the forwarded client is the visitor that is counted", counted, || {
+            format!("the summary is {seen_now}; the traffic settings are {settings_now}; the access log starts: {}; panel traffic lines: {}", log_head.chars().take(900).collect::<String>(), panel_traffic)
+        });
 
         env.section("An emptied list, sent again (P12.S24)");
         // The remote server's config directory, made on node B itself:

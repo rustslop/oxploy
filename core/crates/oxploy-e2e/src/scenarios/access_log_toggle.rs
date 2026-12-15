@@ -41,6 +41,46 @@ async fn logged(env: &Env, api: &crate::api::ApiClient, path: &str) -> bool {
     answer.body.contains(path)
 }
 
+/// What node B's proxy file and Caddy's own log say, for a failure detail:
+/// the log directives written into the sites, the tail of the access
+/// log file, and the last lines of the Caddy container.
+async fn caddy_diag(env: &Env) -> String {
+    let mut out = String::new();
+    let sites = env.data_dir().join("caddy/sites");
+    if let Ok(entries) = std::fs::read_dir(&sites) {
+        for entry in entries.flatten() {
+            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            for line in text.lines().filter(|line| line.contains("log")) {
+                out.push_str(line.trim());
+                out.push_str(" | ");
+            }
+        }
+    }
+    let access = env.data_dir().join("caddy/access.log");
+    let content = std::fs::read_to_string(&access).unwrap_or_default();
+    {
+        use std::fmt::Write as _;
+        let _ = write!(
+            out,
+            "access.log {} bytes, tail: {}",
+            content.len(),
+            content.chars().rev().take(800).collect::<String>().chars().rev().collect::<String>()
+        );
+    }
+    if let Ok(inner) = env.node(crate::nodes::Node::A) {
+        let logs = crate::docker::logs(inner, "oxploy-caddy", 30).await.unwrap_or_default();
+        {
+            use std::fmt::Write as _;
+            let _ = write!(
+                out,
+                " caddy logs: {}",
+                logs.chars().skip(logs.len().saturating_sub(1200)).collect::<String>()
+            );
+        }
+    }
+    out
+}
+
 /// The scenario: toggle on, see the request, toggle off, see it stop,
 /// then the analytics interplay.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
@@ -79,8 +119,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 logged(env, &api, "/logged-marker-1").await
             })
             .await;
+        let diag1 = if seen { String::new() } else { caddy_diag(env).await };
         env.is("the request shows in the access logs", seen, || {
-            "no entry for /logged-marker-1".to_owned()
+            format!("no entry for /logged-marker-1; {diag1}")
         });
 
         env.section("The switch turns the log off");
@@ -133,8 +174,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 logged(env, &api, "/logged-marker-3").await
             })
             .await;
+        let diag3 = if seen { String::new() } else { caddy_diag(env).await };
         env.is("the request is logged with the analytics off", seen, || {
-            "no entry for /logged-marker-3".to_owned()
+            format!("no entry for /logged-marker-3; {diag3}")
         });
         let toggled = api.post("settings/requests/toggle", json!({ "enabled": false })).await?;
         let toggled: Value = toggled.decode()?;

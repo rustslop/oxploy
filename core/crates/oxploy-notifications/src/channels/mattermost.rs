@@ -10,6 +10,7 @@
 
 use std::fmt::Write as _;
 
+use crate::channels::url_guard::check_outbound_url;
 use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
@@ -65,6 +66,7 @@ impl MattermostSender {
         if webhook_url.is_empty() {
             return Err(NotificationError::config("mattermost", "webhook URL is required"));
         }
+        check_outbound_url("mattermost", &webhook_url)?;
         Ok(Self {
             client,
             webhook_url,

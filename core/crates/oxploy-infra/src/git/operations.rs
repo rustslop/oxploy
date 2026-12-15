@@ -262,6 +262,16 @@ pub fn clone_repository(
                 .to_owned(),
         ));
     }
+    // The URL and the branch reach git (git2, and the CLI on the LFS path)
+    // as arguments, not through a shell, but an argument starting with `-`
+    // is an option and an `ext::` URL is a command: refuse both shapes
+    // here, at the one boundary every clone crosses (P18.S01). The URL is
+    // never echoed: it may carry a token.
+    validate_clone_url(url)?;
+    if let Some(branch) = options.branch.as_deref() {
+        oxploy_domain::git_branch::validate_branch_name(branch)
+            .map_err(|message| InfraError::OperationFailed(message))?;
+    }
     let options = CloneOptions { commit_sha, ..options.clone() };
 
     if options.git_lfs_enabled {
@@ -429,6 +439,45 @@ fn checkout_commit(repo: &Repository, sha: &str) -> Checkout {
 /// out: it may carry a token.
 fn commit_not_found(sha: &str) -> InfraError {
     InfraError::OperationFailed(format!("commit {sha} is not in the repository"))
+}
+
+/// Whether `url` may be handed to git as a clone source.
+///
+/// Refuses an empty URL, one starting with `-` (an option to the git CLI),
+/// one with whitespace or control characters, the `<transport>::<address>`
+/// syntax (`ext::sh -c ...` would run a command), and any scheme outside
+/// http, https, ssh, git and file. A scheme-less value is a local path or
+/// an scp-like `git@host:path`; user-facing callers gate those further
+/// (the deploy job takes only its own http/https/ssh/git@ URLs as-is).
+/// The URL itself is never put in the error: it may carry a token.
+fn validate_clone_url(url: &str) -> Result<(), InfraError> {
+    let refuse =
+        |why: &str| Err(InfraError::OperationFailed(format!("invalid repository URL: {why}")));
+    if url.is_empty() {
+        return refuse("it is empty");
+    }
+    if url.starts_with('-') {
+        return refuse("it must not start with '-'");
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return refuse("it must not contain whitespace or control characters");
+    }
+    if let Some((transport, _)) = url.split_once("::")
+        && !transport.is_empty()
+        && !transport.contains('/')
+        && transport.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return refuse("transport URLs such as ext:: are not allowed");
+    }
+    if let Some((scheme, _)) = url.split_once("://")
+        && !matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "http" | "https" | "ssh" | "git" | "file"
+        )
+    {
+        return refuse("its scheme is not http, https, ssh, git or file");
+    }
+    Ok(())
 }
 
 /// Whether a ref can go into a fetch.
@@ -1436,5 +1485,104 @@ mod tests {
         assert!(cloned_result.is_ok(), "a deploy-key clone succeeds: {:?}", cloned_result.err());
         assert_eq!(content.expect("cloned file"), "secret-content");
         assert!(refused.expect("join").is_err(), "the same repository refuses without the key");
+    }
+    // -----------------------------------------------------------------------
+    // P18.S01 security pins for the clone boundary. A repository URL or
+    // branch name that reaches git as an argument must never be readable
+    // as an option (a leading `-` is one anywhere), as a transport
+    // command (`ext::...`), or as a ref path outside `refs/heads` (`..`).
+    // -----------------------------------------------------------------------
+
+    fn p18_scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("oxploy-p18-git-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    fn p18_clone_err(url: &str, options: &CloneOptions, target: &Path) -> String {
+        clone_repository(url, target, &no_auth(), options)
+            .expect_err("clone must be refused")
+            .to_string()
+    }
+
+    #[test]
+    fn security_git_url_ext_transport_is_refused_and_runs_nothing() {
+        let dir = p18_scratch("ext");
+        let marker = dir.join("pwned");
+        let url = format!("ext::touch%{}", marker.display());
+        let error = p18_clone_err(&url, &CloneOptions::default(), &dir.join("target"));
+        assert!(error.contains("invalid repository URL"), "refused as a URL, got: {error}");
+        assert!(!marker.exists(), "the transport command did not run");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn security_git_url_option_shaped_and_unknown_scheme_are_refused() {
+        let dir = p18_scratch("option");
+        let target = dir.join("target");
+        for url in ["--upload-pack=touch-pwned", "-c", "gopher://example.com/repo", "fd::17"] {
+            let error = p18_clone_err(url, &CloneOptions::default(), &target);
+            assert!(error.contains("invalid repository URL"), "{url:?} refused, got: {error}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn security_git_branch_cannot_be_an_option_or_shell_syntax() {
+        let dir = p18_scratch("branch");
+        let target = dir.join("target");
+        for branch in ["--upload-pack=touch", "-x", "main;touch pwned", "$(touch pwned)", "a b"] {
+            let options =
+                CloneOptions { branch: Some(branch.to_owned()), ..CloneOptions::default() };
+            let error = p18_clone_err("https://example.com/acme/repo.git", &options, &target);
+            assert!(error.contains("branch"), "branch {branch:?} refused, got: {error}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn security_git_branch_cannot_traverse_refs() {
+        let dir = p18_scratch("traverse");
+        let target = dir.join("target");
+        for branch in ["../escape", "a/../../escape", "/absolute"] {
+            let options =
+                CloneOptions { branch: Some(branch.to_owned()), ..CloneOptions::default() };
+            let error = p18_clone_err("https://example.com/acme/repo.git", &options, &target);
+            assert!(error.contains("branch"), "branch {branch:?} refused, got: {error}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn security_git_valid_local_clone_still_works() {
+        let dir = p18_scratch("valid");
+        let source = dir.join("source");
+        std::fs::create_dir_all(&source).expect("source dir");
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-C", source.to_str().expect("utf8 path")])
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("git runs");
+            assert!(status.success(), "git {args:?} succeeds");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(source.join("hello.txt"), "hi\n").expect("file");
+        git(&["add", "."]);
+        git(&["-c", "user.email=a@b.c", "-c", "user.name=t", "commit", "-qm", "init"]);
+
+        let target = dir.join("target");
+        let options = CloneOptions { branch: Some("main".to_owned()), ..CloneOptions::default() };
+        let url = format!("file://{}", source.display());
+        let result = clone_repository(&url, &target, &no_auth(), &options)
+            .expect("a plain file clone of a named branch still works");
+        assert!(target.join("hello.txt").exists());
+        assert_eq!(result.default_branch, "main");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

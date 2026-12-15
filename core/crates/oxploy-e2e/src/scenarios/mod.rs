@@ -82,6 +82,7 @@ pub mod queue_concurrency;
 pub mod rbac_denied;
 pub mod registry_cleanup;
 pub mod restart_loop;
+pub mod saml_keycloak;
 pub mod restore_plan;
 pub mod service_db_backup;
 pub mod service_dependencies;
@@ -580,6 +581,11 @@ pub fn all() -> Vec<Scenario> {
             registry_cleanup::run,
         ),
         Scenario::runnable(
+            "saml_keycloak",
+            "Sign-in works against a real Keycloak IdP; tampered and replayed assertions are refused",
+            saml_keycloak::run,
+        ),
+        Scenario::runnable(
             "backup_history",
             "One backup_execution row per run, with size and key; a failed run stores its error; the restore log streams live",
             backup_history::run,
@@ -788,6 +794,7 @@ mod tests {
         expected.push("soak");
         expected.push("update_from_previous");
         expected.push("registry_cleanup");
+        expected.push("saml_keycloak");
         expected.push("backup_history");
         expected.push("volume_backup_restore");
         expected.push("backup_options");

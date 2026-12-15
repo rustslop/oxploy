@@ -1812,12 +1812,12 @@ fn password_command(
             // `db.changeUserPassword()` only an authenticated client may run: here the root user
             // the image made, on the admin database.
             let js = format!(
-                "db.changeUserPassword({}, {})",
+                "db.getSiblingDB(\"admin\").changeUserPassword({}, {})",
                 super::js_quote(&user()),
                 super::js_quote(new_password)
             );
             shell(format!(
-                "mongosh --quiet -u {} -p {} --authenticationDatabase admin --eval {} admin",
+                "mongosh --quiet -u {} -p {} --authenticationDatabase admin --eval {}",
                 super::sh_quote(&user()),
                 super::sh_quote(current),
                 super::sh_quote(&js)

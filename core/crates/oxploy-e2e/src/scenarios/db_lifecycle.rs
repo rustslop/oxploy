@@ -403,7 +403,7 @@ async fn libsql(env: &Env, host: &str, password: &str, sql: &str) -> Result<Stri
     let mut answer = String::new();
     for _ in 0..3 {
         answer = env.run_once("oxploy-network", "alpine:3", &cmd, &[]).await.unwrap_or_default();
-        if answer.lines().any(|line| line.trim_start().starts_with("HTTP/")) {
+        if answer.contains('{') {
             break;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -943,6 +943,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     Some(id)
                 }
                 Err(failure) => {
+                    // The ClickHouse diagnostics run either way: they are what says whether
+                    // it is the credentials or the server that differs.
+                    if engine.kind == DatabaseKind::Clickhouse {
+                        let _ = clickhouse_user_refused(env, &api, &environment).await;
+                    }
                     env.fail(&format!("{kind}: the lifecycle"), &failure.message);
                     None
                 }

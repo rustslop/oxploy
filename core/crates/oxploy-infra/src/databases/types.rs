@@ -1556,6 +1556,10 @@ impl Engine {
         }
         if self == Self::Keydb {
             // KeyDB keeps its data better with append-only files, as Coolify starts it.
+            // One IO thread: a managed single node needs no pool, and its thread creation
+            // is where a nested-Docker start was seen to stall (P07.S02 verification).
+            cmd.push("--io-threads".to_owned());
+            cmd.push("1".to_owned());
             cmd.push("--appendonly".to_owned());
             cmd.push("yes".to_owned());
         }

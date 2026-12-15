@@ -414,6 +414,10 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 	// first, and only then for the statements it made to stand in
 	// pg_stat_statements, which is what keeps the statistics read honest.
 	await expect(page.getByText(/Import completed/).first()).toBeVisible({ timeout: 240_000 });
+	// One more deploy, so the config saved above is the one the running
+	// server started with, whatever the queue did with the first deploy
+	// relative to this import.
+	await page.getByRole("button", { name: "Deploy", exact: true }).click({ timeout: 30_000 });
 	// Polled by hand so a failure names what the statistics read actually
 	// answered (enabled, and the queries it listed), not just that the
 	// import's statements never stood in it.

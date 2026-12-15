@@ -274,7 +274,7 @@ test("a backup of this database runs, downloads and restores from its page", asy
 test("a running database takes a config, TLS, logical databases, users, an import and query statistics", async ({
 	page,
 }) => {
-	test.setTimeout(300_000);
+	test.setTimeout(600_000);
 	expect(stack.s3, "the stack publishes its S3 stand-in").toBeTruthy();
 
 	const databases = await page.request.get(`${stack.url}/api/v1/postgres`, { timeout: 30_000 });
@@ -409,9 +409,11 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 		.last()
 		.click({ timeout: 30_000 });
 	await expect(page.getByText("Import queued. Its log:")).toBeVisible({ timeout: 60_000 });
-	// The import has run once the statements it made are the ones
-	// pg_stat_statements lists; waiting for them, not for a 200, is what
-	// keeps the statistics read below honest.
+	// The import is a queued job on the stack's shared queue, behind the
+	// deploys of the specs around it: wait for its own completion line
+	// first, and only then for the statements it made to stand in
+	// pg_stat_statements, which is what keeps the statistics read honest.
+	await expect(page.getByText(/Import completed/).first()).toBeVisible({ timeout: 240_000 });
 	await expect
 		.poll(async () => {
 			const answer = await page.request

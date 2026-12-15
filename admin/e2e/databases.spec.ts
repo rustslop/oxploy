@@ -278,25 +278,70 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 	expect(stack.s3, "the stack publishes its S3 stand-in").toBeTruthy();
 
 	const databases = await page.request.get(`${stack.url}/api/v1/postgres`, { timeout: 30_000 });
-	const dbBody = (await databases.json()) as { data?: { id: string; name: string }[] };
+	const dbBody = (await databases.json()) as {
+		data?: { id: string; name: string; app_name?: string }[];
+	};
 	const database = (dbBody.data ?? []).find((entry) => entry.name === stack.database);
 	expect(database, "the stack's database is listed").toBeTruthy();
 	const dbId = database!.id;
 
-	const deployed = await page.request.post(`${stack.url}/api/v1/postgres/${dbId}/deploy`, {
-		timeout: 30_000,
-	});
-	expect(deployed.ok(), await deployed.text()).toBe(true);
-	const statusOf = async () => {
+	type DeploymentRow = {
+		id: string;
+		title?: string;
+		status?: string | null;
+		error_message?: string | null;
+		created_at?: string;
+	};
+	const deploymentsOf = async (): Promise<DeploymentRow[]> => {
 		const answer = await page.request
-			.get(`${stack.url}/api/v1/postgres/${dbId}`, { timeout: 10_000 })
+			.get(`${stack.url}/api/v1/deployments?per_page=200`, { timeout: 15_000 })
 			.catch(() => null);
 		const body = (await answer?.json().catch(() => null)) as
-			| { application_status?: string; data?: { application_status?: string } }
+			| { data?: DeploymentRow[] }
+			| DeploymentRow[]
 			| null;
-		return body?.application_status ?? body?.data?.application_status ?? "";
+		const rows = Array.isArray(body) ? body : (body?.data ?? []);
+		const title = `postgres-deploy-${database.app_name ?? database.name}`;
+		return rows.filter((row) => row.title === title);
 	};
-	await expect.poll(statusOf, { timeout: 180_000 }).toBe("done");
+	const newestDeployment = async () =>
+		(await deploymentsOf()).reduce<DeploymentRow | null>(
+			(best, row) => (!best || (row.created_at ?? "") > (best.created_at ?? "") ? row : best),
+			null,
+		);
+	// Wait on the NEW deployment, never on the previous one's stale status:
+	// record the newest row, click, then follow the row that replaces it to
+	// done, naming its error when it ends any other way.
+	const deployAndWait = async (click: () => Promise<void>) => {
+		const before = await newestDeployment();
+		await click();
+		const deadline = Date.now() + 300_000;
+		let last = "no new deployment read yet";
+		while (Date.now() < deadline) {
+			const newest = await newestDeployment();
+			if (newest && newest.id !== before?.id) {
+				const answer = await page.request
+					.get(`${stack.url}/api/v1/deployments/${newest.id}`, { timeout: 15_000 })
+					.catch(() => null);
+				const body = (await answer?.json().catch(() => null)) as
+					| (DeploymentRow & { data?: DeploymentRow })
+					| null;
+				const row = body?.data ?? body;
+				last = `${row?.status ?? "?"}: ${row?.error_message ?? ""}`;
+				if (row?.status === "done") return;
+				if (row?.status === "error" || row?.status === "cancelled") break;
+			}
+			await page.waitForTimeout(3_000);
+		}
+		expect(false, `the new postgres deployment finished done; last read: ${last}`).toBe(true);
+	};
+
+	await deployAndWait(async () => {
+		const deployed = await page.request.post(`${stack.url}/api/v1/postgres/${dbId}/deploy`, {
+			timeout: 30_000,
+		});
+		expect(deployed.ok(), await deployed.text()).toBe(true);
+	});
 
 	await openService(page, stack.database);
 	await page.getByRole("button", { name: "Advanced", exact: true }).click({ timeout: 30_000 });
@@ -332,8 +377,9 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 			{ timeout: 60_000 },
 		)
 		.toBe(true);
-	await page.getByRole("button", { name: "Deploy", exact: true }).click({ timeout: 30_000 });
-	await expect.poll(statusOf, { timeout: 240_000 }).toBe("done");
+	await deployAndWait(async () => {
+		await page.getByRole("button", { name: "Deploy", exact: true }).click({ timeout: 30_000 });
+	});
 
 	// A full reload: the connection query is read once at page mount and
 	// the SPA cache serves it stale across in-app navigation, so only a
@@ -414,10 +460,6 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 	// first, and only then for the statements it made to stand in
 	// pg_stat_statements, which is what keeps the statistics read honest.
 	await expect(page.getByText(/Import completed/).first()).toBeVisible({ timeout: 240_000 });
-	// One more deploy, so the config saved above is the one the running
-	// server started with, whatever the queue did with the first deploy
-	// relative to this import.
-	await page.getByRole("button", { name: "Deploy", exact: true }).click({ timeout: 30_000 });
 	// Polled by hand so a failure names what the statistics read actually
 	// answered (enabled, and the queries it listed), not just that the
 	// import's statements never stood in it.

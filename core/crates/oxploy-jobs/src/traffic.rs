@@ -2354,19 +2354,21 @@ mod tests {
     fn traffic_removing_the_last_trusted_ip_takes_forwarded_headers_out() {
         let config = b"entryPoints:\n  web:\n    address: ':80'\n    forwardedHeaders:\n      trustedIPs: [\"10.55.0.1\"]\n";
         let written = match TrustedProxy::parse("10.55.0.1") {
-            Ok(proxy) => match with_trusted_ips(Path::new("traefik.yml"), config, &[], &[proxy]) {
-                Ok(Some(written)) => written,
-                Ok(None) => {
-                    assert!(false, "something changed");
-                    Vec::new()
+            Some(proxy) => {
+                match with_trusted_ips(Path::new("traefik.yml"), config, &[], &[proxy]) {
+                    Ok(Some(written)) => written,
+                    Ok(None) => {
+                        assert!(false, "something changed");
+                        Vec::new()
+                    }
+                    Err(error) => {
+                        assert!(false, "the config rewrites: {error:?}");
+                        Vec::new()
+                    }
                 }
-                Err(error) => {
-                    assert!(false, "the config rewrites: {error:?}");
-                    Vec::new()
-                }
-            },
-            Err(error) => {
-                assert!(false, "a proxy: {error:?}");
+            }
+            None => {
+                assert!(false, "a proxy");
                 Vec::new()
             }
         };

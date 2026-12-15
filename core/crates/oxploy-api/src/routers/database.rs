@@ -1866,11 +1866,20 @@ fn password_command(
             );
             let host =
                 if engine == Engine::Scylladb { " \"$(hostname -i | cut -d' ' -f1)\"" } else { "" };
+            // The ALTER lands at once but the credentials cache answers with the old
+            // password for a moment after it (Cassandra's validity window is seconds):
+            // prove the new password authenticates before reporting the change done, or
+            // the row is rewritten for a password no client can yet use.
             shell(format!(
-                "cqlsh -u cassandra -p {} {} -e {}",
+                "cqlsh -u cassandra -p {} {} -e {} && \
+                 for i in 1 2 3 4 5 6 7 8 9 10; do \
+                 cqlsh -u cassandra -p {} {} -e 'DESCRIBE KEYSPACES' >/dev/null 2>&1 && exit 0; \
+                 sleep 1; done; exit 1",
                 super::sh_quote(current),
                 host,
-                super::sh_quote(&alter)
+                super::sh_quote(&alter),
+                super::sh_quote(new_password),
+                host
             ))
         }
         Engine::Libsql | Engine::Rustfs | Engine::Sqlite => Err(ApiError::BadRequest(format!(

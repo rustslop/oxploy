@@ -278,10 +278,10 @@ echo "mint stderr: $(cat $WORK/logs/mint.err)"
 [ -n "$COOLIFY_TOKEN" ] && [ ${#COOLIFY_TOKEN} -gt 10 ]
 need "coolify API token minted" "$?" "empty/short token after retries; stderr above"
 export COOLIFY_TOKEN COOLIFY_PORT
-curl -sS -m 20 -H "Authorization: Bearer $COOLIFY_TOKEN" "http://127.0.0.1:$COOLIFY_PORT/api/v1/version" -o "$WORK/logs/coolify-version.json" -w "version code=%{http_code}\n"
-echo "coolify version body: $(cat $WORK/logs/coolify-version.json)"
-grep -q "20[0-9]" "$WORK/logs/coolify-version.json" || grep -qi "version" "$WORK/logs/coolify-version.json"
-check "token authenticates (GET /version)" "$?" "version body above"
+VERSION_CODE=$(curl -sS -m 20 -H "Authorization: Bearer $COOLIFY_TOKEN" "http://127.0.0.1:$COOLIFY_PORT/api/v1/version" -o "$WORK/logs/coolify-version.txt" -w "%{http_code}" 2>/dev/null || echo 000)
+echo "coolify version: code=$VERSION_CODE body=$(cat $WORK/logs/coolify-version.txt)"
+[ "$VERSION_CODE" = "200" ]
+check "token authenticates (GET /version)" "$?" "code=$VERSION_CODE body=$(cat $WORK/logs/coolify-version.txt)"
 
 echo "== seed Coolify: project, dockerimage app, envs, postgresql =="
 cat > "$WORK/seed_coolify.py" <<'PYEOF'
@@ -299,7 +299,10 @@ def call(method, path, body=None, want=(200, 201)):
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             text = r.read().decode()
-            return r.status, (json.loads(text) if text else {})
+            try:
+                return r.status, (json.loads(text) if text else {})
+            except Exception:
+                return r.status, text
     except urllib.error.HTTPError as e:
         text = e.read().decode()
         print("FAIL %s %s -> %s: %s" % (method, path, e.code, text[:600]))
@@ -672,7 +675,7 @@ PROVE_RC=${PIPESTATUS[0]}
 check "real Coolify preview+import+deploy proof (python asserts)" "$PROVE_RC" "see prove.log above"
 
 echo "== final summary =="
-cat "$WORK/logs/coolify-version.json" 2>/dev/null; echo
+cat "$WORK/logs/coolify-version.txt" 2>/dev/null; echo
 cat "$WORK/coolify-before.json" 2>/dev/null; echo
 if [ "$FAILN" = "0" ]; then
   echo "COOLIFY-IMPORT-PROOF: PASS ($PASSN checks)"

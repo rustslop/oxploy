@@ -132,6 +132,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 binds: Vec::new(),
                 ports: vec![8080],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -170,6 +172,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 name: "drainstack".to_owned(),
                 project_id: project,
                 compose_source_type: Some("raw".to_owned()),
+                server_id: None,
             })
             .await
             .map(|answer| answer.id),

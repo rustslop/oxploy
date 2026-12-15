@@ -79,6 +79,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 binds: Vec::new(),
                 ports: vec![8080],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;

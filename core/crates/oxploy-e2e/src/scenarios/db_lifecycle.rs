@@ -870,35 +870,36 @@ async fn clickhouse_user_refused(
     Ok(())
 }
 /// What mongosh itself says when the lifecycle's change-password form is asked by hand
-/// (the diagnostic the 502 alone cannot give): the same command, through this runner's exec.
+/// (the diagnostic the 502 alone cannot give): the same command, through this runner's exec
+/// with the container's own environment, as the product's exec inherits it.
 async fn mongo_change_diagnostic(env: &mut Env, engine: &Engine) {
     let line = format!(
         "mongosh --quiet -u 'app' -p '{}' --authenticationDatabase admin \
          --eval 'db.getSiblingDB(\"admin\").changeUserPassword(\"app\", \"N3wPassw0rd1\")'",
         engine.initial_password()
     );
-    // With the container's own environment replicated first (what the product's exec
-    // inherits), then clean: together they say whether an inherited variable is what the
-    // change-password exec chokes on.
-    let with_env = env
-        .exec_in(
-            engine.name,
-            &[
-                "MONGO_INITDB_ROOT_USERNAME=app".to_owned(),
-                format!("MONGO_INITDB_ROOT_PASSWORD={}", engine.initial_password()),
-            ],
-            &["sh", "-c", line.as_str()],
-        )
+    let container_env: Vec<String> = match env.inner() {
+        Some(docker) => match env.container(engine.name).await {
+            Ok(Some(id)) => docker
+                .inspect_container(&id, None::<bollard::query_parameters::InspectContainerOptions>)
+                .await
+                .ok()
+                .and_then(|inspect| inspect.config)
+                .and_then(|config| config.env)
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    let result = env
+        .exec_in(engine.name, &container_env, &["sh", "-c", line.as_str()])
         .await
         .unwrap_or_default();
     env.is(
         "mongo: the same change with the container env (diagnostic)",
-        with_env.succeeded(),
-        || with_env.output(),
+        result.succeeded(),
+        || result.output(),
     );
-    let result =
-        env.exec_in(engine.name, &[], &["sh", "-c", line.as_str()]).await.unwrap_or_default();
-    env.is("mongo: the same change by hand (diagnostic)", result.succeeded(), || result.output());
 }
 /// The LibSQL primary publishes its gRPC and admin ports, its admin API answers, and a replica of
 /// it serves what was written to it.

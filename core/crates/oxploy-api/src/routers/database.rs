@@ -1808,7 +1808,7 @@ fn password_command(
                 super::js_quote(new_password)
             );
             shell(format!(
-                "mongosh --quiet -u {} -p {} --authenticationDatabase admin admin --eval {} </dev/null", 
+                "mongosh --quiet -u {} -p {} --authenticationDatabase admin admin --eval {} </dev/null",
                 super::sh_quote(&user()),
                 super::sh_quote(current),
                 super::sh_quote(&js)

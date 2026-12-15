@@ -11,7 +11,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::future::BoxFuture;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::steps::{
     DB_PASSWORD, delete_database, deploy_database, project, project_environment, wait_database_done,
@@ -106,6 +106,26 @@ async fn tls_database(
         });
         let logs = env.container_logs(name, 40).await.unwrap_or_default();
         env.is(&format!("{}: diagnostic container logs", kind.as_str()), false, || logs);
+        let deployment = async {
+            let list = api.get("deployments").await.ok()?;
+            let Value::Array(rows) = list.decode::<Value>().ok()? else { return None };
+            let row = rows
+                .iter()
+                .find(|row| row["title"].as_str().is_some_and(|title| title.contains(name)))?;
+            let message = row["error_message"].as_str().unwrap_or_default().to_owned();
+            let dep_id = row["id"].as_str().unwrap_or_default().to_owned();
+            let tail = match api.get(&format!("deployments/{dep_id}/logs")).await {
+                Ok(answer) => {
+                    let body = answer.body;
+                    body.chars().rev().take(1500).collect::<String>().chars().rev().collect()
+                }
+                Err(_) => String::new(),
+            };
+            Some(format!("error_message: {message}\nlog tail: {tail}"))
+        }
+        .await
+        .unwrap_or_default();
+        env.is(&format!("{}: diagnostic deployment", kind.as_str()), false, || deployment);
         let shown = env
             .exec_in(
                 name,
@@ -319,6 +339,22 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
         }
     }
     let written = libsql_https(env, "tls-libsql-tls", &ca_b64, "create table keeps(x int)").await;
+    if !written.contains("\"ok\"") {
+        let dns = env
+            .run_once(
+                "oxploy-network",
+                "python:3-alpine",
+                &[
+                    "python3",
+                    "-c",
+                    "import socket; print(socket.getaddrinfo('tls-libsql-tls', 8443)); print(open('/etc/resolv.conf').read())",
+                ],
+                &[],
+            )
+            .await
+            .unwrap_or_default();
+        env.is("the listener DNS (diagnostic)", false, || dns);
+    }
     env.is("a statement over https creates the table", written.contains("\"ok\""), || {
         written.clone()
     });

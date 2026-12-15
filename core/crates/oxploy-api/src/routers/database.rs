@@ -1846,8 +1846,17 @@ fn password_command(
                  </{user}>\n  </users>\n</clickhouse>\n",
                 user = user(),
             );
+            // Reload, then prove the new password is the one the server now takes: a reload
+            // asked for while the server is busy can be coalesced away, and the change would
+            // otherwise report success for a password nobody can log in with.
             shell(format!(
-                "cat > /etc/clickhouse-server/users.d/default-user.xml <<'OXEOF'\n{xml}OXEOF\nkill -HUP 1"
+                "cat > /etc/clickhouse-server/users.d/default-user.xml <<'OXEOF'\n{xml}OXEOF\n\
+                 for i in 1 2 3 4 5 6 7 8 9 10; do \
+                 kill -HUP 1; \
+                 clickhouse-client --user {} --password {} --query 'SELECT 1' >/dev/null 2>&1 && exit 0; \
+                 sleep 1; done; exit 1",
+                super::sh_quote(&user()),
+                super::sh_quote(new_password)
             ))
         } // Cassandra and ScyllaDB take the change as CQL, as the superuser the image made.
         Engine::Cassandra | Engine::Scylladb => {

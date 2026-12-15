@@ -175,9 +175,10 @@ test("a pull request preview is created by its webhook and redeployed from the p
 				})
 				.catch(() => null);
 			const body = (await answer?.json().catch(() => null)) as
-					| { data?: { id: string; status?: string; pull_request_number?: number }[] }
+					| { data?: { id: string; status?: string; pull_request_number?: string | number }[] }
 					| null;
-			const row = (body?.data ?? []).find((entry) => entry.pull_request_number === 7);
+			// The API writes the number as a string.
+			const row = (body?.data ?? []).find((entry) => String(entry.pull_request_number) === "7");
 			if (row?.id) previewId = row.id;
 			return row?.status ?? "";
 		};

@@ -60,7 +60,8 @@ test("a domain added from the page gets its record made at the fake provider", a
 	await page.getByRole("button", { name: "Add Domain", exact: true }).first().click({
 		timeout: 30_000,
 	});
-	await page.getByLabel("Host").fill("autodns.e2e.test", { timeout: 30_000 });
+	// Scoped to the dialog: the application's page has a health-check Host too.
+	await page.getByRole("dialog").getByLabel("Host").fill("autodns.e2e.test", { timeout: 30_000 });
 	await page.getByRole("dialog").getByRole("button", { name: "Add Domain", exact: true }).click();
 	await expect(page.getByText(/DNS record:/).first()).toBeVisible({ timeout: 60_000 });
 	await expect(page.getByText(/No DNS provider has a zone/)).toHaveCount(0);
@@ -161,8 +162,13 @@ test("the forward-auth form deploys the auth service and protects a domain", asy
 		await expect(page.getByRole("heading", { name: "Proxy", exact: true, level: 1 })).toBeVisible({
 			timeout: 30_000,
 		});
-		await page.getByLabel("Auth domain").fill("auth.e2e.test", { timeout: 30_000 });
-		await page.getByLabel("Base domain").fill("e2e.test", { timeout: 30_000 });
+		// Exact labels: the HTTPS switch's label contains "auth domain" too.
+		await page.getByLabel("Auth domain", { exact: true }).fill("auth.e2e.test", { timeout: 30_000 });
+		await page.getByLabel("Base domain", { exact: true }).fill("e2e.test", { timeout: 30_000 });
+		const httpsSwitch = page.getByRole("checkbox", {
+			name: "Serve the auth domain over HTTPS",
+		});
+		if (await httpsSwitch.isChecked()) await httpsSwitch.click({ timeout: 30_000 });
 		await page.getByLabel("Sign-in provider").selectOption("e2e-forward-idp", { timeout: 30_000 });
 		await page.getByLabel("Certificate", { exact: true }).selectOption("none", { timeout: 30_000 });
 		await page.getByRole("button", { name: "Deploy", exact: true }).click({ timeout: 30_000 });
@@ -243,15 +249,16 @@ test("the forward-auth form deploys the auth service and protects a domain", asy
 				.delete(stack.url + "/api/v1/domains/" + protectedDomainId, { timeout: 30_000 })
 				.catch(() => null);
 		}
+		// Soft: a cleanup refusal must not mask the failure that brought us here.
 		const removed = await page.request.delete(stack.url + "/api/v1/servers/local/forward-auth", {
 			data: { confirm: true },
 			timeout: 60_000,
 		});
-		expect(removed.ok(), await removed.text()).toBe(true);
+		expect.soft(removed.ok(), await removed.text()).toBe(true);
 		const deletedProvider = await page.request.delete(
 			stack.url + "/api/v1/sso/providers/e2e-forward-idp",
 			{ timeout: 30_000 },
 		);
-		expect(deletedProvider.ok(), await deletedProvider.text()).toBe(true);
+		expect.soft(deletedProvider.ok(), await deletedProvider.text()).toBe(true);
 	}
 });

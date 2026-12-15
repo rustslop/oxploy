@@ -94,9 +94,8 @@ test("Branding uploads and removes a logo, and a reset restores the panel look",
 	await page.getByLabel("Type reset to confirm").fill("reset");
 	await page.getByRole("button", { name: "Reset branding" }).click();
 	await expect.poll(async () => (await publicBranding()).app_name, { timeout: 30_000 }).toBe("Oxploy");
-	const reset = await publicBranding();
-	expect(reset.logo_url).toBeNull();
-	expect(reset.configured).toBe(false);
+	await expect.poll(async () => (await publicBranding()).logo_url, { timeout: 30_000 }).toBeNull();
+	await expect.poll(async () => (await publicBranding()).configured, { timeout: 30_000 }).toBe(false);
 });
 
 // P17.S27: the panel is moved to a domain through POST /settings/panel-domain and its

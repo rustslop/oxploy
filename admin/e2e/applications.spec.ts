@@ -457,14 +457,16 @@ test("the application forms save and the saved source and hook apply at deploy",
 		// The source picker on General: Docker first, then the Git form for the
 		// stack's fake repository, saved from the page.
 		await openService(page, "e2e-forms-app");
-		await page.getByRole("button", { name: "Docker", exact: true }).click({ timeout: 30_000 });
+		// Scoped to the General tabpanel: the sidebar has a Docker button too.
+		const picker = page.getByRole("tabpanel", { name: "General", exact: true });
+		await picker.getByRole("button", { name: "Docker", exact: true }).click({ timeout: 30_000 });
 		await page.getByPlaceholder("nginx:latest").fill("traefik/whoami:v1.10", { timeout: 30_000 });
 		await page.getByRole("button", { name: "Save Docker Source" }).click({ timeout: 30_000 });
 		await expect
 			.poll(async () => (await applicationOf()).source_type, { timeout: 30_000 })
 			.toBe("docker");
 
-		await page.getByRole("button", { name: "Git", exact: true }).click({ timeout: 30_000 });
+		await picker.getByRole("button", { name: "Git", exact: true }).click({ timeout: 30_000 });
 		await page
 			.getByPlaceholder("https://github.com/owner/repo.git")
 			.fill(stack.github! + "/acme/api.git", { timeout: 30_000 });

@@ -335,8 +335,17 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 	await page.getByRole("button", { name: "Deploy", exact: true }).click({ timeout: 30_000 });
 	await expect.poll(statusOf, { timeout: 240_000 }).toBe("done");
 
-	// The connection string tells a client what to ask of the TLS connection.
+	// Reopened, the Advanced tab still shows the saved config, and the
+	// connection string tells a client what to ask of the TLS connection.
+	// (The Connection query is read at page mount, so it is the reopened
+	// page that sees the new TLS settings.)
+	await openService(page, stack.database);
+	await page.getByRole("button", { name: "Advanced", exact: true }).click({ timeout: 30_000 });
+	await expect(page.getByLabel("Custom config")).toHaveValue(/pg_stat_statements/, {
+		timeout: 30_000,
+	});
 	await page.getByRole("button", { name: "Connection", exact: true }).click({ timeout: 30_000 });
+	await expect(page.getByText(/TLS: require\./)).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByText(/sslmode=require/).first()).toBeVisible({ timeout: 30_000 });
 
 	// A logical database and a user of it, made from the Databases tab.

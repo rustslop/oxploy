@@ -854,16 +854,19 @@ impl Engine {
                 check: None,
                 check_user: "postgres",
             },
-            // Both images read every `.cnf` in this directory, so the server needs nothing.
+            // Both images read every `.cnf` in this directory, but the file is also named to
+            // the server directly: an image build that does not include that directory
+            // (the Debian build includes `mysql.conf.d` instead) would never read it there,
+            // and neither its check nor its start would refuse a bad file.
             Self::Mysql => EngineConfig {
                 path: "/etc/mysql/conf.d/oxploy.cnf",
-                args: &[],
-                check: Some(&["mysqld", "--validate-config"]),
+                args: &["--defaults-extra-file=$config"],
+                check: Some(&["mysqld", "--validate-config", "--defaults-extra-file=$config"]),
                 check_user: "mysql",
             },
             Self::Mariadb => EngineConfig {
                 path: "/etc/mysql/conf.d/oxploy.cnf",
-                args: &[],
+                args: &["--defaults-extra-file=$config"],
                 // MariaDB 11 has no `--validate-config`; it is new in 13.1.
                 check: None,
                 check_user: "mysql",

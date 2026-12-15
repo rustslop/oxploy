@@ -599,7 +599,7 @@ pub const START_TIMEOUT: Duration = Duration::from_secs(600);
 const HEALTH_POLL: Duration = Duration::from_secs(2);
 
 /// How many log lines a failed start repeats, and how long each of them is.
-pub(crate) const FAILED_START_LOG_LINES: u64 = 3;
+pub(crate) const FAILED_START_LOG_LINES: u64 = 15;
 const FAILED_START_LOG_CHARS: usize = 160;
 
 /// The last lines of what a container wrote to its log, trimmed and cut to what a failure

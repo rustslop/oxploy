@@ -325,12 +325,6 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
             .unwrap_or_default();
         let found: Vec<String> = listed
             .iter()
-            .filter(|container| {
-                container
-                    .names
-                    .as_ref()
-                    .is_some_and(|names| names.iter().any(|name| name.contains("libsql")))
-            })
             .map(|container| format!("{:?} state={:?}", container.names, container.state))
             .collect();
         env.is(

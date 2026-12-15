@@ -375,7 +375,7 @@
 
 	<ResourceTable
 		{columns}
-		rows={shown}
+		rows={shown?.map((template) => ({ ...template, id: template.format + ":" + template.id }))}
 		loading={listing.isLoading}
 		error={listing.error}
 		emptyText={search || category ? "No template matches." : "No template is listed."}

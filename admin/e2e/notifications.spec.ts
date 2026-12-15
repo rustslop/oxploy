@@ -167,16 +167,15 @@ test("a channel made and edited through its event toggles saves the toggles as s
 	await expect(appDeploy).toHaveAttribute("aria-checked", "false");
 	// The toggles sit below the dialog's fold: scroll the dialog itself, which a
 	// plain click's scroll-into-view does not reach.
-	await appDeploy.evaluate((el) => el.scrollIntoView({ block: "center" }));
-	await appDeploy.click();
-	await dialog
-		.getByRole("switch", { name: "Database Backup" })
-		.evaluate((el) => el.scrollIntoView({ block: "center" }));
-	await dialog.getByRole("switch", { name: "Database Backup" }).click();
+	// Below the dialog's fold a click never lands in its viewport; the keyboard
+	// reaches the switch where the pointer cannot, as a person tabbing would.
+	await appDeploy.press("Space");
+	await expect(appDeploy).toHaveAttribute("aria-checked", "true");
+	await dialog.getByRole("switch", { name: "Database Backup" }).press("Space");
 	const containerStatus = dialog.getByRole("switch", { name: "Container Status Changed" });
 	await expect(containerStatus).toHaveAttribute("aria-checked", "true");
-	await containerStatus.evaluate((el) => el.scrollIntoView({ block: "center" }));
-	await containerStatus.click();
+	await containerStatus.press("Space");
+	await expect(containerStatus).toHaveAttribute("aria-checked", "false");
 	await dialog.getByRole("button", { name: "Add Channel" }).click();
 
 	const card = page.locator("div.rounded-xl.border.bg-transparent", { hasText: "E2E Toggle Slack" }).first();
@@ -195,18 +194,9 @@ test("a channel made and edited through its event toggles saves the toggles as s
 	await expect(
 		editDialog.getByRole("heading", { name: "Edit Notification Events" }),
 	).toBeVisible();
-	await editDialog
-		.getByRole("switch", { name: "App Deploy" })
-		.evaluate((el) => el.scrollIntoView({ block: "center" }));
-	await editDialog.getByRole("switch", { name: "App Deploy" }).click();
-	await editDialog
-		.getByRole("switch", { name: "Weekly Digest" })
-		.evaluate((el) => el.scrollIntoView({ block: "center" }));
-	await editDialog.getByRole("switch", { name: "Weekly Digest" }).click();
-	await editDialog
-		.getByRole("switch", { name: "Scheduled Task" })
-		.evaluate((el) => el.scrollIntoView({ block: "center" }));
-	await editDialog.getByRole("switch", { name: "Scheduled Task" }).click();
+	await editDialog.getByRole("switch", { name: "App Deploy" }).press("Space");
+	await editDialog.getByRole("switch", { name: "Weekly Digest" }).press("Space");
+	await editDialog.getByRole("switch", { name: "Scheduled Task" }).press("Space");
 	await editDialog.getByRole("button", { name: "Save", exact: true }).click();
 
 	await expect(card).toContainText("4 of 25 events on", { timeout: 30_000 });
@@ -245,10 +235,11 @@ test("a routed deployment event lands in its Telegram thread on the fake Telegra
 	await dialog.getByLabel("Bot Token").fill("123456:E2EfakeToken");
 	await dialog.getByLabel("Chat ID").fill("-100123456");
 	await dialog.getByLabel("Thread per event (optional)").fill("app_deploy=777");
-	await dialog
-		.getByRole("switch", { name: "App Deploy" })
-		.evaluate((el) => el.scrollIntoView({ block: "center" }));
-	await dialog.getByRole("switch", { name: "App Deploy" }).click();
+	await dialog.getByRole("switch", { name: "App Deploy" }).press("Space");
+	await expect(dialog.getByRole("switch", { name: "App Deploy" })).toHaveAttribute(
+		"aria-checked",
+		"true",
+	);
 	await dialog.getByRole("button", { name: "Add Channel" }).click();
 
 	const card = page

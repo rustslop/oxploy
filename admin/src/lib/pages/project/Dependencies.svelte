@@ -47,14 +47,28 @@
 
 	// Every service of the project, through its environments: an application, a compose or a
 	// database of any engine. An option is `type:id`, or `engine:id` for a database.
+	// One source of the fan-out below must not hold the whole form: every list is
+	// read within ten seconds and a slow or refused one reads as empty, so the
+	// services the other sources named are still offered (found in CI 49443541492,
+	// where a single list never answered and the form stayed on Loading…).
+	async function within<T>(request: Promise<T[]>): Promise<T[]> {
+		return await Promise.race([
+			request.catch(() => []),
+			new Promise<T[]>((resolve) => setTimeout(() => resolve([]), 10_000)),
+		]);
+	}
+
 	const services = useQuery(async (): Promise<ProjectService[]> => {
-		const [environments, engines] = await Promise.all([environmentsApi.list(projectId), enginesApi.list()]);
+		const [environments, engines] = await Promise.all([
+			within(environmentsApi.list(projectId)),
+			within(enginesApi.list()),
+		]);
 		const out: ProjectService[] = [];
 		for (const environment of environments) {
 			const [applications, composes, ...databases] = await Promise.all([
-				applicationsApi.listByEnv(environment.id),
-				composeApi.listByEnv(environment.id),
-				...engines.map((engine) => databaseApi(engine.slug).listByEnv(environment.id)),
+				within(applicationsApi.listByEnv(environment.id)),
+				within(composeApi.listByEnv(environment.id)),
+				...engines.map((engine) => within(databaseApi(engine.slug).listByEnv(environment.id))),
 			]);
 			for (const application of applications) {
 				out.push({ type: "application", id: application.id, name: application.name });

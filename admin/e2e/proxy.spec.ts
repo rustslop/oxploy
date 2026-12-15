@@ -140,10 +140,10 @@ test("a snapshot restored from the page, and one more certificates request after
 					{ timeout: 30_000 },
 				);
 				const body = (await answer.json().catch(() => null)) as
-					| { data?: { name?: string }[] }
+					| { snapshots?: { name?: string }[] }
 					| { name?: string }[]
 					| null;
-				const rows = Array.isArray(body) ? body : (body?.data ?? []);
+				const rows = Array.isArray(body) ? body : (body?.snapshots ?? []);
 				snapshotName = rows[rows.length - 1]?.name ?? "";
 				return snapshotName;
 			},

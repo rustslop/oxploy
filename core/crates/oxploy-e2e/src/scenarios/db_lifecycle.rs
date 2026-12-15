@@ -875,7 +875,7 @@ async fn clickhouse_user_refused(
 async fn mongo_change_diagnostic(env: &mut Env, engine: &Engine) {
     let line = format!(
         "mongosh --quiet -u 'app' -p '{}' --authenticationDatabase admin \
-         --eval 'db.getSiblingDB(\"admin\").changeUserPassword(\"app\", \"N3wPassw0rd1\")'",
+         admin --eval 'db.changeUserPassword(\"app\", \"N3wPassw0rd1\")' </dev/null",
         engine.initial_password()
     );
     let container_env: Vec<String> = match env.inner() {

@@ -533,7 +533,7 @@ async fn cassandra_auth_config(docker: &DockerClient, image: &str) -> JobResult<
             result.stderr.trim()
         )));
     }
-    Ok(result
+    let mut lines: Vec<String> = result
         .stdout
         .lines()
         .map(|line| {
@@ -545,8 +545,16 @@ async fn cassandra_auth_config(docker: &DockerClient, image: &str) -> JobResult<
                 line.to_owned()
             }
         })
-        .collect::<Vec<_>>()
-        .join("\n"))
+        .collect();
+    // A read that lost the tail of the file (a capture limit, a shorter custom image)
+    // must not lose the server's endpoint snitch with it: without the directive the
+    // node refuses to start at all.
+    if !lines.iter().any(|line| line.starts_with("endpoint_snitch:")) {
+        lines.push("endpoint_snitch: SimpleSnitch".to_owned());
+    }
+    let mut config = lines.join("\n");
+    config.push('\n');
+    Ok(config)
 }
 /// Run the check the engine offers for its config file, in a one-off container of the image
 /// with the file mounted where the server reads it. It runs before the container of the

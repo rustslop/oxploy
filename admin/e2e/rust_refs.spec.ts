@@ -38,6 +38,44 @@ test("the Dependencies page adds and removes an edge between the stack services"
 	);
 	expect(project, "the stack's project is listed").toBeTruthy();
 
+	// Pre-flight: every list the page's form reads, timed one by one from here,
+	// so a source that never answers names itself in the failure, not the form.
+	const slow: string[] = [];
+	const timedList = async (what: string, url: string) => {
+		const started = Date.now();
+		try {
+			const answer = await page.request.get(url, { timeout: 15_000 });
+			const ms = Date.now() - started;
+			if (!answer.ok()) slow.push(what + " answered " + answer.status());
+			else if (ms > 5_000) slow.push(what + " took " + ms + "ms");
+		} catch (error) {
+			slow.push(what + " failed: " + String(error).split("\n")[0]);
+		}
+	};
+	const enginesAnswer = await page.request.get(stack.url + "/api/v1/database-engines", {
+		timeout: 15_000,
+	});
+	const enginesBody = (await enginesAnswer.json()) as
+		| { slug?: string }[]
+		| { data?: { slug?: string }[] };
+	const engineSlugs = (Array.isArray(enginesBody) ? enginesBody : (enginesBody.data ?? []))
+		.map((entry) => entry.slug)
+		.filter((slug): slug is string => Boolean(slug));
+	const envsAnswer = await page.request.get(
+		stack.url + "/api/v1/projects/" + project!.id + "/environments",
+		{ timeout: 15_000 },
+	);
+	const envsBody = (await envsAnswer.json()) as { data?: { id: string }[] } | { id: string }[];
+	const envIds = (Array.isArray(envsBody) ? envsBody : (envsBody.data ?? [])).map((entry) => entry.id);
+	for (const envId of envIds) {
+		await timedList("applications of " + envId, stack.url + "/api/v1/applications?environment_id=" + envId);
+		await timedList("composes of " + envId, stack.url + "/api/v1/compose?environment_id=" + envId);
+		for (const slug of engineSlugs) {
+			await timedList(slug + " of " + envId, stack.url + "/api/v1/" + slug + "?environment_id=" + envId);
+		}
+	}
+	expect(slow, "every list the Dependencies form reads answers promptly").toEqual([]);
+
 	const pickByText = async (select: ReturnType<typeof page.getByLabel>, includes: string) => {
 		// The options are read from every service of the project and arrive after
 		// the form opens: wait for the one naming this service to be offered.

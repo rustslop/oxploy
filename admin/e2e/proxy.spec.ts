@@ -188,9 +188,11 @@ test("a snapshot restored from the page, and one more certificates request after
 		expect(deployed.ok()).toBe(true);
 		await expect.poll(throughProxy, { timeout: 180_000 }).toBe(200);
 
-		// Switch the proxy to Caddy from the page, behind its confirm.
-		await page.getByLabel("Proxy", { exact: true }).selectOption("caddy");
-		await page.getByRole("button", { name: "Switch", exact: true }).click();
+		// Switch the proxy to Caddy from the page, behind its confirm. The Proxy
+		// region and its select share the name, so the select is read inside it.
+		const proxyRegion = page.getByRole("region", { name: "Proxy" });
+		await proxyRegion.getByLabel("Proxy", { exact: true }).selectOption("caddy");
+		await proxyRegion.getByRole("button", { name: "Switch", exact: true }).click();
 		const confirm = page.getByRole("dialog");
 		await expect(
 			confirm.getByRole("heading", { name: "Switch this server to Caddy?" }),
@@ -202,8 +204,8 @@ test("a snapshot restored from the page, and one more certificates request after
 		await expect.poll(throughProxy, { timeout: 180_000 }).toBe(200);
 
 		// And back to Traefik: the certificates are asked for once more, no more.
-		await page.getByLabel("Proxy", { exact: true }).selectOption("traefik");
-		await page.getByRole("button", { name: "Switch", exact: true }).click();
+		await proxyRegion.getByLabel("Proxy", { exact: true }).selectOption("traefik");
+		await proxyRegion.getByRole("button", { name: "Switch", exact: true }).click();
 		await expect(
 			confirm.getByRole("heading", { name: "Switch this server to Traefik?" }),
 		).toBeVisible({ timeout: 30_000 });

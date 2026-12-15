@@ -224,7 +224,9 @@
 	);
 
 	async function choose(template: CatalogTemplate) {
-		selected = template;
+		// The table's row key prefixes the format for uniqueness (the same id in
+		// two formats): the deploy itself names the bare id and its format.
+		selected = { ...template, id: template.id.split(":").pop() ?? template.id };
 		deployed = null;
 		generated = null;
 		deploy.reset();

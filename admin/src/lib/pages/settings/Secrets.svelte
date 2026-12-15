@@ -10,6 +10,7 @@
 	import {
 		Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, DialogClose,
 	} from "$lib/components/ui/dialog";
+	import { organizationsApi } from "$lib/api/client";
 	import {
 		vaultProvidersApi,
 	VAULT_PROVIDER_TYPES,
@@ -22,6 +23,10 @@
 	// assignments JSON (no assignments UI yet); Test/Secret-names actions
 	// added (backend capabilities upstream lacks on this page).
 	const providers = useQuery(() => vaultProvidersApi.list());
+	// A provider belongs to an organization the FK on the table checks: the
+	// caller's own, read here, not a literal "default" that no install has.
+	const organizations = useQuery(() => organizationsApi.list());
+	const organizationId = $derived(organizations.data?.[0]?.id ?? "default");
 
 	let createOpen = $state(false);
 	let newName = $state("");
@@ -47,7 +52,7 @@
 				name: newName.trim(),
 				provider_type: newType,
 				config,
-				organization_id: "default",
+				organization_id: organizationId,
 			});
 		},
 		{

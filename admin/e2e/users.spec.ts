@@ -245,7 +245,23 @@ test("an account removed from Profile with its emailed code is gone", async ({ p
 		await page.getByLabel("Email").fill(email);
 		await page.getByLabel("Password").fill(password);
 		await page.getByRole("button", { name: "Login", exact: true }).click();
-		await expect(page).toHaveURL(/\/dashboard$/, { timeout: 30_000 });
+		// The suite signs in often enough that the login rate limit answers
+		// "Too Many Requests" at this point (seen in CI): ask again until it lets
+		// this one through, as the page's own message tells a person to wait.
+		await expect
+			.poll(
+				async () => {
+					if (page.url().endsWith("/dashboard")) return true;
+					await page
+						.getByRole("button", { name: "Login", exact: true })
+						.click({ timeout: 5_000 })
+						.catch(() => {});
+					await page.waitForTimeout(2_000);
+					return page.url().endsWith("/dashboard");
+				},
+				{ timeout: 90_000 },
+			)
+			.toBe(true);
 
 		await open(page, "dashboard/settings/profile");
 		const check = page.getByRole("button", { name: "Check whether I can delete my account" });

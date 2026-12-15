@@ -1162,8 +1162,24 @@ impl DockerClient {
         shell: &str,
         command: &str,
     ) -> Result<ExecResult, InfraError> {
-        let exec_id =
-            self.create_exec_with_tty(container_id, &[shell, "-c", command], false).await?;
+        // No stdin is attached: a one-shot command that reads its stdin (mongosh among
+        // them) would wait on a pipe nobody writes to, or never run its eval at all,
+        // where the same command with stdin closed runs and ends. Commands that need
+        // input go through `exec_with_stdin`, which attaches and feeds it.
+        let create_config = bollard::exec::CreateExecOptions {
+            attach_stdin: Some(false),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            tty: Some(false),
+            cmd: Some(vec![shell.to_owned(), "-c".to_owned(), command.to_owned()]),
+            ..Default::default()
+        };
+        let exec_id = self
+            .docker
+            .create_exec(container_id, create_config)
+            .await
+            .map_err(InfraError::Docker)?
+            .id;
         let start_config =
             bollard::exec::StartExecOptions { tty: false, detach: false, output_capacity: None };
         let result = self

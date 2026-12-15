@@ -1763,6 +1763,13 @@ enum PasswordCommand {
 /// `text` as a string literal of ClickHouse, quotes included. ClickHouse reads a backslash as
 /// the start of an escape and `''` as one quote, both in the same literal (the string literals
 /// of its syntax reference), so the backslash is doubled and the quote stays doubled (DBS-041).
+/// `text` as a quoted identifier of ClickHouse, backticks included: a backslash or a
+/// backtick in the name is escaped for the identifier, where a string literal would read
+/// a backtick as ending the name (DBS-041, DBS-044).
+fn clickhouse_identifier(text: &str) -> String {
+    format!("`{}`", text.replace('\\', "\\\\").replace('`', "\\`"))
+}
+
 fn clickhouse_literal(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
 }
@@ -1845,7 +1852,7 @@ fn password_command(
         Engine::Clickhouse => {
             let statement = format!(
                 "ALTER USER {} IDENTIFIED WITH sha256_password BY {}",
-                clickhouse_literal(&user()),
+                clickhouse_identifier(&user()),
                 clickhouse_literal(new_password)
             );
             Ok(PasswordCommand::Program {

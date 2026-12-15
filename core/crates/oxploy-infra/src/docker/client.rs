@@ -50,6 +50,11 @@ const CONTAINER_RUN_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// How much of a helper container's standard error is kept.
 const VOLUME_HELPER_STDERR_LIMIT: usize = 65_536;
 
+/// How much of a one-off container's standard output is kept, whole message by whole
+/// message: a file read from an image (Cassandra's 125 KiB `cassandra.yaml`) must
+/// arrive entire, or the settings past the cut quietly vanish.
+const EXEC_CAPTURE_LIMIT: usize = 1 << 20;
+
 async fn collect_log_tail<S>(stream: S, max_bytes: usize) -> Result<String, InfraError>
 where
     S: Stream<Item = Result<LogOutput, bollard::errors::Error>>,
@@ -1576,7 +1581,7 @@ impl DockerClient {
                         tap(ExecChunk::Stderr(text));
                     }
                     Ok(LogOutput::StdOut { message } | LogOutput::Console { message }) => {
-                        if stdout.len() < 65_536 {
+                        if stdout.len() < EXEC_CAPTURE_LIMIT {
                             stdout.push_str(&String::from_utf8_lossy(&message));
                         }
                         tap(ExecChunk::Stdout(message.to_vec()));
@@ -1741,7 +1746,7 @@ impl DockerClient {
                         stderr.push_str(&String::from_utf8_lossy(&message));
                     }
                     Ok(LogOutput::StdOut { message } | LogOutput::Console { message })
-                        if stdout.len() < 65_536 =>
+                        if stdout.len() < EXEC_CAPTURE_LIMIT =>
                     {
                         stdout.push_str(&String::from_utf8_lossy(&message));
                     }
@@ -1831,7 +1836,7 @@ impl DockerClient {
                         stderr.push_str(&String::from_utf8_lossy(&message));
                     }
                     Ok(LogOutput::StdOut { message } | LogOutput::Console { message })
-                        if stdout.len() < 65_536 =>
+                        if stdout.len() < EXEC_CAPTURE_LIMIT =>
                     {
                         stdout.push_str(&String::from_utf8_lossy(&message));
                     }

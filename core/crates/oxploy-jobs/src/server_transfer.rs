@@ -264,21 +264,32 @@ async fn steps(
         Err(error) => Err(error),
     };
     if let Err(error) = taken {
-        drop_key_quietly(&ctx, &check.ssh_public_key, log).await;
+        drop_key_quietly(db, id, &check.ssh_public_key, log).await;
         return Err(error);
     }
 
     // The row says the server is given away before the key is taken out:
     // were the job to stop between the two, nothing here would reach the
-    // server again, and the log says the key is still in.
+    // server again by that route, and the log says the key is still in.
+    // The key is taken out over a freshly resolved context, not the one
+    // above: the session that context holds may not survive to here (the
+    // pool holds one session per server, and the other instance proving
+    // its key -- or an eviction -- can have displaced it), and evicting
+    // the pool entry disconnects the very client a context holds, so the
+    // eviction that ends this instance's control comes after the removal.
+    // The fresh context is resolved before the row is marked: resolving
+    // a server this instance has given away is refused, by design, so
+    // the removal session must be opened while the row still says ours.
+    let key_out = "the server was given away, but the key of this instance could not be \
+        taken out of it: take it out by hand";
+    let ctx = ServerContext::resolve(db, Some(id))
+        .await
+        .map_err(|error| TransferError::Failed(format!("{key_out} ({error})")))?;
     transfer::record(db, id, TRANSFERRED, Some(&check.export_id), None, true).await?;
+    transfer::drop_key(&ctx, &own_fingerprint)
+        .await
+        .map_err(|error| TransferError::Failed(format!("{key_out} ({error})")))?;
     SshPool::global().evict(id).await;
-    transfer::drop_key(&ctx, &own_fingerprint).await.map_err(|error| {
-        TransferError::Failed(format!(
-            "the server was given away, but the key of this instance could not be taken out of \
-             it ({error}): take it out by hand"
-        ))
-    })?;
     Ok(TransferOutcome {
         server_id: id.to_owned(),
         export_id: check.export_id,
@@ -290,11 +301,20 @@ async fn steps(
 /// Take the key that was let in back out, saying so where that fails: the
 /// server is still managed here, and the error of the transfer is the one
 /// that matters.
-async fn drop_key_quietly(ctx: &ServerContext, public_key: &str, log: &JobLog) {
+async fn drop_key_quietly(db: &DatabaseConnection, id: &str, public_key: &str, log: &JobLog) {
     let Some(fingerprint) = transfer::public_key_fingerprint(public_key) else {
         return;
     };
-    if let Err(error) = transfer::drop_key(ctx, &fingerprint).await {
+    // Over a freshly resolved context: the session the transfer context
+    // held can have been displaced from the pool by then (one pooled
+    // session per server), which left this cleanup on a closed channel
+    // while the let-in key stayed authorized on a server this instance
+    // still manages.
+    let removed = match ServerContext::resolve(db, Some(id)).await {
+        Ok(ctx) => transfer::drop_key(&ctx, &fingerprint).await,
+        Err(error) => Err(TransferError::Infra(error)),
+    };
+    if let Err(error) = removed {
         log.write(&format!(
             "The key the other instance made for the server could not be taken back out \
              ({error}): take it out by hand."

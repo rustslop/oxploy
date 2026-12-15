@@ -6,6 +6,7 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
+pub mod access_log_toggle;
 pub mod acme_management;
 pub mod adopt_container;
 pub mod ai_suggest_bundled;
@@ -19,6 +20,7 @@ pub mod app_git_heroku;
 pub mod app_git_nixpacks;
 pub mod app_git_paketo;
 pub mod app_git_railpack;
+pub mod app_health_monitor;
 pub mod app_image_deploy;
 pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
@@ -60,6 +62,7 @@ pub mod compose_remote_stop_start;
 pub mod compose_service_ops;
 pub mod compose_token_magic;
 pub mod compose_workflow;
+pub mod container_cpu_usage;
 pub mod container_metrics_history;
 pub mod crash_recovery;
 pub mod cron_catchup;
@@ -86,8 +89,10 @@ pub mod forward_auth;
 pub mod git_options;
 pub mod global_variables;
 pub mod jump_host;
+pub mod log_drains;
 pub mod network_isolation;
 pub mod notification_on_deploy;
+pub mod panel_metrics;
 pub mod panel_routes;
 pub mod password_health;
 pub mod patch_workflow;
@@ -100,6 +105,7 @@ pub mod proxy_ops;
 pub mod proxy_port_overrides;
 pub mod proxy_reconcile;
 pub mod proxy_switch_routes;
+pub mod proxy_switch_traffic;
 pub mod proxy_watchdog;
 pub mod queue_api;
 pub mod queue_concurrency;
@@ -108,6 +114,7 @@ pub mod registry_cleanup;
 pub mod restart_loop;
 pub mod restore_plan;
 pub mod saml_keycloak;
+pub mod schedule_history;
 pub mod service_db_backup;
 pub mod service_dependencies;
 pub mod setup_token;
@@ -118,9 +125,11 @@ pub mod status_reconcile;
 pub mod step_up;
 pub mod steps;
 pub mod task_history;
+pub mod telemetry_provider;
 pub mod template_bundled_deploy;
 pub mod template_coolify_uptime_kuma;
 pub mod traefik_discovery;
+pub mod traffic_trusted_proxies;
 pub mod two_node_agent_metrics;
 pub mod two_node_app_deploy;
 pub mod two_node_backup_restore;
@@ -142,6 +151,7 @@ pub mod webserver_restore_logs;
 pub mod app_build_options;
 pub mod app_github_deploy;
 pub mod app_github_patch_repo;
+pub mod build_cache_remote;
 pub mod build_resource;
 pub mod image_auto_update;
 pub mod preview_deploy_log_path;
@@ -157,6 +167,10 @@ pub mod preview_public_no_secrets;
 pub mod preview_status_own;
 pub mod preview_teardown_race;
 pub mod server_bulk_actions;
+pub mod server_health_jobs;
+pub mod server_registries;
+pub mod swarm_resources;
+pub mod swarm_service_update_auth;
 pub mod terminal_controls;
 pub mod terminal_execute_bounds;
 pub mod terminal_resize;
@@ -940,6 +954,76 @@ pub fn all() -> Vec<Scenario> {
             "A command run through the API on node B is bounded to 64 KiB and ended when the API stops waiting",
             terminal_execute_bounds::run,
         ),
+        Scenario::two_nodes(
+            "swarm_resources",
+            "Swarm secrets and configs are created, rotated and removed, stacks listed and removed, services and tasks read, and a node updated, all on node B",
+            swarm_resources::run,
+        ),
+        Scenario::two_nodes(
+            "build_cache_remote",
+            "The build cache route answers the records of the named remote server and none of the panel host's",
+            build_cache_remote::run,
+        ),
+        Scenario::two_nodes(
+            "server_health_jobs",
+            "A filled disk alerts once and queues a recorded threshold cleanup; a stopped node alerts unreachable once and alerts recovered on return",
+            server_health_jobs::run,
+        ),
+        Scenario::two_nodes(
+            "server_registries",
+            "A private image pulls on node B with the registry credentials attached to that server, and no credential reaches the deploy log",
+            server_registries::run,
+        ),
+        Scenario::three_nodes(
+            "swarm_service_update_auth",
+            "A secret rotation stores the registry credentials of a private-image service, and draining its node moves the task to a node that pulls the image with them",
+            swarm_service_update_auth::run,
+        ),
+        Scenario::runnable(
+            "panel_metrics",
+            "GET /metrics needs a token and reports the queue depth rising under a deploy, and the three overview views answer",
+            panel_metrics::run,
+        ),
+        Scenario::runnable(
+            "schedule_history",
+            "A schedule fired by its cron leaves a row with its output at GET /schedules/{id}/executions",
+            schedule_history::run,
+        ),
+        Scenario::two_nodes(
+            "log_drains",
+            "A drain started on a server forwards what opted-in containers write to a fake HTTP sink for each kind, and none removes it",
+            log_drains::run,
+        ),
+        Scenario::two_nodes(
+            "telemetry_provider",
+            "A collector deployed on a server forwards metrics to a fake OTLP endpoint",
+            telemetry_provider::run,
+        ),
+        Scenario::runnable(
+            "app_health_monitor",
+            "A failing app is restarted once per policy, told at the limit, and its checks are listed",
+            app_health_monitor::run,
+        ),
+        Scenario::runnable(
+            "access_log_toggle",
+            "The access log toggle turns the proxy access log on and off and a request shows in the access logs",
+            access_log_toggle::run,
+        ),
+        Scenario::runnable(
+            "container_cpu_usage",
+            "A busy container reads its load during it and next to nothing after it",
+            container_cpu_usage::run,
+        ),
+        Scenario::runnable(
+            "proxy_switch_traffic",
+            "Traffic analytics follow a switch of proxy, the switch hour counts for both, and the request log follows",
+            proxy_switch_traffic::run,
+        ),
+        Scenario::two_nodes(
+            "traffic_trusted_proxies",
+            "Behind a trusted proxy the visitor is the client, and failed starts warn as they should",
+            traffic_trusted_proxies::run,
+        ),
     ]
 }
 
@@ -1146,6 +1230,20 @@ mod tests {
         expected.push("terminal_sessions");
         expected.push("terminal_resize");
         expected.push("terminal_execute_bounds");
+        expected.push("swarm_resources");
+        expected.push("build_cache_remote");
+        expected.push("server_health_jobs");
+        expected.push("server_registries");
+        expected.push("swarm_service_update_auth");
+        expected.push("panel_metrics");
+        expected.push("schedule_history");
+        expected.push("log_drains");
+        expected.push("telemetry_provider");
+        expected.push("app_health_monitor");
+        expected.push("access_log_toggle");
+        expected.push("container_cpu_usage");
+        expected.push("proxy_switch_traffic");
+        expected.push("traffic_trusted_proxies");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

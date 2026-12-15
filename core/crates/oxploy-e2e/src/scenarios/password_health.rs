@@ -12,7 +12,7 @@ use futures_util::future::BoxFuture;
 
 use super::steps::{
     DB_PASSWORD, accepted, delete_database, deploy_database, project, project_environment,
-    wait_database_done,
+    wait_database_done, wait_database_redeployed,
 };
 use crate::Failure;
 use crate::api::{ApiClient, CreateDatabase, DatabaseKind};
@@ -86,11 +86,39 @@ async fn clickhouse(env: &mut Env, api: &ApiClient, environment: &str) -> Result
 
     let changed = api.change_database_password(DatabaseKind::Clickhouse, &id, "Chan\\ged1").await?;
     accepted("the backslash password change", &changed)?;
+    let users = env
+        .exec_in(name, &[], &["sh", "-c", "cat /etc/clickhouse-server/users.d/default-user.xml"])
+        .await
+        .unwrap_or_default();
+    env.is(
+        "the users.d file holds the changed password (diagnostic)",
+        users.stdout.contains("Chan\\ged1"),
+        || users.output(),
+    );
     let healthy = healthy_again(env, name).await;
     env.is("the container is healthy again with no deploy", healthy, || {
         String::from("it did not read healthy within a minute of the change")
     });
     let read = ch_query(env, name, "Chan\\ged1", "select x from keeps").await;
+    if read.is_err() {
+        let retry = env
+            .exec_in(
+                name,
+                &[],
+                &[
+                    "sh",
+                    "-c",
+                    "kill -HUP 1; sleep 3; clickhouse-client --user my_user --password \"Chan\\\\ged1\" --database app --query 'select x from keeps'",
+                ],
+            )
+            .await
+            .unwrap_or_default();
+        env.is(
+            "the backslash password after a manual reload (diagnostic)",
+            retry.succeeded(),
+            || retry.output(),
+        );
+    }
     env.is("the backslash password is accepted", read.as_deref() == Ok("42"), || {
         format!("it was {read:?}")
     });
@@ -163,7 +191,7 @@ async fn mysql_first_password(
     env.is("the unescaped password is refused", !escaped.succeeded(), || escaped.output());
     let response = api.rebuild_database(DatabaseKind::Mysql, &id, Duration::from_mins(15)).await?;
     accepted("the mysql redeploy", &response)?;
-    let done = wait_database_done(env, api, DatabaseKind::Mysql, &id).await;
+    let done = wait_database_redeployed(env, api, DatabaseKind::Mysql, &id).await;
     env.is("the redeploy ends done", done, || String::from("it did not end done"));
     let (argv, _owned) = query(app_password, "select x from keeps");
     let cmd: Vec<&str> = argv.iter().map(String::as_str).collect();

@@ -175,10 +175,11 @@ async fn one_engine(
         || String::from("select 1 answered in a database she was not let into"),
     );
 
-    // A dump into otherdb lands there and leaves the database of the row as it was.
+    // A dump into otherdb lands there and leaves the database of the row as it was. It says
+    // overwrite: otherdb already holds Alice's `owned` table, and an import into a database
+    // that holds something without it is refused.
     let dump = "create table imp(x int); insert into imp values (7);\n";
-    let response =
-        api.import_database_logical(kind, &id, "otherdb", dump.as_bytes(), false).await?;
+    let response = api.import_database_logical(kind, &id, "otherdb", dump.as_bytes(), true).await?;
     accepted(&format!("the per-database import into the {slug} server"), &response)?;
     let job_id = response
         .decode::<Value>()
@@ -187,6 +188,16 @@ async fn one_engine(
         .unwrap_or_default();
     let ended = wait_job(api, &job_id).await;
     env.eq(&format!("{slug}: the per-database import ends done"), &ended, &"done".to_owned());
+    if ended != "done" {
+        let detail = api
+            .get(&format!("tasks/{job_id}"))
+            .await
+            .ok()
+            .and_then(|response| response.decode::<Value>().ok());
+        env.is(&format!("{slug}: diagnostic import task"), detail.is_none(), || {
+            format!("{detail:?}")
+        });
+    }
     let imported =
         query_as(env, kind, name, ALICE, ALICE_PASSWORD, "otherdb", "select x from imp").await;
     env.is(

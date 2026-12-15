@@ -125,8 +125,10 @@ pub struct Axiom {
     pub api_key: String,
     /// Name of the dataset.
     pub dataset: String,
-    /// The domain of the Axiom API, `api.axiom.co` when `None`; another for
-    /// a self-hosted Axiom.
+    /// Where the Axiom API is: `api.axiom.co` when `None`. A host name is
+    /// taken over TLS on port 443, as Axiom answers; an `http://` or
+    /// `https://` address, with its port and path where there are any, is
+    /// for a self-hosted Axiom (or a stand-in) on another port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
 }
@@ -449,8 +451,13 @@ fn check_axiom(axiom: Option<&Axiom>) -> Result<(), Refused> {
     if !only(&axiom.dataset, token) {
         return Err(refused("axiom.dataset", "letters, digits, '_', '-' and '.' only"));
     }
-    if axiom.domain.as_deref().is_some_and(|domain| !hostname(domain)) {
-        return Err(refused("axiom.domain", "a host name, such as api.axiom.co"));
+    if axiom.domain.as_deref().is_some_and(|domain| {
+        !(hostname(domain) || (domain.contains("://") && is_url(domain, false)))
+    }) {
+        return Err(refused(
+            "axiom.domain",
+            "a host name, such as api.axiom.co, or an http or https address",
+        ));
     }
     Ok(())
 }
@@ -463,6 +470,10 @@ fn check_newrelic(newrelic: Option<&NewRelic>) -> Result<(), Refused> {
             "a key without whitespace or control characters",
         ));
     }
+    // The nrlogs plugin dials TLS whatever the config says (its upstream
+    // is created with FLB_IO_TLS and the plugin's flags carry it), so a
+    // plain http:// base_uri would handshake TLS with a plain server and
+    // lose every record: only an https address can ever be reached.
     if newrelic.base_uri.as_deref().is_some_and(|uri| !is_url(uri, true)) {
         return Err(refused(
             "newrelic.base_uri",
@@ -507,10 +518,13 @@ fn check_cloudwatch(cloudwatch: Option<&Cloudwatch>) -> Result<(), Refused> {
             "1 to 256 of letters, digits, '_', '-', '.', '/' and '#'",
         ));
     }
-    if cloudwatch.endpoint.as_deref().is_some_and(|endpoint| !is_url(endpoint, false)) {
+    // The cloudwatch_logs plugin hands its TLS context to the AWS
+    // client either way, so it dials TLS to every endpoint and a plain
+    // http:// one could never be reached: only an https address.
+    if cloudwatch.endpoint.as_deref().is_some_and(|endpoint| !is_url(endpoint, true)) {
         return Err(refused(
             "cloudwatch.endpoint",
-            "an http or https address, such as https://logs.us-east-1.amazonaws.com",
+            "an https address, such as https://logs.us-east-1.amazonaws.com",
         ));
     }
     Ok(())
@@ -702,7 +716,9 @@ pub fn check_custom(text: &str, parsers_only: bool) -> Option<String> {
         let key = parts.next().unwrap_or_default().to_ascii_lowercase();
         let mut chars = key.chars();
         if !chars.next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
-            || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+            || !chars.all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-' || c == '_'
+            })
         {
             return Some(format!("line {at} has an invalid key"));
         }
@@ -820,55 +836,151 @@ fn head(server_name: &str) -> String {
     )
 }
 
+/// Where an Axiom drain sends: the host, the port, whether TLS is on and
+/// the path the ingest route hangs from. A bare host name is Axiom's own,
+/// over TLS on 443; an address with a scheme names its port (443 over
+/// HTTPS, 80 over HTTP where none is written) and any path it is served
+/// under, as a self-hosted Axiom or a stand-in is.
+fn axiom_where(domain: Option<&str>) -> (String, String, bool, String) {
+    let Some(domain) = domain.map(str::trim).filter(|domain| !domain.is_empty()) else {
+        return ("api.axiom.co".to_owned(), "443".to_owned(), true, String::new());
+    };
+    let Some((scheme, rest)) = domain.split_once("://") else {
+        return (domain.to_owned(), "443".to_owned(), true, String::new());
+    };
+    let tls = scheme.eq_ignore_ascii_case("https");
+    let (authority, path) = match rest.split_once('/') {
+        Some((authority, path)) => (authority, format!("/{}", path.trim_matches('/'))),
+        None => (rest, String::new()),
+    };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+            (host.to_owned(), port.to_owned())
+        }
+        _ => (authority.to_owned(), if tls { "443" } else { "80" }.to_owned()),
+    };
+    let path = if path == "/" { String::new() } else { path };
+    (host, port, tls, path)
+}
+
 fn axiom_output(axiom: &Axiom, env: &mut HashMap<String, String>) -> String {
     env.insert("AXIOM_API_KEY".to_owned(), axiom.api_key.clone());
-    env.insert(
-        "AXIOM_DOMAIN".to_owned(),
-        axiom.domain.clone().unwrap_or_else(|| "api.axiom.co".to_owned()),
-    );
+    let (host, port, tls, prefix) = axiom_where(axiom.domain.as_deref());
+    env.insert("AXIOM_HOST".to_owned(), host);
+    env.insert("AXIOM_PORT".to_owned(), port);
     env.insert("AXIOM_DATASET".to_owned(), axiom.dataset.clone());
-    "[OUTPUT]
+    format!(
+        "[OUTPUT]
     Name            http
     Match           *
-    Host            ${AXIOM_DOMAIN}
-    Port            443
-    URI             /v1/ingest/${AXIOM_DATASET}
-    Header          Authorization Bearer ${AXIOM_API_KEY}
+    Host            ${{AXIOM_HOST}}
+    Port            ${{AXIOM_PORT}}
+    URI             {prefix}/v1/ingest/${{AXIOM_DATASET}}
+    Header          Authorization Bearer ${{AXIOM_API_KEY}}
     compress        gzip
     format          json
     json_date_key   _time
     json_date_format iso8601
-    tls             On
-"
-    .to_owned()
+    tls             {}
+",
+        if tls { "On" } else { "Off" }
+    )
 }
 
 fn newrelic_output(newrelic: &NewRelic, env: &mut HashMap<String, String>) -> String {
     env.insert("LICENSE_KEY".to_owned(), newrelic.license_key.clone());
-    env.insert(
-        "BASE_URI".to_owned(),
-        newrelic
-            .base_uri
-            .clone()
-            .unwrap_or_else(|| "https://log-api.newrelic.com/log/v1".to_owned()),
-    );
-    "[OUTPUT]
+    let base_uri = newrelic
+        .base_uri
+        .clone()
+        .unwrap_or_else(|| "https://log-api.newrelic.com/log/v1".to_owned());
+    env.insert("BASE_URI".to_owned(), base_uri.clone());
+    // The nrlogs plugin always dials TLS: its upstream is created with
+    // FLB_IO_TLS whatever `tls` says, so a plain http:// base_uri could
+    // only ever handshake TLS with a plain server ("wrong version
+    // number") and lose every record. There is no plain form to ask
+    // for, and `check_newrelic` refuses one.
+    // A loopback address is a stand-in with a self-signed certificate:
+    // say not to verify it there, and only there.
+    let (_, host, _) = url_parts(&base_uri);
+    let verify_off = if is_loopback_host(&host) {
+        "    tls.verify          Off\n    tls.verify_hostname Off\n"
+    } else {
+        ""
+    };
+    format!(
+        "[OUTPUT]
     Name        nrlogs
     Match       *
-    license_key ${LICENSE_KEY}
-    base_uri    ${BASE_URI}
-"
-    .to_owned()
+    license_key ${{LICENSE_KEY}}
+    base_uri    ${{BASE_URI}}
+{verify_off}"
+    )
+}
+
+/// Split an address with a scheme into whether it is https, its host and
+/// its port where the address names one. A bare authority (no scheme) is
+/// taken as https. A bracketed IPv6 host loses its brackets.
+fn url_parts(text: &str) -> (bool, String, Option<String>) {
+    let trimmed = text.trim();
+    let (https, rest) = trimmed.strip_prefix("https://").map_or_else(
+        || trimmed.strip_prefix("http://").map_or((true, trimmed), |rest| (false, rest)),
+        |rest| (true, rest),
+    );
+    let authority = rest.split('/').next().unwrap_or_default();
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        let (host, after) = bracketed.split_once(']').unwrap_or((bracketed, ""));
+        let port = after
+            .strip_prefix(':')
+            .filter(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()))
+            .map(str::to_owned);
+        return (https, host.to_owned(), port);
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+            (https, host.to_owned(), Some(port.to_owned()))
+        }
+        _ => (https, authority.to_owned(), None),
+    }
+}
+
+/// Whether `host` names the machine itself: a loopback name or address.
+fn is_loopback_host(host: &str) -> bool {
+    let bare = host.trim_matches(['[', ']']);
+    bare.eq_ignore_ascii_case("localhost")
+        || bare.to_ascii_lowercase().ends_with(".localhost")
+        || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 fn cloudwatch_output(cloudwatch: &Cloudwatch, env: &mut HashMap<String, String>) -> String {
     env.insert("AWS_ACCESS_KEY_ID".to_owned(), cloudwatch.access_key_id.clone());
     env.insert("AWS_SECRET_ACCESS_KEY".to_owned(), cloudwatch.secret_access_key.clone());
     env.insert("AWS_REGION".to_owned(), cloudwatch.region.clone());
-    let endpoint = cloudwatch
-        .endpoint
-        .as_deref()
-        .map_or_default(|endpoint| format!("    endpoint          {endpoint}\n"));
+    // The cloudwatch_logs plugin takes an endpoint host (no scheme, no
+    // port): it dials `endpoint` as the host, takes the port from the
+    // generic `Port` property (443 where none is set), and TLS from the
+    // generic `tls` property. A port left in `endpoint` makes it look
+    // up a host named `host:port`, and a scheme left in makes it dial a
+    // host named after the scheme: neither leaves the machine. Where
+    // the endpoint is a loopback stand-in over https, its self-signed
+    // certificate is not verified, and only there.
+    let endpoint = cloudwatch.endpoint.as_deref().map_or_default(|endpoint| {
+        let (https, host, port) = url_parts(endpoint);
+        let mut lines = format!("    endpoint          {host}\n");
+        if let Some(port) = port {
+            lines.push_str("    Port              ");
+            lines.push_str(&port);
+            lines.push('\n');
+        }
+        // No `tls` line is written: the plugin's flags carry no
+        // FLB_IO_TLS, so a `tls On` there is a config error ("does not
+        // support TLS") in Fluent Bit 5.1, and the plugin dials TLS
+        // through the context it hands the AWS client either way. A
+        // plain http:// endpoint is refused in `check_cloudwatch`.
+        if https && is_loopback_host(&host) {
+            lines.push_str("    tls.verify        Off\n    tls.verify_hostname Off\n");
+        }
+        lines
+    });
     format!(
         "[OUTPUT]
     Name               cloudwatch_logs
@@ -1052,4 +1164,172 @@ fn container_of(found: &ContainerInspectResponse) -> DrainContainer {
 /// The lower-case name Docker gives a state, as its API writes it.
 fn named<T: Serialize>(value: &T) -> Option<String> {
     serde_json::to_value(value).ok().and_then(|value| value.as_str().map(str::to_ascii_lowercase))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn axiom(domain: Option<&str>) -> LogDrain {
+        LogDrain {
+            kind: Kind::Axiom,
+            axiom: Some(Axiom {
+                api_key: "test-key".to_owned(),
+                dataset: "logs".to_owned(),
+                domain: domain.map(str::to_owned),
+            }),
+            newrelic: None,
+            cloudwatch: None,
+            custom: None,
+        }
+    }
+
+    #[test]
+    fn axiom_bare_host_still_sends_over_tls_to_443() {
+        let generated = generate(&axiom(None), "srv").expect("a generated config");
+        assert_eq!(generated.env.get("AXIOM_HOST").map(String::as_str), Some("api.axiom.co"));
+        assert_eq!(generated.env.get("AXIOM_PORT").map(String::as_str), Some("443"));
+        assert!(generated.config.contains("tls             On"), "{}", generated.config);
+        assert!(generated.config.contains("URI             /v1/ingest/"), "{}", generated.config);
+    }
+
+    #[test]
+    fn axiom_an_http_address_names_its_host_port_and_path_without_tls() {
+        let drain = axiom(Some("http://127.0.0.1:9999/self-hosted"));
+        let generated = generate(&drain, "srv").expect("a generated config");
+        assert_eq!(generated.env.get("AXIOM_HOST").map(String::as_str), Some("127.0.0.1"));
+        assert_eq!(generated.env.get("AXIOM_PORT").map(String::as_str), Some("9999"));
+        assert!(generated.config.contains("tls             Off"), "{}", generated.config);
+        assert!(
+            generated.config.contains("URI             /self-hosted/v1/ingest/"),
+            "{}",
+            generated.config
+        );
+    }
+
+    #[test]
+    fn axiom_an_https_address_defaults_to_443() {
+        let (host, port, tls, prefix) = axiom_where(Some("https://axiom.example.test"));
+        assert_eq!(host, "axiom.example.test");
+        assert_eq!(port, "443");
+        assert!(tls);
+        assert_eq!(prefix, "");
+    }
+
+    fn newrelic(base_uri: Option<&str>) -> LogDrain {
+        LogDrain {
+            kind: Kind::NewRelic,
+            axiom: None,
+            newrelic: Some(NewRelic {
+                license_key: "test-key".to_owned(),
+                base_uri: base_uri.map(str::to_owned),
+            }),
+            cloudwatch: None,
+            custom: None,
+        }
+    }
+
+    #[test]
+    fn new_relic_an_http_base_uri_is_refused() {
+        // nrlogs always dials TLS, so a plain address could never be
+        // reached: it is refused rather than saved to lose every record.
+        let refused = newrelic(Some("http://127.0.0.1:9999/log/v1")).check();
+        assert_eq!(
+            refused,
+            Err(Refused {
+                field: "newrelic.base_uri",
+                reason: "must be an https address, such as https://log-api.newrelic.com/log/v1"
+                    .to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn new_relic_a_loopback_https_base_uri_turns_verify_off() {
+        let drain = newrelic(Some("https://127.0.0.1:9999/log/v1"));
+        let generated = generate(&drain, "srv").expect("a generated config");
+        assert!(generated.config.contains("tls.verify"), "{}", generated.config);
+        assert!(generated.config.contains("tls.verify_hostname Off"), "{}", generated.config);
+        assert_eq!(
+            generated.env.get("BASE_URI").map(String::as_str),
+            Some("https://127.0.0.1:9999/log/v1")
+        );
+    }
+
+    #[test]
+    fn new_relic_a_real_https_base_uri_keeps_verify_on() {
+        let drain = newrelic(Some("https://log-api.newrelic.com/log/v1"));
+        let generated = generate(&drain, "srv").expect("a generated config");
+        assert!(!generated.config.contains("tls.verify"), "{}", generated.config);
+    }
+
+    fn cloudwatch(endpoint: Option<&str>) -> LogDrain {
+        LogDrain {
+            kind: Kind::Cloudwatch,
+            axiom: None,
+            newrelic: None,
+            cloudwatch: Some(Cloudwatch {
+                access_key_id: "test-key-id".to_owned(),
+                secret_access_key: "test-secret".to_owned(),
+                region: "us-east-1".to_owned(),
+                group: "oxploy-test".to_owned(),
+                stream_prefix: None,
+                endpoint: endpoint.map(str::to_owned),
+            }),
+            custom: None,
+        }
+    }
+
+    #[test]
+    fn cloudwatch_an_http_endpoint_is_refused() {
+        // The plugin dials TLS to every endpoint, so a plain one could
+        // never be reached: it is refused rather than saved to lose
+        // every record.
+        let refused = cloudwatch(Some("http://127.0.0.1:9999")).check();
+        assert_eq!(
+            refused,
+            Err(Refused {
+                field: "cloudwatch.endpoint",
+                reason: "must be an https address, such as https://logs.us-east-1.amazonaws.com"
+                    .to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn cloudwatch_an_https_endpoint_is_a_bare_host_with_its_port_apart() {
+        // The plugin dials `endpoint` as the host and takes the port
+        // from `Port`: a host:port endpoint only makes it look up a
+        // host named after both, and no request leaves.
+        let drain = cloudwatch(Some("https://127.0.0.1:9999"));
+        let generated = generate(&drain, "srv").expect("a generated config");
+        assert!(generated.config.contains("endpoint          127.0.0.1\n"), "{}", generated.config);
+        assert!(generated.config.contains("Port              9999"), "{}", generated.config);
+        assert!(!generated.config.contains("127.0.0.1:9999"), "{}", generated.config);
+    }
+
+    #[test]
+    fn cloudwatch_an_https_endpoint_without_a_port_names_no_port() {
+        let drain = cloudwatch(Some("https://logs.example.test"));
+        let generated = generate(&drain, "srv").expect("a generated config");
+        assert!(
+            generated.config.contains("endpoint          logs.example.test\n"),
+            "{}",
+            generated.config
+        );
+        assert!(
+            !generated.config.split("[OUTPUT]").nth(1).unwrap_or_default().contains("Port"),
+            "{}",
+            generated.config
+        );
+        assert!(!generated.config.contains("tls               On"), "{}", generated.config);
+        assert!(!generated.config.contains("tls.verify"), "{}", generated.config);
+    }
+
+    #[test]
+    fn cloudwatch_a_loopback_https_endpoint_turns_verify_off() {
+        let drain = cloudwatch(Some("https://127.0.0.1:9999"));
+        let generated = generate(&drain, "srv").expect("a generated config");
+        assert!(generated.config.contains("tls.verify_hostname Off"), "{}", generated.config);
+    }
 }

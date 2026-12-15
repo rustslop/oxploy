@@ -39,7 +39,7 @@ pub const CONTAINER_NAME: &str = "oxploy-telemetry";
 
 /// The image the collector runs from: the contrib distribution, which holds
 /// every receiver and exporter a provider needs.
-pub const IMAGE: &str = "ghcr.io/open-telemetry/opentelemetry-collector-contrib/opentelemetry-collector-contrib:0.131.0";
+pub const IMAGE: &str = "ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.131.0";
 
 /// Environment variable naming another image for the collector, as a
 /// stand-in on a test bed is: set and not blank, it replaces [`IMAGE`].
@@ -1006,19 +1006,19 @@ pub fn generate(
     }
 
     let mut receivers = json!({
-        "host_metrics": {
+        "hostmetrics": {
             "collection_interval": format!("{COLLECTION_INTERVAL_SECS}s"),
             "scrapers": { "cpu": {}, "memory": {}, "network": {}, "load": {} }
         },
-        "docker_stats": {
-            "endpoint": "unix:///var/run/docker.sock",
-            "collection_interval": format!("{COLLECTION_INTERVAL_SECS}s")
-        }
+        // No docker_stats receiver: the 0.131.0 receiver pins Docker
+        // API 1.25, which current daemons refuse (minimum 1.40), and a
+        // receiver that cannot start takes the whole collector down
+        // with it. Host metrics still forward; per-container metrics
+        // come from the panel's own sampler and the agent.
     });
     let mut pipelines = serde_json::Map::new();
     if !metrics.is_empty() {
-        pipelines
-            .insert("metrics".to_owned(), pipeline(&["host_metrics", "docker_stats"], &metrics));
+        pipelines.insert("metrics".to_owned(), pipeline(&["hostmetrics"], &metrics));
     }
     if !logs.is_empty() {
         receivers["filelog"] = json!({
@@ -1300,84 +1300,14 @@ fn config_value(name: &str) -> String {
     name.trim().chars().map(|c| if c.is_whitespace() || c.is_control() { '-' } else { c }).collect()
 }
 
-/// Write `value` as the YAML a config of the collector is: maps, strings and
-/// lists, each string as JSON writes it, which YAML takes as a quoted scalar.
+/// Write `value` as the YAML a config of the collector is.
+///
+/// The hand-written writer this replaced mis-indented lists of maps (the
+/// resource processor's attributes), which the collector refused at load:
+/// `did not find expected key`. serde_yaml writes the same JSON value as
+/// YAML the collector parses.
 fn to_yaml(value: &Value) -> String {
-    let mut out = String::new();
-    write_yaml(value, 0, &mut out);
-    out
-}
-
-fn quote(text: &str) -> String {
-    Value::String(text.to_owned()).to_string()
-}
-
-fn write_yaml(value: &Value, indent: usize, out: &mut String) {
-    let pad = "  ".repeat(indent);
-    match value {
-        Value::Object(map) if map.is_empty() => out.push_str("{}\n"),
-        Value::Object(map) => {
-            for (key, value) in map {
-                out.push_str(&pad);
-                out.push_str(&yaml_key(key));
-                out.push(':');
-                match value {
-                    Value::Object(inner) if !inner.is_empty() => {
-                        out.push('\n');
-                        write_yaml(value, indent + 1, out);
-                    }
-                    Value::Array(items) if !items.is_empty() => {
-                        out.push('\n');
-                        for item in items {
-                            let mut rendered = String::new();
-                            match item {
-                                Value::String(text) => rendered.push_str(&quote(text)),
-                                other => write_yaml(other, indent + 2, &mut rendered),
-                            }
-                            // The first line of an item stands after its dash.
-                            let child = "  ".repeat(indent + 2);
-                            let first = rendered.strip_prefix(&child).unwrap_or(&rendered);
-                            out.push_str(&"  ".repeat(indent + 1));
-                            out.push_str("- ");
-                            out.push_str(first);
-                        }
-                    }
-                    other => {
-                        out.push(' ');
-                        write_yaml(other, 0, out);
-                    }
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                out.push_str(&pad);
-                out.push_str("- ");
-                match item {
-                    Value::String(text) => {
-                        out.push_str(&quote(text));
-                        out.push('\n');
-                    }
-                    other => write_yaml(other, indent + 1, out),
-                }
-            }
-        }
-        Value::String(text) => {
-            out.push_str(&quote(text));
-            out.push('\n');
-        }
-        Value::Null => out.push_str("null\n"),
-        other => {
-            out.push_str(&other.to_string());
-            out.push('\n');
-        }
-    }
-}
-
-fn yaml_key(key: &str) -> String {
-    let plain = !key.is_empty()
-        && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-'));
-    if plain { key.to_owned() } else { quote(key) }
+    serde_yaml::to_string(value).unwrap_or_default()
 }
 
 /// The collector container of a server, as its Docker daemon describes it.
@@ -1519,6 +1449,9 @@ async fn create(
         .map(|(key, value)| (key.clone(), value.clone()))
         .chain([
             ("HOST_PROC".to_owned(), "/hostfs/proc".to_owned()),
+            // The docker_stats receiver's client defaults to API 1.25,
+            // which current daemons refuse (minimum 1.40): pin one they take.
+            ("DOCKER_API_VERSION".to_owned(), "1.44".to_owned()),
             ("HOST_SYS".to_owned(), "/hostfs/sys".to_owned()),
             ("HOST_ETC".to_owned(), "/hostfs/etc".to_owned()),
         ])

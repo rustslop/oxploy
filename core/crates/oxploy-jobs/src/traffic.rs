@@ -347,6 +347,12 @@ pub fn with_trusted_ips(
             {
                 headers.remove(&trusted_key);
                 changed = true;
+                // An empty `forwardedHeaders` mapping is not a
+                // config Traefik takes ("cannot be a standalone
+                // element"): take the key out with its last entry.
+                if headers.is_empty() {
+                    point.remove(&headers_key);
+                }
             }
             continue;
         }
@@ -358,7 +364,12 @@ pub fn with_trusted_ips(
                 trusted.iter().map(|proxy| serde_yaml::Value::String(proxy.to_string())).collect(),
             );
         }
-        let headers = point.entry(headers_key).or_insert_with(serde_yaml::Value::default);
+        // A fresh entry point has no `forwardedHeaders` yet: the default
+        // inserted must be a mapping, or the insert below silently does
+        // nothing and no trusted IP is ever written.
+        let headers = point
+            .entry(headers_key)
+            .or_insert_with(|| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
         if let serde_yaml::Value::Mapping(headers) = headers {
             headers.insert(trusted_key, written.clone());
             changed = true;
@@ -622,6 +633,18 @@ pub async fn set_site_logs(
             if enable { "on" } else { "off" },
             failed.join("; ")
         )));
+    }
+    if enable {
+        // Caddy creates its access log 0600 as its own user; where the
+        // panel is another user it then cannot read the log it counts
+        // (Permission denied on every access-logs read). Make the file
+        // first, world-writable: Caddy appends to the file that is
+        // there, and the panel and the collector can read it.
+        let path = caddy_access_log_path(data_dir);
+        let exists = ctx.files().exists(&path).await.unwrap_or(false);
+        if !exists && let Err(e) = ctx.write_file_atomic_mode(&path, b"", 0o666).await {
+            warn!(error = %e, path = %path.display(), "the access log of Caddy could not be pre-created; Caddy creates it as its own user and the panel may not read it");
+        }
     }
     Ok(if enable { AccessLogChange::Added } else { AccessLogChange::Removed })
 }
@@ -1594,7 +1617,8 @@ fn add_up() -> OnConflict {
     {
         conflict.value(
             column,
-            Expr::col(column).add(Expr::cust(format!("EXCLUDED.{}", column.as_str()))),
+            Expr::cust(format!("traffic_rollup.{}", column.as_str()))
+                .add(Expr::cust(format!("EXCLUDED.{}", column.as_str()))),
         );
     }
     conflict.value(C::Folded, false).value(C::UpdatedAt, Expr::current_timestamp()).to_owned()
@@ -2190,5 +2214,152 @@ impl TrafficCollector {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxploy_test_support::skip_without_database;
+    use sea_orm::ActiveModelTrait;
+
+    fn at(text: &str) -> DateTime<Utc> {
+        let parsed = DateTime::parse_from_rfc3339(text);
+        assert!(parsed.is_ok(), "unparsable test time {text}: {parsed:?}");
+        parsed.map_or(DateTime::<Utc>::UNIX_EPOCH, |parsed| parsed.with_timezone(&Utc))
+    }
+
+    fn total_row(bucket: DateTime<Utc>, requests: i64) -> RollupRow {
+        RollupRow {
+            bucket,
+            dimension: Dimension::Total,
+            value: String::new(),
+            counters: Counters { requests, s2xx: requests, ..Counters::default() },
+        }
+    }
+
+    async fn stored(
+        db: &DatabaseConnection,
+    ) -> Vec<oxploy_infra::db::entities::traffic_rollup::Model> {
+        let found = traffic_rollup::Entity::find().all(db).await;
+        assert!(found.is_ok(), "the rollup rows: {found:?}");
+        found.unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn traffic_db_upsert_adds_a_second_read_of_one_hour_to_the_first() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = oxploy_test_support::db::create_test_db_core().await;
+        let target = Target::application("traffic-it-app");
+        let bucket = at("2026-12-01T10:00:00Z");
+        let first = add_rows(&db, LOCAL_SERVER, &[(target.clone(), total_row(bucket, 2))]).await;
+        assert!(first.is_ok(), "the first read: {first:?}");
+        let second = add_rows(&db, LOCAL_SERVER, &[(target, total_row(bucket, 3))]).await;
+        assert!(second.is_ok(), "the second read: {second:?}");
+        let rows = stored(&db).await;
+        assert_eq!(rows.len(), 1, "one row for the hour: {rows:?}");
+        assert_eq!(rows[0].requests, 5);
+        assert_eq!(rows[0].s2xx, 5);
+    }
+
+    #[tokio::test]
+    async fn traffic_db_a_day_folds_once_and_prune_drops_what_is_past_retention() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = oxploy_test_support::db::create_test_db_core().await;
+        let target = Target::application("traffic-it-app");
+        let hours = add_rows(
+            &db,
+            LOCAL_SERVER,
+            &[
+                (target.clone(), total_row(at("2026-12-01T10:00:00Z"), 2)),
+                (target.clone(), total_row(at("2026-12-01T11:00:00Z"), 3)),
+            ],
+        )
+        .await;
+        assert!(hours.is_ok(), "the hours of the day: {hours:?}");
+
+        let folded_result = fold_closed_days(&db, at("2026-12-02T00:00:00Z")).await;
+        assert!(folded_result.is_ok(), "the closed day folds: {folded_result:?}");
+        let folded = folded_result.unwrap_or(0);
+        assert_eq!(folded, 1);
+        let daily: Vec<_> = stored(&db)
+            .await
+            .into_iter()
+            .filter(|row| row.grain == "daily" && row.dimension == "total")
+            .collect();
+        assert_eq!(daily.len(), 1, "one daily total: {daily:?}");
+        assert_eq!(daily[0].requests, 5);
+
+        let folded_again_result = fold_closed_days(&db, at("2026-12-02T00:00:00Z")).await;
+        assert!(folded_again_result.is_ok(), "the day folds again: {folded_again_result:?}");
+        let folded_again = folded_again_result.unwrap_or(0);
+        assert_eq!(folded_again, 0, "a folded day is not folded twice");
+        let daily_again: Vec<_> =
+            stored(&db).await.into_iter().filter(|row| row.grain == "daily").collect();
+        assert_eq!(daily_again.len(), 1);
+        assert_eq!(daily_again[0].requests, 5);
+
+        let old_hour = add_rows(
+            &db,
+            LOCAL_SERVER,
+            &[(target.clone(), total_row(at("2026-01-01T10:00:00Z"), 7))],
+        )
+        .await;
+        assert!(old_hour.is_ok(), "the old hour: {old_hour:?}");
+        let old_daily = traffic_rollup::ActiveModel {
+            server_id: Set(LOCAL_SERVER.to_owned()),
+            resource_type: Set(target.resource_type.clone()),
+            resource_id: Set(target.resource_id.clone()),
+            grain: Set(Grain::Daily.as_str().to_owned()),
+            bucket: Set(time_of(at("2025-01-01T00:00:00Z"))),
+            dimension: Set(Dimension::Total.as_str().to_owned()),
+            value: Set(String::new()),
+            requests: Set(9),
+            bytes_in: Set(0),
+            bytes_out: Set(0),
+            s2xx: Set(9),
+            s3xx: Set(0),
+            s4xx: Set(0),
+            s5xx: Set(0),
+            duration_ms_sum: Set(0),
+            folded: Set(true),
+            updated_at: Set(time::OffsetDateTime::now_utc()),
+        };
+        let inserted = old_daily.insert(&db).await;
+        assert!(inserted.is_ok(), "the old day: {inserted:?}");
+
+        let pruned = prune(&db, at("2026-12-11T12:00:00Z")).await;
+        assert!(pruned.is_ok(), "the prune: {pruned:?}");
+        let kept = stored(&db).await;
+        assert!(
+            kept.iter().all(|row| row.requests != 7 && row.requests != 9),
+            "what is past retention is gone: {kept:?}"
+        );
+        assert!(kept.iter().any(|row| row.grain == "daily" && row.requests == 5));
+    }
+
+    #[test]
+    fn traffic_removing_the_last_trusted_ip_takes_forwarded_headers_out() {
+        let config = b"entryPoints:\n  web:\n    address: ':80'\n    forwardedHeaders:\n      trustedIPs: [\"10.55.0.1\"]\n";
+        let parsed = TrustedProxy::parse("10.55.0.1");
+        assert!(parsed.is_some(), "a proxy");
+        let mut text = String::new();
+        if let Some(proxy) = parsed {
+            let rewritten = with_trusted_ips(Path::new("traefik.yml"), config, &[], &[proxy]);
+            assert!(matches!(&rewritten, Ok(Some(_))), "something changed: {rewritten:?}");
+            if let Ok(Some(written)) = rewritten {
+                let decoded = String::from_utf8(written);
+                assert!(decoded.is_ok(), "utf8: {decoded:?}");
+                if let Ok(decoded) = decoded {
+                    text = decoded;
+                }
+            }
+        }
+        assert!(!text.contains("forwardedHeaders"), "{text}");
+        assert!(!text.contains("10.55.0.1"), "{text}");
     }
 }

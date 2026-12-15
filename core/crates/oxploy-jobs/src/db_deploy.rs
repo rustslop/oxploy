@@ -21,6 +21,7 @@ use oxploy_infra::databases::{
 use oxploy_infra::db::entities::enums::{ApplicationStatus, MountType, ServiceType, SqldNode};
 use oxploy_infra::db::services::infra::find_mounts_by_service;
 use oxploy_infra::docker::{ContainerResourceLimits, ContainerRunConfig, DockerClient};
+use oxploy_infra::process::ProcessExecutor as _;
 use oxploy_infra::server::{FileApi as _, ServerContext};
 use sea_orm::DatabaseConnection;
 use tokio::time::sleep;
@@ -269,6 +270,55 @@ const CONFIG_CHECK_CHARS: usize = 600;
 ///
 /// The config file is mounted read-only at the engine's path. The init scripts are written into
 /// one directory, emptied first so that a script the database dropped does not linger, which is
+/// Make `file` owned by the user the engine's image runs its server as: on the server
+/// where the panel can (a root panel, a remote server over SSH), and by way of a root
+/// helper container where it cannot. Cassandra's entrypoint rewrites its config file
+/// in place as that user on every start, so a file owned by the panel's user refuses
+/// the rewrite and the container restarts forever (DBS-028).
+async fn make_writable_by_server_user(
+    server_ctx: &ServerContext,
+    engine: Engine,
+    image: &str,
+    file: &Path,
+) -> JobResult<()> {
+    let uid = crate::db_tls::server_uid(server_ctx, engine, image, 999).await;
+    let failed = |detail: String| {
+        JobError::DeployFailed(format!(
+            "could not make {} writable by its server's user ({uid}): {detail}",
+            file.display()
+        ))
+    };
+    let quoted = format!("'{}'", file.display().to_string().replace('\'', "'\\''"));
+    let out = server_ctx
+        .executor()
+        .exec(&format!("chown {uid}:{uid} {quoted}"))
+        .await
+        .map_err(|e| failed(e.to_string()))?;
+    if out.exit_code == 0 {
+        return Ok(());
+    }
+    let Some(dir) = file.parent() else {
+        return Err(failed("the file has no parent directory".to_owned()));
+    };
+    let argv = vec!["chown".to_owned(), format!("{uid}:{uid}"), file.display().to_string()];
+    match server_ctx
+        .docker()
+        .run_container_to_exit(
+            oxploy_infra::docker::volume_files::HELPER_IMAGE,
+            None,
+            &argv,
+            vec![format!("{}:{}", dir.display(), dir.display())],
+        )
+        .await
+    {
+        Ok(result) if result.exit_code == 0 => Ok(()),
+        Ok(result) => {
+            Err(failed(format!("helper exited {}: {}", result.exit_code, result.stderr.trim())))
+        }
+        Err(error) => Err(failed(error.to_string())),
+    }
+}
+
 /// mounted read-only at the engine's init directory. Then come the mounts the database stored.
 async fn write_database_files(
     db: &DatabaseConnection,
@@ -298,9 +348,18 @@ async fn write_database_files(
         // Cassandra's entrypoint rewrites fields of its config file in place on every start,
         // which a read-only mount refuses: its file is the one bind that stays writable.
         if engine == Engine::Cassandra {
+            make_writable_by_server_user(server_ctx, engine, &item.docker_image, &file).await?;
             binds.push(format!("{}:{}", file.display(), where_to.path));
         } else {
             binds.push(format!("{}:{}:ro", file.display(), where_to.path));
+            // The MySQL and MariaDB images disagree on the directory their configuration
+            // includes: the Oracle Linux build reads `conf.d`, the Debian build
+            // `mysql.conf.d`, and a file in the other is never read at all (its bad values
+            // neither refuse the config check nor stop the server). The file is mounted at
+            // both, so whichever the image reads is the one that is there.
+            if matches!(engine, Engine::Mysql | Engine::Mariadb) {
+                binds.push(format!("{}:/etc/mysql/mysql.conf.d/oxploy.cnf:ro", file.display()));
+            }
         }
     } else if engine == Engine::Cassandra
         && let Some(where_to) = engine.config()
@@ -317,6 +376,7 @@ async fn write_database_files(
         };
         server_ctx.write_file_atomic(&file, generated.as_bytes()).await.map_err(failed)?;
         server_ctx.set_file_mode(&file, 0o644).await.map_err(failed)?;
+        make_writable_by_server_user(server_ctx, engine, &item.docker_image, &file).await?;
         binds.push(format!("{}:{}", file.display(), where_to.path));
     }
 
@@ -473,7 +533,7 @@ async fn cassandra_auth_config(docker: &DockerClient, image: &str) -> JobResult<
             result.stderr.trim()
         )));
     }
-    Ok(result
+    let mut lines: Vec<String> = result
         .stdout
         .lines()
         .map(|line| {
@@ -485,8 +545,16 @@ async fn cassandra_auth_config(docker: &DockerClient, image: &str) -> JobResult<
                 line.to_owned()
             }
         })
-        .collect::<Vec<_>>()
-        .join("\n"))
+        .collect();
+    // A read that lost the tail of the file (a capture limit, a shorter custom image)
+    // must not lose the server's endpoint snitch with it: without the directive the
+    // node refuses to start at all.
+    if !lines.iter().any(|line| line.starts_with("endpoint_snitch:")) {
+        lines.push("endpoint_snitch: SimpleSnitch".to_owned());
+    }
+    let mut config = lines.join("\n");
+    config.push('\n');
+    Ok(config)
 }
 /// Run the check the engine offers for its config file, in a one-off container of the image
 /// with the file mounted where the server reads it. It runs before the container of the
@@ -496,21 +564,22 @@ async fn check_config(
     engine: Engine,
     image: &str,
     app_name: &str,
-    config_bind: Option<&str>,
+    config_binds: &[String],
 ) -> JobResult<()> {
-    let (Some(config), Some(bind)) = (engine.config(), config_bind) else {
+    let (Some(config), false) = (engine.config(), config_binds.is_empty()) else {
         return Ok(());
     };
+    let binds: Vec<String> = config_binds.to_vec();
     let Some(check) = config.check else {
         return Ok(());
     };
     let argv: Vec<String> = check.iter().map(|part| part.replace("$config", config.path)).collect();
     let result = docker
-        .run_container_to_exit(image, Some(config.check_user), &argv, vec![bind.to_owned()])
+        .run_container_to_exit(image, Some(config.check_user), &argv, binds)
         .await
         .map_err(|e| {
-            JobError::DeployFailed(format!("the config check of {app_name} could not run: {e}"))
-        })?;
+        JobError::DeployFailed(format!("the config check of {app_name} could not run: {e}"))
+    })?;
     if result.exit_code != 0 {
         let said: String = format!("{}{}", result.stderr.trim(), result.stdout.trim())
             .chars()
@@ -590,7 +659,7 @@ pub const START_TIMEOUT: Duration = Duration::from_secs(600);
 const HEALTH_POLL: Duration = Duration::from_secs(2);
 
 /// How many log lines a failed start repeats, and how long each of them is.
-pub(crate) const FAILED_START_LOG_LINES: u64 = 3;
+pub(crate) const FAILED_START_LOG_LINES: u64 = 15;
 const FAILED_START_LOG_CHARS: usize = 160;
 
 /// The last lines of what a container wrote to its log, trimmed and cut to what a failure
@@ -1443,18 +1512,22 @@ async fn start_container(
     // Boxed: the deploy is also one step of a move between servers, whose future has a size
     // to keep.
     let files = Box::pin(write_database_files(db, &server_ctx, data_dir, engine, item)).await?;
-    let config_bind = files
+    let config_binds: Vec<String> = files
         .iter()
-        .find(|bind| {
-            engine.config().is_some_and(|config| bind.ends_with(&format!(":{}:ro", config.path)))
+        .filter(|bind| {
+            engine.config().is_some_and(|config| {
+                bind.ends_with(&format!(":{}:ro", config.path))
+                    || bind.ends_with(":/etc/mysql/mysql.conf.d/oxploy.cnf:ro")
+            })
         })
-        .cloned();
+        .cloned()
+        .collect();
     Box::pin(check_config(
         server_ctx.docker(),
         engine,
         &item.docker_image,
         &item.app_name,
-        config_bind.as_deref(),
+        &config_binds,
     ))
     .await?;
     binds.extend(files);
@@ -1493,7 +1566,7 @@ async fn start_container(
     // image must read its own configuration: an argument naming a file that is
     // not there stops the first start (Postgres says "could not access the
     // server configuration file").
-    let mut after = config_args(engine, config_bind.is_some());
+    let mut after = config_args(engine, !config_binds.is_empty());
     after.extend(engine.default_args().iter().map(|part| part.to_string()));
     if let Some(tls) = &tls {
         after.extend(tls.args.iter().cloned());
@@ -1530,6 +1603,13 @@ async fn start_container(
 
     // The listener speaks TLS for a port the server takes no certificate for (P07.S22): it gets
     // the certificate files, the network of the container, and the port the database publishes.
+    debug!(
+        engine = %engine.slug(),
+        enable_ssl = item.enable_ssl,
+        tls_present = tls.is_some(),
+        listener_kind = engine.tls_listener().is_some(),
+        "deploy listener decision"
+    );
     let listener =
         tls.as_ref().filter(|_| engine.tls_listener().is_some()).map(|tls| ListenerSpec {
             engine,
@@ -1577,10 +1657,18 @@ mod extra_env_tests {
             config_args(Engine::Postgres, true),
             ["-c".to_owned(), "config_file=/etc/postgresql/postgresql.conf".to_owned()]
         );
-        // MySQL and MariaDB read a drop-in directory, so their config file
-        // needs no argument even when it is mounted.
-        assert!(config_args(Engine::Mysql, true).is_empty());
-        assert!(config_args(Engine::Mariadb, true).is_empty());
+        // MySQL and MariaDB are named their file directly: a build that does not include
+        // the drop-in directory would never read it there, bad values included.
+        assert_eq!(
+            config_args(Engine::Mysql, true),
+            ["--defaults-extra-file=/etc/mysql/conf.d/oxploy.cnf".to_owned()]
+        );
+        assert_eq!(
+            config_args(Engine::Mariadb, true),
+            ["--defaults-extra-file=/etc/mysql/conf.d/oxploy.cnf".to_owned()]
+        );
+        assert!(config_args(Engine::Mysql, false).is_empty());
+        assert!(config_args(Engine::Mariadb, false).is_empty());
         // An engine with no config file never gets one.
         assert!(config_args(Engine::Sqlite, true).is_empty());
     }

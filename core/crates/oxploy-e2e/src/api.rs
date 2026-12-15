@@ -775,6 +775,31 @@ impl ApiClient {
         self.send(Method::GET, path, None, DEFAULT_TIMEOUT).await
     }
 
+    /// `GET path` at the root of the server, not under the API's: the
+    /// Prometheus scrape at `/metrics` (P12.S03). The session cookie
+    /// travels as it does on every other request.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn get_root(&self, path: &str) -> Result<Response, E2eError> {
+        let url =
+            self.base.join(path).map_err(|error| E2eError::Other(format!("{path}: {error}")))?;
+        let mut request = self.http.request(Method::GET, url).timeout(DEFAULT_TIMEOUT);
+        if let Some(cookie) = &self.cookie {
+            request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        let set_cookie = response
+            .headers()
+            .get(SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = response.text().await?;
+        Ok(Response { status, body, set_cookie })
+    }
+
     /// `POST path` with a JSON body, to read a status the typed methods decode away.
     ///
     /// # Errors

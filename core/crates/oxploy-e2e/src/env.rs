@@ -212,6 +212,8 @@ fn env_or(name: &str, default: &str) -> String {
 /// `OXPLOY_E2E_BIND`: nothing when it is unset, and an address with a port
 /// when it is one.
 pub(crate) fn bind(value: Option<&str>) -> Result<Option<SocketAddr>, E2eError> {
+    // A blank value (an empty dispatch input passed through) is no bind.
+    let value = value.filter(|value| !value.trim().is_empty());
     value.map_or(Ok(None), |value| {
         value.parse::<SocketAddr>().ok().filter(|addr| addr.port() != 0).map(Some).ok_or_else(
             || {
@@ -627,6 +629,14 @@ impl Env {
     }
 
     // ---- addresses ----
+
+    /// Whether the server under test listens where other machines reach
+    /// it (`OXPLOY_E2E_BIND`): a container in a DinD node can then be
+    /// given the host's gateway address as the panel's address.
+    #[must_use]
+    pub fn panel_externally_bound(&self) -> bool {
+        self.options.bind.is_some()
+    }
 
     /// Where a browser on this machine reaches the server under test: its
     /// SPA and its API, whatever address it was told to listen on.
@@ -1240,6 +1250,109 @@ impl Env {
         }
         Ok(format!("{address}:5000"))
     }
+    /// Start a registry on the test network that refuses anyone without
+    /// credentials, whose htpasswd line is `htpasswd_line`
+    /// (`<user>:<bcrypt hash>`), and attach node A's daemon container to
+    /// that network as [`Env::start_registry_on_network`] does. Answers the
+    /// registry's `address:5000` and the name of the volume holding its
+    /// htpasswd file, which the caller removes when it is done: the volume
+    /// is how the file reaches a container of the host daemon without
+    /// either side knowing the other's filesystem.
+    ///
+    /// # Errors
+    ///
+    /// When there is no node B, the volume or containers cannot be started,
+    /// or the file cannot be written.
+    pub async fn start_auth_registry_on_network(
+        &self,
+        htpasswd_line: &str,
+    ) -> Result<(String, String), Failure> {
+        let network = self.network.clone().ok_or_else(|| Failure::new(NOT_TWO_NODES))?;
+        let host = self.host()?.clone();
+        let volume = format!("oxploy-e2e-{}-regauth", self.run_id);
+        crate::docker::create_volume(&host, &volume).await?;
+        let writer = crate::docker::start(
+            &host,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "regauth-write",
+                image: "busybox:stable",
+                env: Vec::new(),
+                cmd: vec!["sleep".to_owned(), "300".to_owned()],
+                privileged: false,
+                binds: vec![format!("{volume}:/auth")],
+                ports: Vec::new(),
+                network: None,
+                static_ip: None,
+                fixed_ports: false,
+            },
+        )
+        .await?;
+        self.note_started(&writer);
+        let written = crate::docker::exec(
+            &host,
+            &writer.name,
+            &[],
+            &["sh", "-c", &format!("printf '%s\\n' '{htpasswd_line}' > /auth/htpasswd")],
+        )
+        .await?;
+        if !written.succeeded() {
+            return Err(Failure::new(format!(
+                "writing the registry htpasswd file failed: {}",
+                written.output()
+            )));
+        }
+        let _ = host
+            .remove_container(
+                &writer.name,
+                Some(
+                    bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                        .force(true)
+                        .build(),
+                ),
+            )
+            .await;
+        let started = crate::docker::start(
+            &host,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "authregistry",
+                image: "registry:2",
+                env: vec![
+                    "REGISTRY_AUTH=htpasswd".to_owned(),
+                    "REGISTRY_AUTH_HTPASSWD_REALM=registry".to_owned(),
+                    "REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd".to_owned(),
+                ],
+                cmd: Vec::new(),
+                privileged: false,
+                binds: vec![format!("{volume}:/auth:ro")],
+                ports: Vec::new(),
+                network: Some(&network),
+                static_ip: None,
+                fixed_ports: false,
+            },
+        )
+        .await?;
+        self.note_started(&started);
+        let address = started.address.ok_or_else(|| {
+            Failure::new(format!("{} reported no address on {network}", started.name))
+        })?;
+        let dind = format!("oxploy-e2e-{}-dind", self.run_id);
+        let request = bollard::models::NetworkConnectRequest {
+            container: dind.clone(),
+            endpoint_config: None,
+        };
+        match host.connect_network(&network, request).await {
+            Ok(()) => {}
+            Err(error) => {
+                if !error.to_string().contains("already exists") {
+                    return Err(Failure::new(format!("node A could not join {network}: {error}")));
+                }
+            }
+        }
+        Ok((format!("{address}:5000"), volume))
+    }
+
     /// Node B's container name (`oxploy-e2e-<run id>-remote`), `None` on one node.
     #[must_use]
     pub fn remote_container(&self) -> Option<String> {
@@ -2086,13 +2199,20 @@ impl Env {
             ("OXPLOY_DATA_KEY".to_owned(), self.data_key.clone()),
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
-            ("OXPLOY_PROXY".to_owned(), self.options.proxy.clone()),
+            // No OXPLOY_PROXY pin: setup persists the chosen proxy in
+            // the settings row, and a switch through the API stores it
+            // there too. Pinning it here would make every later switch
+            // read back as unchanged.
             // The connector image a tunnel scenario builds on the
             // target daemon (see `ensure_cloudflared_fake`).
             (
                 "OXPLOY_CLOUDFLARED_IMAGE".to_owned(),
                 "oxploy-e2e-fake-cloudflared:latest".to_owned(),
             ),
+            // The agent image a two-node scenario builds on node B from
+            // the binary beside the runner (see `ensure_agent_image`):
+            // node B has no registry image of Oxploy's to pull.
+            ("OXPLOY_AGENT_IMAGE".to_owned(), "oxploy-e2e-agent:latest".to_owned()),
             // The releases the panel checks against: the stack's stand-in,
             // reached through the same OXPLOY_RELEASES_URL override a fork
             // deployment uses for its own releases, so a run never waits on

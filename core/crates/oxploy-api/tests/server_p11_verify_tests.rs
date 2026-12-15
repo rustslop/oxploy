@@ -2882,7 +2882,13 @@ async fn ws_read_until(socket: &mut TestSocket, needle: &str, wait: std::time::D
 }
 
 async fn ws_close(mut socket: TestSocket) {
+    // Send the close frame and take the server's reply before dropping
+    // the socket: dropped at once, the stream can end before the server
+    // reads the frame, and it then audits "the connection was lost"
+    // instead of "closed by the client".
+    use futures_util::StreamExt as _;
     let _ = socket.close(None).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), socket.next()).await;
 }
 
 fn run_tty_container(clean: &mut DockerCleanup, name: &str) -> String {
@@ -3324,4 +3330,685 @@ async fn terminal_execute_bounds_and_ends_the_command_in_a_container() {
         !ps.contains("sleep 60"),
         "the timed-out command must not still run in the container: {ps}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// P11 follow-up (verify/p11d): a real transfer between two instances and a
+// cloud server provisioned to ready, each against a real SSH machine made
+// of a container on the test daemon. Both run in a child process (as the
+// cloud tests above do) because the SSH known_hosts path and the provider
+// base URL come from the environment of the process, and the parent keeps
+// serving the fake provider while the child works. Nothing here touches
+// the shared testbed daemon of the development machine: where there is no
+// daemon to build the SSH container on, the test says so and skips.
+// ---------------------------------------------------------------------------
+
+fn p11d_run_ok(program: &str, args: &[&str]) -> String {
+    let output = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .unwrap_or_else(|error| panic!("running {program} {args:?}: {error}"));
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{program} {args:?} failed: {text}");
+    text
+}
+
+/// A fresh SSH key pair made by `ssh-keygen` in a temporary directory
+/// (removed by the caller), as (private, public).
+fn p11d_make_keypair() -> (std::path::PathBuf, String, String) {
+    let dir = std::env::temp_dir().join(format!(
+        "p11d-keys-{}-{}",
+        std::process::id(),
+        unique_docker_name("k")
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = dir.join("id_ed25519");
+    p11d_run_ok(
+        "ssh-keygen",
+        &["-q", "-t", "ed25519", "-N", "", "-f", key.to_str().unwrap(), "-C", "p11d-test"],
+    );
+    let private = std::fs::read_to_string(&key).unwrap();
+    let public = std::fs::read_to_string(format!("{}.pub", key.display())).unwrap();
+    (dir, private, public)
+}
+
+/// An SSH machine on the test daemon: an Alpine container running sshd
+/// (plain, for the transfer) or the Docker-in-Docker image running sshd
+/// and dockerd (for cloud provisioning, which installs Docker and starts
+/// the proxy there). Removed with its image on drop.
+struct P11dSshMachine {
+    name: String,
+    image: String,
+    port: u16,
+}
+
+impl P11dSshMachine {
+    fn start(public_key: &str, with_dockerd: bool) -> Self {
+        let uniq = unique_docker_name(if with_dockerd { "cld" } else { "xfer" });
+        let name = format!("p11d-{uniq}");
+        let image = format!("oxploy-p11d-sshd-{uniq}");
+        let dir = std::env::temp_dir().join(format!("p11d-sshd-{}-{uniq}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("authorized_keys"), public_key).unwrap();
+        let dockerfile = if with_dockerd {
+            "FROM docker:28-dind\nRUN apk add --no-cache openssh-server\nRUN ssh-keygen -A\nRUN mkdir -p /root/.ssh && chmod 700 /root/.ssh\nCOPY authorized_keys /root/.ssh/authorized_keys\nRUN chmod 600 /root/.ssh/authorized_keys\nCMD [\"sh\", \"-c\", \"/usr/sbin/sshd -E /var/log/sshd.log -o PermitRootLogin=prohibit-password -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowStreamLocalForwarding=yes -o AllowTcpForwarding=yes; exec /usr/local/bin/dockerd-entrypoint.sh --tls=false --insecure-registry=172.16.0.0/12 --insecure-registry=10.0.0.0/8 --insecure-registry=192.168.0.0/16\"]\n"
+        } else {
+            "FROM alpine:3.21\nRUN apk add --no-cache openssh-server openssh-client\nRUN ssh-keygen -A\nRUN mkdir -p /root/.ssh && chmod 700 /root/.ssh\nCOPY authorized_keys /root/.ssh/authorized_keys\nRUN chmod 600 /root/.ssh/authorized_keys\nCMD [\"/usr/sbin/sshd\", \"-D\", \"-E\", \"/var/log/sshd.log\", \"-o\", \"PermitRootLogin=prohibit-password\", \"-o\", \"PasswordAuthentication=no\", \"-o\", \"KbdInteractiveAuthentication=no\"]\n"
+        };
+        std::fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
+        oxploy_test_support::containers::say(&format!("p11d-ssh-machine: building {image}"));
+        p11d_run_ok("docker", &["build", "-q", "-t", &image, dir.to_str().unwrap()]);
+        oxploy_test_support::containers::say(&format!(
+            "p11d-ssh-machine: built {image}, starting {name}"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut run_args: Vec<&str> = vec!["run", "-d", "--name", &name, "-p", "127.0.0.1::22"];
+        if with_dockerd {
+            run_args.push("--privileged");
+        }
+        run_args.push(&image);
+        p11d_run_ok("docker", &run_args);
+        let ports = p11d_run_ok("docker", &["port", &name, "22/tcp"]);
+        let port: u16 = ports
+            .trim()
+            .rsplit(':')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("docker port answered {ports:?}, no port in it"));
+        let machine = Self { name, image, port };
+        // sshd answers when the key lets in: ask with the ssh CLI until it
+        // does, through the same door the product will use.
+        machine.wait_for_ssh(public_key);
+        if with_dockerd {
+            machine.wait_for_docker();
+        }
+        machine
+    }
+
+    /// Wait until the DinD machine's own dockerd answers, not only sshd.
+    ///
+    /// Provisioning used to race this: sshd is up at once, dockerd (started
+    /// by the image entrypoint after sshd) takes seconds, and a provision
+    /// that found the docker CLI but no answering daemon started a second
+    /// dockerd by hand to fight the entrypoint's for the socket and data
+    /// directory -- which read as "Docker installation failed", or left a
+    /// node whose swarm init hung (CLD-002). Health-checking the daemon
+    /// here is what makes the machine the deterministic stand-in for a
+    /// cloud VM whose dockerd is already running when ssh answers.
+    fn wait_for_docker(&self) {
+        for _ in 0..180 {
+            let (ok, _) = docker_cli(&["exec", &self.name, "docker", "info"]);
+            if ok {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        panic!("dockerd never answered in {}", self.name);
+    }
+
+    fn wait_for_ssh(&self, _public_key: &str) {
+        // The container is up when sshd runs inside it; the product's own
+        // retries in wait loops cover the last moment of its starting.
+        for _ in 0..30 {
+            let (ok, _) = docker_cli(&["exec", &self.name, "pgrep", "sshd"]);
+            if ok {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        panic!("sshd never ran in {}", self.name);
+    }
+
+    /// Run a shell script in the machine as root, as `docker exec` does.
+    fn exec(&self, script: &str) -> String {
+        let (_ok, out) = docker_cli(&["exec", &self.name, "sh", "-c", script]);
+        out
+    }
+}
+
+impl Drop for P11dSshMachine {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("docker").args(["rm", "-f", &self.name]).output();
+        let _ = std::process::Command::new("docker").args(["rmi", &self.image]).output();
+    }
+}
+
+/// Run this test binary again as a child (the marker env names which
+/// body it runs), live on this process's stdout so a failure or a hang
+/// is readable in the log as it happens, killed after `timeout_secs` so
+/// a stuck child fails this test instead of the whole job.
+fn p11d_run_child(test_name: &str, envs: &[(&str, &str)], timeout_secs: u64) {
+    let exe = std::env::current_exe().unwrap();
+    let mut command = std::process::Command::new(exe);
+    command.args([test_name, "--exact", "--nocapture"]);
+    for (name, value) in envs {
+        command.env(name, value);
+    }
+    let mut child = command.spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    loop {
+        match child.try_wait().unwrap() {
+            Some(status) => {
+                assert!(status.success(), "the {test_name} child process failed with {status}");
+                return;
+            }
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                panic!(
+                    "the {test_name} child process timed out after {timeout_secs}s and was killed"
+                );
+            }
+            None => std::thread::sleep(std::time::Duration::from_secs(2)),
+        }
+    }
+}
+
+/// Point a test state's data directory at `dir` (state creation itself is
+/// `state()`'s, whose key setup the child then replaces like the cloud
+/// child's).
+fn p11d_point_at(state: &mut AppState, dir: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    state.config = std::sync::Arc::new(oxploy_api::state::AppConfig {
+        data_dir: dir.to_owned(),
+        ..Default::default()
+    });
+    let hex = std::env::var("OXPLOY_DATA_KEY").unwrap();
+    let key = oxploy_auth::parse_key(&hex).unwrap();
+    state.encryption_key = Some(std::sync::Arc::new(key));
+}
+
+#[tokio::test]
+async fn server_transfer_between_two_instances_moves_the_bundle() {
+    if skip_without_database().await {
+        return;
+    }
+    if !docker_cli_available() {
+        oxploy_test_support::containers::say(
+            "SKIP: no docker daemon for the transfer SSH machine, so it did not run",
+        );
+        return;
+    }
+    if std::env::var("P11D_TRANSFER_CHILD").as_deref() == Ok("1") {
+        p11d_transfer_body().await;
+        return;
+    }
+    let base = std::env::temp_dir()
+        .join(format!("p11d-transfer-{}-{}", std::process::id(), unique_docker_name("base")))
+        .to_string_lossy()
+        .into_owned();
+    std::fs::create_dir_all(&base).unwrap();
+    p11d_run_child(
+        "server_transfer_between_two_instances_moves_the_bundle",
+        &[
+            ("P11D_TRANSFER_CHILD", "1"),
+            ("OXPLOY_DATA_DIR", &base),
+            ("OXPLOY_DATA_KEY", P11C_DATA_KEY),
+        ],
+        600,
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+async fn p11d_transfer_body() {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(
+            |_| {
+                tracing_subscriber::EnvFilter::new(
+                    "warn,oxploy_api=info,oxploy_infra=info,oxploy_jobs=info",
+                )
+            },
+        ))
+        .try_init();
+    let base = std::env::var("OXPLOY_DATA_DIR").unwrap();
+    let (key_dir, private_pem, public_line) = p11d_make_keypair();
+    let machine = P11dSshMachine::start(public_line.trim(), false);
+    oxploy_test_support::containers::say(&format!(
+        "p11d-transfer: SSH machine {} up on port {}",
+        machine.name, machine.port
+    ));
+    // A process on the server that must survive the transfer untouched.
+    let started =
+        machine.exec("sleep 300 >/dev/null 2>&1 & echo $! > /tmp/p11d-app.pid; echo started");
+    assert!(started.contains("started"), "the sleeper did not start: {started}");
+
+    // The source instance: a server row for the machine, with the key of
+    // this instance on it, and an application on that server.
+    let mut source = state().await;
+    p11d_point_at(&mut source, &format!("{base}/source"));
+    let source_org = new_organization(&source).await;
+    let source_key_id = "p11d-transfer-key";
+    {
+        use sea_orm::ActiveModelTrait;
+        oxploy_infra::db::entities::ssh_key::ActiveModel {
+            ssh_key_id: Set(source_key_id.to_string()),
+            private_key: Set(private_pem.clone()),
+            public_key: Set(public_line.trim().to_owned()),
+            name: Set(source_key_id.to_string()),
+            description: Set(None),
+            created_at: Set(chrono::Utc::now().naive_utc().to_string()),
+            last_used_at: Set(None),
+            organization_id: Set(source_org.clone()),
+        }
+        .insert(&source.db)
+        .await
+        .unwrap();
+    }
+    insert_server(&source, "srv-transfer", "127.0.0.1", i32::from(machine.port), &source_org).await;
+    {
+        use sea_orm::EntityTrait;
+        let model = oxploy_infra::db::entities::server::Entity::find_by_id("srv-transfer")
+            .one(&source.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut active: oxploy_infra::db::entities::server::ActiveModel = model.into();
+        active.ssh_key_id = Set(Some(source_key_id.to_owned()));
+        active.update(&source.db).await.unwrap();
+    }
+    let app_id = new_application(&source, &source_org, "transferapp").await;
+    set_application_server(&source, &app_id, Some("srv-transfer")).await;
+
+    // The target instance: its own database and an API key of its admin.
+    let mut target = state().await;
+    p11d_point_at(&mut target, &format!("{base}/target"));
+    let target_org = new_organization(&target).await;
+    let raw_key = oxploy_auth::api_key::generate_api_key("oxploy").unwrap();
+    {
+        use sea_orm::ActiveModelTrait;
+        let now = chrono::Utc::now().naive_utc();
+        let body = raw_key.strip_prefix("oxploy_").unwrap();
+        oxploy_infra::db::entities::api_key::ActiveModel {
+            id: Set("p11d-target-key".to_string()),
+            name: Set(Some("p11d-target-key".to_string())),
+            start: Set(Some(body[..8].to_string())),
+            prefix: Set(Some(body[..8].to_string())),
+            key: Set(oxploy_auth::hash_api_key(&raw_key)),
+            config_id: Set("default".to_string()),
+            reference_id: Set(TEST_ADMIN_USER_ID.to_string()),
+            refill_interval: Set(None),
+            refill_amount: Set(None),
+            last_refill_at: Set(None),
+            enabled: Set(Some(true)),
+            rate_limit_enabled: Set(None),
+            rate_limit_time_window: Set(None),
+            rate_limit_max: Set(None),
+            request_count: Set(None),
+            remaining: Set(None),
+            last_request: Set(None),
+            expires_at: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            permissions: Set(None),
+            metadata: Set(None),
+            scopes: Set(None),
+            legacy_root_warning: Set(false),
+            expiration_warning_sent_at: Set(None),
+        }
+        .insert(&target.db)
+        .await
+        .unwrap();
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_url = format!("http://{}", listener.local_addr().unwrap());
+    // Nested under /api/v1 as the real server mounts it: the transfer
+    // job's client addresses the target at /api/v1/servers/import.
+    let target_app = axum::Router::new()
+        .nest("/api/v1", routers::build_api_v1(&target).with_state(target.clone()));
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            target_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
+    });
+
+    // The check the job will make of the target, called directly first:
+    // its exact error (if any) is the difference between the target's
+    // import_check and a generic 500 from the route.
+    match oxploy_infra::server::transfer::import_check(&target.db, "srv-transfer", &target_org)
+        .await
+    {
+        Ok(check) => oxploy_test_support::containers::say(&format!(
+            "p11d-transfer: direct import_check ok, export {}",
+            check.export_id
+        )),
+        Err(error) => oxploy_test_support::containers::say(&format!(
+            "p11d-transfer: direct import_check failed: {error}"
+        )),
+    }
+
+    // The route queues the transfer; the job then runs it, as the queued
+    // worker would.
+    let (status, body) = call_json(
+        &source,
+        "POST",
+        "/servers/srv-transfer/transfer",
+        json!({"target_url": target_url, "target_token": raw_key, "confirm": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let job_id = body["job_id"].as_str().unwrap().to_owned();
+    let job = oxploy_jobs::server_transfer::ServerTransferJob::new(
+        "srv-transfer",
+        &target_url,
+        "",
+        &format!("{base}/source"),
+        &raw_key,
+    )
+    .unwrap();
+    let outcome = match tokio::time::timeout(
+        std::time::Duration::from_secs(300),
+        oxploy_jobs::server_transfer::run(&source.db, &job_id, &job),
+    )
+    .await
+    {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(error)) => {
+            // Say what each side recorded before failing: the job log on
+            // the source, the import row and the transfer row.
+            if let Ok(log) = oxploy_jobs::server_patching::JobLog::new(
+                &format!("{base}/source"),
+                Some("srv-transfer"),
+                &job_id,
+            ) {
+                let text = std::fs::read_to_string(log.path()).unwrap_or_default();
+                oxploy_test_support::containers::say(&format!("p11d-transfer: job log:\n{text}"));
+            }
+            if let Ok(imports) =
+                oxploy_infra::db::entities::server_import::Entity::find().all(&target.db).await
+            {
+                for row in &imports {
+                    oxploy_test_support::containers::say(&format!(
+                        "p11d-transfer: import {} status {} error {:?}",
+                        row.export_id, row.status, row.error
+                    ));
+                }
+            }
+            panic!("the transfer job failed: {error}");
+        }
+        Err(elapsed) => panic!("the transfer job timed out: {elapsed}"),
+    };
+    assert!(outcome.own_key_removed, "the outcome says the source key was taken out");
+    oxploy_test_support::containers::say("p11d-transfer: job done, checking both instances");
+
+    // The target holds the server and its application, claimed, reached
+    // with the key it made in the check.
+    let target_server = oxploy_infra::db::entities::server::Entity::find_by_id("srv-transfer")
+        .one(&target.db)
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("the target has no server row"));
+    assert_eq!(target_server.organization_id, target_org, "taken under the asking organization");
+    assert_eq!(target_server.ip_address, "127.0.0.1");
+    assert_eq!(i32::from(target_server.port), i32::from(machine.port));
+    let target_key_id =
+        target_server.ssh_key_id.clone().unwrap_or_else(|| panic!("the target row names its key"));
+    assert_ne!(target_key_id, source_key_id, "the target key is not the source key");
+    let target_apps = oxploy_infra::db::entities::application::Entity::find()
+        .filter(oxploy_infra::db::entities::application::Column::ServerId.eq("srv-transfer"))
+        .all(&target.db)
+        .await
+        .unwrap();
+    assert_eq!(target_apps.len(), 1, "the target holds exactly the transferred application");
+    assert_eq!(target_apps[0].application_id, app_id, "it is the source's application");
+    let import_row =
+        oxploy_infra::db::entities::server_import::Entity::find_by_id(outcome.export_id.clone())
+            .one(&target.db)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(import_row.status, "claimed", "the target import stands claimed");
+    let transfer_row =
+        oxploy_infra::db::entities::server_transfer::Entity::find_by_id("srv-transfer")
+            .one(&source.db)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(transfer_row.status, "transferred", "the source row stands transferred");
+
+    // authorized_keys on the machine: the target key in, the source key out.
+    let keys = machine.exec("cat /root/.ssh/authorized_keys");
+    let source_blob = public_line.split_whitespace().nth(1).unwrap_or_default();
+    assert!(!keys.contains(source_blob), "the source key is still let in: {keys}");
+    assert!(keys.contains("oxploy-import"), "the target key was let in: {keys}");
+    // And the process that was running on the machine never stopped.
+    let alive = machine.exec("kill -0 $(cat /tmp/p11d-app.pid) && echo alive");
+    assert!(alive.contains("alive"), "the sleeper did not survive the transfer: {alive}");
+
+    // The target reaches the machine over SSH with its key; the source no
+    // longer does.
+    let (status, body) = call(&target, "POST", "/servers/srv-transfer/validate").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let checks = body["checks"].as_array().unwrap();
+    assert_eq!(checks[0]["name"], json!("ssh"));
+    assert_eq!(checks[0]["passed"], json!(true), "the target logs in with its key: {body}");
+    let (status, body) = call(&source, "POST", "/servers/srv-transfer/validate").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["valid"], json!(false), "the source cannot vouch any more: {body}");
+    assert_eq!(body["checks"][0]["passed"], json!(false), "the source ssh check fails: {body}");
+
+    server_task.abort();
+    let _ = std::fs::remove_dir_all(&key_dir);
+}
+
+#[tokio::test]
+async fn cloud_hetzner_provisioning_reaches_ready_on_an_ssh_machine() {
+    if skip_without_database().await {
+        return;
+    }
+    if !docker_cli_available() {
+        oxploy_test_support::containers::say(
+            "SKIP: no docker daemon for the cloud SSH machine, so it did not run",
+        );
+        return;
+    }
+    let server_json = json!({
+        "id": 42, "name": "p11d-cloud-vm", "status": "running",
+        "public_net": {"ipv4": {"ip": "127.0.0.1"}},
+        "datacenter": {"location": {"name": "fsn1"}},
+        "server_type": {"name": "cx22"}, "image": {"name": "ubuntu-24.04"},
+        "created": "2026-01-01T00:00:00+00:00"
+    });
+    let base = start_fake_cloud(
+        vec![
+            FakeRoute {
+                method: "GET",
+                path: "/locations",
+                status: 200,
+                body: json!({"locations": [{"name": "fsn1", "city": "Falkenstein", "country": "DE"}]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/server_types",
+                status: 200,
+                body: json!({"server_types": [{"name": "cx22", "cores": 2, "memory": 4, "disk": 40, "architecture": {"x86": true}, "locations": [{"location": "fsn1", "available": true, "deprecation": null}]}]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/images",
+                status: 200,
+                body: json!({"images": [{"name": "ubuntu-24.04", "os_flavor": "ubuntu", "os_version": "24.04"}]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/servers",
+                status: 200,
+                body: json!({"servers": [server_json.clone()]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/ssh_keys",
+                status: 200,
+                body: json!({"ssh_keys": [{"id": 7, "name": "oxploy", "public_key": "ssh-ed25519 AAAAC3test"}]}),
+            },
+            FakeRoute {
+                method: "POST",
+                path: "/ssh_keys",
+                status: 201,
+                body: json!({"ssh_key": {"id": 7, "name": "oxploy", "public_key": "ssh-ed25519 AAAAC3test"}}),
+            },
+            FakeRoute {
+                method: "POST",
+                path: "/servers",
+                status: 201,
+                body: json!({"server": server_json.clone()}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/servers/42",
+                status: 200,
+                body: json!({"server": server_json.clone()}),
+            },
+        ],
+        "/servers/42",
+        json!({"server": server_json}),
+    );
+    if std::env::var("P11D_CLOUD_READY_CHILD").as_deref() == Ok("1") {
+        p11d_cloud_ready_body().await;
+        return;
+    }
+    let base_dir = std::env::temp_dir()
+        .join(format!("p11d-cloud-{}-{}", std::process::id(), unique_docker_name("base")))
+        .to_string_lossy()
+        .into_owned();
+    std::fs::create_dir_all(&base_dir).unwrap();
+    p11d_run_child(
+        "cloud_hetzner_provisioning_reaches_ready_on_an_ssh_machine",
+        &[
+            ("P11D_CLOUD_READY_CHILD", "1"),
+            ("OXPLOY_HETZNER_API_BASE", &base),
+            ("OXPLOY_DATA_DIR", &base_dir),
+            ("OXPLOY_DATA_KEY", P11C_DATA_KEY),
+        ],
+        2100,
+    );
+    let _ = std::fs::remove_dir_all(&base_dir);
+}
+
+async fn p11d_cloud_ready_body() {
+    use sea_orm::EntityTrait;
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(
+            |_| {
+                tracing_subscriber::EnvFilter::new(
+                    "warn,oxploy_api=info,oxploy_infra=info,oxploy_jobs=info",
+                )
+            },
+        ))
+        .try_init();
+    let data_dir = std::env::var("OXPLOY_DATA_DIR").unwrap();
+    let (mut state, org) = cloud_child_state().await;
+    state.config = std::sync::Arc::new(oxploy_api::state::AppConfig {
+        data_dir: data_dir.clone(),
+        ..Default::default()
+    });
+    let (key_dir, private_pem, public_line) = p11d_make_keypair();
+    let machine = P11dSshMachine::start(public_line.trim(), true);
+    oxploy_test_support::containers::say(&format!(
+        "p11d-cloud: SSH machine {} up on port {}",
+        machine.name, machine.port
+    ));
+    {
+        use sea_orm::ActiveModelTrait;
+        oxploy_infra::db::entities::ssh_key::ActiveModel {
+            ssh_key_id: Set("p11d-ready-key".to_string()),
+            private_key: Set(private_pem),
+            public_key: Set(public_line.trim().to_owned()),
+            name: Set("p11d-ready-key".to_string()),
+            description: Set(None),
+            created_at: Set(chrono::Utc::now().naive_utc().to_string()),
+            last_used_at: Set(None),
+            organization_id: Set(org.clone()),
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+    }
+    let token_id = store_cloud_token(&state, &org, "hetzner", "p11d-ready").await;
+    oxploy_test_support::containers::say("p11d-cloud: token stored");
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/cloud-providers/servers",
+        json!({
+            "name": "p11d-cloud-vm",
+            "token_id": token_id,
+            "region": "fsn1",
+            "size": "cx22",
+            "image": "ubuntu-24.04",
+            "ssh_key_id": "p11d-ready-key",
+            "organization_id": org,
+            "port": i32::from(machine.port),
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let job_id = body["job_id"].as_str().unwrap().to_owned();
+    let server_id = body["server"]["server_id"]
+        .as_str()
+        .or_else(|| body["server"]["id"].as_str())
+        .unwrap_or_else(|| panic!("the 202 answer must carry the server: {body}"))
+        .to_owned();
+    let job = oxploy_jobs::cloud_provision::CloudProvisionJob {
+        server_id: server_id.clone(),
+        data_dir: data_dir.clone(),
+    };
+    oxploy_test_support::containers::say("p11d-cloud: running the provision job");
+    let outcome = match tokio::time::timeout(
+        std::time::Duration::from_mins(25),
+        oxploy_jobs::cloud_provision::run(&state.db, &job_id, &job),
+    )
+    .await
+    {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(error)) => {
+            if let Ok(log) =
+                oxploy_jobs::server_patching::JobLog::new(&data_dir, Some(&server_id), &job_id)
+            {
+                let text = std::fs::read_to_string(log.path()).unwrap_or_default();
+                oxploy_test_support::containers::say(&format!("p11d-cloud: job log:\n{text}"));
+            }
+            panic!("the cloud provision job failed: {error}");
+        }
+        Err(elapsed) => {
+            if let Ok(log) =
+                oxploy_jobs::server_patching::JobLog::new(&data_dir, Some(&server_id), &job_id)
+            {
+                let text = std::fs::read_to_string(log.path()).unwrap_or_default();
+                oxploy_test_support::containers::say(&format!(
+                    "p11d-cloud: job log at timeout:\n{text}"
+                ));
+            }
+            panic!("the cloud provision job timed out: {elapsed}");
+        }
+    };
+    oxploy_test_support::containers::say("p11d-cloud: provision job finished");
+    assert_eq!(outcome.cloud_server_id, "42");
+    assert_eq!(outcome.ip_address, "127.0.0.1");
+    let row = oxploy_infra::db::entities::server::Entity::find_by_id(server_id.clone())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.cloud_provision_status.as_deref(), Some("ready"), "the row stands ready");
+    assert_eq!(row.cloud_provider_server_id.as_deref(), Some("42"));
+    // The provisioned machine answers validate's SSH and Docker checks
+    // through the panel, over SSH to the machine.
+    let (status, body) = call(&state, "POST", &format!("/servers/{server_id}/validate")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let checks = body["checks"].as_array().unwrap();
+    let passed = |name: &str| {
+        checks
+            .iter()
+            .find(|check| check["name"] == json!(name))
+            .and_then(|check| check["passed"].as_bool())
+            .unwrap_or(false)
+    };
+    assert!(passed("ssh"), "validate ssh passes on the ready machine: {body}");
+    assert!(passed("docker_version"), "validate docker passes on the ready machine: {body}");
+    let _ = std::fs::remove_dir_all(&key_dir);
 }

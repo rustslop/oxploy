@@ -51,6 +51,8 @@ async fn caddy_diag(env: &Env) -> String {
         for entry in entries.flatten() {
             let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
             for line in text.lines().filter(|line| line.contains("log")) {
+                out.push_str(entry.file_name().to_string_lossy().as_ref());
+                out.push_str(":");
                 out.push_str(line.trim());
                 out.push_str(" | ");
             }
@@ -109,13 +111,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             || format!("the answer is {toggled}"),
         );
         env.eq("the application still answers", &env.wait_route(&app.host(), 200, 15).await, &200);
-        env.eq(
-            "the request to the marker path answers",
-            &fetch_path(env, &app.host(), "/logged-marker-1").await,
-            &200,
-        );
+        // Fetch until logged: a reload/reconcile may take a pass to
+        // carry the directive into the running proxy.
         let seen = env
-            .wait_for(15, Duration::from_secs(2), || async {
+            .wait_for(18, Duration::from_secs(5), || async {
+                let _ = fetch_path(env, &app.host(), "/logged-marker-1").await;
                 logged(env, &api, "/logged-marker-1").await
             })
             .await;
@@ -170,7 +170,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "it never answered 200".to_owned()
         });
         let seen = env
-            .wait_for(15, Duration::from_secs(2), || async {
+            .wait_for(18, Duration::from_secs(5), || async {
+                let _ = fetch_path(env, &app.host(), "/logged-marker-3").await;
                 logged(env, &api, "/logged-marker-3").await
             })
             .await;

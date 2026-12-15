@@ -121,6 +121,29 @@ async fn tls_database(
                 .find(|row| row["title"].as_str().is_some_and(|title| title.contains(name)))?;
             let message = row["error_message"].as_str().unwrap_or_default().to_owned();
             let dep_id = row["id"].as_str().unwrap_or_default().to_owned();
+            let key_stat = {
+                use std::os::unix::fs::MetadataExt;
+                let log_path = row["log_path"].as_str().unwrap_or_default();
+                let data_dir = std::path::Path::new(log_path)
+                    .parent()
+                    .and_then(|deployments| deployments.parent())
+                    .unwrap_or(std::path::Path::new(""));
+                let describe = |what: &str| {
+                    let path = data_dir.join("databases").join(name).join("tls").join(what);
+                    match std::fs::metadata(&path) {
+                        Ok(meta) => format!(
+                            "{} uid={} gid={} mode={:o} size={}",
+                            what,
+                            meta.uid(),
+                            meta.gid(),
+                            meta.mode() & 0o7777,
+                            meta.len()
+                        ),
+                        Err(error) => format!("{what}: {error}"),
+                    }
+                };
+                format!("{}; {}", describe("server.key"), describe("server.crt"))
+            };
             let tail = match api.get(&format!("deployments/{dep_id}/logs")).await {
                 Ok(answer) => {
                     let body = answer.body;
@@ -128,7 +151,7 @@ async fn tls_database(
                 }
                 Err(_) => String::new(),
             };
-            Some(format!("error_message: {message}\nlog tail: {tail}"))
+            Some(format!("error_message: {message}\nfiles: {key_stat}\nlog tail: {tail}"))
         }
         .await
         .unwrap_or_default();

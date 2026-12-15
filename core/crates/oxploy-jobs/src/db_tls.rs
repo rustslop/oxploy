@@ -355,6 +355,13 @@ async fn write_key(
             }
             None => false,
         };
+        if made_over {
+            info!(
+                key = %file.display(),
+                uid = tls.files_uid,
+                "the TLS key was made over to its server's user by a helper container"
+            );
+        }
         if !made_over {
             warn!(
                 key = %file.display(),
@@ -463,6 +470,7 @@ pub(crate) async fn start_listener(
         ..Default::default()
     });
     let host_config = HostConfig {
+        auto_remove: Some(false),
         binds: Some(vec![format!("{}:{}:ro", files.display(), listener.dir)]),
         port_bindings: host_port.map(|host_port| {
             std::collections::HashMap::from([(

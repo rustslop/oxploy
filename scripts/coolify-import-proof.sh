@@ -99,6 +99,12 @@ need "secrets generated" "$?" "python secret generation failed"
 . "$WORK/secrets.env"
 
 echo "== Coolify compose =="
+# Coolify's ProductionSeeder creates storage/app/ssh/keys as www-data
+# (uid 9999); the install script chowns /data/coolify/* to 9999 for the
+# same reason (run 49450057346 died there, before RootUserSeeder). Bind
+# mounts prepared and chowned here give the seeder a writable tree.
+mkdir -p "$WORK/cdata/ssh/keys" "$WORK/cdata/ssh/mux" "$WORK/cdata/applications" "$WORK/cdata/databases" "$WORK/cdata/services" "$WORK/cdata/backups" "$WORK/cdata/images"
+if sudo -n true 2>/dev/null; then sudo chown -R 9999:9999 "$WORK/cdata"; echo "cdata chowned to 9999"; else echo "no sudo: leaving cdata owned by $(id -un)"; fi
 cat > "$WORK/coolify.env" <<EOF
 APP_ID=$APP_ID
 APP_NAME=Coolify
@@ -173,12 +179,12 @@ services:
         source: $WORK/coolify.env
         target: /var/www/html/.env
         read_only: true
-      - ssh-data:/var/www/html/storage/app/ssh
-      - applications-data:/var/www/html/storage/app/applications
-      - databases-data:/var/www/html/storage/app/databases
-      - services-data:/var/www/html/storage/app/services
-      - backups-data:/var/www/html/storage/app/backups
-      - images-data:/var/www/html/storage/app/images
+      - $WORK/cdata/ssh:/var/www/html/storage/app/ssh
+      - $WORK/cdata/applications:/var/www/html/storage/app/applications
+      - $WORK/cdata/databases:/var/www/html/storage/app/databases
+      - $WORK/cdata/services:/var/www/html/storage/app/services
+      - $WORK/cdata/backups:/var/www/html/storage/app/backups
+      - $WORK/cdata/images:/var/www/html/storage/app/images
     ports:
       - "127.0.0.1:$COOLIFY_PORT:8080"
       - "127.0.0.1:16001:6001"
@@ -186,12 +192,6 @@ services:
 volumes:
   db-data:
   redis-data:
-  ssh-data:
-  applications-data:
-  databases-data:
-  services-data:
-  backups-data:
-  images-data:
 networks:
   coolify:
     name: coolify
@@ -258,10 +258,21 @@ $token = \App\Models\PersonalAccessToken::create([
 echo $token->getKey().'|'.$secret, PHP_EOL;
 PHPEOF
 D cp "$WORK/mint-token.php" coolify:/tmp/mint-token.php >/dev/null 2>&1
-COOLIFY_TOKEN=$(D exec coolify php /tmp/mint-token.php 2>"$WORK/logs/mint.err" | tail -n 1)
+# /api* answers OK while the entrypoint is still migrating/seeding; the
+# root user (id 0) appears only when ProductionSeeder reaches
+# RootUserSeeder, so retry until it exists (and surface the last error).
+COOLIFY_TOKEN=""
+n=0
+while [ $n -lt 36 ]; do
+  COOLIFY_TOKEN=$(D exec coolify php /tmp/mint-token.php 2>"$WORK/logs/mint.err" | tail -n 1)
+  if [ -n "$COOLIFY_TOKEN" ] && [ ${#COOLIFY_TOKEN} -gt 10 ]; then break; fi
+  COOLIFY_TOKEN=""
+  if [ $((n % 6)) = 5 ]; then echo "waiting for root user ($n): $(cat $WORK/logs/mint.err)"; fi
+  n=$((n+1)); sleep 10
+done
 echo "mint stderr: $(cat $WORK/logs/mint.err)"
 [ -n "$COOLIFY_TOKEN" ] && [ ${#COOLIFY_TOKEN} -gt 10 ]
-need "coolify API token minted" "$?" "empty/short token; stderr above"
+need "coolify API token minted" "$?" "empty/short token after retries; stderr above"
 export COOLIFY_TOKEN COOLIFY_PORT
 curl -sS -m 20 -H "Authorization: Bearer $COOLIFY_TOKEN" "http://127.0.0.1:$COOLIFY_PORT/api/v1/version" -o "$WORK/logs/coolify-version.json" -w "version code=%{http_code}\n"
 echo "coolify version body: $(cat $WORK/logs/coolify-version.json)"

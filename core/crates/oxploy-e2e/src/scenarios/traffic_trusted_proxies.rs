@@ -144,7 +144,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // still-open hour.
         let probed = env
             .wait_for(15, Duration::from_secs(2), || async {
-                fetch_with_xff(env, &app.host(), "/peer-probe", None).await == 200
+                fetch_with_xff(env, &app.host(), "/peer-probe", Some("203.0.113.99")).await == 200
             })
             .await;
         env.is("a probe request answers", probed, || "it never answered 200".to_owned());
@@ -298,9 +298,22 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             });
         }
         if caddy {
+            // Before the peer was named, that same header was ignored:
+            // the probe line's client is the peer itself.
+            let ignored_before = data_lines(env, log_file).iter().any(|line| {
+                serde_json::from_str::<Value>(line).is_ok_and(|value| {
+                    value["request"]["uri"] == "/peer-probe"
+                        && value["request"]["client_ip"] == peer
+                })
+            });
+            env.is("before naming, the forwarded header is ignored", ignored_before, || {
+                "the probe line already took its client from the header".to_owned()
+            });
+            // Caddy takes the leftmost forwarded entry from a trusted
+            // peer, so the client travels without a forged prefix here.
             env.eq(
                 "a forwarded request answers",
-                &fetch_with_xff(env, &app.host(), "/xff-real", Some("9.9.9.9, 203.0.113.99")).await,
+                &fetch_with_xff(env, &app.host(), "/xff-real", Some("203.0.113.99")).await,
                 &200,
             );
             let resolved = env

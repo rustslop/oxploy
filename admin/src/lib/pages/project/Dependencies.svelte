@@ -64,23 +64,20 @@
 			within(enginesApi.list()),
 		]);
 		const out: ProjectService[] = [];
+		// Read one source at a time (each bounded by `within`): a wide parallel
+		// fan-out per environment is what left this form on Loading… in CI.
 		for (const environment of environments) {
-			const [applications, composes, ...databases] = await Promise.all([
-				within(applicationsApi.listByEnv(environment.id)),
-				within(composeApi.listByEnv(environment.id)),
-				...engines.map((engine) => within(databaseApi(engine.slug).listByEnv(environment.id))),
-			]);
-			for (const application of applications) {
+			for (const application of await within(applicationsApi.listByEnv(environment.id))) {
 				out.push({ type: "application", id: application.id, name: application.name });
 			}
-			for (const compose of composes) {
+			for (const compose of await within(composeApi.listByEnv(environment.id))) {
 				out.push({ type: "compose", id: compose.id, name: compose.name });
 			}
-			engines.forEach((engine, at) => {
-				for (const database of databases[at]) {
+			for (const engine of engines) {
+				for (const database of await within(databaseApi(engine.slug).listByEnv(environment.id))) {
 					out.push({ type: "database", engine: engine.slug, id: database.id, name: database.name });
 				}
-			});
+			}
 		}
 		return out;
 	});

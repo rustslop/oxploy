@@ -155,7 +155,7 @@ test("a snapshot restored from the page, and one more certificates request after
 	});
 	await page.getByRole("button", { name: "Restore snapshot " + snapshotName }).click();
 	await page.getByLabel("Type " + snapshotName + " to confirm").fill(snapshotName);
-	await page.getByRole("button", { name: "Restore snapshot" }).click();
+	await page.getByRole("button", { name: "Restore snapshot", exact: true }).click();
 	await expect(page.getByRole("heading", { name: "Snapshots of acme.json" })).toBeVisible();
 	// The restore re-reads the certificates once, and the page settles there.
 	await expect.poll(() => certificateRequests.length, { timeout: 60_000 }).toBeGreaterThan(1);

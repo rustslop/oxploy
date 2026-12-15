@@ -220,8 +220,10 @@ test("a build made on the page runs to a version with its log", async ({ page })
 				);
 				const body = (await listed.json().catch(() => null)) as
 					| { data?: { id: string; name?: string }[] }
+					| { id: string; name?: string }[]
 					| null;
-				buildId = (body?.data ?? []).find((entry) => entry.name === "e2e-build")?.id ?? "";
+				const rows = Array.isArray(body) ? body : (body?.data ?? []);
+				buildId = rows.find((entry) => entry.name === "e2e-build")?.id ?? "";
 				return buildId.length > 0;
 			},
 			{ timeout: 60_000 },

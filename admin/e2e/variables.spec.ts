@@ -95,7 +95,7 @@ test("a shared team variable is taken up by the stack application", async ({ pag
 		page.getByRole("heading", { name: "Applications that take a variable from here" }),
 	).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByText(stack.application, { exact: true }).first()).toBeVisible();
-	await expect(page.getByText(/marked for a redeploy/)).toBeVisible();
+	await expect(page.getByText("· marked for a redeploy", { exact: true })).toBeVisible();
 
 	const rows = await page.request.get(stack.url + "/api/v1/organizations/" + orgId! + "/env-vars");
 	expect(rows.ok(), await rows.text()).toBe(true);

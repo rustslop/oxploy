@@ -189,7 +189,7 @@ test("a channel made and edited through its event toggles saves the toggles as s
 	expect(row?.restart_limit_reached, "the untouched toggle stays on").toBe(true);
 
 	// The Edit Events dialog changes the same flags: App Deploy off, two more on.
-	await card.getByRole("button").click();
+	await card.getByRole("button").first().click();
 	await page.getByRole("menuitem", { name: "Edit Events" }).click();
 	const editDialog = page.getByRole("dialog");
 	await expect(

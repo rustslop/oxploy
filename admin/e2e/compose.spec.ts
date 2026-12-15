@@ -96,8 +96,12 @@ test("a template deploys into a chosen environment with its edited value", async
 	});
 
 	// The catalog page read its environments when it opened, before the second
-	// one was made above: reload it so the form offers the new environment.
-	await open(page, `dashboard/project/${project!.id}/environment/${envId}/templates`);
+	// one was made above: reload it so the form offers the new environment (a
+	// same-hash goto would not remount the SPA).
+	await page.reload();
+	await expect(page.getByRole("heading", { name: "Templates", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
 	await page.getByLabel("Search templates").fill("meili");
 	await expect(page.getByText(/2 of 354 templates/)).toBeVisible({ timeout: 60_000 });
 	// The bundled Meilisearch (the other match is the local catalog's blueprint

@@ -275,6 +275,9 @@
 				</Button>
 			</div>
 		</div>
+		{#if createMut.error}
+			<p role="alert" class="text-sm text-destructive">{createMut.error}</p>
+		{/if}
 		<DialogFooter>
 			<DialogClose>
 				<Button variant="outline">Cancel</Button>

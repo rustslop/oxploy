@@ -3,6 +3,7 @@
 #![allow(clippy::unnecessary_literal_bound, clippy::format_push_string)]
 
 use crate::channels::NotificationSender;
+use crate::channels::url_guard::check_outbound_url;
 use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
@@ -35,6 +36,7 @@ impl GotifySender {
         if app_token.is_empty() {
             return Err(NotificationError::config("gotify", "app token is required"));
         }
+        check_outbound_url("gotify", &server_url)?;
         Ok(Self { client, server_url, app_token, priority })
     }
 

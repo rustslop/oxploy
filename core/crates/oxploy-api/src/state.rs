@@ -60,6 +60,10 @@ pub struct AppState {
     pub event_bus: Arc<DeploymentEventBus>,
     /// The named terminal sessions the panel holds (SRV-028).
     pub terminals: Arc<crate::terminal_sessions::TerminalSessions>,
+    /// Live WebSocket connections by client IP (P18.S01): each upgrade
+    /// takes a slot for the life of its socket, over the limit it is
+    /// refused before the upgrade.
+    pub ws_tracker: crate::middleware::ws_rate_limit::WsConnectionTracker,
     /// What the metrics agents of the servers pushed, by server (OBS-006).
     pub agent_metrics: Arc<oxploy_monitoring::agent::AgentMetrics>,
     /// The history of the containers of every server, on the disk of the
@@ -147,6 +151,7 @@ impl AppState {
             config: Arc::new(config),
             event_bus: Arc::new(DeploymentEventBus::new()),
             terminals: Arc::new(crate::terminal_sessions::TerminalSessions::default()),
+            ws_tracker: crate::middleware::ws_rate_limit::WsConnectionTracker::new(),
             agent_metrics: Arc::new(oxploy_monitoring::agent::AgentMetrics::default()),
             container_history: Arc::new(oxploy_monitoring::history::ContainerHistory::new(
                 oxploy_monitoring::history::dir_under(&data_dir),

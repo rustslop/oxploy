@@ -52,6 +52,7 @@ use tracing::instrument;
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::middleware::ws_rate_limit::WsConnectionGuard;
 use crate::state::AppState;
 use crate::terminal::{self, Event, Session};
 use oxploy_domain::groups::{Capability, CapabilityResource};
@@ -324,6 +325,44 @@ mod ws_reauth_tests {
     #[test]
     fn credential_missing_when_no_auth_headers() {
         assert!(WsCredential::from_headers(&axum::http::HeaderMap::new()).is_none());
+    }
+
+    #[test]
+    fn security_drawer_path_stays_under_data_dir() {
+        use super::resolve_under_data_dir;
+        let base = std::path::Path::new("/var/lib/oxploy");
+        for allowed in ["deployments/app/deploy.log", "./a.log", "a/b/c.log"] {
+            assert_eq!(
+                resolve_under_data_dir(base, allowed),
+                Some(base.join(allowed)),
+                "{allowed} is inside"
+            );
+        }
+        for refused in ["/etc/passwd", "../secret", "a/../../secret", "..", "a/../b"] {
+            assert_eq!(resolve_under_data_dir(base, refused), None, "{refused} climbs out");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn security_drawer_symlink_escape_does_not_resolve_inside() {
+        use super::path_resolves_inside;
+        let root = std::env::temp_dir().join(format!("oxploy-drawer-test-{}", std::process::id()));
+        let data = root.join("data");
+        let outside = root.join("outside.txt");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&data).expect("data dir");
+        std::fs::write(&outside, "secret").expect("outside file");
+        std::fs::write(data.join("inside.txt"), "log").expect("inside file");
+        std::os::unix::fs::symlink(&outside, data.join("escape.txt")).expect("symlink");
+        let base = data.canonicalize().expect("canonical data dir");
+        assert!(path_resolves_inside(&base, &data.join("inside.txt")));
+        assert!(
+            !path_resolves_inside(&base, &data.join("escape.txt")),
+            "a symlink to outside the data dir does not resolve inside"
+        );
+        assert!(!path_resolves_inside(&base, &data.join("not-yet.log")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
@@ -666,11 +705,11 @@ pub(crate) async fn resolve_container_server(
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn terminal_ws(
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
-    PeerAddress(address): PeerAddress,
     Query(query): Query<TerminalQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     // Interactive shell on a remote server — mirror the REST server terminal
@@ -684,11 +723,18 @@ pub async fn terminal_ws(
         None => auth.require_capability(CapabilityResource::Server, Capability::Terminal)?,
     }
     let reauth = WsCredential::from_headers(&headers);
-    let session =
-        Session::new(&auth, Some(query.server_id.clone()), query.container_id.clone(), address);
+    let session = Session::new(
+        &auth,
+        Some(query.server_id.clone()),
+        query.container_id.clone(),
+        ws_guard.peer,
+    );
     check_before_upgrade(&state, &session).await?;
     let connection = TerminalConnection { reauth, session };
-    Ok(ws.on_upgrade(move |socket| handle_terminal(socket, state, query, connection)))
+    Ok(ws.on_upgrade(move |socket| async move {
+        let _held_conn_guard = ws_guard;
+        handle_terminal(socket, state, query, connection).await;
+    }))
 }
 
 /// Handle interactive SSH/Docker terminal session.
@@ -1074,6 +1120,7 @@ async fn handle_docker_exec_terminal(
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn container_logs_ws(
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1084,8 +1131,9 @@ pub async fn container_logs_ws(
     auth.require_permission(Action::Read, ResourceType::Docker)?;
     require_container_capability(&state.db, &auth, &container_id, Capability::Logs).await?;
     let reauth = WsCredential::from_headers(&headers);
-    Ok(ws.on_upgrade(move |socket| {
-        stream_container_logs(socket, state, container_id, query, reauth)
+    Ok(ws.on_upgrade(move |socket| async move {
+        let _held_conn_guard = ws_guard;
+        stream_container_logs(socket, state, container_id, query, reauth).await;
     }))
 }
 
@@ -1238,6 +1286,7 @@ async fn pump_logs(
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn compose_service_logs_ws(
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1250,8 +1299,9 @@ pub async fn compose_service_logs_ws(
     let (ctx, source) =
         crate::routers::compose::service_log_source(&state, &compose_id, &query.service).await?;
     let reauth = WsCredential::from_headers(&headers);
-    Ok(ws.on_upgrade(move |socket| {
-        pump_logs(socket, state, ctx, source, query.tail, query.since, reauth)
+    Ok(ws.on_upgrade(move |socket| async move {
+        let _held_conn_guard = ws_guard;
+        pump_logs(socket, state, ctx, source, query.tail, query.since, reauth).await;
     }))
 }
 
@@ -1279,11 +1329,11 @@ pub async fn compose_service_logs_ws(
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn container_terminal_ws(
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
-    PeerAddress(address): PeerAddress,
     Path(container_id): Path<String>,
     Query(query): Query<ContainerTerminalQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -1298,11 +1348,12 @@ pub async fn container_terminal_ws(
             .await?
             .and_then(|owner| owner.server_id),
     };
-    let session = Session::new(&auth, server_id, Some(container_id.clone()), address);
+    let session = Session::new(&auth, server_id, Some(container_id.clone()), ws_guard.peer);
     check_before_upgrade(&state, &session).await?;
     let connection = TerminalConnection { reauth, session };
-    Ok(ws.on_upgrade(move |socket| {
-        handle_container_terminal(socket, state, container_id, query, connection)
+    Ok(ws.on_upgrade(move |socket| async move {
+        let _held_conn_guard = ws_guard;
+        handle_container_terminal(socket, state, container_id, query, connection).await;
     }))
 }
 
@@ -1486,11 +1537,11 @@ async fn replay(socket: &mut WebSocket, lead: &[u8], scrollback: &[u8]) -> bool 
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn terminal_session_ws(
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
-    PeerAddress(address): PeerAddress,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let session = state
@@ -1503,13 +1554,16 @@ pub async fn terminal_session_ws(
         &auth,
         session.server_id().map(str::to_owned),
         session.target().container_id().map(str::to_owned),
-        address,
+        ws_guard.peer,
     )
     .named(Some(session.name().to_owned()));
     check_before_upgrade(&state, &audit).await?;
     let reauth = WsCredential::from_headers(&headers);
     let connection = TerminalConnection { reauth, session: audit };
-    Ok(ws.on_upgrade(move |socket| relay_session(socket, state, session, connection)))
+    Ok(ws.on_upgrade(move |socket| async move {
+        let _held_conn_guard = ws_guard;
+        relay_session(socket, state, session, connection).await;
+    }))
 }
 
 /// A browser attached to a named session: its past, then what comes, to the
@@ -1640,6 +1694,7 @@ async fn relay_session(
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn deployment_logs_ws(
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1649,7 +1704,10 @@ pub async fn deployment_logs_ws(
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
     auth.require_capability(CapabilityResource::Deployment, Capability::Logs)?;
     let reauth = WsCredential::from_headers(&headers);
-    Ok(ws.on_upgrade(move |socket| stream_deployment_logs(socket, state, deployment_id, reauth)))
+    Ok(ws.on_upgrade(move |socket| async move {
+        let _held_conn_guard = ws_guard;
+        stream_deployment_logs(socket, state, deployment_id, reauth).await;
+    }))
 }
 
 /// Stream deployment log lines to the connected client.
@@ -1763,6 +1821,7 @@ async fn stream_deployment_logs(
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn container_stats_ws(
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1772,8 +1831,9 @@ pub async fn container_stats_ws(
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
     let reauth = WsCredential::from_headers(&headers);
-    Ok(ws.on_upgrade(move |socket| {
-        stream_container_stats(socket, state, container_id, query, reauth)
+    Ok(ws.on_upgrade(move |socket| async move {
+        let _held_conn_guard = ws_guard;
+        stream_container_stats(socket, state, container_id, query, reauth).await;
     }))
 }
 
@@ -1875,6 +1935,7 @@ async fn stream_container_stats(
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn drawer_logs_ws(
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1884,7 +1945,40 @@ pub async fn drawer_logs_ws(
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
     auth.require_capability(CapabilityResource::Deployment, Capability::Logs)?;
     let reauth = WsCredential::from_headers(&headers);
-    Ok(ws.on_upgrade(move |socket| stream_drawer_logs(socket, state, query.path, reauth)))
+    Ok(ws.on_upgrade(move |socket| async move {
+        let _held_conn_guard = ws_guard;
+        stream_drawer_logs(socket, state, query.path, reauth).await;
+    }))
+}
+
+/// `path` joined under `data_dir`, or `None` when it is absolute or
+/// climbs out of it lexically (a `..`, root or prefix component).
+///
+/// Symlinks are not judged here: [`path_resolves_inside`] re-checks the
+/// canonical path on every read, so a symlink swapped in after connect
+/// cannot escape either.
+fn resolve_under_data_dir(data_dir: &std::path::Path, path: &str) -> Option<std::path::PathBuf> {
+    let relative = std::path::Path::new(path);
+    if relative.is_absolute()
+        || relative.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return None;
+    }
+    Some(data_dir.join(relative))
+}
+
+/// Whether `candidate` canonicalizes to `base` or something under it.
+///
+/// A candidate that does not exist yet does not resolve inside.
+fn path_resolves_inside(base: &std::path::Path, candidate: &std::path::Path) -> bool {
+    candidate.canonicalize().is_ok_and(|resolved| resolved.starts_with(base))
 }
 
 /// Stream a log file to the connected client, tailing for new content.
@@ -1895,30 +1989,19 @@ async fn stream_drawer_logs(
     reauth: Option<WsCredential>,
 ) {
     // Build the full path, rejecting path traversal attempts. The base is
-    // the configured data dir (never a hardcoded /etc root).
-    let full_path = std::path::Path::new(&state.config.data_dir).join(&path);
-
-    // Validate the resolved path stays within the data dir
-    match full_path.canonicalize() {
-        Ok(resolved) => {
-            let data_dir = std::path::Path::new(&state.config.data_dir);
-            let Ok(data_resolved) = data_dir.canonicalize() else {
-                let _ = socket
-                    .send(Message::Text("{\"error\": \"data directory not found\"}".into()))
-                    .await;
-                return;
-            };
-            if !resolved.starts_with(&data_resolved) {
-                let _ = socket
-                    .send(Message::Text("{\"error\": \"path traversal detected\"}".into()))
-                    .await;
-                return;
-            }
-        }
-        Err(_) => {
-            // File may not exist yet — allow it, we'll tail for creation
-        }
-    }
+    // the configured data dir (never a hardcoded /etc root). An absolute
+    // path or one with a `..` component never reaches the filesystem.
+    let data_dir = std::path::Path::new(&state.config.data_dir);
+    let Some(full_path) = resolve_under_data_dir(data_dir, &path) else {
+        let _ = socket.send(Message::Text("{\"error\": \"path traversal detected\"}".into())).await;
+        return;
+    };
+    // Re-validated on every tick below: a path that did not exist at
+    // connect time, or a symlink swapped in afterwards, is read only
+    // while it resolves inside the data dir (P18.S01). The branch this
+    // replaced checked once at connect and then read the lexical path
+    // unchecked, so a symlink created later escaped the data dir.
+    let data_resolved = data_dir.canonicalize().ok();
 
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     let mut ping_interval = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
@@ -1928,25 +2011,24 @@ async fn stream_drawer_logs(
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                match tokio::fs::read_to_string(&full_path).await {
-                    Ok(content) => {
-                        let bytes = content.len() as u64;
-                        if bytes > offset {
-                            let new_content = &content[offset as usize..];
-                            if !new_content.is_empty() {
-                                if socket
-                                    .send(Message::Text(new_content.to_owned().into()))
-                                    .await
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                            offset = bytes;
-                        }
+                // Outside the data dir, unresolvable, or not created yet:
+                // read nothing, keep polling.
+                let content = match data_resolved.as_ref() {
+                    Some(base) if path_resolves_inside(base, &full_path) => {
+                        tokio::fs::read_to_string(&full_path).await.ok()
                     }
-                    Err(_) => {
-                        // Log file might not exist yet — keep polling
+                    _ => None,
+                };
+                if let Some(content) = content {
+                    let bytes = content.len() as u64;
+                    if bytes > offset {
+                        let new_content = &content[offset as usize..];
+                        if !new_content.is_empty()
+                            && socket.send(Message::Text(new_content.to_owned().into())).await.is_err()
+                        {
+                            break;
+                        }
+                        offset = bytes;
                     }
                 }
             }

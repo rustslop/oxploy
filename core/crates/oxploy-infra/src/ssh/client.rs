@@ -471,11 +471,40 @@ impl SshClient {
     }
 
     /// Upload a file via SFTP.
+    ///
+    /// The parent directory is made first, and where the SFTP write
+    /// still answers `No such file` (a server whose sftp subsystem does
+    /// not see the directory the shell just made), the bytes go over
+    /// the exec channel instead, base64-armoured: the shell and the
+    /// sftp server of the same host must agree on the path, and where
+    /// they do not the exec channel is the one that has been right in
+    /// practice. The SFTP error is kept when the fallback also fails.
     #[instrument(skip(self, data))]
     pub async fn upload_file(&self, remote_path: &str, data: &[u8]) -> Result<(), InfraError> {
+        fn quoted(text: &str) -> String {
+            format!("'{}'", text.replace('\'', "'\\''"))
+        }
+        if let Some(parent) =
+            Path::new(remote_path).parent().filter(|parent| !parent.as_os_str().is_empty())
+        {
+            let _ = self
+                .execute_command(&format!("mkdir -p {}", quoted(&parent.to_string_lossy())))
+                .await;
+        }
         let sftp = self.open_sftp().await?;
-        sftp.write(remote_path, data).await.map_err(|e| InfraError::Sftp(Box::new(e)))?;
-        Ok(())
+        match sftp.write(remote_path, data).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                use base64::Engine as _;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(data);
+                let command =
+                    format!("printf %s {} | base64 -d > {}", quoted(&encoded), quoted(remote_path));
+                match self.execute_command(&command).await {
+                    Ok(out) if out.exit_code == 0 => Ok(()),
+                    _ => Err(InfraError::Sftp(Box::new(error))),
+                }
+            }
+        }
     }
 
     /// Download a file via SFTP.

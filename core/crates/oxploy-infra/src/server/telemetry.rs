@@ -1006,7 +1006,7 @@ pub fn generate(
     }
 
     let mut receivers = json!({
-        "host_metrics": {
+        "hostmetrics": {
             "collection_interval": format!("{COLLECTION_INTERVAL_SECS}s"),
             "scrapers": { "cpu": {}, "memory": {}, "network": {}, "load": {} }
         },
@@ -1018,7 +1018,7 @@ pub fn generate(
     let mut pipelines = serde_json::Map::new();
     if !metrics.is_empty() {
         pipelines
-            .insert("metrics".to_owned(), pipeline(&["host_metrics", "docker_stats"], &metrics));
+            .insert("metrics".to_owned(), pipeline(&["hostmetrics", "docker_stats"], &metrics));
     }
     if !logs.is_empty() {
         receivers["filelog"] = json!({

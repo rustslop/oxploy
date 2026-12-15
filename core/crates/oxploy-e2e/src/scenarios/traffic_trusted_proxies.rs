@@ -118,8 +118,8 @@ fn visitor_requests(summary: &Value, visitor: &str) -> i64 {
 
 /// The default gateway of the Docker-in-Docker host: the address its
 /// containers see as the peer of a published-port request.
-async fn gateway_of(env: &Env) -> Option<String> {
-    if let Ok(ran) = env.exec_in("dind", &[], &["ip", "route"]).await {
+async fn gateway_of(env: &Env, container: &str) -> Option<String> {
+    if let Ok(ran) = env.exec_in(container, &[], &["ip", "route"]).await {
         let found = ran.stdout.lines().find_map(|line| {
             let mut words = line.split_whitespace();
             if words.next() == Some("default") { words.nth(1) } else { None }.map(str::to_owned)
@@ -130,7 +130,7 @@ async fn gateway_of(env: &Env) -> Option<String> {
     }
     // Without `ip`: the gateway is the little-endian hex word of the
     // default route in /proc/net/route.
-    let ran = env.exec_in("dind", &[], &["cat", "/proc/net/route"]).await.ok()?;
+    let ran = env.exec_in(container, &[], &["cat", "/proc/net/route"]).await.ok()?;
     ran.stdout.lines().find_map(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
         if fields.len() < 3 || fields[1] != "00000000" {
@@ -173,14 +173,17 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("The peer is trusted");
         let analytics = api.put("servers/local/traffic", json!({ "enabled": true })).await?;
         env.eq("the analytics turn on", &analytics.code(), &200);
-        let peer = match gateway_of(env).await {
+        let peer = match gateway_of(env, if caddy { "oxploy-caddy" } else { "oxploy-traefik" })
+            .await
+        {
             Some(peer) => peer,
             None => {
-                env.eq(
-                    "a probe request answers",
-                    &fetch_with_xff(env, &app.host(), "/peer-probe", None).await,
-                    &200,
-                );
+                let probed = env
+                    .wait_for(15, Duration::from_secs(2), || async {
+                        fetch_with_xff(env, &app.host(), "/peer-probe", None).await == 200
+                    })
+                    .await;
+                env.is("a probe request answers", probed, || "it never answered 200".to_owned());
                 let found = env
                     .wait_for(15, Duration::from_secs(2), || async {
                         data_lines(env, log_file).iter().rev().any(|line| {

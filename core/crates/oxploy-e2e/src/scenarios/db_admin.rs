@@ -175,10 +175,12 @@ async fn one_engine(
         || String::from("select 1 answered in a database she was not let into"),
     );
 
-    // A dump into otherdb lands there and leaves the database of the row as it was.
+    // A dump into otherdb lands there and leaves the database of the row as it was. It says
+    // overwrite: otherdb already holds Alice's `owned` table, and an import into a database
+    // that holds something without it is refused.
     let dump = "create table imp(x int); insert into imp values (7);\n";
     let response =
-        api.import_database_logical(kind, &id, "otherdb", dump.as_bytes(), false).await?;
+        api.import_database_logical(kind, &id, "otherdb", dump.as_bytes(), true).await?;
     accepted(&format!("the per-database import into the {slug} server"), &response)?;
     let job_id = response
         .decode::<Value>()

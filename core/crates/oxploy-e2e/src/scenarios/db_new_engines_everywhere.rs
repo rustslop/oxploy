@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::steps::{
     DB_PASSWORD, WHOAMI, accepted, delete_database, deploy_database, image_app, project,
-    project_environment, wait_database_done,
+    project_environment, wait_database_done, wait_database_redeployed,
 };
 use crate::Failure;
 use crate::api::{ApiClient, CreateDatabase, DatabaseKind, DeploymentKind};
@@ -78,6 +78,10 @@ async fn clone_with_data(
             });
         }
     }
+    // A clone is made idle with its copied volumes: deploying it is its own step, as for every
+    // other kind, so queue that deploy here and wait for it.
+    let response = api.deploy_database(kind, &cloned.id, Duration::from_mins(15)).await?;
+    accepted(&format!("the {} clone deploy", kind.as_str()), &response)?;
     let done = wait_database_done(env, api, kind, &cloned.id).await;
     env.is(&format!("{}: the clone deploy ends done", kind.as_str()), done, || {
         String::from("the clone did not end done after its transfer")
@@ -160,7 +164,8 @@ async fn clickhouse_everywhere(
     let response =
         api.rebuild_database(DatabaseKind::Clickhouse, &id, Duration::from_mins(15)).await?;
     accepted("the clickhouse redeploy", &response)?;
-    let done = wait_database_done(env, api, DatabaseKind::Clickhouse, &id).await;
+    // Its row already reads `done` from the first deploy until this one starts.
+    let done = wait_database_redeployed(env, api, DatabaseKind::Clickhouse, &id).await;
     env.is("the redeploy ends done", done, || String::from("it did not end done"));
     let mounted =
         env.exec_in(name, &[], &["cat", "/tmp/oxploy-mount.txt"]).await.unwrap_or_default();

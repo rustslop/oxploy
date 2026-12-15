@@ -634,6 +634,18 @@ pub async fn set_site_logs(
             failed.join("; ")
         )));
     }
+    if enable {
+        // Caddy creates its access log 0600 as its own user; where the
+        // panel is another user it then cannot read the log it counts
+        // (Permission denied on every access-logs read). Make the file
+        // first, world-writable: Caddy appends to the file that is
+        // there, and the panel and the collector can read it.
+        let path = caddy_access_log_path(data_dir);
+        let exists = ctx.files().exists(&path).await.unwrap_or(false);
+        if !exists && let Err(e) = ctx.write_file_atomic_mode(&path, b"", 0o666).await {
+            warn!(error = %e, path = %path.display(), "the access log of Caddy could not be pre-created; Caddy creates it as its own user and the panel may not read it");
+        }
+    }
     Ok(if enable { AccessLogChange::Added } else { AccessLogChange::Removed })
 }
 

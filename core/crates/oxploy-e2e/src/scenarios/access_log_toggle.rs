@@ -52,7 +52,7 @@ async fn caddy_diag(env: &Env) -> String {
             let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
             for line in text.lines().filter(|line| line.contains("log")) {
                 out.push_str(entry.file_name().to_string_lossy().as_ref());
-                out.push_str(":");
+                out.push(':');
                 out.push_str(line.trim());
                 out.push_str(" | ");
             }

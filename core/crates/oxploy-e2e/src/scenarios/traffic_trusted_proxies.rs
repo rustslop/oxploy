@@ -356,13 +356,27 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("node B holds a traefik.yml to name proxies in", seeded.succeeded(), || {
             seeded.output()
         });
-        let named_remote = api
-            .put(
-                &format!("servers/{}/traffic", server.id),
-                json!({ "trusted_proxies": [REMOTE_PROXY] }),
-            )
-            .await?;
-        env.eq("the remote server names a trusted proxy", &named_remote.code(), &200);
+        // A pooled SSH session gone stale answers the first PUT with
+        // 502: send it again until the server is reached.
+        let mut named_remote_code = 0;
+        let mut named_remote_body = String::new();
+        for _ in 0..5 {
+            let answer = api
+                .put(
+                    &format!("servers/{}/traffic", server.id),
+                    json!({ "trusted_proxies": [REMOTE_PROXY] }),
+                )
+                .await?;
+            named_remote_code = answer.code();
+            named_remote_body = answer.body.clone();
+            if named_remote_code == 200 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+        env.is("the remote server names a trusted proxy", named_remote_code == 200, || {
+            named_remote_body.clone()
+        });
         let killed = on_node_b(env, &["pkill", "sshd"]).await?;
         env.is("node B's sshd stops", killed.succeeded(), || killed.output());
         let emptied = api

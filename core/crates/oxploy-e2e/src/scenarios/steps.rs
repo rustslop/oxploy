@@ -1695,6 +1695,51 @@ pub async fn host_bridge_gateway(env: &Env) -> Result<String, Failure> {
         .ok_or_else(|| Failure::new("the bridge network names no gateway"))
 }
 
+/// The gateway address of a network `container` is attached to on the
+/// host daemon, skipping the default bridge where it has another: the
+/// address a container inside that container reaches this host at,
+/// where the default bridge of a DinD daemon would swallow the packet
+/// at its own, identically numbered, gateway.
+///
+/// # Errors
+///
+/// When the host daemon cannot be asked, or no network of the
+/// container names a gateway.
+pub async fn container_network_gateway(env: &Env, container: &str) -> Result<String, Failure> {
+    let docker = env.host_docker()?;
+    let found = docker
+        .inspect_container(container, None::<bollard::query_parameters::InspectContainerOptions>)
+        .await
+        .map_err(|e| Failure::new(format!("the host daemon could not read {container}: {e}")))?;
+    let networks = found
+        .network_settings
+        .and_then(|settings| settings.networks)
+        .unwrap_or_default();
+    let mut ids: Vec<(String, String)> = networks
+        .iter()
+        .filter_map(|(name, endpoint)| endpoint.network_id.as_ref().map(|id| (name.clone(), id.clone())))
+        .collect();
+    ids.sort_by(|a, b| a.0.cmp(&b.0));
+    let ordered = ids
+        .iter()
+        .filter(|(name, _)| name != "bridge")
+        .chain(ids.iter().filter(|(name, _)| name == "bridge"));
+    for (_, id) in ordered {
+        let inspected = docker
+            .inspect_network(id, None::<bollard::query_parameters::InspectNetworkOptions>)
+            .await
+            .map_err(|e| Failure::new(format!("a network of {container} could not be read: {e}")))?;
+        if let Some(gateway) = inspected
+            .ipam
+            .and_then(|ipam| ipam.config)
+            .and_then(|configs| configs.into_iter().find_map(|config| config.gateway))
+        {
+            return Ok(gateway);
+        }
+    }
+    Err(Failure::new(format!("no network of {container} names a gateway")))
+}
+
 // ---- Steps the backup scenarios share (P08) ----
 
 /// The organization of the first project, whose id destinations carry.

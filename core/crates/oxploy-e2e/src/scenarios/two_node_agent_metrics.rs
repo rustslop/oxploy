@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::time::sleep;
 
-use super::steps::{WHOAMI, ensure_agent_image, host_bridge_gateway};
+use super::steps::{WHOAMI, container_network_gateway, ensure_agent_image};
 use crate::Failure;
 use crate::api::ApiClient;
 use crate::env::Env;
@@ -223,7 +223,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             node_b.inspect_image("oxploy-e2e-agent:latest").await.is_ok(),
             || "the built agent image is not on node B".to_owned(),
         );
-        let gateway = host_bridge_gateway(env).await?;
+        let remote_name = env.need("node B container name", env.remote_container())?;
+        let gateway = container_network_gateway(env, &remote_name).await?;
         let panel_port: u16 =
             env.url().rsplit(':').next().and_then(|port| port.parse().ok()).unwrap_or(0);
         let panel_url = format!("http://{gateway}:{panel_port}");

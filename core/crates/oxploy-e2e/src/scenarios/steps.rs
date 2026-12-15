@@ -1695,9 +1695,9 @@ pub async fn host_bridge_gateway(env: &Env) -> Result<String, Failure> {
         .ok_or_else(|| Failure::new("the bridge network names no gateway"))
 }
 
-/// The gateway address of a network `container` is attached to on the
-/// host daemon, skipping the default bridge where it has another: the
-/// address a container inside that container reaches this host at,
+/// The gateway address of a network `container` is on, skipping `bridge`.
+///
+/// The address a container inside that container reaches this host at,
 /// where the default bridge of a DinD daemon would swallow the packet
 /// at its own, identically numbered, gateway.
 ///

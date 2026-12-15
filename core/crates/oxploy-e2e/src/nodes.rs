@@ -104,6 +104,8 @@ pub fn node_b_spec<'a>(run_id: &str, network: &'a str, image: &'a str) -> Spec<'
         binds: Vec::new(),
         ports: Vec::new(),
         network: Some(network),
+        static_ip: None,
+        fixed_ports: false,
     }
 }
 

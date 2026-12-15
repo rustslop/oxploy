@@ -6,6 +6,7 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
+pub mod acme_management;
 pub mod adopt_container;
 pub mod ai_suggest_bundled;
 pub mod app_bad_healthcheck_keeps_old;
@@ -33,8 +34,10 @@ pub mod backup_restore_postgis;
 pub mod backup_restore_postgres;
 pub mod backup_rotation;
 pub mod backup_safety_net;
+pub mod certificate_update;
 pub mod cli_everyday;
 pub mod cli_login;
+pub mod cloudflared_lifecycle;
 pub mod compose_adopt;
 pub mod compose_cascade_magic;
 pub mod compose_content_default_raw;
@@ -65,18 +68,31 @@ pub mod db_postgres_persistence;
 pub mod deploy_cancel;
 pub mod doctor;
 pub mod domain_basic;
+pub mod domain_certificate;
+pub mod domain_custom_plain_http;
+pub mod domain_options;
+pub mod domain_routing_options;
+pub mod domain_toggle;
 pub mod emergency_export;
 pub mod env_flags;
+pub mod forward_auth;
 pub mod git_options;
 pub mod global_variables;
 pub mod jump_host;
 pub mod network_isolation;
 pub mod notification_on_deploy;
+pub mod panel_routes;
 pub mod patch_workflow;
 pub mod pause_unpause;
 pub mod postgres_pitr;
 pub mod provision_matrix;
+pub mod proxy_container_name;
 pub mod proxy_none;
+pub mod proxy_ops;
+pub mod proxy_port_overrides;
+pub mod proxy_reconcile;
+pub mod proxy_switch_routes;
+pub mod proxy_watchdog;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
@@ -96,6 +112,7 @@ pub mod steps;
 pub mod task_history;
 pub mod template_bundled_deploy;
 pub mod template_coolify_uptime_kuma;
+pub mod traefik_discovery;
 pub mod two_node_agent_metrics;
 pub mod two_node_app_deploy;
 pub mod two_node_backup_restore;
@@ -560,6 +577,91 @@ pub fn all() -> Vec<Scenario> {
             "A remote node is provisioned through the API, validates, and a second provisioning changes nothing",
             provision_matrix::run,
         ),
+        Scenario::runnable(
+            "certificate_update",
+            "An uploaded certificate is served, and a replaced certificate is the one served after PATCH",
+            certificate_update::run,
+        ),
+        Scenario::runnable(
+            "domain_routing_options",
+            "Force HTTPS, www redirect, gzip and an added path prefix are visible in real requests",
+            domain_routing_options::run,
+        ),
+        Scenario::runnable(
+            "domain_toggle",
+            "A disabled domain answers 404 and serves again, and generated domains use the server wildcard domain",
+            domain_toggle::run,
+        ),
+        Scenario::runnable(
+            "proxy_container_name",
+            "The Traefik settings routes act on oxploy-traefik and read its ports and dashboard port",
+            proxy_container_name::run,
+        ),
+        Scenario::runnable(
+            "proxy_ops",
+            "Proxy version and overview, a bad upgrade reverts with traffic continuing, and the panel port refuses to close",
+            proxy_ops::run,
+        ),
+        Scenario::runnable(
+            "proxy_reconcile",
+            "A route file deleted by hand is written again by a proxy reconcile",
+            proxy_reconcile::run,
+        ),
+        Scenario::runnable(
+            "proxy_watchdog",
+            "A stopped proxy container is restarted by the watchdog and the host routes again",
+            proxy_watchdog::run,
+        ),
+        Scenario::runnable(
+            "traefik_discovery",
+            "A foreign Traefik router is listed by its container and importing it routes its host",
+            traefik_discovery::run,
+        ),
+        Scenario::runnable(
+            "domain_custom_plain_http",
+            "A custom domain over plain HTTP with no certificate is accepted and routes, with no tls line written",
+            domain_custom_plain_http::run,
+        ),
+        Scenario::runnable(
+            "domain_certificate",
+            "A domain naming its uploaded certificate is served with it; deleting it answers 409",
+            domain_certificate::run,
+        ),
+        Scenario::runnable(
+            "panel_routes",
+            "The panel's nip.io address follows the server IP, its certificate type is stored and served, and a switch to Caddy is refused until a certificate is named",
+            panel_routes::run,
+        ),
+        Scenario::runnable(
+            "domain_options",
+            "A primary domain receives the others with path and query kept, the panel domain moves, and the TLS ask endpoint knows its hosts",
+            domain_options::run,
+        ),
+        Scenario::runnable(
+            "acme_management",
+            "ACME certificates are listed without keys, snapshotted, restored after corruption, deleted singly, and expiry-checked",
+            acme_management::run,
+        ),
+        Scenario::runnable(
+            "proxy_port_overrides",
+            "Saving the Traefik ports pair rebinds the proxy onto them and serves there",
+            proxy_port_overrides::run,
+        ),
+        Scenario::runnable(
+            "forward_auth",
+            "A protected domain redirects to sign in and, after OIDC sign-in, answers with user headers",
+            forward_auth::run,
+        ),
+        Scenario::runnable(
+            "proxy_switch_routes",
+            "A preview and the auth service follow a switch of proxy with no reconcile",
+            proxy_switch_routes::run,
+        ),
+        Scenario::two_nodes(
+            "cloudflared_lifecycle",
+            "A Cloudflare Tunnel connector on a remote server: enable, update and disable with a fake connector image",
+            cloudflared_lifecycle::run,
+        ),
         Scenario::two_nodes(
             "container_metrics_history",
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
@@ -790,6 +892,23 @@ mod tests {
         expected.push("app_git_paketo");
         expected.push("two_node_agent_metrics");
         expected.push("provision_matrix");
+        expected.push("certificate_update");
+        expected.push("domain_routing_options");
+        expected.push("domain_toggle");
+        expected.push("proxy_container_name");
+        expected.push("proxy_ops");
+        expected.push("proxy_reconcile");
+        expected.push("proxy_watchdog");
+        expected.push("traefik_discovery");
+        expected.push("domain_custom_plain_http");
+        expected.push("domain_certificate");
+        expected.push("panel_routes");
+        expected.push("domain_options");
+        expected.push("acme_management");
+        expected.push("proxy_port_overrides");
+        expected.push("forward_auth");
+        expected.push("proxy_switch_routes");
+        expected.push("cloudflared_lifecycle");
         expected.push("container_metrics_history");
         expected.push("soak");
         expected.push("update_from_previous");

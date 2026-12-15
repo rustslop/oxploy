@@ -217,6 +217,284 @@ pub async fn stack_domain(
     accepted(&format!("domain {host}"), &response)
 }
 
+/// A self-signed certificate made with `openssl` on the runner machine:
+/// `(chain PEM, key PEM, SHA-256 fingerprint without colons, lowercase)`.
+pub fn self_signed_cert(
+    env: &Env,
+    name: &str,
+    cn: &str,
+) -> Result<(String, String, String), Failure> {
+    let dir = env.work_dir().join("certs").join(name);
+    std::fs::create_dir_all(&dir)?;
+    let chain_path = dir.join("chain.crt");
+    let key_path = dir.join("privkey.key");
+    let san = format!("subjectAltName=DNS:{cn}");
+    let output = std::process::Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "2",
+            "-subj",
+            &format!("/CN={cn}"),
+            "-addext",
+            &san,
+            "-out",
+        ])
+        .arg(&chain_path)
+        .arg("-keyout")
+        .arg(&key_path)
+        .output()?;
+    if !output.status.success() {
+        return Err(Failure::new(format!(
+            "openssl req failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    let chain = std::fs::read_to_string(&chain_path)?;
+    let key = std::fs::read_to_string(&key_path)?;
+    let fingerprint = cert_fingerprint(&chain_path)?;
+    Ok((chain, key, fingerprint))
+}
+
+/// The SHA-256 fingerprint of a PEM certificate file, without colons.
+pub fn cert_fingerprint(chain_path: &std::path::Path) -> Result<String, Failure> {
+    let output = std::process::Command::new("openssl")
+        .args(["x509", "-in"])
+        .arg(chain_path)
+        .args(["-noout", "-fingerprint", "-sha256"])
+        .output()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let hex = text.split('=').nth(1).unwrap_or_default().trim().replace(':', "").to_lowercase();
+    if hex.len() != 64 {
+        return Err(Failure::new(format!("openssl fingerprint unparsed: {text}")));
+    }
+    Ok(hex)
+}
+
+/// The fingerprint of the certificate `host` is served with on the proxy's
+/// TLS port, asked with `openssl s_client` by SNI.
+pub fn served_fingerprint(env: &Env, host: &str) -> Option<String> {
+    let addr = env.traefik_secure()?;
+    let child = std::process::Command::new("openssl")
+        .args([
+            "s_client",
+            "-connect",
+            &addr.to_string(),
+            "-servername",
+            host,
+            "-showcerts",
+            "-prexit",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let output = child.wait_with_output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let debug_dir = env.work_dir().join("certs").join("served");
+    let _ = std::fs::create_dir_all(&debug_dir);
+    let _ = std::fs::write(debug_dir.join("s_client.txt"), text.as_bytes());
+    // Include the PEM fence dashes: slicing from the bare words gave
+    // openssl a file it cannot parse, so every fingerprint read empty.
+    let start = text.find("-----BEGIN CERTIFICATE-----")?;
+    let end = text.find("-----END CERTIFICATE-----")? + "-----END CERTIFICATE-----".len();
+    let dir = env.work_dir().join("certs").join("served");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{host}.crt"));
+    std::fs::write(&path, &text[start..end]).ok()?;
+    cert_fingerprint(&path).ok()
+}
+
+/// The tail of the last `openssl s_client` probe, for a failure line.
+pub fn served_debug(env: &Env) -> String {
+    let path = env.work_dir().join("certs").join("served").join("s_client.txt");
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let tail: String = text.chars().rev().take(600).collect::<String>().chars().rev().collect();
+    format!("{} chars: {tail}", text.len())
+}
+/// What one request through the proxy answered.
+#[derive(Debug, Default, Clone)]
+pub struct ProxyAnswer {
+    /// HTTP status, or 0 when nothing answered.
+    pub status: u16,
+    /// `Location` header, when one came back.
+    pub location: String,
+    /// `Content-Encoding` header, when one came back.
+    pub encoding: String,
+    /// Body (already decoded by the HTTP client, so a gzipped answer
+    /// reads as its plain text; the encoding header is what a gzip check
+    /// looks at).
+    pub body: String,
+}
+
+fn plain_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(true)
+        .build()
+        .ok()
+}
+
+/// `GET http://<proxy><path>` with `Host: host`, redirects not followed.
+pub async fn http_get(env: &Env, host: &str, path: &str) -> ProxyAnswer {
+    let Some(proxy) = env.traefik() else { return ProxyAnswer::default() };
+    let Some(client) = plain_client() else { return ProxyAnswer::default() };
+    let Ok(response) = client
+        .get(format!("http://{proxy}{path}"))
+        .header(reqwest::header::HOST, host)
+        .send()
+        .await
+    else {
+        return ProxyAnswer::default();
+    };
+    answer_of(response).await
+}
+
+/// `GET https://<host><path>` resolved to the proxy's TLS port, redirects
+/// not followed and certificates not verified (the scenarios serve
+/// self-signed ones of their own making).
+pub async fn https_get(env: &Env, host: &str, path: &str, gzip: bool) -> ProxyAnswer {
+    let Some(addr) = env.traefik_secure() else { return ProxyAnswer::default() };
+    let Some(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(true)
+        .resolve(host, addr)
+        .build()
+        .ok()
+    else {
+        return ProxyAnswer::default();
+    };
+    let mut request = client.get(format!("https://{host}{path}"));
+    if gzip {
+        request = request.header(reqwest::header::ACCEPT_ENCODING, "gzip");
+    }
+    let Ok(response) = request.send().await else { return ProxyAnswer::default() };
+    answer_of(response).await
+}
+
+/// `GET https://<host>/` with `Accept-Encoding: gzip` and a padding
+/// header, for a gzip check on an echoes-headers app (whoami): the
+/// padded request makes its answer body large.
+pub async fn https_get_padded(env: &Env, host: &str) -> ProxyAnswer {
+    let Some(addr) = env.traefik_secure() else { return ProxyAnswer::default() };
+    let Some(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(true)
+        .resolve(host, addr)
+        .build()
+        .ok()
+    else {
+        return ProxyAnswer::default();
+    };
+    let pad = "x".repeat(3000);
+    let Ok(response) = client
+        .get(format!("https://{host}/"))
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        .header("x-pad", pad)
+        .send()
+        .await
+    else {
+        return ProxyAnswer::default();
+    };
+    answer_of(response).await
+}
+async fn answer_of(response: reqwest::Response) -> ProxyAnswer {
+    let status = response.status().as_u16();
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let encoding = response
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let body = response.text().await.unwrap_or_default();
+    ProxyAnswer { status, location, encoding, body }
+}
+
+/// Wait until `path` over HTTPS on `host` answers `expected`.
+pub async fn wait_https(env: &Env, host: &str, path: &str, expected: u16, rounds: usize) -> u16 {
+    let mut status = https_get(env, host, path, false).await.status;
+    for _ in 0..rounds {
+        if status == expected {
+            break;
+        }
+        sleep(Duration::from_secs(2)).await;
+        status = https_get(env, host, path, false).await.status;
+    }
+    status
+}
+
+/// Wait until the certificate `host` is served with has `expected`
+/// fingerprint, or the rounds run out. Returns the last seen fingerprint.
+pub async fn wait_fingerprint(env: &Env, host: &str, expected: &str, rounds: usize) -> String {
+    let mut seen = served_fingerprint(env, host).unwrap_or_default();
+    for _ in 0..rounds {
+        if seen == expected {
+            break;
+        }
+        sleep(Duration::from_secs(2)).await;
+        seen = served_fingerprint(env, host).unwrap_or_default();
+    }
+    seen
+}
+
+/// Upload a custom certificate; returns its row id.
+pub async fn upload_cert(
+    api: &ApiClient,
+    organization_id: &str,
+    name: &str,
+    chain: &str,
+    key: &str,
+) -> Result<String, Failure> {
+    let response = api
+        .post(
+            "certificates",
+            serde_json::json!({
+                "name": name,
+                "certificate_chain": chain,
+                "private_key": key,
+                "organization_id": organization_id,
+            }),
+        )
+        .await?;
+    accepted("upload certificate", &response)?;
+    let value: serde_json::Value = response.decode()?;
+    value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| Failure::new("certificate upload answered without an id"))
+}
+
+/// Create a domain with the full option set a scenario names; returns the
+/// raw response so refusals (422) can be checked.
+pub async fn create_domain_raw(
+    api: &ApiClient,
+    body: serde_json::Value,
+) -> Result<crate::api::Response, Failure> {
+    Ok(api.post("domains", body).await?)
+}
+
+/// The id a domain-create answer carries.
+pub fn domain_id_of(response: &crate::api::Response) -> Result<String, Failure> {
+    let value: serde_json::Value = response.decode()?;
+    value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| Failure::new("domain create answered without an id"))
+}
+
 /// Create a compose stack from a raw JSON body: the fields a scenario sets
 /// vary too much for one typed request.
 pub async fn compose_json(
@@ -996,6 +1274,256 @@ pub fn log_tail(env: &Env, key: &str) -> String {
 /// Whether the S3 server answers yet.
 pub async fn s3_answers(http: &reqwest::Client, s3: &str) -> bool {
     http.get(format!("{s3}/")).timeout(Duration::from_secs(2)).send().await.is_ok()
+}
+
+/// The fake OIDC provider's server program: discovery, JWKS, an
+/// authorize endpoint that approves at once.
+///
+/// A token endpoint signing a real RS256 id_token, and userinfo.
+/// Stdlib plus `cryptography` for the RSA signing oauth2-proxy
+/// verifies against the JWKS. The issuer string comes from
+/// `OIDC_ISSUER` so it can name the container.
+pub const FAKE_OIDC_PY: &str = r#"
+///
+import base64, json, os, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding
+
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+ISSUER = os.environ["OIDC_ISSUER"]
+STATE = {"nonce": "", "client_id": ""}
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+def jwt(payload):
+    head = b64u(json.dumps({"alg": "RS256", "kid": "fake-key", "typ": "JWT"}).encode())
+    body = b64u(json.dumps(payload).encode())
+    msg = f"{head}.{body}".encode()
+    sig = KEY.sign(msg, padding.PKCS1v15(), hashes.SHA256())
+    return f"{head}.{body}.{b64u(sig)}"
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def send_json(self, obj, code=200):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path == "/.well-known/openid-configuration":
+            self.send_json({
+                "issuer": ISSUER,
+                "authorization_endpoint": ISSUER + "/authorize",
+                "token_endpoint": ISSUER + "/token",
+                "userinfo_endpoint": ISSUER + "/userinfo",
+                "jwks_uri": ISSUER + "/jwks",
+                "id_token_signing_alg_values_supported": ["RS256"],
+                "response_types_supported": ["code"],
+                "subject_types_supported": ["public"],
+                "scopes_supported": ["openid", "email", "profile"],
+            })
+        elif u.path == "/jwks":
+            n = KEY.public_key().public_numbers()
+            def enc(v):
+                return b64u(v.to_bytes((v.bit_length() + 7) // 8, "big"))
+            self.send_json({"keys": [{
+                "kty": "RSA", "kid": "fake-key", "use": "sig", "alg": "RS256",
+                "n": enc(n.n), "e": enc(n.e),
+            }]})
+        elif u.path == "/authorize":
+            q = parse_qs(u.query)
+            STATE["nonce"] = q.get("nonce", [""])[0]
+            STATE["client_id"] = q.get("client_id", [""])[0]
+            redirect = q.get("redirect_uri", [""])[0]
+            state = q.get("state", [""])[0]
+            self.send_response(302)
+            self.send_header("Location", f"{redirect}?code=fake-code&state={state}")
+            self.end_headers()
+        elif u.path == "/userinfo":
+            self.send_json({"sub": "user-1", "email": "e2e@example.com", "name": "E2E User"})
+        else:
+            self.send_json({"error": "not found"}, 404)
+    def do_POST(self):
+        u = urlparse(self.path)
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length).decode()
+        form = parse_qs(raw)
+        if u.path == "/token":
+            now = int(time.time())
+            payload = {
+                "iss": ISSUER, "sub": "user-1",
+                "aud": form.get("client_id", [STATE["client_id"]])[0],
+                "exp": now + 3600, "iat": now, "nonce": STATE["nonce"],
+                "email": "e2e@example.com", "name": "E2E User",
+                "email_verified": True,
+            }
+            self.send_json({
+                "access_token": "fake-access", "id_token": jwt(payload),
+                "token_type": "Bearer", "expires_in": 3600, "scope": "openid email profile",
+            })
+        else:
+            self.send_json({"error": "not found"}, 404)
+
+ThreadingHTTPServer(("0.0.0.0", 18081), H).serve_forever()
+"#;
+
+/// Build (once per daemon) and start the fake OIDC provider on
+/// `oxploy-network`.
+///
+/// Returns `(issuer URL, published address)`: the issuer names the
+/// container for the auth service beside it, the published address
+/// is where this runner reaches its authorize endpoint from the host.
+pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr), Failure> {
+    let docker = env.inner().ok_or_else(|| Failure::new("no inner daemon"))?;
+    let image = "oxploy-e2e-fake-oidc:latest";
+    if docker.inspect_image(image).await.is_err() {
+        let dockerfile = "FROM python:3-alpine\nRUN pip install --no-cache-dir cryptography\nCOPY oidc.py /oidc.py\nCMD [\"python3\", \"/oidc.py\"]\n";
+        let mut archive = tar::Builder::new(Vec::new());
+        for (path, bytes) in
+            [("Dockerfile", dockerfile.as_bytes()), ("oidc.py", FAKE_OIDC_PY.as_bytes())]
+        {
+            let mut header = tar::Header::new_gnu();
+            header.set_path(path)?;
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            archive.append(&header, std::io::Cursor::new(bytes))?;
+        }
+        let context = archive.into_inner()?;
+        let options = bollard::query_parameters::BuildImageOptionsBuilder::default()
+            .dockerfile("Dockerfile")
+            .t(image)
+            .rm(true)
+            .build();
+        let body = bollard::body_full(axum::body::Bytes::from(context));
+        let mut stream = docker.build_image(options, None, Some(body));
+        while let Some(Ok(_event)) = futures_util::StreamExt::next(&mut stream).await {}
+        // A build that failed is caught by the inspect below.
+        if docker.inspect_image(image).await.is_err() {
+            return Err(Failure::new("building the fake OIDC image failed"));
+        }
+    }
+    // The issuer is a fixed address on the shared network, chosen
+    // from the subnet a first start reports: Docker's IPAM does not
+    // hand the same address back on a restart, and oauth2-proxy's
+    // discovery by container name hung where wget answered (its Go
+    // resolver and this network's IPv6 answer).
+    let first = crate::docker::start(
+        docker,
+        &crate::docker::Spec {
+            run_id: env.run_id().to_owned(),
+            role: "oidcfake",
+            image,
+            env: vec!["OIDC_ISSUER=http://127.0.0.1:18081".to_owned()],
+            cmd: Vec::new(),
+            privileged: false,
+            binds: Vec::new(),
+            ports: vec![18081],
+            network: Some("oxploy-network"),
+            static_ip: None,
+            fixed_ports: true,
+        },
+    )
+    .await?;
+    let probed =
+        first.address.ok_or_else(|| Failure::new("the fake OIDC reported no network address"))?;
+    let _ = docker
+        .remove_container(
+            &first.name,
+            Some(
+                bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                    .force(true)
+                    .build(),
+            ),
+        )
+        .await;
+    let std::net::IpAddr::V4(probed) = probed else {
+        return Err(Failure::new("the fake OIDC reported no IPv4 network address"));
+    };
+    let mut octets = probed.octets();
+    octets[3] = 50;
+    let static_ip = std::net::Ipv4Addr::from(octets).to_string();
+    let issuer = format!("http://{static_ip}:18081");
+    let _started = crate::docker::start(
+        docker,
+        &crate::docker::Spec {
+            run_id: env.run_id().to_owned(),
+            role: "oidcfake",
+            image,
+            env: vec![format!("OIDC_ISSUER={issuer}")],
+            cmd: Vec::new(),
+            privileged: false,
+            binds: Vec::new(),
+            ports: vec![18081],
+            network: Some("oxploy-network"),
+            static_ip: Some(&static_ip),
+            fixed_ports: true,
+        },
+    )
+    .await?;
+    let published =
+        env.oidc_port().ok_or_else(|| Failure::new("the throwaway host published no OIDC port"))?;
+    Ok((issuer, published))
+}
+/// The fake `cloudflared` program: `tunnel run` starts a metrics
+/// listener on `TUNNEL_METRICS`, `tunnel ready` answers from it.
+pub const FAKE_CLOUDFLARED_SH: &str = r##"#!/bin/sh
+///
+METRICS="${TUNNEL_METRICS:-127.0.0.1:60123}"
+for a in "$@"; do
+  case "$a" in *:*.*) METRICS="$a" ;; esac
+done
+case " $* " in
+  *" ready "*|*" ready")
+    wget -q -O /dev/null "http://$METRICS/" 2>/dev/null
+    exit $?
+    ;;
+esac
+PORT="${METRICS##*:}"
+python3 -m http.server "$PORT" >/dev/null 2>&1 &
+exec sleep 1000000
+"##;
+
+/// Build (once per daemon) the fake cloudflared image on `docker`.
+pub async fn ensure_cloudflared_fake(docker: &bollard::Docker) -> Result<(), Failure> {
+    let image = "oxploy-e2e-fake-cloudflared:latest";
+    if docker.inspect_image(image).await.is_ok() {
+        return Ok(());
+    }
+    let dockerfile = "FROM python:3-alpine\nCOPY cloudflared /usr/local/bin/cloudflared\nRUN chmod +x /usr/local/bin/cloudflared\nENTRYPOINT [\"/usr/local/bin/cloudflared\"]\n";
+    let mut archive = tar::Builder::new(Vec::new());
+    for (path, bytes) in
+        [("Dockerfile", dockerfile.as_bytes()), ("cloudflared", FAKE_CLOUDFLARED_SH.as_bytes())]
+    {
+        let mut header = tar::Header::new_gnu();
+        header.set_path(path)?;
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        archive.append(&header, std::io::Cursor::new(bytes))?;
+    }
+    let context = archive.into_inner()?;
+    let options = bollard::query_parameters::BuildImageOptionsBuilder::default()
+        .dockerfile("Dockerfile")
+        .t(image)
+        .rm(true)
+        .build();
+    let body = bollard::body_full(axum::body::Bytes::from(context));
+    let mut stream = docker.build_image(options, None, Some(body));
+    while let Some(Ok(_event)) = futures_util::StreamExt::next(&mut stream).await {}
+    // A build that failed is caught by the inspect below.
+    if docker.inspect_image(image).await.is_err() {
+        return Err(Failure::new("building the fake cloudflared image failed"));
+    }
+    Ok(())
 }
 
 // ---- Steps the backup scenarios share (P08) ----

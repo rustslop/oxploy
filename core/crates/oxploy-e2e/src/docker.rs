@@ -134,6 +134,15 @@ pub struct Spec<'a> {
     /// ports are reached on that network alone. `None` is the daemon's
     /// default network.
     pub network: Option<&'a str>,
+    /// A fixed IPv4 address on that network, when the address itself
+    /// must be known before the container starts (an issuer URL
+    /// baked into its environment, say).
+    pub static_ip: Option<&'a str>,
+    /// Publish each of `ports` on the same host port number instead
+    /// of a free one: for a container inside the throwaway host that
+    /// the runner must reach through the host's own published port
+    /// for that number.
+    pub fixed_ports: bool,
 }
 
 /// A started throwaway container.
@@ -274,13 +283,26 @@ async fn start_inner(
                 format!("{port}/tcp"),
                 Some(vec![PortBinding {
                     host_ip: Some("127.0.0.1".to_owned()),
-                    host_port: Some(String::new()),
+                    host_port: Some(if spec.fixed_ports {
+                        port.to_string()
+                    } else {
+                        String::new()
+                    }),
                 }]),
             )
         })
         .collect();
     let networking_config = spec.network.map(|network| NetworkingConfig {
-        endpoints_config: Some(HashMap::from([(network.to_owned(), EndpointSettings::default())])),
+        endpoints_config: Some(HashMap::from([(
+            network.to_owned(),
+            EndpointSettings {
+                ipam_config: spec.static_ip.map(|ip| bollard::models::EndpointIpamConfig {
+                    ipv4_address: Some(ip.to_owned()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )])),
     });
     let config = ContainerCreateBody {
         entrypoint,

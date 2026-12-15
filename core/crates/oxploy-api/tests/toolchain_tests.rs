@@ -180,7 +180,10 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// `the_plan_states_the_allowance_baseline_the_guard_holds` holds the two
 /// together: a commit that moves this constant updates the plan's statements
 /// of it in the same commit, or fails that test.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 578;
+// 581 (master 578 +3): the three P09 test binaries (managed_dns,
+// cloudflare_tunnel, proxy_switch) carry the identity suites' crate-root
+// allowance each, like every other API wire suite.
+const ALLOW_ATTRIBUTE_BASELINE: usize = 581;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:

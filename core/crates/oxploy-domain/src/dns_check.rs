@@ -241,3 +241,62 @@ fn record_of(expected: &[IpAddr]) -> &'static str {
         "A or AAAA record"
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    fn server() -> ServerAddresses {
+        ServerAddresses {
+            configured: Some("203.0.113.7".to_owned()),
+            addresses: vec![Ipv4Addr::new(203, 0, 113, 7).into()],
+        }
+    }
+
+    #[test]
+    fn dns_check_points_to_server() {
+        let found = check(
+            "app.example.com",
+            &Lookup::Found(vec![Ipv4Addr::new(203, 0, 113, 7).into()]),
+            &server(),
+        );
+        assert_eq!(found.status, DnsCheckStatus::PointsToServer);
+        assert!(found.warning.is_none());
+    }
+
+    #[test]
+    fn dns_check_points_elsewhere_warns() {
+        let found = check(
+            "app.example.com",
+            &Lookup::Found(vec![Ipv4Addr::new(198, 51, 100, 9).into()]),
+            &server(),
+        );
+        assert_eq!(found.status, DnsCheckStatus::PointsElsewhere);
+        assert!(found.warning.is_some());
+        assert!(found.message.contains("198.51.100.9"));
+    }
+
+    #[test]
+    fn dns_check_no_record_warns() {
+        let found = check("app.example.com", &Lookup::Found(vec![]), &server());
+        assert_eq!(found.status, DnsCheckStatus::NoRecord);
+        assert!(found.warning.is_some());
+    }
+
+    #[test]
+    fn dns_check_lookup_failed_warns() {
+        let found = check("app.example.com", &Lookup::Failed("no such host".to_owned()), &server());
+        assert_eq!(found.status, DnsCheckStatus::LookupFailed);
+        assert!(found.warning.is_some());
+    }
+
+    #[test]
+    fn dns_check_wildcard_and_no_server_address_are_skipped() {
+        let wild = uncheckable("*.example.com", &server());
+        assert_eq!(wild.map(|c| c.status), Some(DnsCheckStatus::Skipped));
+        let none = uncheckable("app.example.com", &ServerAddresses::default());
+        assert_eq!(none.map(|c| c.status), Some(DnsCheckStatus::Skipped));
+        assert!(uncheckable("app.example.com", &server()).is_none());
+    }
+}

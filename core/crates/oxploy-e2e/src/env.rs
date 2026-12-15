@@ -40,6 +40,14 @@ const WEB_PORT: u16 = 80;
 /// The port the proxy answers TLS on inside the throwaway Docker host.
 const WEBSECURE_PORT: u16 = 443;
 
+/// The alternate host ports a proxy may be rebound onto inside the
+/// throwaway host (P09.S17: the saved Traefik ports pair).
+const ALT_WEB_PORT: u16 = 18080;
+const ALT_WEBSECURE_PORT: u16 = 18443;
+
+/// The throwaway-host port the fake OIDC provider publishes on (P09.S04).
+const OIDC_PORT: u16 = 18081;
+
 /// The port Postgres listens on.
 const POSTGRES_PORT: u16 = 5432;
 
@@ -340,6 +348,10 @@ pub struct Env {
     /// Node C, when the scenario asked for three nodes (P03.S07).
     remote_c: Option<Remote>,
     traefik: Option<SocketAddr>,
+    traefik_secure: Option<SocketAddr>,
+    traefik_alt: Option<SocketAddr>,
+    traefik_alt_secure: Option<SocketAddr>,
+    oidc_port: Option<SocketAddr>,
     s3: Option<SocketAddr>,
     api_port: u16,
     postgres_port: Option<u16>,
@@ -386,6 +398,10 @@ impl Env {
             remote: None,
             remote_c: None,
             traefik: None,
+            traefik_secure: None,
+            traefik_alt: None,
+            traefik_alt_secure: None,
+            oidc_port: None,
             s3: None,
             // The port is the bind's when there is one: the server cannot be reached at another.
             api_port: options.bind.map_or_else(free_port, |addr| Ok(addr.port()))?,
@@ -664,6 +680,26 @@ impl Env {
         self.traefik
     }
 
+    /// The proxy's TLS address: send a request here with SNI/Host `host`.
+    #[must_use]
+    pub fn traefik_secure(&self) -> Option<SocketAddr> {
+        self.traefik_secure
+    }
+
+    /// The proxy's alternate HTTP address (host port 8080 inside the
+    /// throwaway host), when a saved ports pair rebinds it there.
+    #[must_use]
+    pub fn traefik_alt(&self) -> Option<SocketAddr> {
+        self.traefik_alt
+    }
+
+    /// Where the runner reaches a container that published the OIDC
+    /// port inside the throwaway host on that same number.
+    #[must_use]
+    pub fn oidc_port(&self) -> Option<SocketAddr> {
+        self.oidc_port
+    }
+
     /// The S3 stand-in's address, where a destination under test points.
     #[must_use]
     pub fn s3(&self) -> Option<SocketAddr> {
@@ -911,6 +947,26 @@ impl Env {
         Ok(crate::docker::kill_container(self.dd()?, &id).await?)
     }
 
+    /// Stop (``docker stop``) the first container whose name contains the
+    /// name asked for, on node A: its restart policy does not bring a
+    /// manually stopped container back, so only the product's watchdog
+    /// can.
+    ///
+    /// # Errors
+    ///
+    /// When there is no container by that name, or a daemon cannot be
+    /// asked.
+    pub async fn stop_container_named(&self, name: &str) -> Result<(), Failure> {
+        let id = crate::docker::container_id(self.dd()?, name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no container named {name}")))?;
+        self.dd()?
+            .stop_container(&id, None::<bollard::query_parameters::StopContainerOptions>)
+            .await
+            .map_err(|e| Failure::new(e.to_string()))?;
+        Ok(())
+    }
+
     /// Kill the first running container whose name contains the name asked
     /// for, on the given node.
     ///
@@ -1054,6 +1110,8 @@ impl Env {
                 binds: Vec::new(),
                 ports: Vec::new(),
                 network: Some(&network),
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -1274,14 +1332,27 @@ impl Env {
                 ],
                 privileged: true,
                 binds: vec![format!("{data}:{data}")],
-                ports: vec![DIND_PORT, WEB_PORT, WEBSECURE_PORT],
+                ports: vec![
+                    DIND_PORT,
+                    WEB_PORT,
+                    WEBSECURE_PORT,
+                    ALT_WEB_PORT,
+                    ALT_WEBSECURE_PORT,
+                    OIDC_PORT,
+                ],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
         self.note_started(&dind);
         self.dind = Some(required_port(&dind, DIND_PORT)?);
         self.traefik = dind.ports.get(&WEB_PORT).copied();
+        self.traefik_secure = dind.ports.get(&WEBSECURE_PORT).copied();
+        self.traefik_alt = dind.ports.get(&ALT_WEB_PORT).copied();
+        self.traefik_alt_secure = dind.ports.get(&ALT_WEBSECURE_PORT).copied();
+        self.oidc_port = dind.ports.get(&OIDC_PORT).copied();
 
         let postgres = crate::docker::start(
             docker,
@@ -1299,6 +1370,8 @@ impl Env {
                 binds: Vec::new(),
                 ports: vec![POSTGRES_PORT],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -1317,6 +1390,8 @@ impl Env {
                 binds: Vec::new(),
                 ports: vec![S3_PORT],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -1354,6 +1429,8 @@ impl Env {
                 binds: Vec::new(),
                 ports: vec![8080],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -1879,6 +1956,12 @@ impl Env {
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
             ("OXPLOY_PROXY".to_owned(), self.options.proxy.clone()),
+            // The connector image a tunnel scenario builds on the
+            // target daemon (see `ensure_cloudflared_fake`).
+            (
+                "OXPLOY_CLOUDFLARED_IMAGE".to_owned(),
+                "oxploy-e2e-fake-cloudflared:latest".to_owned(),
+            ),
             // The releases the panel checks against: the stack's stand-in,
             // reached through the same OXPLOY_RELEASES_URL override a fork
             // deployment uses for its own releases, so a run never waits on

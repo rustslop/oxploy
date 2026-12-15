@@ -290,8 +290,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             })
             .await;
         let seen_now = summary(&api, &app.id).await;
+        let settings_now = api
+            .get("servers/local/traffic")
+            .await
+            .map_or_else(|_| String::new(), |r| r.body.clone());
+        let log_head: String =
+            data_lines(env, log_file).iter().take(3).cloned().collect::<Vec<_>>().join(" | ");
         env.is("the forwarded client is the visitor that is counted", counted, || {
-            format!("the summary is {seen_now}")
+            format!("the summary is {seen_now}; the traffic settings are {settings_now}; the access log starts: {}", log_head.chars().take(900).collect::<String>())
         });
         if !caddy {
             let untrusted = env
@@ -314,8 +320,25 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                         .any(|line| line.contains("/xff-real") && line.contains("203.0.113.99"))
                 })
                 .await;
+            let log_tail: String = data_lines(env, log_file)
+                .iter()
+                .rev()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" | ");
             env.is("Traefik keeps the forwarded header in its access log", kept, || {
-                "no access log line for /xff-real holds the forwarded address".to_owned()
+                format!(
+                    "the last access log lines are: {}",
+                    log_tail
+                        .chars()
+                        .rev()
+                        .take(1500)
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect::<String>()
+                )
             });
         } else {
             env.eq(
@@ -344,6 +367,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let remote_traefik_dir = env.data_dir().join("traefik").to_string_lossy().into_owned();
         let made = on_node_b(env, &["mkdir", "-p", &remote_traefik_dir]).await?;
         env.is("node B holds the config dir", made.succeeded(), || made.output());
+        let seeded = on_node_b(env, &["sh", "-c", &format!("printf '%s\n' 'entryPoints:' '  web:' '    address: ":80"' > {remote_traefik_dir}/traefik.yml")]).await?;
+        env.is("node B holds a traefik.yml to name proxies in", seeded.succeeded(), || {
+            seeded.output()
+        });
         let named_remote = api
             .put(
                 &format!("servers/{}/traffic", server.id),

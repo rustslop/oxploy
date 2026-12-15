@@ -1449,6 +1449,9 @@ async fn create(
         .map(|(key, value)| (key.clone(), value.clone()))
         .chain([
             ("HOST_PROC".to_owned(), "/hostfs/proc".to_owned()),
+            // The docker_stats receiver's client defaults to API 1.25,
+            // which current daemons refuse (minimum 1.40): pin one they take.
+            ("DOCKER_API_VERSION".to_owned(), "1.44".to_owned()),
             ("HOST_SYS".to_owned(), "/hostfs/sys".to_owned()),
             ("HOST_ETC".to_owned(), "/hostfs/etc".to_owned()),
         ])

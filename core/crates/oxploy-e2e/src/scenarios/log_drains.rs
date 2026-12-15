@@ -226,8 +226,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         )
         .await?;
         let reached = wait_sink(env, &[MARKER, "/log/v1"]).await;
+        let drain_log =
+            crate::docker::logs(&node_b, "oxploy-log-drain", 100).await.unwrap_or_default();
         env.is("the logs reach the New Relic sink", reached, || {
-            "no POST to the New Relic path held the marker".to_owned()
+            format!(
+                "no POST to the New Relic path held the marker; the drain logged: {}",
+                drain_log.chars().take(1500).collect::<String>()
+            )
         });
 
         env.section("CloudWatch");
@@ -249,8 +254,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         .await?;
         let reached = wait_sink(env, &[MARKER, "PutLogEvents"]).await;
         let sink_seen = sink_log(env).await;
+        let drain_log_cw =
+            crate::docker::logs(&node_b, "oxploy-log-drain", 100).await.unwrap_or_default();
         env.is("the logs reach the CloudWatch sink as PutLogEvents", reached, || {
-            format!("the sink log holds: {}", sink_seen.chars().take(600).collect::<String>())
+            format!(
+                "the sink log holds: {}; the drain logged: {}",
+                sink_seen.chars().take(600).collect::<String>(),
+                drain_log_cw.chars().take(1500).collect::<String>()
+            )
         });
 
         env.section("A custom config");

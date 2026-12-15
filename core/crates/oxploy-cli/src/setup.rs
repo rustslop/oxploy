@@ -675,6 +675,32 @@ fn generate_password() -> String {
     hex::encode(bytes)
 }
 
+/// Save the proxy `setup` chose into the settings row the panel reads
+/// (`web_server_settings.id = "default"`), inserting it where there is
+/// none yet.
+async fn persist_proxy_choice(database_url: &str, proxy_type: ProxyType) -> Result<()> {
+    use sea_orm::{EntityTrait, Set, sea_query::OnConflict};
+    type Settings = oxploy_infra::db::entities::web_server_settings::Entity;
+    let db = sea_orm::Database::connect(database_url)
+        .await
+        .context("connecting to the database to save the chosen proxy")?;
+    let model = oxploy_infra::db::entities::web_server_settings::ActiveModel {
+        id: Set("default".to_owned()),
+        proxy_type: Set(proxy_type.to_string()),
+        ..Default::default()
+    };
+    Settings::insert(model)
+        .on_conflict(
+            OnConflict::columns([oxploy_infra::db::entities::web_server_settings::Column::Id])
+                .update_column(oxploy_infra::db::entities::web_server_settings::Column::ProxyType)
+                .to_owned(),
+        )
+        .exec(&db)
+        .await
+        .context("saving the chosen proxy to the settings")?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
@@ -1032,30 +1058,4 @@ mod tests {
         let image = traefik_image();
         assert!(image.starts_with("traefik:v"), "got {image}");
     }
-}
-
-/// Save the proxy `setup` chose into the settings row the panel reads
-/// (`web_server_settings.id = "default"`), inserting it where there is
-/// none yet.
-async fn persist_proxy_choice(database_url: &str, proxy_type: ProxyType) -> Result<()> {
-    use sea_orm::{EntityTrait, Set, sea_query::OnConflict};
-    type Settings = oxploy_infra::db::entities::web_server_settings::Entity;
-    let db = sea_orm::Database::connect(database_url)
-        .await
-        .context("connecting to the database to save the chosen proxy")?;
-    let model = oxploy_infra::db::entities::web_server_settings::ActiveModel {
-        id: Set("default".to_owned()),
-        proxy_type: Set(proxy_type.to_string()),
-        ..Default::default()
-    };
-    Settings::insert(model)
-        .on_conflict(
-            OnConflict::columns([oxploy_infra::db::entities::web_server_settings::Column::Id])
-                .update_column(oxploy_infra::db::entities::web_server_settings::Column::ProxyType)
-                .to_owned(),
-        )
-        .exec(&db)
-        .await
-        .context("saving the chosen proxy to the settings")?;
-    Ok(())
 }

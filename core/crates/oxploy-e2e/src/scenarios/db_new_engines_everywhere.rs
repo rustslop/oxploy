@@ -217,6 +217,11 @@ async fn valkey_everywhere(
     let set =
         env.exec_in(name, &auth, &["valkey-cli", "set", "keeps", "42"]).await.unwrap_or_default();
     env.is("a key is written", set.succeeded(), || set.output());
+    // The volume copy that follows reads files, so save the key to the volume first: a key
+    // only in memory would not be in what the clone copies.
+    let saved =
+        env.exec_in(name, &auth, &["valkey-cli", "SAVE"]).await.unwrap_or_default();
+    env.is("the key is saved", saved.succeeded(), || saved.output());
 
     // An application that depends on this Valkey, made before the clone's deploy.
     let app = image_app(env, api, project_id, "everywhere-app", WHOAMI).await?;

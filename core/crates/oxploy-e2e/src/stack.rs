@@ -345,8 +345,15 @@ mod tests {
     use super::*;
     use crate::env::{Env, Options, bind};
     use crate::report::Out;
+    use std::io::{BufRead, BufReader};
     use std::net::SocketAddr;
     use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::{Duration, Instant};
+
+    #[cfg(unix)]
+    use std::os::unix::process::CommandExt;
 
     /// The line `admin/tests/e2e-stack.test.ts` reads with the regex of
     /// `admin/playwright.config.ts`: both sides are held to this text. Its
@@ -489,5 +496,216 @@ mod tests {
         );
         assert!(text.contains("Teardown removed 0 container(s)"), "{text}");
         assert_eq!(std::fs::read_dir(root.path().join("runs")).unwrap().count(), 0);
+    }
+    // A remote stack over ssh says that it was removed (P01.S17, TST-024).
+    //
+    // Playwright ends its web server with SIGTERM to the process group
+    // (`gracefulShutdown` in `admin/playwright.config.ts`). Over ssh that
+    // signal must not end the ssh session: the recipe owns the wait instead.
+    // It holds the remote stack's stdin behind a feeder it stops on SIGTERM
+    // or SIGINT, so the remote stack sees the end of its standard input,
+    // tears itself down, and prints its last lines through ssh, which the
+    // caller reads before the recipe exits with the remote stack's own
+    // status. These tests need no Docker and no network: a stand-in ssh runs
+    // the remote command locally, and a stand-in remote runner prints the
+    // ready line, then waits for the end of its standard input before it
+    // prints the teardown line and `stack: PASS`. The stand-in runner has
+    // no signal trap, so a SIGTERM that reached it would kill it without
+    // those lines: only the end of its standard input, with a marker file
+    // written then, proves the path the recipe is meant to take.
+    const SSH_LIMIT: Duration = Duration::from_secs(20);
+
+    #[derive(Clone, Copy, Debug)]
+    enum HowLetGo {
+        GroupSignal,
+        RecipeSignal,
+        ClosingStdin,
+    }
+
+    fn write_executable(path: &Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// The two stand-ins: an ssh that runs its remote command where it
+    /// stands, and a remote runner that holds until its standard input ends.
+    fn ssh_stand_ins(work: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let ssh = work.join("fake-ssh");
+        write_executable(
+            &ssh,
+            "#!/usr/bin/env bash\nfor last; do :; done\nexec bash -c \"$last\"\n",
+        );
+        let runner = work.join("fake-runner");
+        write_executable(
+            &runner,
+            "#!/usr/bin/env bash\n\
+             printf 'run fake-remote\\n'\n\
+             printf 'OXPLOY_E2E: stack ready url=http://127.0.0.1:20080 email=admin@example.com password=abc project=browser application=browser-app compose=browser-compose database=browser-db\\n'\n\
+             cat > /dev/null && printf 'eof\\n' > \"$FAKE_MARKER\"\n\
+             printf '== Teardown removed 3 container(s) and 0 network(s)\\n'\n\
+             printf 'stack: PASS, held for 1s\\n'\n",
+        );
+        (ssh, runner)
+    }
+
+    fn send_signal(pid: u32, group: bool, name: &str) {
+        let target = if group { format!("-{pid}") } else { pid.to_string() };
+        let status = Command::new("kill")
+            .args([format!("-{name}"), "--".to_owned(), target.clone()])
+            .status()
+            .unwrap();
+        assert!(status.success(), "kill -{name} {target} failed");
+    }
+
+    fn kill_group(child: &Child) {
+        let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]).status();
+        let _ = Command::new("kill").args(["-KILL", "--", &child.id().to_string()]).status();
+    }
+
+    fn lines_until(channel: &Receiver<String>, until: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut lines = Vec::new();
+        let deadline = Instant::now() + SSH_LIMIT;
+        loop {
+            let now = Instant::now();
+            assert!(now < deadline, "nothing more came within {SSH_LIMIT:?}; got: {lines:?}");
+            match channel.recv_timeout(deadline - now) {
+                Ok(line) => {
+                    let done = until(&line);
+                    lines.push(line);
+                    if done {
+                        return lines;
+                    }
+                }
+                Err(error) => {
+                    panic!(
+                        "the recipe's output ended before what was waited for: {error}; got: {lines:?}"
+                    )
+                }
+            }
+        }
+    }
+
+    fn run_remote_stack(how: HowLetGo) -> (i32, Vec<String>, String) {
+        let work = tempfile::tempdir().unwrap();
+        let (ssh, runner) = ssh_stand_ins(work.path());
+        let marker = work.path().join("saw-eof");
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/e2e-ssh-stack.sh");
+        let mut command = Command::new("bash");
+        command
+            .arg(&script)
+            .arg(&runner)
+            .arg(work.path().join("oxploy"))
+            .arg(" ")
+            .arg("--stack")
+            .env("OXPLOY_E2E_SSH", &ssh)
+            .env("FAKE_MARKER", &marker)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command.spawn().unwrap();
+        let pid = child.id();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (sent, received) = channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines() {
+                match line {
+                    Ok(line) => {
+                        if sent.send(line).is_err() {
+                            return;
+                        }
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+
+        let mut lines = lines_until(&received, |line| line.contains("stack ready"));
+        match how {
+            HowLetGo::GroupSignal => send_signal(pid, true, "TERM"),
+            HowLetGo::RecipeSignal => send_signal(pid, false, "TERM"),
+            HowLetGo::ClosingStdin => drop(stdin),
+        }
+        // The rest of the output, to the end of the pipe.
+        let deadline = Instant::now() + SSH_LIMIT;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                kill_group(&child);
+                panic!("the recipe did not end within {SSH_LIMIT:?} after {how:?}; got: {lines:?}");
+            }
+            match received.recv_timeout(deadline - now) {
+                Ok(line) => lines.push(line),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    kill_group(&child);
+                    panic!(
+                        "the recipe did not end within {SSH_LIMIT:?} after {how:?}; got: {lines:?}"
+                    );
+                }
+            }
+        }
+        let status = match child.wait() {
+            Ok(status) => status,
+            Err(error) => {
+                kill_group(&child);
+                panic!("waiting for the recipe: {error}");
+            }
+        };
+        let code = status.code().unwrap_or(-1);
+        let at_eof = std::fs::read_to_string(&marker).unwrap_or_default();
+        (code, lines, at_eof)
+    }
+
+    fn held_remote_stack(how: HowLetGo) {
+        let (code, lines, at_eof) = run_remote_stack(how);
+        let shown = lines.join("\n");
+        assert_eq!(
+            at_eof, "eof\n",
+            "the remote stack never saw the end of its stdin after {how:?}:\n{shown}"
+        );
+        assert_eq!(
+            code, 0,
+            "the recipe did not exit with the remote stack's 0 after {how:?}:\n{shown}"
+        );
+        let ready = lines.iter().position(|line| line.contains("stack ready"));
+        let removed =
+            lines.iter().position(|line| line.contains("== Teardown removed 3 container(s)"));
+        let pass = lines.iter().position(|line| line == "stack: PASS, held for 1s");
+        assert!(
+            ready.is_some() && removed.is_some() && pass.is_some(),
+            "the stack's lines are not all there:\n{shown}"
+        );
+        assert!(
+            ready < removed && removed < pass,
+            "the teardown line does not stand between the ready line and stack: PASS:\n{shown}"
+        );
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("stack: PASS, held for 1s"),
+            "the run did not end with the removal said and passed:\n{shown}"
+        );
+    }
+
+    #[test]
+    fn a_group_sigterm_ends_a_remote_stack_with_its_last_lines_and_zero() {
+        held_remote_stack(HowLetGo::GroupSignal);
+    }
+
+    #[test]
+    fn a_sigterm_to_the_recipe_alone_ends_a_remote_stack_the_same_way() {
+        held_remote_stack(HowLetGo::RecipeSignal);
+    }
+
+    #[test]
+    fn closing_the_recipes_stdin_ends_a_remote_stack_the_same_way() {
+        held_remote_stack(HowLetGo::ClosingStdin);
     }
 }

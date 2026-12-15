@@ -277,12 +277,15 @@ async fn steps(
     // its key -- or an eviction -- can have displaced it), and evicting
     // the pool entry disconnects the very client a context holds, so the
     // eviction that ends this instance's control comes after the removal.
-    transfer::record(db, id, TRANSFERRED, Some(&check.export_id), None, true).await?;
+    // The fresh context is resolved before the row is marked: resolving
+    // a server this instance has given away is refused, by design, so
+    // the removal session must be opened while the row still says ours.
     let key_out = "the server was given away, but the key of this instance could not be \
         taken out of it: take it out by hand";
     let ctx = ServerContext::resolve(db, Some(id))
         .await
         .map_err(|error| TransferError::Failed(format!("{key_out} ({error})")))?;
+    transfer::record(db, id, TRANSFERRED, Some(&check.export_id), None, true).await?;
     transfer::drop_key(&ctx, &own_fingerprint)
         .await
         .map_err(|error| TransferError::Failed(format!("{key_out} ({error})")))?;

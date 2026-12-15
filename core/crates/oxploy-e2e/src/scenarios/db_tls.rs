@@ -83,26 +83,26 @@ async fn tls_database(
     env.is(&format!("{}: the TLS deploy ends done", kind.as_str()), done, || {
         String::from("it did not end done; its probe is part of the deploy")
     });
-    if kind == DatabaseKind::Libsql {
-        if let Some(docker) = env.inner() {
-            let listed = docker
-                .list_containers(Some(
-                    bollard::query_parameters::ListContainersOptionsBuilder::default()
-                        .all(true)
-                        .build(),
-                ))
-                .await
-                .unwrap_or_default();
-            let found: Vec<String> = listed
-                .iter()
-                .map(|container| format!("{:?} state={:?}", container.names, container.state))
-                .collect();
-            env.is(
-                "the containers right after the libsql deploy (diagnostic)",
-                found.iter().any(|entry| entry.contains("tls-libsql-tls")),
-                || found.join("; "),
-            );
-        }
+    if kind == DatabaseKind::Libsql
+        && let Some(docker) = env.inner()
+    {
+        let listed = docker
+            .list_containers(Some(
+                bollard::query_parameters::ListContainersOptionsBuilder::default()
+                    .all(true)
+                    .build(),
+            ))
+            .await
+            .unwrap_or_default();
+        let found: Vec<String> = listed
+            .iter()
+            .map(|container| format!("{:?} state={:?}", container.names, container.state))
+            .collect();
+        env.is(
+            "the containers right after the libsql deploy (diagnostic)",
+            found.iter().any(|entry| entry.contains("tls-libsql-tls")),
+            || found.join("; "),
+        );
     }
     if !done {
         let status = api.database_status(kind, &id).await.unwrap_or_default();
@@ -354,8 +354,7 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
         let heard = heard.clone();
         let since = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|span| span.as_secs().to_string())
-            .unwrap_or_default();
+            .map_or_default(|span| span.as_secs().to_string());
         tokio::spawn(async move {
             let mut stream = docker.events(Some(
                 bollard::query_parameters::EventsOptionsBuilder::default().since(&since).build(),
@@ -418,7 +417,7 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
         );
     }
     {
-        let heard_now = heard.lock().map(|held| held.clone()).unwrap_or_default();
+        let heard_now = heard.lock().map_or_default(|held| held.clone());
         env.is(
             "the listener events (diagnostic)",
             !heard_now.iter().any(|entry| entry.contains("destroy") || entry.contains("die")),

@@ -4,6 +4,7 @@
 //! Teams Workflows incoming webhooks, which require an Adaptive Card attachment
 //! (`contentType: "application/vnd.microsoft.card.adaptive"`).
 
+use crate::channels::url_guard::check_outbound_url;
 use crate::error::NotificationError;
 use crate::types::{NotificationMessage, Severity};
 
@@ -28,6 +29,7 @@ impl TeamsSender {
         if webhook_url.is_empty() {
             return Err(NotificationError::config("teams", "webhook URL is required"));
         }
+        check_outbound_url("teams", &webhook_url)?;
         Ok(Self { client, webhook_url })
     }
 

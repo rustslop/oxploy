@@ -3,6 +3,7 @@
 #![allow(clippy::unnecessary_literal_bound)]
 
 use crate::channels::NotificationSender;
+use crate::channels::url_guard::check_outbound_url;
 use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 use serde_json::json;
@@ -31,6 +32,7 @@ impl SlackSender {
         if webhook_url.is_empty() {
             return Err(NotificationError::config("slack", "webhook URL is required"));
         }
+        check_outbound_url("slack", &webhook_url)?;
         Ok(Self { client, webhook_url, channel })
     }
 

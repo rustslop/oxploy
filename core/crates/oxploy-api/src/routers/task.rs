@@ -402,8 +402,9 @@ pub async fn run_template(
                 Action::Execute,
                 crate::routers::database::resource_type(engine),
             )?;
-            crate::routers::database::enqueue_deploy(&state, engine, &database, actor).await?
-            .1["job_id"]
+            crate::routers::database::enqueue_deploy(&state, engine, &database, actor, None)
+                .await?
+                .1["job_id"]
                 .as_str()
                 .map_or_default(str::to_owned)
         }

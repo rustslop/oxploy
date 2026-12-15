@@ -124,6 +124,7 @@ mod m20261209_000004_create_instance_variable;
 mod m20261209_000005_add_panel_update_settings;
 mod m20261209_000006_add_mcp_write_toggle;
 mod m20261210_000001_move_trusted_origins_to_instance;
+mod m20261211_000001_drop_server_certificate_server_fk;
 mod m20261214_000001_add_backup_compression_cpu_percentage;
 
 /// Ordered list of all migrations.
@@ -250,6 +251,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261209_000005_add_panel_update_settings::Migration),
             Box::new(m20261209_000006_add_mcp_write_toggle::Migration),
             Box::new(m20261210_000001_move_trusted_origins_to_instance::Migration),
+            Box::new(m20261211_000001_drop_server_certificate_server_fk::Migration),
             Box::new(m20261214_000001_add_backup_compression_cpu_percentage::Migration),
         ]
     }

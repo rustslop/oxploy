@@ -3,6 +3,7 @@
 #![allow(clippy::unnecessary_literal_bound)]
 
 use crate::channels::NotificationSender;
+use crate::channels::url_guard::check_outbound_url;
 use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
@@ -29,6 +30,7 @@ impl WebhookSender {
         if endpoint.is_empty() {
             return Err(NotificationError::config("webhook", "endpoint URL is required"));
         }
+        check_outbound_url("webhook", &endpoint)?;
         Ok(Self { client, endpoint, headers })
     }
 

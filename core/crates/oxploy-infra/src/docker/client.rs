@@ -43,6 +43,10 @@ const LOG_TAIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long a helper container of the volume file browser gets to end.
 const VOLUME_HELPER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// How long a one-off container run gets to end before it is removed and the caller is told it
+/// did not end: a config check or a probe that never ends must fail its deploy, not hang it.
+const CONTAINER_RUN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// How much of a helper container's standard error is kept.
 const VOLUME_HELPER_STDERR_LIMIT: usize = 65_536;
 
@@ -1805,26 +1809,34 @@ impl DockerClient {
             return Err(InfraError::Docker(e));
         }
 
-        let mut stdout = String::new();
-        let mut stderr = String::new();
-        let mut stream = attached.output;
-        while let Some(item) = stream.next().await {
-            match item {
-                Ok(LogOutput::StdErr { message }) if stderr.len() < 65_536 => {
-                    stderr.push_str(&String::from_utf8_lossy(&message));
+        let run = async {
+            let mut stdout = String::new();
+            let mut stderr = String::new();
+            let mut stream = attached.output;
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(LogOutput::StdErr { message }) if stderr.len() < 65_536 => {
+                        stderr.push_str(&String::from_utf8_lossy(&message));
+                    }
+                    Ok(LogOutput::StdOut { message } | LogOutput::Console { message })
+                        if stdout.len() < 65_536 =>
+                    {
+                        stdout.push_str(&String::from_utf8_lossy(&message));
+                    }
+                    _ => {}
                 }
-                Ok(LogOutput::StdOut { message } | LogOutput::Console { message })
-                    if stdout.len() < 65_536 =>
-                {
-                    stdout.push_str(&String::from_utf8_lossy(&message));
-                }
-                _ => {}
             }
-        }
-
-        let exit_code = self.wait_container_exit_code(&container_id).await;
+            let exit_code = self.wait_container_exit_code(&container_id).await?;
+            Ok::<_, InfraError>(ExecResult { stdout, stderr, exit_code })
+        };
+        let outcome = tokio::time::timeout(CONTAINER_RUN_TIMEOUT, run).await;
         let _ = self.remove_container(&container_id, true).await;
-        Ok(ExecResult { stdout, stderr, exit_code: exit_code? })
+        outcome.unwrap_or_else(|_| {
+            Err(InfraError::OperationFailed(format!(
+                "a one-off container of {image} did not end within {} seconds",
+                CONTAINER_RUN_TIMEOUT.as_secs()
+            )))
+        })
     }
 
     /// Run one command in a throwaway container of the image of the volume file

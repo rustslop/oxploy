@@ -16,6 +16,7 @@
 mod audit;
 mod request_metrics;
 pub(crate) mod trusted_origins;
+pub mod ws_rate_limit;
 
 pub use audit::audit_middleware_with_state;
 pub use request_metrics::record_request_metrics;

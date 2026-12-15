@@ -11,6 +11,7 @@ mod resend;
 mod slack;
 mod teams;
 mod telegram;
+mod url_guard;
 mod webhook;
 
 pub use discord::DiscordSender;

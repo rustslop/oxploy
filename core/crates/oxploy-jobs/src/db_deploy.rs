@@ -1597,10 +1597,18 @@ mod extra_env_tests {
             config_args(Engine::Postgres, true),
             ["-c".to_owned(), "config_file=/etc/postgresql/postgresql.conf".to_owned()]
         );
-        // MySQL and MariaDB read a drop-in directory, so their config file
-        // needs no argument even when it is mounted.
-        assert!(config_args(Engine::Mysql, true).is_empty());
-        assert!(config_args(Engine::Mariadb, true).is_empty());
+        // MySQL and MariaDB are named their file directly: a build that does not include
+        // the drop-in directory would never read it there, bad values included.
+        assert_eq!(
+            config_args(Engine::Mysql, true),
+            ["--defaults-extra-file=/etc/mysql/conf.d/oxploy.cnf".to_owned()]
+        );
+        assert_eq!(
+            config_args(Engine::Mariadb, true),
+            ["--defaults-extra-file=/etc/mysql/conf.d/oxploy.cnf".to_owned()]
+        );
+        assert!(config_args(Engine::Mysql, false).is_empty());
+        assert!(config_args(Engine::Mariadb, false).is_empty());
         // An engine with no config file never gets one.
         assert!(config_args(Engine::Sqlite, true).is_empty());
     }

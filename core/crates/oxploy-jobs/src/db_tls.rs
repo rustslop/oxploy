@@ -158,6 +158,12 @@ async fn locate(
             names.push(listener);
         }
     }
+    // sqld's replication client verifies the primary against the hardcoded TLS domain name
+    // `sqld` (libsql-server `RpcClientConfig::configure` sets `.domain_name("sqld")`),
+    // whatever host the primary URL names, so the primary's certificate must answer to it.
+    if engine == Engine::Libsql && !names.iter().any(|name| name == "sqld") {
+        names.push("sqld".to_owned());
+    }
     // Loopback, which the container's own health probe and clients on the host use: without it
     // a verifying client that dials 127.0.0.1 or localhost fails the certificate, however sound.
     for loopback in ["localhost", "127.0.0.1"] {

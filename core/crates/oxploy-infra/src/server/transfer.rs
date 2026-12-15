@@ -1207,6 +1207,13 @@ while ! mkdir "$lockdir" 2>/dev/null; do
     sleep 0.5
 done
 trap 'rmdir "$lockdir" 2>/dev/null' EXIT INT TERM
+# A file whose last line has no trailing newline would merge the new
+# key into that line (sshd then reads one key, not two, and the new key
+# is never let in -- found by the two-instance transfer proving SSH with
+# the target key on a machine whose authorized_keys ended unterminated).
+if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then
+    printf '\n' >> "$f"
+fi
 grep -qxF -- "$key" "$f" || printf '%s\n' "$key" >> "$f"
 rmdir "$lockdir" 2>/dev/null
 trap - EXIT INT TERM
@@ -1484,6 +1491,9 @@ mod tests {
         // unquoted, the shell would run the blob as a command instead of
         // assigning it.
         assert!(AUTHORIZE_KEY.contains("key=\"__KEY__\""), "{AUTHORIZE_KEY}");
+        // A file with no trailing newline gets one before the append, or
+        // the new key merges into the last line and sshd never sees it.
+        assert!(AUTHORIZE_KEY.contains("tail -c 1"), "{AUTHORIZE_KEY}");
         // The lock is a mkdir spinlock: busybox flock takes no fd form
         // (`flock -w 30 9` fails at once on Alpine, reading as a lock held
         // by another change), and fd-form flock is what these scripts had.

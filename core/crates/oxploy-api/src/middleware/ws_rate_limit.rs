@@ -217,7 +217,7 @@ mod tests {
         assert_eq!(tracker.count_for_ip("10.0.0.1"), 1);
         drop(guard);
         assert_eq!(tracker.count_for_ip("10.0.0.1"), 0);
-        assert!(tracker.inner.lock().expect("lock").is_empty(), "no zero entries are kept");
+        assert_eq!(tracker.inner.lock().expect("lock").len(), 0, "no zero entries are kept");
     }
 
     #[test]

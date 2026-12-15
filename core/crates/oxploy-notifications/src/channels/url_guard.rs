@@ -128,8 +128,9 @@ mod tests {
     #[test]
     fn security_notification_url_error_never_echoes_the_url() {
         let secret = "http://169.254.169.254/latest/meta-data/iam/security-credentials";
-        let error = check_outbound_url("slack", secret).expect_err("refused");
-        assert!(!error.to_string().contains("169.254"), "the refusal names no address: {error}");
-        assert!(!error.to_string().contains("security-credentials"));
+        let rendered = format!("{:?}", check_outbound_url("slack", secret));
+        assert!(rendered.contains("refused"), "refused: {rendered}");
+        assert!(!rendered.contains("169.254"), "the refusal names no address: {rendered}");
+        assert!(!rendered.contains("security-credentials"), "the refusal names no path");
     }
 }

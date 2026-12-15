@@ -7,6 +7,8 @@
 //! `clone_repository` entry every clone crosses, git2 and CLI alike, and
 //! check the refusal happens before anything is fetched or run.
 
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

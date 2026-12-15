@@ -71,17 +71,6 @@ fn data_lines(env: &Env, relative: &str) -> Vec<String> {
         .map_or_else(|_| Vec::new(), |text| text.lines().map(str::to_owned).collect())
 }
 
-/// Append `lines` to a data-dir file.
-fn append_lines(env: &Env, relative: &str, lines: &[String]) {
-    use std::io::Write as _;
-    let path = env.data_dir().join(relative);
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        for line in lines {
-            let _ = writeln!(file, "{line}");
-        }
-    }
-}
-
 /// Write `lines` as the whole of a data-dir file (truncating it in
 /// place): generated lines stamped in a closed hour must stand ahead
 /// of any real line of the still-open hour, or the collector stops at
@@ -367,7 +356,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let remote_traefik_dir = env.data_dir().join("traefik").to_string_lossy().into_owned();
         let made = on_node_b(env, &["mkdir", "-p", &remote_traefik_dir]).await?;
         env.is("node B holds the config dir", made.succeeded(), || made.output());
-        let seeded = on_node_b(env, &["sh", "-c", &format!("printf '%s\n' 'entryPoints:' '  web:' '    address: ":80"' > {remote_traefik_dir}/traefik.yml")]).await?;
+        let seed_cmd = format!(
+            "printf '%s\n' 'entryPoints:' '  web:' '    address: \":80\"' > {remote_traefik_dir}/traefik.yml"
+        );
+        let seeded = on_node_b(env, &["sh", "-c", &seed_cmd]).await?;
         env.is("node B holds a traefik.yml to name proxies in", seeded.succeeded(), || {
             seeded.output()
         });

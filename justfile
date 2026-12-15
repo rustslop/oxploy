@@ -151,7 +151,12 @@ e2e *scenarios:
         if [ "$stack" = 1 ]; then
             dir="$(dirname "$OXPLOY_E2E_ADMIN_DIR")"
             name="$(basename "$OXPLOY_E2E_ADMIN_DIR")"
-            tar -C "$dir" -c "$name" | $OXPLOY_E2E_SSH "rm -rf '$OXPLOY_E2E_ADMIN_DIR' && mkdir -p '$dir' && tar -C '$dir' -x"
+            # The SPA is extracted beside its destination and moved into
+            # place only when whole: a remote that shares this filesystem
+            # would otherwise delete files while the local tar still reads
+            # them (`File removed before we read it`, and a half-made SPA).
+            incoming="$OXPLOY_E2E_ADMIN_DIR.incoming"
+            tar -C "$dir" -c "$name" | $OXPLOY_E2E_SSH "rm -rf '$incoming' && mkdir -p '$incoming' && tar -C '$incoming' -x && rm -rf '$OXPLOY_E2E_ADMIN_DIR' && mv '$incoming/$name' '$OXPLOY_E2E_ADMIN_DIR' && rmdir '$incoming'"
             exec bash scripts/e2e-ssh-stack.sh "$runner" "$OXPLOY_BIN" "$settings" {{scenarios}}
         fi
         exec $OXPLOY_E2E_SSH "env$settings OXPLOY_BIN='$OXPLOY_BIN' '$runner' {{scenarios}}"

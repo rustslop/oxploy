@@ -302,10 +302,18 @@ test("an account removed from Profile with its emailed code is gone", async ({ p
 		await confirm.getByRole("button", { name: "Delete my account" }).click();
 
 		// Back at sign-in, and the account is gone for sign-in and for the admin.
-		await expect(page.getByLabel("Email").first()).toBeVisible({ timeout: 30_000 });
+		// Wait for the Login button, not the Email label: the Profile page has an
+		// Email label of its own and would match before the delete response lands.
+		await expect(page.getByRole("button", { name: "Login", exact: true })).toBeVisible({
+			timeout: 30_000,
+		});
 		const denied = await request.newContext({ baseURL: stack.url });
-		const signIn = await denied.post("/api/v1/auth/login", { data: { email, password } });
-		expect(signIn.ok(), "a deleted account cannot sign in").toBe(false);
+		await expect
+			.poll(
+				async () => (await denied.post("/api/v1/auth/login", { data: { email, password } })).ok(),
+				{ timeout: 30_000 },
+			)
+			.toBe(false);
 
 		// The admin as the suite signed in (setup.ts), without typing its password again.
 		const admin = await request.newContext({ baseURL: stack.url, storageState: SESSION });

@@ -148,6 +148,12 @@ pub mod preview_public_no_mounts;
 pub mod preview_public_no_secrets;
 pub mod preview_status_own;
 pub mod preview_teardown_race;
+pub mod server_bulk_actions;
+pub mod terminal_controls;
+pub mod terminal_execute_bounds;
+pub mod terminal_resize;
+pub mod terminal_sessions;
+pub mod terminal_ws;
 pub mod two_node_resource_move;
 use crate::runner::Scenario;
 
@@ -861,6 +867,31 @@ pub fn all() -> Vec<Scenario> {
             "A new digest redeploys in redeploy mode and only alerts in notify mode",
             image_auto_update::run,
         ),
+        Scenario::two_nodes(
+            "server_bulk_actions",
+            "Stop-all then start-all on a standalone node B restores every container",
+            server_bulk_actions::run,
+        ),
+        Scenario::two_nodes(
+            "terminal_controls",
+            "Terminal controls refuse a disabled terminal and audit a live SSH terminal's connect and disconnect",
+            terminal_controls::run,
+        ),
+        Scenario::two_nodes(
+            "terminal_sessions",
+            "A named SSH terminal session on node B survives reconnect with scrollback, shares output and audits an API run",
+            terminal_sessions::run,
+        ),
+        Scenario::two_nodes(
+            "terminal_resize",
+            "A resize message resizes the SSH terminal and a named session's shell without being typed",
+            terminal_resize::run,
+        ),
+        Scenario::two_nodes(
+            "terminal_execute_bounds",
+            "A command run through the API on node B is bounded to 64 KiB and ended when the API stops waiting",
+            terminal_execute_bounds::run,
+        ),
     ]
 }
 
@@ -1054,6 +1085,11 @@ mod tests {
         expected.push("two_node_resource_move");
         expected.push("build_resource");
         expected.push("image_auto_update");
+        expected.push("server_bulk_actions");
+        expected.push("terminal_controls");
+        expected.push("terminal_sessions");
+        expected.push("terminal_resize");
+        expected.push("terminal_execute_bounds");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

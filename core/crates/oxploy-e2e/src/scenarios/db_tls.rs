@@ -84,6 +84,26 @@ async fn tls_database(
         String::from("it did not end done; its probe is part of the deploy")
     });
     if !done {
+        let status = api.database_status(kind, &id).await.unwrap_or_default();
+        let state = match (env.inner(), env.container(name).await) {
+            (Some(docker), Ok(Some(cid))) => match docker
+                .inspect_container(&cid, None::<bollard::query_parameters::InspectContainerOptions>)
+                .await
+            {
+                Ok(inspect) => format!(
+                    "status={:?} running={:?} exit={:?} error={:?}",
+                    inspect.state.as_ref().and_then(|state| state.status),
+                    inspect.state.as_ref().and_then(|state| state.running),
+                    inspect.state.as_ref().and_then(|state| state.exit_code),
+                    inspect.state.as_ref().and_then(|state| state.error.clone()),
+                ),
+                Err(error) => format!("inspect failed: {error}"),
+            },
+            _ => "no container".to_owned(),
+        };
+        env.is(&format!("{}: diagnostic deploy state", kind.as_str()), false, || {
+            format!("database status={status} container {state}")
+        });
         let logs = env.container_logs(name, 40).await.unwrap_or_default();
         env.is(&format!("{}: diagnostic container logs", kind.as_str()), false, || logs);
         let shown = env
@@ -189,7 +209,7 @@ async fn clickhouse_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Re
     let secure = env
         .exec_in(
             "tls-clickhouse",
-            &[],
+            &["SSL_CERT_FILE=/etc/clickhouse-server/certs/ca.crt".to_owned()],
             &[
                 "clickhouse-client",
                 "--secure",
@@ -278,11 +298,23 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
                     .and_then(|settings| settings.networks)
                     .map(|networks| networks.keys().cloned().collect())
                     .unwrap_or_default();
+                let running =
+                    inspect.state.as_ref().and_then(|state| state.running).unwrap_or(false);
+                let exit_code =
+                    inspect.state.as_ref().and_then(|state| state.exit_code).unwrap_or(-1);
                 env.is(
                     "the listener is on oxploy-network (diagnostic)",
                     nets.iter().any(|net| net == "oxploy-network"),
-                    || format!("listener networks: {nets:?}"),
+                    || format!("listener networks: {nets:?} running={running} exit={exit_code}"),
                 );
+                env.is("the listener is running (diagnostic)", running, || {
+                    format!("running={running} exit={exit_code}")
+                });
+                let listener_logs =
+                    env.container_logs("tls-libsql-tls", 20).await.unwrap_or_default();
+                env.is("the listener logs (diagnostic)", listener_logs.is_empty(), || {
+                    listener_logs
+                });
             }
         }
     }

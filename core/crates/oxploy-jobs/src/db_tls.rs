@@ -196,14 +196,32 @@ async fn ca_certificate(db: &DatabaseConnection, server_id: &str) -> JobResult<S
 ///
 /// With [`JobError`] when a file cannot be written, given its mode or made over, and where
 /// `engine` is not made to speak TLS.
+/// The uid the image of `engine` runs its server as, asked of the image itself (`id -u` in a
+/// one-off container of it), or `fallback` where the image cannot say: an image without
+/// `id`, or one that cannot be read here. The uid is the image's business (PostgreSQL's
+/// Alpine build runs as 70, its Debian build as 999), and a key made over to the wrong one
+/// is refused by the server before it starts.
+async fn server_uid(server_ctx: &ServerContext, engine: Engine, image: &str, fallback: u32) -> u32 {
+    let Some(user) = engine.server_user() else {
+        return fallback;
+    };
+    let argv = vec!["id".to_owned(), "-u".to_owned(), user.to_owned()];
+    match server_ctx.docker().run_container_to_exit(image, None, &argv, Vec::new()).await {
+        Ok(result) if result.exit_code == 0 => result.stdout.trim().parse().unwrap_or(fallback),
+        _ => fallback,
+    }
+}
+
 pub(crate) async fn write_files(
     server_ctx: &ServerContext,
     dir: &Path,
     engine: Engine,
+    image: &str,
     pair: &ca::Pair,
     ca_certificate: &str,
 ) -> JobResult<Vec<String>> {
     let tls = tls_of(engine)?;
+    let uid = server_uid(server_ctx, engine, image, tls.files_uid).await;
     let files = dir.join("tls");
     let name = dir.file_name().and_then(|name| name.to_str()).unwrap_or("the database");
     let failed = |e: oxploy_infra::error::InfraError| {
@@ -234,7 +252,7 @@ pub(crate) async fn write_files(
     };
     let other = if tls.one_pem { tls_files::KEY } else { tls_files::PAIR };
     server_ctx.remove_file_if_exists(&files.join(other)).await.map_err(failed)?;
-    write_key(server_ctx, tls, name, &files.join(key_name), &key).await?;
+    write_key(server_ctx, uid, name, &files.join(key_name), &key).await?;
 
     // The same pair under the names the server reads, as RustFS does in the directory it is
     // given; the common pair stays, as the pass reads it to tell whether the files are those of
@@ -246,7 +264,7 @@ pub(crate) async fn write_files(
             .await
             .map_err(failed)?;
         server_ctx.set_file_mode(&second_certificate, 0o644).await.map_err(failed)?;
-        write_key(server_ctx, tls, name, &files.join(second_key_name), &key).await?;
+        write_key(server_ctx, uid, name, &files.join(second_key_name), &key).await?;
     }
 
     let mut binds = vec![format!("{}:{}:ro", files.display(), tls.dir)];
@@ -307,7 +325,7 @@ fn listener_config(engine: Engine, dir: &Path, listener: TlsListener) -> JobResu
 /// With [`JobError::DeployFailed`] when the key cannot be written, given its mode or made over.
 async fn write_key(
     server_ctx: &ServerContext,
-    tls: EngineTls,
+    uid: u32,
     name: &str,
     file: &Path,
     key: &str,
@@ -320,12 +338,7 @@ async fn write_key(
     // A file keeps the user it has on the server when it is bound into a container.
     let out = server_ctx
         .executor()
-        .exec(&format!(
-            "chown {}:{} {}",
-            tls.files_uid,
-            tls.files_uid,
-            shell_word(&file.display().to_string())
-        ))
+        .exec(&format!("chown {}:{} {}", uid, uid, shell_word(&file.display().to_string())))
         .await?;
     if out.exit_code != 0 {
         // The panel process is not root (a single-server install run by hand, a development
@@ -337,11 +350,8 @@ async fn write_key(
         // outright, so the helper is tried before that fallback.
         let helper = match file.parent() {
             Some(dir) => {
-                let argv = vec![
-                    "chown".to_owned(),
-                    format!("{}:{}", tls.files_uid, tls.files_uid),
-                    file.display().to_string(),
-                ];
+                let argv =
+                    vec!["chown".to_owned(), format!("{uid}:{uid}"), file.display().to_string()];
                 match server_ctx
                     .docker()
                     .run_container_to_exit(
@@ -364,14 +374,14 @@ async fn write_key(
         if made_over {
             info!(
                 key = %file.display(),
-                uid = tls.files_uid,
+                uid = uid,
                 "the TLS key was made over to its server's user by a helper container"
             );
         }
         if !made_over {
             warn!(
                 key = %file.display(),
-                uid = tls.files_uid,
+                uid = uid,
                 exit_code = out.exit_code,
                 "the TLS key could not be made over to its server's user; it is left readable by \
                  every user of this server ({}): host chown: {}; helper: {}",
@@ -416,7 +426,8 @@ pub(crate) async fn issue_and_write(
     let pair = ca::pair_of(&issued, Some(&located.key))?;
     let certificate = ca_certificate(db, &located.server_id).await?;
     let dir = database_dir(data_dir, &item.app_name)?;
-    let binds = write_files(server_ctx, &dir, engine, &pair, &certificate).await?;
+    let binds =
+        write_files(server_ctx, &dir, engine, &item.docker_image, &pair, &certificate).await?;
     // A replica speaks TLS to its primary with what it needs as a client, and has no listener
     // of its own to give the server's arguments to.
     let replica = !tls.extra.replica_args.is_empty() && matches!(item.sqld_node, SqldNode::Replica);
@@ -505,7 +516,7 @@ pub(crate) async fn start_listener(
             },
         )
         .await?;
-    info!(container = %name, "the TLS listener of the database was started");
+    warn!(container = %name, "the TLS listener of the database was started");
     Ok(())
 }
 
@@ -522,6 +533,7 @@ pub(crate) async fn check_listener(docker: &DockerClient, name: &str) -> JobResu
         JobError::DeployFailed(format!("the TLS listener {name} reports no state"))
     })?;
     if state.running.unwrap_or(false) {
+        warn!(container = %name, "the TLS listener is running at the deploy check");
         return Ok(());
     }
     let log = docker
@@ -605,7 +617,7 @@ async fn renew_one(
         return Ok((false, false));
     }
     let certificate = ca_certificate(db, &located.server_id).await?;
-    write_files(&server_ctx, &dir, engine, &pair, &certificate).await?;
+    write_files(&server_ctx, &dir, engine, &item.docker_image, &pair, &certificate).await?;
     info!(container = %item.app_name, "the TLS files of the database were written to the server");
 
     let docker = server_ctx.docker();

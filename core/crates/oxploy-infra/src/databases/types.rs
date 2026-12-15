@@ -1144,6 +1144,29 @@ impl Engine {
         })
     }
 
+    /// The user the engine's image runs its server as, by the name the image gives it.
+    ///
+    /// The uid behind the name is the image's business, not the engine's: the Alpine build
+    /// of PostgreSQL runs its server as uid 70 where the Debian build runs it as 999, so a
+    /// TLS key made over to a fixed uid is refused by one of them ("must be owned by the
+    /// database user"). The deploy asks the image (`id -u`) and falls back to
+    /// [`EngineTls::files_uid`] where the image cannot say.
+    pub const fn server_user(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Postgres | Self::Postgis | Self::Timescaledb => "postgres",
+            Self::Mysql | Self::Mariadb => "mysql",
+            Self::Mongo => "mongodb",
+            Self::Redis => "redis",
+            Self::Keydb => "keydb",
+            Self::Valkey => "valkey",
+            Self::Dragonfly => "dfly",
+            Self::Clickhouse => "clickhouse",
+            Self::Libsql => "sqld",
+            Self::Rustfs => "rustfs",
+            Self::Sqlite | Self::Cassandra | Self::Scylladb => return None,
+        })
+    }
+
     /// The listener of Oxploy's own that speaks TLS for a port of this engine (P07.S22), or
     /// `None` where its server speaks TLS itself.
     pub const fn tls_listener(self) -> Option<TlsListener> {

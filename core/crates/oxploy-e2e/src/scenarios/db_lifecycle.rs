@@ -874,15 +874,14 @@ async fn clickhouse_user_refused(
 /// with the container's own environment, as the product's exec inherits it.
 async fn mongo_change_diagnostic(env: &mut Env, api: &ApiClient, engine: &Engine) {
     // What the row itself says: the user the change-password handler will quote.
-    let row_user: Option<String> = match api.get("mongo").await {
-        Ok(response) => response
-            .decode::<serde_json::Value>()
-            .ok()
-            .and_then(|value| value.as_array().cloned())
-            .and_then(|rows| rows.into_iter().find(|row| row["app_name"] == engine.name))
-            .and_then(|row| row["database_user"].as_str().map(str::to_owned)),
-        Err(_) => None,
-    };
+    let row_user: Option<String> = api
+        .get("mongo")
+        .await
+        .ok()
+        .and_then(|response| response.decode::<serde_json::Value>().ok())
+        .and_then(|value| value.as_array().cloned())
+        .and_then(|rows| rows.into_iter().find(|row| row["app_name"] == engine.name))
+        .and_then(|row| row["database_user"].as_str().map(str::to_owned));
     env.is("mongo: the row user is app (diagnostic)", row_user.as_deref() == Some("app"), || {
         format!("the row database_user is {row_user:?}")
     });

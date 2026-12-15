@@ -1881,6 +1881,21 @@ async fn cloud_api_fake_hetzner_body(base: &str) {
     assert_eq!(body["provider_server_id"], json!("42"), "{body}");
     assert_eq!(body["provision_status"], json!("provisioning"), "{body}");
 
+    // The run above was the job itself, taken straight off the queue; its
+    // row still says queued, which the delete guard reads as a job still
+    // making the server ready. Close the row as the worker would have.
+    {
+        use sea_orm::EntityTrait;
+        let queued = oxploy_infra::db::entities::job::Entity::find_by_id(job_id.clone())
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut active: oxploy_infra::db::entities::job::ActiveModel = queued.into();
+        active.status = Set(oxploy_infra::db::entities::enums::JobStatus::Done);
+        active.update(&state.db).await.unwrap();
+    }
+
     // CLD-007 delete: without the field, refused and nothing is deleted at
     // the provider; with it, the stand-in receives the delete.
     let (status, body) = call(&state, "DELETE", &format!("/servers/{server_id}")).await;

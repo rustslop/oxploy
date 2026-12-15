@@ -282,15 +282,15 @@ test("an account removed from Profile with its emailed code is gone", async ({ p
 		const rawMail = received.join("\n");
 		const unfolded = rawMail.replace(/=\r?\n/g, "");
 		const plain = unfolded.replace(/<[^>]+>/g, " ");
-		let code = plain.match(/account:\s*(\d{6})/)?.[1] ?? "";
+		let code = plain.match(/account:\s*([0-9A-Za-z]{6,})/)?.[1] ?? "";
 		if (!code) {
 			const decoded = Buffer.from(unfolded.replace(/[^A-Za-z0-9+/=\r\n]/g, ""), "base64")
 				.toString("utf8")
 				.replace(/<[^>]+>/g, " ");
-			code = decoded.match(/account:\s*(\d{6})/)?.[1] ?? "";
+			code = decoded.match(/account:\s*([0-9A-Za-z]{6,})/)?.[1] ?? "";
 		}
-		if (!code) code = plain.match(/(?<!\d)(\d{6})(?!\d)/)?.[1] ?? "";
-		expect(code, "the emailed code is readable in: " + plain.slice(0, 400)).toHaveLength(6);
+		if (!code) code = plain.match(/(?<![0-9A-Za-z])([0-9A-Za-z]{12})(?![0-9A-Za-z])/)?.[1] ?? "";
+		expect(code, "the emailed code is readable in: " + plain.slice(0, 400)).toHaveLength(12);
 
 		await page.locator("#delete-code").fill(code);
 		await page.getByRole("button", { name: "Delete my account", exact: true }).first().click();

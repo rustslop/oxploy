@@ -79,7 +79,17 @@
 				}
 			}
 		}
-		return out;
+		// A database list answers every row of its engine whatever environment
+		// was asked, so one database otherwise arrives once per environment and
+		// the options' duplicate values break the form's keyed render (found in
+		// CI: the form froze on Loading… with each_key_duplicate in the console).
+		return out.filter(
+			(service, at) =>
+				out.findIndex(
+					(other) =>
+						other.type === service.type && other.engine === service.engine && other.id === service.id,
+				) === at,
+		);
 	});
 
 	function label(service: ProjectService): string {

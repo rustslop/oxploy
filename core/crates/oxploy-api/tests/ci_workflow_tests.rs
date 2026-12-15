@@ -243,8 +243,10 @@ fn workflow_dispatch_only_selects_the_job_groups() {
             block.iter().any(|line| line.trim().starts_with("if:") && line.contains(group)),
             "the `{job}` job does not honor the `{group}` group of `only`:
 {}",
-            block.join("
-")
+            block.join(
+                "
+"
+            )
         );
     }
 }
@@ -265,7 +267,9 @@ fn coolify_import_proof_job_runs_only_on_manual_dispatch() {
         job_ids(&text)
     );
     assert!(
-        block.iter().any(|line| line.trim().starts_with("if: github.event_name == 'workflow_dispatch'")),
+        block
+            .iter()
+            .any(|line| line.trim().starts_with("if: github.event_name == 'workflow_dispatch'")),
         "the `coolify-import-proof` job must stay manual-only (workflow_dispatch); its block:\n{}",
         block.join("\n")
     );
@@ -304,7 +308,9 @@ fn browser_ssh_job_proves_the_suite_over_ssh_on_manual_dispatch() {
         job_ids(&text)
     );
     assert!(
-        block.iter().any(|line| line.trim().starts_with("if: github.event_name == 'workflow_dispatch'")),
+        block
+            .iter()
+            .any(|line| line.trim().starts_with("if: github.event_name == 'workflow_dispatch'")),
         "the `browser-ssh` job must stay manual-only (workflow_dispatch); its block:\n{}",
         block.join("\n")
     );

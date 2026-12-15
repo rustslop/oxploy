@@ -183,7 +183,15 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 // 581 (master 578 +3): the three P09 test binaries (managed_dns,
 // cloudflare_tunnel, proxy_switch) carry the identity suites' crate-root
 // allowance each, like every other API wire suite.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 581;
+//
+// 584 (581 +3), 2026-12-15 (P18.S01): the two security test files of the
+// review carry the repo-standard test-only expect/unwrap allowance
+// (oxploy-infra/tests/security_p18_tests.rs,
+// oxploy-notifications/tests/security_p18_tests.rs), and
+// ws::container_terminal_ws carries one too_many_arguments allowance:
+// its eight extractors (guard, auth, socket, state, headers, peer,
+// path, query) each carry a concern of their own.
+const ALLOW_ATTRIBUTE_BASELINE: usize = 584;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:

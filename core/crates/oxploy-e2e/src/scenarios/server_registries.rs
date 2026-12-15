@@ -34,6 +34,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let server = env.need("remote server id", env.remote_server())?;
         let node_a = env.node(Node::A)?.clone();
         let node_b = env.node(Node::B)?.clone();
+        // The application deploys as a Swarm service: node B needs its
+        // Swarm before the panel is asked to put one there.
+        crate::docker::init_swarm(&node_b, server.address).await?;
 
         env.section("A registry that refuses anonymous pulls");
         let (registry_addr, volume) = env.start_auth_registry_on_network(HTPASSWD_LINE).await?;

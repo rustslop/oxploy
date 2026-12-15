@@ -16,8 +16,8 @@ use bollard::models::{
     BuildInfo, ContainerCreateBody, ContainerSummaryStateEnum, EndpointSettings, HostConfig, Limit,
     NetworkCreateRequest, NetworkSettings, NetworkingConfig, PortBinding, ServiceSpec,
     ServiceSpecMode, ServiceSpecModeReplicated, SwarmInitRequest, SwarmJoinRequest, Task, TaskSpec,
-    TaskSpecContainerSpec, TaskSpecContainerSpecConfigs, TaskSpecContainerSpecSecrets,
-    TaskSpecPlacement, TaskState,
+    TaskSpecContainerSpec, TaskSpecContainerSpecConfigs, TaskSpecContainerSpecFile,
+    TaskSpecContainerSpecFile1, TaskSpecContainerSpecSecrets, TaskSpecPlacement, TaskState,
 };
 use bollard::query_parameters::{
     AttachContainerOptionsBuilder, BuildImageOptionsBuilder, CreateContainerOptionsBuilder,
@@ -1368,14 +1368,20 @@ pub async fn create_stack_service(
     let StackServiceSpec { secret, config, stack, constraint, args } = spec;
     let secrets = secret.map(|(id, name)| {
         vec![TaskSpecContainerSpecSecrets {
-            file: None,
+            file: Some(TaskSpecContainerSpecFile {
+                name: Some(name.to_owned()),
+                ..TaskSpecContainerSpecFile::default()
+            }),
             secret_id: Some(id.to_owned()),
             secret_name: Some(name.to_owned()),
         }]
     });
     let configs = config.map(|(id, name)| {
         vec![TaskSpecContainerSpecConfigs {
-            file: None,
+            file: Some(TaskSpecContainerSpecFile1 {
+                name: Some(name.to_owned()),
+                ..TaskSpecContainerSpecFile1::default()
+            }),
             runtime: None,
             config_id: Some(id.to_owned()),
             config_name: Some(name.to_owned()),

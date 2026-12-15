@@ -83,12 +83,18 @@ test("Branding uploads and removes a logo, and a reset restores the panel look",
 
 	await page.getByRole("button", { name: "Remove logo" }).click();
 	await expect(page.getByAltText("Logo as uploaded")).toBeHidden({ timeout: 30_000 });
-	await expect.poll(async () => (await publicBranding()).logo_url).toBeNull();
+	// The public read is governor-limited and answers error bodies while
+	// limited, so the polls that read it get a rate-limit window to outlast.
+	await expect
+		.poll(async () => (await publicBranding()).logo_url, { timeout: 60_000 })
+		.toBeNull();
 
 	await page.getByLabel("Name", { exact: true }).fill("E2E Panel");
 	await page.getByRole("button", { name: "Save branding" }).click();
 	await expect(page.getByText("E2E Panel").first()).toBeVisible({ timeout: 30_000 });
-	await expect.poll(async () => (await publicBranding()).app_name).toBe("E2E Panel");
+	await expect
+		.poll(async () => (await publicBranding()).app_name, { timeout: 60_000 })
+		.toBe("E2E Panel");
 
 	await page.getByRole("button", { name: "Reset all branding" }).click();
 	await page.getByLabel("Type reset to confirm").fill("reset");

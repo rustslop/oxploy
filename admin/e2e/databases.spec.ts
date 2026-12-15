@@ -383,7 +383,11 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 
 	// A dump imported from the page: its statements load the extension, make a
 	// table and query it, which pg_stat_statements then lists.
-	await page.getByRole("button", { name: "Import", exact: true }).click({ timeout: 30_000 });
+	// Scoped to the tab bar: the Databases tab's rows carry Import buttons too.
+	await page
+		.locator(".tabs-wrapper")
+		.getByRole("button", { name: "Import", exact: true })
+		.click({ timeout: 30_000 });
 	const dump = [
 		"CREATE EXTENSION IF NOT EXISTS pg_stat_statements;",
 		"CREATE TABLE e2e_items (id integer);",
@@ -398,7 +402,11 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 	await page.getByRole("checkbox", { name: "Replace what the database holds" }).check({
 		timeout: 30_000,
 	});
-	await page.getByRole("button", { name: "Import", exact: true }).last().click({ timeout: 30_000 });
+	await page
+		.locator(".tabs-wrapper")
+		.getByRole("button", { name: "Import", exact: true })
+		.last()
+		.click({ timeout: 30_000 });
 	await expect(page.getByText("Import queued. Its log:")).toBeVisible({ timeout: 60_000 });
 	// The import has run once the statements it made are the ones
 	// pg_stat_statements lists; waiting for them, not for a 200, is what

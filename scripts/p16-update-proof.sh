@@ -20,6 +20,7 @@ check() {
 skip() { echo "SKIP: $1 ($2)"; SKIPN=$((SKIPN+1)); }
 D() { docker "$@"; }
 cleanup() {
+  if [ -n "${LIVELOG_PID:-}" ]; then kill "$LIVELOG_PID" >/dev/null 2>&1 || true; fi
   if [ "${P16_KEEP:-0}" = "1" ]; then echo "KEEP set: leaving stack up"; return; fi
   D compose -p p16inst -f "$WORK/installer-compose.yml" down -v --timeout 10 >/dev/null 2>&1
   D rm -f p16-reg >/dev/null 2>&1
@@ -347,6 +348,11 @@ print("auto-update after PUT:", d)
 sys.exit(0 if d.get("enabled") is True and d.get("window") == sys.argv[2] else 1)
 PY
 check "auto-update reads back enabled with the computed window and timezone" "$?" "$(cat $WORK/auto-after-put.json 2>/dev/null)"
+PANEL_ID=$(D inspect oxploy --format '{{.Id}}' 2>/dev/null || true)
+: > "$WORK/panel-live.log"
+D logs -f "$PANEL_ID" > "$WORK/panel-live.log" 2>/dev/null &
+LIVELOG_PID=$!
+echo "following the panel logs by container id $PANEL_ID (follower pid $LIVELOG_PID) from before enabling, so the scheduled trigger line is captured even though the swap renames and then removes this container"
 PREV_STANDIN_LINES=$(D logs p16-releases 2>/dev/null | wc -l)
 echo "stand-in log lines before enabling: $PREV_STANDIN_LINES; waiting for the scheduled tick (poll cap 12 minutes at 3s cadence, expected at boot+~300s plus the updater run; the updater itself took 14s in run 49445202516, so the panel log is grepped every iteration before the container swap replaces it)..."
 SCHED_OK=1
@@ -372,6 +378,13 @@ while [ $n -lt 240 ]; do
   fi
   n=$((n+1)); sleep 3
 done
+kill "$LIVELOG_PID" >/dev/null 2>&1 || true
+sleep 1
+if grep -a -q -E "started an update of itself|an update of the panel was started" "$WORK/panel-live.log"; then
+  LOGFOUND=0
+  echo "panel live-log trigger lines (captured by container id, before the swap removed that container):"
+  grep -a -E "started an update of itself|an update of the panel was started" "$WORK/panel-live.log" | head -n 4
+fi
 check "scheduled pass started an update on its own (automatic=true to localhost:20063/oxploy:v9.9.9, no manual POST /settings/update-server in this phase)" "$SCHED_OK" "last poll info=$info; status-before=$(cat $WORK/status-before-sched.json 2>/dev/null); panel log: $(D logs --tail 20 oxploy 2>&1 | tail -n 8); stand-in log: $(D logs --tail 20 p16-releases 2>&1 | tail -n 8)"
 python3 - "$WORK/sched-status.json" "$BOOT_EPOCH" "$PREV_STARTED" <<'PY'
 import json, sys

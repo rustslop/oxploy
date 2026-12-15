@@ -217,6 +217,43 @@ fn ci_has_the_six_jobs_the_pr_checks_surface_reports() {
     }
 }
 
+/// P18.S10 / REL-008: the real-Coolify import proof runs only on manual
+/// dispatch (the test bed is too small for Coolify's PHP-FPM), through
+/// `scripts/coolify-import-proof.sh`, from a panel built in the same job
+/// so the importer under test is this tree's, not a published image's.
+#[test]
+fn coolify_import_proof_job_runs_only_on_manual_dispatch() {
+    let text = workflow_text();
+    let lines: Vec<&str> = text.lines().collect();
+    let block = job_block(&lines, "coolify-import-proof");
+    assert!(
+        !block.is_empty(),
+        ".github/workflows/ci.yml has no `coolify-import-proof` job; the P18.S10 real-Coolify \
+         proof would have nowhere to run.\nJobs currently defined: {:?}",
+        job_ids(&text)
+    );
+    assert!(
+        block.iter().any(|line| line.trim() == "if: github.event_name == 'workflow_dispatch'"),
+        "the `coolify-import-proof` job must stay manual-only (workflow_dispatch); its block:\n{}",
+        block.join("\n")
+    );
+    let commands = job_run_commands(&text, "coolify-import-proof");
+    assert!(
+        commands.iter().any(|cmd| cmd == "bash scripts/coolify-import-proof.sh"),
+        "the `coolify-import-proof` job must run `bash scripts/coolify-import-proof.sh`.\n\
+         Run commands: {commands:?}"
+    );
+    assert!(
+        commands.iter().any(|cmd| cmd == "cargo build -p oxploy-cli"),
+        "the `coolify-import-proof` job must build this tree's panel (`cargo build -p oxploy-cli`) \
+         before the script, so the proof exercises this branch's importer.\nRun commands: {commands:?}"
+    );
+    assert!(
+        repo_root().join("scripts/coolify-import-proof.sh").is_file(),
+        "scripts/coolify-import-proof.sh is not in the tree, so the job runs nothing"
+    );
+}
+
 #[test]
 fn check_job_runs_fmt_and_clippy_with_deny_warnings() {
     let commands = run_commands(&workflow_text());

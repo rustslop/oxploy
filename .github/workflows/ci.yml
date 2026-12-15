@@ -236,6 +236,59 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/p16-update-proof.sh
 
+  # P18.S10 / REL-008 proof on a real Coolify (workflow_dispatch only):
+  # a published Coolify v4 stack seeded through its own API, then this
+  # branch's panel (built here, on the runner Docker daemon with Swarm,
+  # like the bench job) previews and imports it with deploy=true, and the
+  # script asserts the app deployment is done, the Postgres answers, and
+  # the source is unchanged. The 2.4 GB test-bed VM OOM-killed Coolify's
+  # PHP-FPM in the 2026-12-14 attempt; this job is the runner with more
+  # memory. Script: scripts/coolify-import-proof.sh.
+  coolify-import-proof:
+    name: coolify import proof (manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+      - name: Build the panel
+        working-directory: core
+        run: cargo build -p oxploy-cli
+      - name: Run the Coolify import proof
+        run: bash scripts/coolify-import-proof.sh
+      - name: Upload the proof logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coolify-import-proof-logs
+          path: /tmp/coolify-import-proof.*/**/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
   # P01.S05: the browser suite on every pull request. `bunx playwright test`
   # starts the E2E stack itself, through `just e2e --stack`: the same
   # throwaway Docker-in-Docker host as the scenarios, held up for the specs

@@ -516,19 +516,19 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
             env.container_logs("tls-libsql-replica-tls", 20).await.unwrap_or_default();
         env.is("the replica listener logs (diagnostic)", false, || listener_logs);
         let cert_path = env.data_dir().join("databases/tls-libsql/tls/server.crt");
-        let cert_sans = std::process::Command::new("openssl")
+        let cert_sans = match std::process::Command::new("openssl")
             .args(["x509", "-in"])
             .arg(&cert_path)
             .args(["-noout", "-subject", "-ext", "subjectAltName"])
             .output()
-            .map(|out| {
-                format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                )
-            })
-            .unwrap_or_else(|error| format!("openssl unavailable: {error}"));
+        {
+            Ok(out) => format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+            Err(error) => format!("openssl unavailable: {error}"),
+        };
         env.is("the primary certificate names (diagnostic)", false, || cert_sans);
         let probe = env
             .run_once(

@@ -536,3 +536,77 @@ async fn managed_dns_a_pass_begun_for_a_stale_address_never_puts_the_record_back
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].get("content").and_then(Value::as_str), Some("1.2.3.30"), "{got:?}");
 }
+
+#[tokio::test]
+async fn domain_connect_url_is_signed_for_the_zone() {
+    use base64::Engine as _;
+
+    if common::skip_without_database().await {
+        return;
+    }
+    let mut fx = fixture().await;
+    let (status, created) = create_domain(&fx, "app.example.com").await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let domain_id = created.get("id").and_then(Value::as_str).unwrap().to_owned();
+
+    // A throwaway RSA key, generated here and set on this state, the way
+    // `OXPLOY_DOMAIN_CONNECT_*` sets it for a whole process at startup.
+    let dir = tempfile::tempdir().unwrap();
+    let key_path = dir.path().join("dc.pem");
+    let generated = std::process::Command::new("openssl")
+        .args(["genrsa", "-out"])
+        .arg(&key_path)
+        .arg("2048")
+        .output()
+        .unwrap();
+    assert!(generated.status.success(), "openssl genrsa failed");
+    let pem = std::fs::read_to_string(&key_path).unwrap();
+    fx.state.set_domain_connect("dc-provider.example.com", &pem);
+    let (status, answer) = call(
+        &fx.state,
+        "GET",
+        &format!("/domains/{domain_id}/domain-connect"),
+        Some(&fx.token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer.get("available").and_then(Value::as_bool), Some(true), "{answer}");
+    let url = answer.get("url").and_then(Value::as_str).unwrap_or_default();
+    assert!(
+        url.contains("/services/hosting/apply?domain=example.com&host=app&ip=1.2.3.4&"),
+        "{url}"
+    );
+    assert!(url.contains("&key=_dcpubkeyv1&"), "{url}");
+    let decoded = url::form_urlencoded::parse(url.split('?').nth(1).unwrap_or_default().as_bytes())
+        .find(|(k, _)| k == "sig")
+        .map(|(_, v)| v.into_owned())
+        .unwrap();
+    let sig = base64::engine::general_purpose::STANDARD.decode(&decoded).unwrap();
+    let sig_path = dir.path().join("sig.bin");
+    std::fs::write(&sig_path, &sig).unwrap();
+    let pub_path = dir.path().join("pub.pem");
+    let pub_out = std::process::Command::new("openssl")
+        .args(["rsa", "-in"])
+        .arg(&key_path)
+        .args(["-pubout", "-out"])
+        .arg(&pub_path)
+        .output()
+        .unwrap();
+    assert!(pub_out.status.success(), "openssl rsa -pubout failed");
+    let data_path = dir.path().join("data.txt");
+    std::fs::write(&data_path, "domain=example.com&host=app&ip=1.2.3.4").unwrap();
+    let verified = std::process::Command::new("openssl")
+        .args(["dgst", "-sha256", "-verify"])
+        .arg(&pub_path)
+        .arg("-signature")
+        .arg(&sig_path)
+        .arg(&data_path)
+        .output()
+        .unwrap();
+    assert!(
+        verified.status.success(),
+        "signature did not verify: {}",
+        String::from_utf8_lossy(&verified.stdout)
+    );
+}

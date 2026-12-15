@@ -8,7 +8,7 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
-use super::steps::{accepted, compose_json, deploy_compose, project};
+use super::steps::{accepted, compose_json, compose_log_text, deploy_compose, project};
 use crate::Failure;
 use crate::env::Env;
 use crate::nodes::Node;
@@ -24,7 +24,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "compose_content": "services:\n  web:\n    image: busybox:1.37\n    command: [\"sleep\", \"100000\"]\n",
         })).await?;
         let status = deploy_compose(env, &api, &stack, 90).await?;
-        env.eq("the remote stack deploys", status.as_str(), "done");
+        let deploy_log = compose_log_text(&api, &stack).await.unwrap_or_default();
+        env.is("the remote stack deploys", status == "done", || {
+            format!("status {status}; log: {deploy_log:.600}")
+        });
         env.assert_only_on("remotestack-web", Node::B).await?;
         let node_b = env.node(Node::B)?.clone();
         let before = crate::docker::container_id(&node_b, "remotestack-web").await?;

@@ -86,6 +86,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 region: "us-east-1".to_owned(),
                 endpoint: s3.clone(),
                 organization_id: organization,
+
+                provider: None,
             })
             .await
             .map(|answer| answer.id),
@@ -101,6 +103,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 schedule: Some("0 3 * * *".to_owned()),
                 retention: Some(3),
                 destination_id: Some(destination),
+
+                wal_archiving: None,
+                replica_destination_id: None,
+                service_name: None,
+                compression_cpu_percentage: None,
             })
             .await
             .map(|answer| answer.id),

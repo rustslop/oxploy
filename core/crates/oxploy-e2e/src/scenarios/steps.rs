@@ -1526,6 +1526,370 @@ pub async fn ensure_cloudflared_fake(docker: &bollard::Docker) -> Result<(), Fai
     Ok(())
 }
 
+// ---- Steps the backup scenarios share (P08) ----
+
+/// The organization of the first project, whose id destinations carry.
+pub async fn organization_of(api: &ApiClient) -> Result<String, Failure> {
+    Ok(api
+        .list_projects()
+        .await?
+        .data
+        .into_iter()
+        .next()
+        .map_or_default(|project| project.organization_id))
+}
+
+/// Whether `text` ends with `suffix`, ignoring case: S3 keys are file
+/// names, and an extension comparison is not a case-sensitive one.
+#[must_use]
+pub fn has_suffix_ignore_case(text: &str, suffix: &str) -> bool {
+    text.len() >= suffix.len() && text[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
+/// The identifier of the project's first environment.
+pub async fn environment_of(api: &ApiClient, project: &str) -> Result<String, Failure> {
+    Ok(api.environments(project).await?.data.into_iter().next().map_or_default(|e| e.id))
+}
+
+/// Make a bucket on the S3 server, waiting for the server to answer first.
+///
+/// # Errors
+///
+/// When the S3 server never answers.
+pub async fn make_bucket(env: &Env, bucket: &str) -> Result<(), Failure> {
+    let http = env.http();
+    let s3 = env.s3_url();
+    let up = env.wait_for(20, Duration::from_secs(2), || s3_answers(&http, &s3)).await;
+    if !up {
+        return Err(Failure::new(format!("nothing answered on {s3} within 40 seconds")));
+    }
+    let _ = http.put(format!("{s3}/{bucket}")).timeout(Duration::from_secs(5)).send().await;
+    Ok(())
+}
+
+/// Create a destination on the harness S3 server, in a bucket made for it.
+///
+/// # Errors
+///
+/// When the bucket or the destination could not be made.
+pub async fn s3_destination(
+    env: &Env,
+    api: &ApiClient,
+    name: &str,
+    bucket: &str,
+    provider: Option<&str>,
+) -> Result<String, Failure> {
+    make_bucket(env, bucket).await?;
+    let organization = organization_of(api).await?;
+    env.need_id(
+        "destination id",
+        api.create_destination(&crate::api::CreateDestination {
+            name: name.to_owned(),
+            provider: provider.map(ToOwned::to_owned),
+            access_key: "any".to_owned(),
+            secret_access_key: "any".to_owned(),
+            bucket: bucket.to_owned(),
+            region: "us-east-1".to_owned(),
+            endpoint: env.s3_url(),
+            organization_id: organization,
+        })
+        .await
+        .map(|answer| answer.id),
+    )
+}
+
+/// Deploy a managed Postgres named `name` (user and database `app`), with
+/// the image `image` where one is given, and wait until it answers queries.
+///
+/// # Errors
+///
+/// When the database could not be created, deployed or reached.
+pub async fn deploy_postgres(
+    env: &mut Env,
+    api: &ApiClient,
+    environment: &str,
+    name: &str,
+    image: Option<&str>,
+) -> Result<String, Failure> {
+    let id = match image {
+        None => env.need_id(
+            "postgres id",
+            api.create_database(
+                DatabaseKind::Postgres,
+                &CreateDatabase {
+                    name: name.to_owned(),
+                    app_name: name.to_owned(),
+                    database_name: Some("app".to_owned()),
+                    database_user: Some("app".to_owned()),
+                    database_password: DB_PASSWORD.to_owned(),
+                    environment_id: environment.to_owned(),
+                    ..CreateDatabase::default()
+                },
+            )
+            .await
+            .map(|answer| answer.id),
+        )?,
+        Some(image) => {
+            let response = api
+                .post(
+                    "postgres",
+                    serde_json::json!({
+                        "name": name,
+                        "app_name": name,
+                        "database_name": "app",
+                        "database_user": "app",
+                        "database_password": DB_PASSWORD,
+                        "environment_id": environment,
+                        "docker_image": image,
+                    }),
+                )
+                .await?;
+            env.need_id("postgres id", response.decode::<crate::api::Id>().map(|answer| answer.id))?
+        }
+    };
+    let response = api.deploy_database(DatabaseKind::Postgres, &id, DATABASE_DEPLOY).await?;
+    env.is("managed Postgres deploys", matches!(response.code(), 200 | 202), || response.problem());
+    let ready = env.wait_for(120, Duration::from_secs(3), || pg_ready(env, name)).await;
+    env.is("the database takes a connection and answers a query", ready, || {
+        String::from("psql did not answer 'select 1' within 6 minutes")
+    });
+    Ok(id)
+}
+
+/// Create a database of an engine the typed client does not name
+/// (`clickhouse`, `sqlite`, `postgis`, `timescaledb`), deploy it, and answer
+/// its id. The caller waits for the engine itself to answer.
+///
+/// # Errors
+///
+/// When the database could not be created or its deploy was not accepted.
+pub async fn deploy_engine(
+    api: &ApiClient,
+    slug: &str,
+    body: serde_json::Value,
+) -> Result<String, Failure> {
+    let response = api.post(slug, body).await?;
+    let id =
+        response.decode::<crate::api::Id>().map_err(|e| Failure::new(format!("{slug}: {e}")))?.id;
+    let response = api
+        .post(&format!("{slug}/{id}/deploy"), serde_json::json!({}))
+        .await
+        .map_err(|e| Failure::new(format!("deploy {slug} {id}: {e}")))?;
+    if !matches!(response.code(), 200 | 202 | 204) {
+        return Err(Failure::new(format!("deploy of {slug}: {}", response.problem())));
+    }
+    Ok(id)
+}
+
+/// The status of one deployment, `running` while its job runs.
+///
+/// # Errors
+///
+/// When the deployment cannot be read.
+pub async fn deployment_status(api: &ApiClient, deployment_id: &str) -> Result<String, Failure> {
+    let value =
+        api.get(&format!("deployments/{deployment_id}")).await?.decode::<serde_json::Value>()?;
+    Ok(value["status"].as_str().unwrap_or_default().to_owned())
+}
+
+/// Wait until a deployment is no longer running; `timeout` when it never got
+/// there. Four minutes, three seconds apart.
+pub async fn wait_deployment(api: &ApiClient, deployment_id: &str) -> String {
+    for _ in 0..80 {
+        match deployment_status(api, deployment_id).await {
+            Ok(status) if !status.is_empty() && status != "running" => return status,
+            _ => sleep(Duration::from_secs(3)).await,
+        }
+    }
+    "timeout".to_owned()
+}
+
+/// The log of one deployment, as `GET /deployments/{id}/logs` reads it.
+///
+/// # Errors
+///
+/// When the deployment log cannot be read.
+pub async fn deployment_logs(api: &ApiClient, deployment_id: &str) -> Result<String, Failure> {
+    let value = api
+        .get(&format!("deployments/{deployment_id}/logs"))
+        .await?
+        .decode::<serde_json::Value>()?;
+    Ok(value["logs"].as_str().unwrap_or_default().to_owned())
+}
+
+/// The execution history of one backup, newest first, as JSON rows.
+///
+/// # Errors
+///
+/// When the history cannot be read.
+pub async fn backup_executions(
+    api: &ApiClient,
+    backup_id: &str,
+) -> Result<Vec<serde_json::Value>, Failure> {
+    let page = api
+        .get(&format!("backups/{backup_id}/executions"))
+        .await?
+        .decode::<crate::api::Page<serde_json::Value>>()?;
+    Ok(page.data)
+}
+
+/// Wait until the newest execution of a backup is no longer queued or running,
+/// and answer that row. `None` when it never got there.
+pub async fn wait_execution(api: &ApiClient, backup_id: &str) -> Option<serde_json::Value> {
+    for _ in 0..60 {
+        if let Ok(rows) = backup_executions(api, backup_id).await
+            && let Some(newest) = rows.first()
+        {
+            let status = newest["status"].as_str().unwrap_or_default();
+            if !matches!(status, "queued" | "running" | "cancel_requested") {
+                return Some(newest.clone());
+            }
+        }
+        sleep(Duration::from_secs(3)).await;
+    }
+    None
+}
+
+/// Every key under `prefix` in `bucket`, every page of the listing: the
+/// harness S3 server needs no signing for a list, as the bucket creation
+/// shows. Keys are the plain ASCII the scenarios write.
+pub async fn s3_keys(http: &reqwest::Client, s3: &str, bucket: &str, prefix: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut marker = String::new();
+    for _ in 0..20 {
+        let query = if marker.is_empty() {
+            format!("prefix={prefix}")
+        } else {
+            format!("prefix={prefix}&marker={marker}")
+        };
+        let Ok(response) = http.get(format!("{s3}/{bucket}?{query}")).send().await else {
+            break;
+        };
+        let Ok(xml) = response.text().await else { break };
+        let mut page: Vec<String> = Vec::new();
+        let mut rest = xml.as_str();
+        while let Some(start) = rest.find("<Key>") {
+            let after = &rest[start + 5..];
+            let Some(end) = after.find("</Key>") else { break };
+            page.push(after[..end].to_owned());
+            rest = &after[end..];
+        }
+        if page.is_empty() {
+            break;
+        }
+        if let Some(last) = page.last() {
+            marker.clone_from(last);
+        }
+        let fresh: Vec<String> = page.iter().filter(|key| !keys.contains(*key)).cloned().collect();
+        keys.extend(fresh);
+        if !xml.contains("<IsTruncated>true</IsTruncated>") {
+            break;
+        }
+    }
+    keys.sort();
+    keys
+}
+
+/// Put one small object in a bucket, unsigned, as the bucket itself was made.
+///
+/// # Errors
+///
+/// When the S3 server does not take the object.
+pub async fn put_object(
+    http: &reqwest::Client,
+    s3: &str,
+    bucket: &str,
+    key: &str,
+    body: &[u8],
+) -> Result<(), Failure> {
+    let response = http
+        .put(format!("{s3}/{bucket}/{key}"))
+        .body(body.to_vec())
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| Failure::new(format!("put {key}: {e}")))?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err(Failure::new(format!("put {key} answered {}", response.status())))
+    }
+}
+
+/// The docker volume whose name ends with `suffix`, once it exists.
+pub async fn find_volume(env: &Env, suffix: &str) -> Option<String> {
+    for _ in 0..20 {
+        if let Ok(volumes) = env.volume_names().await
+            && let Some(volume) = volumes.iter().find(|volume| volume.ends_with(suffix))
+        {
+            return Some(volume.clone());
+        }
+        sleep(Duration::from_secs(3)).await;
+    }
+    None
+}
+
+/// A raw compose stack named `name` with one `alpine` service `web` holding
+/// the named volume `data` at `/data`, deployed. Answers the compose id, the
+/// docker volume name, and writes `42` to `/data/keeps.txt`.
+///
+/// # Errors
+///
+/// When the stack could not be made, deployed, or written to.
+pub async fn compose_with_volume(
+    env: &mut Env,
+    api: &ApiClient,
+    project: &str,
+    name: &str,
+) -> Result<(String, String), Failure> {
+    let stack = env.need_id(
+        "compose id",
+        api.create_compose(&crate::api::CreateCompose {
+            name: name.to_owned(),
+            project_id: project.to_owned(),
+            compose_source_type: Some("raw".to_owned()),
+
+            server_id: None,
+        })
+        .await
+        .map(|answer| answer.id),
+    )?;
+    let text = "services:\n  web:\n    image: alpine:latest\n    command: [\"sleep\", \"infinity\"]\n    volumes:\n      - data:/data\nvolumes:\n  data:\n";
+    let response = api
+        .update_compose(&stack, &crate::api::UpdateCompose { compose_content: text.to_owned() })
+        .await?;
+    accepted("compose text", &response)?;
+    let response = api.deploy_compose(&stack).await?;
+    accepted("compose deploy", &response)?;
+    let status = env.wait_deploy(DeploymentKind::Compose, &stack, 40).await?;
+    env.eq("the stack deploys", status.as_str(), "done");
+    let volume = env.need("volume", find_volume(env, "_data").await)?;
+    let written = env
+        .wait_for(10, Duration::from_secs(3), || async {
+            env.exec_in(
+                name,
+                &[],
+                &["sh", "-c", "printf '42\\n' > /data/keeps.txt && sha256sum /data/keeps.txt"],
+            )
+            .await
+            .is_ok_and(|result| result.succeeded())
+        })
+        .await;
+    env.is("a file is written into the volume", written, || String::from("exec wrote nothing"));
+    Ok((stack, volume))
+}
+
+/// The sha256 of `/data/keeps.txt` in the stack named `name`, as the file
+/// holds it now.
+///
+/// # Errors
+///
+/// When the file cannot be read in the container.
+pub async fn volume_file_sha(env: &Env, name: &str) -> Result<String, Failure> {
+    let result = env.exec_in(name, &[], &["sh", "-c", "sha256sum /data/keeps.txt"]).await?;
+    Ok(result.stdout.split_whitespace().next().unwrap_or_default().to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

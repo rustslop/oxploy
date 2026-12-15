@@ -321,6 +321,11 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                               address other machines reach exposes its admin console to them, in \
                               front of a privileged Docker host",
             },
+            RuntimeEnvVar {
+                name: "OXPLOY_E2E_SOAK_MINUTES",
+                default: "30",
+                description: "How many minutes the soak scenario loops (P18.S04); 1440 on the test bed",
+            },
         ],
     ),
     (

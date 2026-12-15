@@ -5,7 +5,6 @@
 //! `proxy_switch_routes` in the E2E runner.)
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, dead_code)]
-#[allow(dead_code)]
 #[path = "common/mod.rs"]
 mod common;
 

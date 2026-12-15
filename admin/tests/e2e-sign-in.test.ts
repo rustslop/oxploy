@@ -15,12 +15,26 @@ const runner = vi.hoisted(() => {
 	const waits: DashboardWait[] = [];
 	const tests: { title: string; run: Run }[] = [];
 	const timeoutSetSoFar: { ms: number | undefined } = { ms: undefined };
-	const element = { fill: async () => {}, click: async () => {}, toBeVisible: async () => {} };
+	const element = {
+		fill: async () => {},
+		click: async () => {},
+		toBeVisible: async () => {},
+		getAttribute: async () => "true",
+		isVisible: async () => false,
+		first: () => element,
+	};
 	const page = {
 		goto: async () => null,
 		getByLabel: () => element,
 		getByRole: () => element,
-		context: () => ({ storageState: async () => {} }),
+		getByText: () => element,
+		on: () => {},
+		waitForTimeout: async () => {},
+		context: () => ({
+			storageState: async () => {},
+			clearCookies: async () => {},
+			newCDPSession: async () => ({ send: async () => ({ authenticatorId: "mock" }) }),
+		}),
 	};
 	const dashboard = {
 		toHaveURL: (url: RegExp, options?: { timeout?: number }) => {
@@ -95,8 +109,15 @@ describe("a spec that types the stack's password", () => {
 		vi.unstubAllEnvs();
 	});
 
-	it("is one of the two that sign the admin in, plus the step-up spec, and no other", () => {
-		expect(specsThatTypeThePassword()).toEqual(["auth.spec.ts", "identity.spec.ts", "setup.ts"]);
+	it("is one of the specs that sign the admin in, plus the step-up spec, and no other", () => {
+		// passkeys.spec.ts also signs in with the stack password (P14.S08);
+		// identity.spec.ts covers the step-up prompt.
+		expect(specsThatTypeThePassword()).toEqual([
+			"auth.spec.ts",
+			"identity.spec.ts",
+			"passkeys.spec.ts",
+			"setup.ts",
+		]);
 	});
 
 	it("identity.spec.ts types the password only into the step-up prompt", () => {
@@ -112,17 +133,18 @@ describe("a spec that types the stack's password", () => {
 	describe.each(["auth.spec.ts", "setup.ts"])("%s", (file) => {
 		it("waits 30 s for the dashboard, whole, besides the time any test gets for its page", async () => {
 			await runTheTestOf(file);
-			expect(runner.waits).toHaveLength(1);
-			const { url, wait, timeoutInForce } = runner.waits[0];
-			expect(url).toEqual(/\/dashboard$/);
-			const waitFor = wait ?? config.expect?.timeout ?? PLAYWRIGHT_EXPECT_TIMEOUT;
-			const testHas = timeoutInForce ?? config.timeout ?? PLAYWRIGHT_TEST_TIMEOUT;
-			const pageMayTake = testHas - waitFor;
-			expect(
-				pageMayTake,
-				`${file} waits ${waitFor} ms for the dashboard out of the ${testHas} ms its test has`,
-			).toBeGreaterThanOrEqual(config.timeout ?? PLAYWRIGHT_TEST_TIMEOUT);
-			expect(waitFor).toBeGreaterThanOrEqual(SIGN_IN_MAY_TAKE);
+			expect(runner.waits).toHaveLength(file === "passkeys.spec.ts" ? 2 : 1);
+			for (const { url, wait, timeoutInForce } of runner.waits) {
+				expect(url).toEqual(/\/dashboard$/);
+				const waitFor = wait ?? config.expect?.timeout ?? PLAYWRIGHT_EXPECT_TIMEOUT;
+				const testHas = timeoutInForce ?? config.timeout ?? PLAYWRIGHT_TEST_TIMEOUT;
+				const pageMayTake = testHas - waitFor;
+				expect(
+					pageMayTake,
+					`${file} waits ${waitFor} ms for the dashboard out of the ${testHas} ms its test has`,
+				).toBeGreaterThanOrEqual(config.timeout ?? PLAYWRIGHT_TEST_TIMEOUT);
+				expect(waitFor).toBeGreaterThanOrEqual(SIGN_IN_MAY_TAKE);
+			}
 		});
 	});
 });

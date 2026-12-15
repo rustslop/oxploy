@@ -612,6 +612,9 @@ pub mod schemas {
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct BackupResponse {
         pub app_name: String,
+        #[doc = "CPU percentage the dump compression may use (BAK-017); `None` is unbounded."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub compression_cpu_percentage: Option<i64>,
         pub database: String,
         pub database_type: String,
         pub destination_id: String,

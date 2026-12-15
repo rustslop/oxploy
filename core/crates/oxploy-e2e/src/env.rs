@@ -848,6 +848,15 @@ impl Env {
         Ok(crate::docker::inventory(self.dd()?).await?.named(needle))
     }
 
+    /// The names of every named volume on the host.
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway Docker host cannot be asked.
+    pub async fn volume_names(&self) -> Result<Vec<String>, Failure> {
+        Ok(crate::docker::inventory(self.dd()?).await?.volumes)
+    }
+
     /// Ask [`Env::objects_named`] until nothing carries `needle`, or `rounds`
     /// times, two seconds apart. Returns what is left in the end: Swarm
     /// removes a service's containers a moment after the service.
@@ -1389,6 +1398,63 @@ impl Env {
         self.note_started(&s3);
         self.s3 = Some(required_port(&s3, S3_PORT)?);
         Ok(())
+    }
+
+    /// Start a Keycloak container on the host daemon (P14.S06), for the
+    /// `saml_keycloak` scenario: same published-port pattern as the
+    /// postgres and s3 containers, torn down with the run by label.
+    /// Returns the base URL the runner reaches it at (`http://127.0.0.1:<port>`).
+    ///
+    /// # Errors
+    ///
+    /// When the image cannot be pulled or the container cannot be started.
+    pub(crate) async fn start_keycloak(&self) -> Result<String, Failure> {
+        let docker = self.host()?.clone();
+        let image = env_or("OXPLOY_E2E_IMAGE_KEYCLOAK", "quay.io/keycloak/keycloak:26.3.2");
+        let container = crate::docker::start(
+            &docker,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "keycloak",
+                image: &image,
+                env: vec![
+                    "KC_BOOTSTRAP_ADMIN_USERNAME=admin".to_owned(),
+                    "KC_BOOTSTRAP_ADMIN_PASSWORD=keycloak-admin-p14".to_owned(),
+                    "KC_HOSTNAME_STRICT=false".to_owned(),
+                    "KC_HTTP_ENABLED=true".to_owned(),
+                    "KC_HEALTH_ENABLED=true".to_owned(),
+                ],
+                cmd: vec!["start-dev".to_owned()],
+                privileged: false,
+                binds: Vec::new(),
+                ports: vec![8080],
+                network: None,
+                static_ip: None,
+                fixed_ports: false,
+            },
+        )
+        .await?;
+        self.note_started(&container);
+        let addr = required_port(&container, 8080)?;
+        let base = format!("http://{addr}");
+        // Wait until the realm endpoint answers (the health endpoints are
+        // not enabled by default); on timeout the container's own log tail
+        // is the failure message, which is how the 2026-12-14 CI run failed
+        // opaquely when Keycloak never came up.
+        for _ in 0..150 {
+            if let Ok(reply) = self.http.get(format!("{base}/realms/master")).send().await
+                && reply.status().is_success()
+            {
+                return Ok(base);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        let tail = crate::docker::logs(&docker, &container.name, 40)
+            .await
+            .unwrap_or_else(|e| format!("(no container log: {e})"));
+        Err(Failure::new(format!(
+            "keycloak never answered {base}/realms/master; last log lines:\n{tail}"
+        )))
     }
 
     /// Bring node B up on the test network: a second Docker-in-Docker host
@@ -2041,7 +2107,12 @@ impl Env {
             "--data-dir".to_owned(),
             self.data_dir.display().to_string(),
             "--admin-url".to_owned(),
-            self.url(),
+            // The panel's public URL by name, not number: links it builds
+            // (invites, resets) and the WebAuthn RP origin (passkeys,
+            // P14.S08) must match the origin browsers sign in at, and an
+            // IP-literal RP ID is rejected (register/start 500). The server
+            // binds loopback on this port either way.
+            format!("http://localhost:{}", self.api_port),
         ];
         if let Some(admin_dir) = &self.options.admin_dir {
             args.extend(["--admin-dir".to_owned(), admin_dir.display().to_string()]);

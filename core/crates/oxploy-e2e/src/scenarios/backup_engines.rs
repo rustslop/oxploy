@@ -298,6 +298,11 @@ async fn run_engine(
             schedule: Some(if engine.scheduled { "* * * * *" } else { "0 3 * * *" }.to_owned()),
             retention: Some(3),
             destination_id: Some(destination.to_owned()),
+
+            wal_archiving: None,
+            replica_destination_id: None,
+            service_name: None,
+            compression_cpu_percentage: None,
         })
         .await
         .map(|a| a.id),
@@ -499,6 +504,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 region: "us-east-1".to_owned(),
                 endpoint: s3.clone(),
                 organization_id: organization,
+
+                provider: None,
             })
             .await
             .map(|a| a.id),

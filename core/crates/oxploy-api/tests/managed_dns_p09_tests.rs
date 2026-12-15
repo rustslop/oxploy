@@ -4,7 +4,6 @@
 //! the fake provider, through the real HTTP surface on real Postgres.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, dead_code)]
-#[allow(dead_code)]
 #[path = "common/mod.rs"]
 mod common;
 

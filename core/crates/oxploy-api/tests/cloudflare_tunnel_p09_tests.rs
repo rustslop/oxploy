@@ -8,7 +8,6 @@
 //! stored (no connector was ever started).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, dead_code)]
-#[allow(dead_code)]
 #[path = "common/mod.rs"]
 mod common;
 

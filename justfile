@@ -152,49 +152,7 @@ e2e *scenarios:
             dir="$(dirname "$OXPLOY_E2E_ADMIN_DIR")"
             name="$(basename "$OXPLOY_E2E_ADMIN_DIR")"
             tar -C "$dir" -c "$name" | $OXPLOY_E2E_SSH "rm -rf '$OXPLOY_E2E_ADMIN_DIR' && mkdir -p '$dir' && tar -C '$dir' -x"
-            fifo_dir="$(mktemp -d)"
-            trap 'rm -rf "$fifo_dir"' EXIT
-            fifo="$fifo_dir/in"
-            mkfifo "$fifo"
-            exec 3<>"$fifo"
-            exec 4>"$fifo"
-            exec 5<"$fifo"
-            exec 3>&-
-            rm -rf "$fifo_dir"
-            stopped=0
-            feeder_pid=""
-            stop_remote() {
-                stopped=1
-                if [ -n "$feeder_pid" ]; then
-                    kill "$feeder_pid" 2>/dev/null || true
-                fi
-            }
-            trap stop_remote TERM INT
-            exec 6<&0
-            cat <&6 >&4 2>/dev/null 4>&- 5>&- 6<&- &
-            feeder_pid=$!
-            exec 4>&- 6<&-
-            if [ "$stopped" = 1 ]; then
-                kill "$feeder_pid" 2>/dev/null || true
-            fi
-            set -m
-            $OXPLOY_E2E_SSH "env$settings OXPLOY_BIN='$OXPLOY_BIN' '$runner' {{scenarios}}" <&5 5>&- &
-            ssh_pid=$!
-            set +m
-            exec 5>&-
-            status=0
-            while true; do
-                set +e
-                wait "$ssh_pid"
-                status=$?
-                set -e
-                if ! kill -0 "$ssh_pid" 2>/dev/null; then
-                    break
-                fi
-            done
-            kill "$feeder_pid" 2>/dev/null || true
-            wait "$feeder_pid" 2>/dev/null || true
-            exit "$status"
+            exec bash scripts/e2e-ssh-stack.sh "$runner" "$OXPLOY_BIN" "$settings" {{scenarios}}
         fi
         exec $OXPLOY_E2E_SSH "env$settings OXPLOY_BIN='$OXPLOY_BIN' '$runner' {{scenarios}}"
     fi

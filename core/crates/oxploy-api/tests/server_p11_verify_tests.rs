@@ -3579,7 +3579,10 @@ async fn p11d_transfer_body() {
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target_url = format!("http://{}", listener.local_addr().unwrap());
-    let target_app = routers::build_api_v1(&target).with_state(target.clone());
+    // Nested under /api/v1 as the real server mounts it: the transfer
+    // job's client addresses the target at /api/v1/servers/import.
+    let target_app = axum::Router::new()
+        .nest("/api/v1", routers::build_api_v1(&target).with_state(target.clone()));
     let server_task = tokio::spawn(async move {
         let _ = axum::serve(
             listener,

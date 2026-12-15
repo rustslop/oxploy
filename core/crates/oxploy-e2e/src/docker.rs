@@ -1370,7 +1370,9 @@ pub async fn create_stack_service(
         vec![TaskSpecContainerSpecSecrets {
             file: Some(TaskSpecContainerSpecFile {
                 name: Some(name.to_owned()),
-                ..TaskSpecContainerSpecFile::default()
+                uid: Some("0".to_owned()),
+                gid: Some("0".to_owned()),
+                mode: Some(0o444),
             }),
             secret_id: Some(id.to_owned()),
             secret_name: Some(name.to_owned()),
@@ -1380,7 +1382,9 @@ pub async fn create_stack_service(
         vec![TaskSpecContainerSpecConfigs {
             file: Some(TaskSpecContainerSpecFile1 {
                 name: Some(name.to_owned()),
-                ..TaskSpecContainerSpecFile1::default()
+                uid: Some("0".to_owned()),
+                gid: Some("0".to_owned()),
+                mode: Some(0o444),
             }),
             runtime: None,
             config_id: Some(id.to_owned()),

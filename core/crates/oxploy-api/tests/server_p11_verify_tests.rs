@@ -14,11 +14,16 @@ use serde_json::{Value, json};
 
 const AUTH_TOKEN: &str = "test-session-token-for-p11-verify-tests";
 
+/// A valid ULID, as a real user id is: `resolve_auth_context_from_db`
+/// replaces an unparseable id with a fresh ULID on every request, so a
+/// readable fake id would never match the audit rows it writes.
+const TEST_ADMIN_USER_ID: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
 async fn setup_auth(db: &sea_orm::DatabaseConnection) {
     use chrono::Utc;
     use oxploy_auth::hash_session_token;
     let now = Utc::now().naive_utc();
-    let user_id = "test-admin-user-id";
+    let user_id = TEST_ADMIN_USER_ID;
     let user = oxploy_infra::db::entities::user::ActiveModel {
         id: Set(user_id.to_string()),
         first_name: Set("Admin".to_string()),
@@ -120,7 +125,7 @@ async fn new_organization(state: &AppState) -> String {
         state,
         "POST",
         "/organizations",
-        json!({"name": "org", "owner_id": "test-admin-user-id"}),
+        json!({"name": "org", "owner_id": TEST_ADMIN_USER_ID}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{org}");
@@ -3012,7 +3017,7 @@ async fn terminal_live_connection_audit_and_attach_to_a_container() {
     assert!(seen.contains("attach-ws-ok"), "attach must relay the main process: {seen:?}");
     let connected = wait_for_audit_row(&state, "terminal.connect", &container_id).await;
     assert!(
-        connected.iter().any(|row| row.user_id.as_deref() == Some("test-admin-user-id")),
+        connected.iter().any(|row| row.user_id.as_deref() == Some(TEST_ADMIN_USER_ID)),
         "the connect row names the user: {connected:?}"
     );
     ws_close(attached).await;

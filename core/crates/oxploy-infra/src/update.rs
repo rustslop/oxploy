@@ -28,12 +28,52 @@ use crate::docker::recreate::{SwapOutcome, SwapTiming, recreate_body, swap_conta
 use crate::docker::{DockerClient, ExecChunk};
 use crate::error::InfraError;
 
-/// Where the image of the panel is published.
+/// Where the image of the panel is published, unless
+/// `OXPLOY_UPDATE_IMAGE_REPOSITORY` names a mirror (a fork's image).
 pub const IMAGE_REPOSITORY: &str = "ghcr.io/hmziqrs/oxploy";
 
-/// Where the releases are read, for the version to update to and the
-/// changelog.
+/// Where the releases are read, for the version to update to and the changelog.
+///
+/// Unless `OXPLOY_RELEASES_URL` names a mirror (a fork's releases API): a fork
+/// deployment that publishes its own releases and image sets both, so its
+/// update checks follow the fork instead of the default upstream (recorded for
+/// the fork-mirror proof, P16.S04).
 pub const RELEASES_URL: &str = "https://api.github.com/repos/hmziqrs/oxploy/releases";
+
+/// The value `value` names, trimmed and without a trailing slash, or
+/// `default` when it names none.
+fn from_env(value: Option<String>, default: &str) -> String {
+    value
+        .map(|value| value.trim().trim_end_matches('/').to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| default.to_owned())
+}
+
+/// The releases API the panel reads, honoring `OXPLOY_RELEASES_URL`.
+#[must_use]
+pub fn releases_url() -> String {
+    from_env(std::env::var("OXPLOY_RELEASES_URL").ok(), RELEASES_URL)
+}
+
+/// The token `value` names for the releases API, trimmed, or `None` when
+/// it names none: unauthenticated GitHub API calls share the host IP's
+/// hourly allowance, which a busy NAT exhausts.
+fn token_from(value: Option<String>) -> Option<String> {
+    value.map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
+}
+
+/// The GitHub token for the releases API, when `OXPLOY_GITHUB_TOKEN` names one.
+#[must_use]
+pub fn auth_token() -> Option<String> {
+    token_from(std::env::var("OXPLOY_GITHUB_TOKEN").ok())
+}
+
+/// The image repository panel updates pull from, honoring
+/// `OXPLOY_UPDATE_IMAGE_REPOSITORY`.
+#[must_use]
+pub fn image_repository() -> String {
+    from_env(std::env::var("OXPLOY_UPDATE_IMAGE_REPOSITORY").ok(), IMAGE_REPOSITORY)
+}
 
 /// The window an update may start in when none is saved.
 pub const DEFAULT_AUTO_UPDATE_WINDOW: &str = "04:00-05:00";
@@ -170,6 +210,9 @@ pub struct Release {
     pub html_url: Option<String>,
     /// Whether it is a pre-release.
     pub prerelease: bool,
+    /// Whether it is a draft (only an authenticated read sees drafts).
+    #[serde(default)]
+    pub draft: bool,
 }
 
 /// A clock window, `HH:MM-HH:MM`, by the minutes since local midnight.
@@ -300,7 +343,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 /// The image of a release tag.
 #[must_use]
 pub fn image_for(tag: &str) -> String {
-    format!("{IMAGE_REPOSITORY}:{}", tag.trim())
+    format!("{}:{}", image_repository(), tag.trim())
 }
 
 /// The releases, the newest first, as far as GitHub lists them.
@@ -309,16 +352,35 @@ pub fn image_for(tag: &str) -> String {
 ///
 /// When they cannot be read.
 pub async fn releases(per_page: u8) -> Result<Vec<Release>, UpdateError> {
-    get_json(&format!("{RELEASES_URL}?per_page={per_page}")).await
+    get_json(&format!("{}?per_page={per_page}", releases_url())).await
+}
+
+/// The newest release, as the list states it: the first that is neither a draft
+/// nor a pre-release. `None` when the list holds none.
+fn newest_release(releases: Vec<Release>) -> Option<Release> {
+    releases.into_iter().find(|release| !release.prerelease && !release.draft)
 }
 
 /// The release GitHub marks as the latest.
 ///
+/// When `/latest` cannot be read, the head of the list is the answer instead:
+/// for a repository that was transferred, GitHub redirects the named URL to
+/// the numeric one, under which `/latest` answers 404 while the named list
+/// still answers (found against the fork mirror, P16.S04).
+///
 /// # Errors
 ///
-/// When it cannot be read.
+/// When neither read succeeds, or the list holds no release.
 pub async fn latest_release() -> Result<Release, UpdateError> {
-    get_json(&format!("{RELEASES_URL}/latest")).await
+    match get_json(&format!("{}/latest", releases_url())).await {
+        Ok(release) => Ok(release),
+        Err(latest_error) => match releases(1).await {
+            Ok(list) => newest_release(list).ok_or_else(|| {
+                UpdateError::Failed(format!("the releases list holds no release: {latest_error}"))
+            }),
+            Err(_) => Err(latest_error),
+        },
+    }
 }
 
 async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, UpdateError> {
@@ -326,15 +388,14 @@ async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, Update
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| UpdateError::Failed(format!("no HTTP client: {e}")))?;
-    http.get(url)
+    let mut request = http
+        .get(url)
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .header(reqwest::header::USER_AGENT, concat!("oxploy/", env!("CARGO_PKG_VERSION")))
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<T>()
-        .await
-        .map_err(UpdateError::Releases)
+        .header(reqwest::header::USER_AGENT, concat!("oxploy/", env!("CARGO_PKG_VERSION")));
+    if let Some(token) = auth_token() {
+        request = request.bearer_auth(token);
+    }
+    request.send().await?.error_for_status()?.json::<T>().await.map_err(UpdateError::Releases)
 }
 
 /// The parts of a database URL, `postgres://user:password@host:port/database`.
@@ -986,14 +1047,27 @@ async fn run_migrations(
         let running = state.state.as_ref().and_then(|state| state.running).unwrap_or(false);
         let code = state.state.and_then(|state| state.exit_code).unwrap_or(-1);
         if !running {
+            if code == 0 {
+                let _ = docker.remove_container(&id, true).await;
+                return Ok(());
+            }
+            // The container is gone in a moment; its log tail is the only
+            // record of why the migrations ended (P18.S07).
+            let tail = docker.container_log_tail(&id, 30).await.unwrap_or_default();
+            let last_lines = tail
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .rev()
+                .take(5)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join(" | ");
             let _ = docker.remove_container(&id, true).await;
-            return if code == 0 {
-                Ok(())
-            } else {
-                Err(UpdateError::Failed(format!(
-                    "the migrations of the new image ended with code {code}"
-                )))
-            };
+            return Err(UpdateError::Failed(format!(
+                "the migrations of the new image ended with code {code}: {last_lines}"
+            )));
         }
         if Instant::now() >= deadline {
             let _ = docker.remove_container(&id, true).await;
@@ -1002,5 +1076,115 @@ async fn run_migrations(
             ));
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_parses_the_default_and_over_midnight() {
+        let day = parse_window("04:00-05:00").expect("default window parses");
+        assert!(day.contains(4 * 60));
+        assert!(day.contains(4 * 60 + 59));
+        assert!(!day.contains(5 * 60));
+        let night = parse_window("23:30-00:30").expect("over-midnight window parses");
+        assert!(night.contains(23 * 60 + 45));
+        assert!(night.contains(15));
+        assert!(!night.contains(12 * 60));
+        assert_eq!(Window::saved(None).display(), "04:00-05:00");
+        assert_eq!(Window::saved(Some("garbage")).display(), "04:00-05:00");
+        assert!(parse_window("soon").is_none());
+        assert!(parse_window("24:00-25:00").is_none());
+        assert!(parse_window("4:00-05:00").is_none());
+    }
+
+    #[test]
+    fn versions_compare_by_their_numbers() {
+        assert_eq!(version_of("v0.2.0"), "0.2.0");
+        assert!(is_newer("v0.3.0", "0.2.9"));
+        assert!(is_newer("1.0.0", "v0.99.99"));
+        assert!(!is_newer("v0.2.0", "0.2.0"));
+        assert!(!is_newer("0.1.0", "0.2.0"));
+    }
+
+    fn release(tag: &str, prerelease: bool, draft: bool) -> Release {
+        Release {
+            tag_name: tag.to_string(),
+            name: None,
+            body: None,
+            published_at: None,
+            html_url: None,
+            prerelease,
+            draft,
+        }
+    }
+
+    #[test]
+    fn newest_release_skips_drafts_and_pre_releases() {
+        let picked = newest_release(vec![
+            release("v9.9.9-draft", false, true),
+            release("v9.9.9-rc", true, false),
+            release("v1.2.3", false, false),
+        ])
+        .expect("a release is picked");
+        assert_eq!(picked.tag_name, "v1.2.3");
+        assert!(newest_release(Vec::new()).is_none());
+        assert!(newest_release(vec![release("v1-rc", true, false)]).is_none());
+    }
+
+    #[test]
+    fn env_token_is_trimmed_and_empty_means_none() {
+        assert_eq!(token_from(None), None);
+        assert_eq!(token_from(Some(String::new())), None);
+        assert_eq!(token_from(Some("  ".to_string())), None);
+        assert_eq!(token_from(Some(" ghp_example ".to_string())), Some("ghp_example".to_string()));
+    }
+
+    #[test]
+    fn env_overrides_fall_back_to_the_defaults() {
+        assert_eq!(
+            from_env(None, "https://example.test/releases"),
+            "https://example.test/releases"
+        );
+        assert_eq!(from_env(Some(String::new()), "d"), "d");
+        assert_eq!(from_env(Some("  ".to_string()), "d"), "d");
+        assert_eq!(
+            from_env(Some("https://fork.test/releases/".to_string()), "d"),
+            "https://fork.test/releases"
+        );
+        assert_eq!(from_env(Some(" ghcr.io/fork/oxploy ".to_string()), "d"), "ghcr.io/fork/oxploy");
+    }
+
+    #[test]
+    fn the_image_of_a_tag_is_pinned_to_that_tag() {
+        assert_eq!(image_for("v1.2.3"), "ghcr.io/hmziqrs/oxploy:v1.2.3");
+        assert_eq!(image_for("  v1.2.3 "), "ghcr.io/hmziqrs/oxploy:v1.2.3");
+    }
+
+    #[test]
+    fn status_round_trips_through_the_data_dir() {
+        let dir = std::env::temp_dir().join(format!("oxploy-update-unit-{}", ulid::Ulid::new()));
+        let data_dir = dir.to_string_lossy().into_owned();
+        let status = UpdateStatus {
+            id: "u1".to_string(),
+            started_at: 10,
+            finished_at: Some(20),
+            from_image: "a:v1".to_string(),
+            to_image: "a:v2".to_string(),
+            to_image_pinned: None,
+            stage: Stage::HealthCheck,
+            outcome: Some(Outcome::RolledBack),
+            error: Some("no answer".to_string()),
+            backup: Some("b.dump".to_string()),
+            automatic: true,
+        };
+        write_status(&data_dir, &status).expect("status writes");
+        let read = read_status(&data_dir).expect("status reads back");
+        assert_eq!(read.id, "u1");
+        assert_eq!(read.stage, Stage::HealthCheck);
+        assert_eq!(read.outcome, Some(Outcome::RolledBack));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

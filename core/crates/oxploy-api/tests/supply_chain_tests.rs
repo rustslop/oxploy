@@ -236,9 +236,8 @@ fn release_triggers_on_version_tags() {
 fn release_builds_both_architectures_into_one_pushed_manifest() {
     let text = read(RELEASE_WORKFLOW);
     assert!(
-        text.contains("platforms: linux/amd64,linux/arm64"),
-        "{RELEASE_WORKFLOW} must build `platforms: linux/amd64,linux/arm64` in one \
-         buildx invocation so the pushed index covers both architectures"
+        text.contains("platform: linux/amd64") && text.contains("platform: linux/arm64"),
+        "{RELEASE_WORKFLOW} must build both linux/amd64 and linux/arm64 on native runners; the merged manifest must cover both"
     );
     assert!(
         text.contains("push: true"),
@@ -248,6 +247,12 @@ fn release_builds_both_architectures_into_one_pushed_manifest() {
         text.contains("file: core/Dockerfile"),
         "{RELEASE_WORKFLOW} must build `core/Dockerfile`, the image the docs ship"
     );
+    assert!(
+        text.contains("needs: build")
+            && text.contains("pattern: digests-*")
+            && text.contains("docker buildx imagetools create"),
+        "{RELEASE_WORKFLOW} must merge the per-architecture digests into one pushed manifest with imagetools create"
+    );
 }
 
 #[test]
@@ -255,21 +260,19 @@ fn release_signs_the_pushed_digest_keyless() {
     let text = read(RELEASE_WORKFLOW);
     assert!(
         text.contains("id-token: write"),
-        "{RELEASE_WORKFLOW} lacks `id-token: write`; cosign keyless signing cannot \
-         mint its certificate and the tag would publish unsigned"
+        "{RELEASE_WORKFLOW} lacks `id-token: write`; cosign keyless signing cannot mint its certificate"
     );
     assert!(
         text.contains("cosign sign --yes"),
-        "{RELEASE_WORKFLOW} runs no `cosign sign`; the published image would be \
-         unsigned and `cosign verify` would fail"
+        "{RELEASE_WORKFLOW} runs no `cosign sign`; the published image would be unsigned"
     );
-    // Signing must target the digest the build pushed, not a mutable tag.
-    let pushes_digest = text.contains("digest: ${{ steps.push.outputs.digest }}")
-        && text.contains("needs.build.outputs.digest");
+    // Signing must target the digest the merge job pushed, not a mutable tag.
+    let pushes_digest = text.contains("digest: ${{ steps.manifest.outputs.digest }}")
+        && text.contains("needs.merge.outputs.digest")
+        && text.contains("docker buildx imagetools inspect --raw");
     assert!(
         pushes_digest,
-        "{RELEASE_WORKFLOW} must sign the manifest digest produced by the build \
-         job; signing a tag leaves the published bytes unchecked"
+        "{RELEASE_WORKFLOW} must sign the manifest digest produced by the merge job, not a mutable tag"
     );
 }
 

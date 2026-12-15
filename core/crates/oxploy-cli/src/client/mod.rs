@@ -258,14 +258,25 @@ impl Client {
     where
         O: Operation,
     {
+        use tungstenite::client::IntoClientRequest as _;
+
         let address = self.stream_address(operation, params, query)?;
-        let mut request = tungstenite::http::Request::builder().uri(address.as_str());
-        if let Some(key) = &self.key {
-            request = request.header("authorization", format!("Bearer {key}"));
-        }
-        let request = request.body(()).map_err(|e| {
+        // A hand-built request passes through tungstenite unchanged, without
+        // the handshake headers (Host, Upgrade, Sec-WebSocket-Key, version)
+        // the URI conversion adds: the panel then cannot upgrade and the
+        // handshake dies with a protocol error instead of its refusal
+        // (found by cli_everyday ssh). Start from the URI conversion, then
+        // add the key.
+        let mut request = address.as_str().into_client_request().map_err(|e| {
             ClientError::Request(format!("the address of the stream is not valid: {e}"))
         })?;
+        if let Some(key) = &self.key {
+            let value = tungstenite::http::HeaderValue::from_str(&format!("Bearer {key}"))
+                .map_err(|e| {
+                    ClientError::Request(format!("the api key is not a header value: {e}"))
+                })?;
+            request.headers_mut().insert(tungstenite::http::header::AUTHORIZATION, value);
+        }
         let opened = tokio::time::timeout(
             Duration::from_secs(20),
             tokio_tungstenite::connect_async(request),
@@ -392,4 +403,180 @@ pub async fn send(
     message: tungstenite::Message,
 ) -> result::Result<(), ClientError> {
     socket.send(message).await.map_err(|error| ClientError::Socket(error.to_string()))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use generated::operations::{GetApplications, GetApplicationsQuery};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn get_applications_query_encodes_filters_in_the_query_string() {
+        let query = GetApplicationsQuery {
+            project_id: Some("proj_1".to_string()),
+            environment_id: None,
+            page: None,
+            per_page: None,
+        };
+        let encoded = encode_query(&query).expect("query encodes");
+        assert_eq!(encoded, "project_id=proj_1", "{encoded}");
+        assert_eq!(render_path("/applications", &()).expect("path renders"), "/applications");
+    }
+
+    #[tokio::test]
+    async fn get_applications_sends_project_id_in_the_query_string() {
+        use std::sync::{Arc, Mutex};
+        let seen: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let recorded = seen.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept");
+            let mut buf = vec![0u8; 8192];
+            let n = stream.read(&mut buf).await.expect("read");
+            *recorded.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let body = r#"{"data":[],"page":1,"per_page":25,"total":0,"total_pages":0}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.expect("write");
+        });
+        let client = Client::anonymous(&format!("http://127.0.0.1:{port}")).expect("client");
+        let query =
+            GetApplicationsQuery { project_id: Some("proj_42".to_string()), ..Default::default() };
+        let answer: generated::schemas::PaginatedResponse_ApplicationResponse =
+            client.call(GetApplications, (), query, ()).await.expect("call succeeds");
+        assert_eq!(answer.total, 0);
+        server.await.expect("server task");
+        let request = seen.lock().unwrap().clone();
+        assert!(
+            request.starts_with("GET /api/v1/applications?project_id=proj_42"),
+            "request line: {request}"
+        );
+    }
+
+    #[test]
+    fn a_path_parameter_the_path_does_not_name_refuses_the_call() {
+        #[derive(Serialize)]
+        struct WrongParams {
+            project_id: String,
+        }
+        let err = render_path("/applications", &WrongParams { project_id: "p1".to_string() })
+            .expect_err("must refuse");
+        assert!(err.to_string().contains("project_id"), "{err}");
+    }
+
+    /// The full application (the one oxploy serve runs) must let this client's
+    /// WebSocket upgrade reach its handler: a refusal before the upgrade comes
+    /// back as the panel's problem, never as a transport protocol error
+    /// (cli_everyday ssh, found live: the upgrade died in the handshake).
+    #[tokio::test]
+    async fn ws_open_reaches_the_handler_through_the_full_app() {
+        use sea_orm::{ActiveModelTrait, Set};
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        let db = oxploy_test_support::db::create_test_db_core().await;
+        let now = chrono::Utc::now().naive_utc();
+        let user_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        oxploy_infra::db::entities::user::ActiveModel {
+            id: Set(user_id.to_string()),
+            first_name: Set("Ws".to_string()),
+            last_name: Set("Test".to_string()),
+            is_registered: Set(true),
+            expiration_date: Set("2099-12-31".to_string()),
+            created_at_text: Set(now.to_string()),
+            created_at_ts: Set(now),
+            two_factor_enabled: Set(None),
+            email: Set("ws-test@test".to_string()),
+            email_verified: Set(true),
+            image: Set(None),
+            banned: Set(None),
+            ban_reason: Set(None),
+            ban_expires: Set(None),
+            updated_at: Set(now),
+            role: Set("admin".to_string()),
+            enable_paid_features: Set(false),
+            allow_impersonation: Set(false),
+            enable_enterprise_features: Set(false),
+            license_key: Set(None),
+            is_valid_enterprise_license: Set(false),
+            stripe_customer_id: Set(None),
+            stripe_subscription_id: Set(None),
+            servers_quantity: Set(0),
+            send_invoice_notifications: Set(false),
+            is_enterprise_cloud: Set(false),
+            bookmarked_templates: Set(None),
+            onboarding_completed_at: Set(None),
+            force_password_reset: Set(false),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let raw_key = "oxploy_wshandshaketestkey1";
+        let key_body = raw_key.strip_prefix("oxploy_").unwrap();
+        oxploy_infra::db::entities::api_key::ActiveModel {
+            id: Set("ws-test-key".to_string()),
+            name: Set(Some("ws-test".to_string())),
+            start: Set(Some(key_body.get(..8).unwrap().to_string())),
+            prefix: Set(Some(key_body.get(..8).unwrap().to_string())),
+            key: Set(oxploy_auth::hash_api_key(raw_key)),
+            config_id: Set("default".to_string()),
+            reference_id: Set(user_id.to_string()),
+            refill_interval: Set(None),
+            refill_amount: Set(None),
+            last_refill_at: Set(None),
+            enabled: Set(Some(true)),
+            rate_limit_enabled: Set(None),
+            rate_limit_time_window: Set(None),
+            rate_limit_max: Set(None),
+            request_count: Set(None),
+            remaining: Set(None),
+            last_request: Set(None),
+            expires_at: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            permissions: Set(None),
+            metadata: Set(None),
+            scopes: Set(Some(serde_json::json!(["root"]))),
+            legacy_root_warning: Set(false),
+            expiration_warning_sent_at: Set(None),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let state = oxploy_api::state::AppState::new_test(db);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = oxploy_api::app(state);
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let mut client = Client::anonymous(&format!("http://127.0.0.1:{port}")).unwrap();
+        client.key = Some(raw_key.to_string());
+        let opened = client
+            .open(
+                generated::operations::GetWsDockerContainerTerminalById,
+                generated::operations::GetWsDockerContainerTerminalByIdParams {
+                    id: "nonexistent-container".to_string(),
+                },
+                generated::operations::GetWsDockerContainerTerminalByIdQuery::default(),
+            )
+            .await;
+        match opened {
+            Ok(_socket) => {}
+            Err(ClientError::Problem { .. }) => {}
+            Err(other) => {
+                panic!("the upgrade died in the handshake instead of reaching the handler: {other}")
+            }
+        }
+    }
 }

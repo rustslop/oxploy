@@ -28,11 +28,11 @@
 | IAM-014 | OAuth: GitHub and Google | DC | ✅ | `core/crates/oxploy-api/src/routers/auth.rs:863` | — |
 | IAM-015 | OAuth: Azure, Authentik, Clerk, Zitadel, GitLab, Bitbucket, Discord, Infomaniak | C | ✅ | `oauth_all_ten_providers_sign_in_against_fake` in `core/crates/oxploy-api/tests/identity_s05_tests.rs`: all ten providers (incl. GitHub/Google from IAM-014) complete authorize->callback->session against a local fake provider; DB row stores `enc:` ciphertext with no plaintext secret; public provider list shows enabled ones. `oauth_unverified_email_does_not_link_to_existing_account`: unverified Google/GitHub emails answer 403 and link nothing. Real Postgres + fake HTTP, 2026-12-12. | — |
 | IAM-016 | Generic OIDC SSO | DC | ✅ | `core/crates/oxploy-api/src/routers/sso.rs:244`; secrets encrypted | — |
-| IAM-017 | SAML SSO | D | 🟡 | Fake-IdP verification 2026-12-12: `saml_fake_tests` in `core/crates/oxploy-auth/tests` (signed response verifies through `finish_login`; tampered NameID rejected `SignatureInvalid`; response for another SP audience rejected `AudienceMismatch`) and `saml_wire_metadata_login_and_acs_refusals` in `identity_s06_tests.rs` (metadata/login-start pending row; ACS refuses garbage, consumed/replayed and expired pendings). Not run: `just e2e saml_keycloak` — no Keycloak scenario exists in the harness and it cannot start one. | P14.S06 |
+| IAM-017 | SAML SSO | D | ✅ | `just e2e saml_keycloak` PASS 19/19 on GitHub CI run 49331870846->49421150821 (native Docker, 2026-12-14): real Keycloak container, realm/client/user via admin REST, SP-initiated sign-in to a panel session, replayed response refused, NameID-tampered assertion refused. Plus `saml_fake_tests` in `core/crates/oxploy-auth/tests` (signed response verifies; tampered `SignatureInvalid`; wrong audience `AudienceMismatch`) and `saml_wire_metadata_login_and_acs_refusals` on real Postgres. | — |
 | IAM-018 | Enforce SSO | D | ✅ | `core/crates/oxploy-api/src/routers/sso.rs:577` | — |
 | IAM-019 | Trusted origins | D | ✅ | `core/crates/oxploy-api/src/routers/sso.rs:647` | — |
 | IAM-020 | SCIM provisioning | D | ✅ | `cargo test -p oxploy-api scim_` green on real Postgres (2026-12-12): existing conformance suites (`scim_api_tests`, `scim_conformance_tests`: envelope, filter, pagination, hashed tokens, groups-as-roles, deprovision ends sessions <30s, GET-after-delete 404) plus `identity_s07_tests.rs` additions — `PUT /Users/{id}` replaces `active` (disable persists after a fix to explicit column update; re-enable works; userName rename refused) and RFC 7644 §3.6 reads (repeated DELETE 404, list/groups exclusion, re-create reactivates as plain member). | — |
-| IAM-021 | Passkeys | DC | 🟡 | Implemented in the commit of P14.S08 on 2026-12-08: `webauthn-rs` 0.5 in `oxploy-auth::passkey` and `core/crates/oxploy-api/src/routers/passkey.rs` gives `POST /auth/passkey/register/start` and `/finish`, `POST /auth/passkey/login/start` and `/finish`, `GET /users/me/passkeys` and `PATCH`/`DELETE /users/me/passkeys/{id}`, with challenges kept single-use in `passkey_challenge` (claimed under a row lock) and the instance toggle `web_server_settings.is_passkey_enabled` behind `GET`/`PUT /settings/passkeys` and the public `GET /auth/passkey/status` (forward migration `m20261208_000017`). Sign-in is by email, enforces user verification and skips the TOTP challenge; removing the last passkey of an account that has neither a password nor a linked provider gets 409. Not yet verified: that is the final pass (D-21). | P14.S08 |
+| IAM-021 | Passkeys | DC | ✅ | Browser proof: `admin/e2e/passkeys.spec.ts` registers and signs in with a CDP virtual authenticator (Playwright, CI browser job run 49361488334: passkeys PASS among 17 passed) after the harness set `--admin-url http://localhost:<port>` so the WebAuthn RP origin matches (an IP-literal RP ID is rejected by webauthn-rs). Wire half: `identity_s08_tests.rs` on real Postgres (toggle gating, public status, last-sign-in-method 409, removal with password) and `passkey_builder_tests.rs` (localhost-with-port RP builds and starts). | — |
 | IAM-022 | Account deletion | DC | ✅ | `account_lifecycle_sole_owner_blocked_then_transfer_and_delete` in `core/crates/oxploy-api/tests/identity_s03_tests.rs`: sole owner refused 409 on request and confirm; after `transfer-ownership` the emailed-code flow (hashed code row asserted) deletes user, sessions and API keys; wrong code 400. Real Postgres, 2026-12-12. | — |
 | IAM-023 | Ban a user and impersonate | D | ✅ | `core/crates/oxploy-api/src/routers/admin.rs:56` | — |
 | IAM-024 | Audit log: write, list, export | DC | ✅ | `core/crates/oxploy-api/src/middleware/audit.rs:120`; `core/crates/oxploy-api/src/routers/audit_log.rs:78`. The middleware half was a dead layer until P14.S02 found and fixed it — see IAM-038 | — |
@@ -105,12 +105,12 @@
 ### P14.S06 — SAML
 - **Features:** IAM-017
 - **Depends on:** P14.S01, P00.S05
-- **Do:** Partially verified 2026-12-12 (fake IdP assertions + ACS refusal wire tests green; Keycloak E2E not run, see Blocked). Implement SP-initiated SAML 2.0 with a maintained library, or leave it behind OIDC if none is sound: review the options first. XML signature handling is a classic source of serious bugs, so signature wrapping and replay tests are required. Check a test identity provider such as Keycloak in E2E.
+- **Do:** Implement SP-initiated SAML 2.0 with a maintained library, or leave it behind OIDC if none is sound: review the options first. XML signature handling is a classic source of serious bugs, so signature wrapping and replay tests are required. Check a test identity provider such as Keycloak in E2E. Done, 2026-12-14: `just e2e saml_keycloak` PASS 19/19 on CI run 49421150821 (real Keycloak container; sign-in, replay and tamper refusals), with fake-IdP assertion tests in oxploy-auth and ACS refusal wire tests on Postgres.
 - **Acceptance:** Sign-in works with Keycloak in E2E. Tampered assertions, wrong audience and replays are rejected.
 - **Verify:** `just e2e saml_keycloak`
 - **Size:** L
-- **Blocked:** docker: no `saml_keycloak` scenario exists in the E2E harness (it cannot start a Keycloak container); fake-IdP proof stands in, Keycloak interop unproven.
-- **Implemented:** 2026-12-08. Verification is deferred to the final pass (D-21). Check first by writing and running SAML XML signature wrapping (XSW), tampered assertion, wrong audience, and replay tests against `oxploy-auth::saml` and `POST /api/v1/sso/{provider_id}/acs`, plus implementing and running the `just e2e saml_keycloak` scenario against Keycloak.
+
+
 
 ### P14.S07 — Finish SCIM
 - **Features:** IAM-020
@@ -125,11 +125,11 @@
 - **Features:** IAM-021
 - **Depends on:** P14.S01
 - **Refs:** `ref/coolify/app/Livewire/Profile/Passkeys.php`
-- **Do:** Use the `webauthn-rs` crate for register, sign in, list, rename and remove. Add an instance toggle. A user cannot remove their last sign-in method.
+- **Do:** Use the `webauthn-rs` crate for register, sign in, list, rename and remove. Add an instance toggle. A user cannot remove their last sign-in method. Done, 2026-12-14: wire tests green on real Postgres (`identity_s08_tests`, `passkey_builder_tests`); Playwright virtual-authenticator spec passes in CI run 49361488334 (register + sign-in + list), with the harness --admin-url localhost fix that the RP-ID rejection required.
 - **Acceptance:** Register and sign in pass with a virtual authenticator in a browser test. Removing the last method is refused.
 - **Verify:** `cd admin && bunx playwright test passkeys`
 - **Size:** M
-- **Implemented:** 2026-12-08. Verification is deferred to the final pass (D-21). Check first against real Postgres with a WebAuthn virtual authenticator, and after the P17.S09 passkey page exists: `start_passkey_registration` asks for no resident key, so sign-in is by email and the browser test must type the email first.
+
 
 ### P14.S09 — Whitelabel
 - **Features:** IAM-028

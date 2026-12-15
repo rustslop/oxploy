@@ -378,6 +378,18 @@ pub(crate) async fn current(
     blob: Option<&str>,
 ) -> Result<Vec<EnvVarRecord>, ApiError> {
     let key = state.encryption_key.as_deref().map(Vec::as_slice);
+    // The blob a scope reads its lines from is that scope's own: the
+    // preview overlay reads `preview_env`, never the production `env`
+    // the caller loaded. Reading the production blob for the preview
+    // scope merged every production variable that has no preview row
+    // into the overlay, and the next preview write stored them there.
+    let preview_blob;
+    let blob = if preview && matches!(resource, Resource::Application) {
+        preview_blob = find_application_by_id(&state.db, id).await?.and_then(|app| app.preview_env);
+        preview_blob.as_deref()
+    } else {
+        blob
+    };
     let records = env_var::variables(&state.db, key, resource.kind(), id, preview, blob).await?;
     Ok(records)
 }

@@ -335,6 +335,12 @@ fn preset_of(
 /// A directory as the detector names it: no empty segments and no `.`, empty
 /// for the root.
 fn clean_dir(dir: &str) -> Result<String, PresetError> {
+    // The build form's own default for the root of the repository is "/"
+    // (SourceProviderForm), so it names the root here, not a path outside
+    // it. Any other absolute path still climbs out.
+    if dir == "/" {
+        return Ok(String::new());
+    }
     if dir.starts_with('/') {
         return Err(PresetError::OutsideRepository(dir.to_owned()));
     }

@@ -1076,7 +1076,19 @@ impl DockerClient {
         let options = ListContainersOptionsBuilder::default().filters(&filters).build();
         let containers =
             self.docker.list_containers(Some(options)).await.map_err(InfraError::Docker)?;
-        Ok(containers.into_iter().next().and_then(|c| c.id))
+        // The name filter matches substrings, so `pgplan` also matches the
+        // container of `pgplan17`: take only a container whose own name is
+        // this service's (a swarm task is `{service}.{slot}.{id}`, and the
+        // service name may carry the `oxploy-` prefix).
+        let wanted = |candidate: &str| {
+            let bare = candidate.trim_start_matches('/');
+            let bare = bare.strip_prefix("oxploy-").unwrap_or(bare);
+            bare == name || bare.starts_with(&format!("{name}."))
+        };
+        Ok(containers
+            .iter()
+            .find(|c| c.names.as_ref().is_some_and(|names| names.iter().any(|n| wanted(n))))
+            .and_then(|c| c.id.clone()))
     }
 
     /// Every running container carrying the label `label_key=label_value`, as
@@ -1972,8 +1984,14 @@ impl DockerClient {
             .build();
         let mut wait_stream = self.docker.wait_container(container_id, Some(options));
         if let Some(item) = wait_stream.next().await {
-            let resp = item.map_err(InfraError::Docker)?;
-            return Ok(resp.status_code);
+            // Bollard turns every positive exit code of a wait into this
+            // error, code included; an ended container that exits 3 is not
+            // a failed wait, so the code is the answer either way.
+            return match item {
+                Ok(resp) => Ok(resp.status_code),
+                Err(bollard::errors::Error::DockerContainerWaitError { code, .. }) => Ok(code),
+                Err(error) => Err(InfraError::Docker(error)),
+            };
         }
         Ok(-1)
     }

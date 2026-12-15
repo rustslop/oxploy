@@ -52,6 +52,7 @@ pub mod gitlab;
 pub mod groups;
 pub mod health;
 pub mod image_update;
+pub mod import_source;
 pub mod instance_variable;
 pub mod log_drain;
 pub mod managed_dns;
@@ -291,6 +292,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/auth/oauth/{provider}/callback", get(auth::oauth_callback))
         // Invitation acceptance (public token redemption — rate-limited)
         .route("/auth/accept-invitation", post(organization::accept_invitation))
+        .route("/invitations/{token}", get(organization::get_invitation_by_token))
+        .route("/invitations/{token}/accept", post(organization::accept_invitation_by_token))
+        .route("/invitations/{token}/decline", post(organization::decline_invitation_by_token))
         // SSO login/callback + SAML 2.0 metadata/ACS (public flows — rate-limited)
         .route("/sso/{provider_id}/login", get(sso::sso_login))
         .route("/sso/{provider_id}/callback", get(sso::sso_callback))
@@ -1586,6 +1590,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/destinations/{id}/test", post(destination::test_destination))
         // Pre-save connectivity test (databases-backups task 13)
         .route("/destinations/test", post(destination::test_destination_unsaved))
+        // Importers (P18.S06): preview reads the source; import creates here and never writes there.
+        .route("/imports/preview", post(import_source::preview))
+        .route("/imports", post(import_source::import))
         // Emergency export (BAK-024): a password-protected zip streamed as the response
         .route("/export/{kind}/{id}", post(export::export_resource))
         // Patches

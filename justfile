@@ -61,6 +61,12 @@ test-admin:
 
 # Measure the panel's idle cost and the 100-application listing (P18.S03).
 # Needs a Postgres the bench may write to; OXPLOY_BENCH_DATABASE_URL names it.
+# The soak run (P18.S04): deploys, backups and restores while the panel and
+# node B are killed at random. Minutes from OXPLOY_E2E_SOAK_MINUTES (default
+# 30 in the scenario; 1440 is the plan's 24 hours).
+soak:
+    just e2e soak
+
 bench:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -128,7 +134,7 @@ e2e *scenarios:
         # The runner's own settings travel with it, so a run over there is configured like one here.
         settings=" "
         quote="'"
-        for name in OXPLOY_E2E_WORK_ROOT OXPLOY_E2E_KEEP_WORK_DIR OXPLOY_E2E_IMAGE_DIND OXPLOY_E2E_IMAGE_POSTGRES OXPLOY_E2E_IMAGE_S3 OXPLOY_E2E_ADMIN_DIR OXPLOY_E2E_BIND OXPLOY_E2E_PROXY; do
+        for name in OXPLOY_E2E_WORK_ROOT OXPLOY_E2E_KEEP_WORK_DIR OXPLOY_E2E_IMAGE_DIND OXPLOY_E2E_IMAGE_POSTGRES OXPLOY_E2E_IMAGE_S3 OXPLOY_E2E_ADMIN_DIR OXPLOY_E2E_BIND OXPLOY_E2E_PROXY OXPLOY_E2E_RUNTIME OXPLOY_E2E_SOAK_MINUTES; do
             if [ -n "${!name+x}" ]; then
                 case "${!name}" in *"$quote"*) echo "e2e: $name must not contain a single quote" >&2; exit 2 ;; esac
                 settings="$settings $name='${!name}'"
@@ -145,50 +151,13 @@ e2e *scenarios:
         if [ "$stack" = 1 ]; then
             dir="$(dirname "$OXPLOY_E2E_ADMIN_DIR")"
             name="$(basename "$OXPLOY_E2E_ADMIN_DIR")"
-            tar -C "$dir" -c "$name" | $OXPLOY_E2E_SSH "rm -rf '$OXPLOY_E2E_ADMIN_DIR' && mkdir -p '$dir' && tar -C '$dir' -x"
-            fifo_dir="$(mktemp -d)"
-            trap 'rm -rf "$fifo_dir"' EXIT
-            fifo="$fifo_dir/in"
-            mkfifo "$fifo"
-            exec 3<>"$fifo"
-            exec 4>"$fifo"
-            exec 5<"$fifo"
-            exec 3>&-
-            rm -rf "$fifo_dir"
-            stopped=0
-            feeder_pid=""
-            stop_remote() {
-                stopped=1
-                if [ -n "$feeder_pid" ]; then
-                    kill "$feeder_pid" 2>/dev/null || true
-                fi
-            }
-            trap stop_remote TERM INT
-            exec 6<&0
-            cat <&6 >&4 2>/dev/null 4>&- 5>&- 6<&- &
-            feeder_pid=$!
-            exec 4>&- 6<&-
-            if [ "$stopped" = 1 ]; then
-                kill "$feeder_pid" 2>/dev/null || true
-            fi
-            set -m
-            $OXPLOY_E2E_SSH "env$settings OXPLOY_BIN='$OXPLOY_BIN' '$runner' {{scenarios}}" <&5 5>&- &
-            ssh_pid=$!
-            set +m
-            exec 5>&-
-            status=0
-            while true; do
-                set +e
-                wait "$ssh_pid"
-                status=$?
-                set -e
-                if ! kill -0 "$ssh_pid" 2>/dev/null; then
-                    break
-                fi
-            done
-            kill "$feeder_pid" 2>/dev/null || true
-            wait "$feeder_pid" 2>/dev/null || true
-            exit "$status"
+            # The SPA is extracted beside its destination and moved into
+            # place only when whole: a remote that shares this filesystem
+            # would otherwise delete files while the local tar still reads
+            # them (`File removed before we read it`, and a half-made SPA).
+            incoming="$OXPLOY_E2E_ADMIN_DIR.incoming"
+            tar -C "$dir" -c "$name" | $OXPLOY_E2E_SSH "rm -rf '$incoming' && mkdir -p '$incoming' && tar -C '$incoming' -x && rm -rf '$OXPLOY_E2E_ADMIN_DIR' && mv '$incoming/$name' '$OXPLOY_E2E_ADMIN_DIR' && rmdir '$incoming'"
+            exec bash scripts/e2e-ssh-stack.sh "$runner" "$OXPLOY_BIN" "$settings" {{scenarios}}
         fi
         exec $OXPLOY_E2E_SSH "env$settings OXPLOY_BIN='$OXPLOY_BIN' '$runner' {{scenarios}}"
     fi

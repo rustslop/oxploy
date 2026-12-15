@@ -80,6 +80,10 @@ pub struct AppState {
     /// Where DNS provider calls go instead of the Cloudflare API
     /// (`OXPLOY_DNS_API_BASE`), for a stand-in provider in tests.
     dns_api_base: Option<String>,
+    /// Domain Connect settings resolved at startup from
+    /// `OXPLOY_DOMAIN_CONNECT_*`, or set for a test: `None` when not
+    /// configured, `Err` with the reason when set up wrong.
+    domain_connect: Option<Result<crate::routers::managed_dns::DomainConnectSettings, String>>,
 }
 
 /// Resolve the encryption key from the raw `OXPLOY_DATA_KEY` value.
@@ -155,6 +159,7 @@ impl AppState {
                 .ok()
                 .map(|base| base.trim().trim_end_matches('/').to_owned())
                 .filter(|base| !base.is_empty()),
+            domain_connect: crate::routers::managed_dns::DomainConnectSettings::from_env(),
         }
     }
 
@@ -217,6 +222,28 @@ impl AppState {
         self.dns_api_base
             .clone()
             .unwrap_or_else(|| "https://api.cloudflare.com/client/v4".to_owned())
+    }
+
+    /// Set the Domain Connect settings, for a test with a throwaway key
+    /// (`OXPLOY_DOMAIN_CONNECT_*` sets the same for a whole process, at
+    /// startup). Uses the default service and key ids.
+    pub fn set_domain_connect(
+        &mut self,
+        provider_id: impl Into<String>,
+        private_key: impl Into<String>,
+    ) {
+        self.domain_connect = Some(Ok(crate::routers::managed_dns::DomainConnectSettings::new(
+            provider_id.into(),
+            private_key.into(),
+        )));
+    }
+
+    /// The Domain Connect settings resolved at startup, or set for a test.
+    #[must_use]
+    pub(crate) fn domain_connect(
+        &self,
+    ) -> Option<Result<crate::routers::managed_dns::DomainConnectSettings, String>> {
+        self.domain_connect.clone()
     }
 }
 

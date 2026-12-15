@@ -4521,7 +4521,7 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "oxploy-agent"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "bollard",
  "futures-util",
@@ -4537,7 +4537,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-api"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4577,6 +4577,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-tungstenite",
  "toml",
  "tower",
  "tower-http",
@@ -4591,7 +4592,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-auth"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2 0.5.3",
@@ -4617,7 +4618,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-caddy"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "bcrypt",
  "oxploy-proxy",
@@ -4628,7 +4629,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-cli"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -4651,6 +4652,7 @@ dependencies = [
  "rand 0.9.5",
  "reqwest",
  "rustix",
+ "rustls",
  "sea-orm",
  "serde",
  "serde_json",
@@ -4666,7 +4668,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-cloud"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "base64 0.22.1",
  "reqwest",
@@ -4679,7 +4681,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-domain"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "hex",
  "rand 0.9.5",
@@ -4694,7 +4696,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-e2e"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4704,6 +4706,7 @@ dependencies = [
  "git2",
  "hex",
  "hmac 0.12.1",
+ "http",
  "rand 0.9.5",
  "reqwest",
  "serde",
@@ -4713,6 +4716,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "ulid",
  "url",
  "zip",
@@ -4720,7 +4724,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-infra"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "aws-config",
  "aws-sdk-s3",
@@ -4744,6 +4748,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tar",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -4753,7 +4758,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-jobs"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "bollard",
  "chrono",
@@ -4791,7 +4796,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-monitoring"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "bollard",
  "chrono",
@@ -4814,7 +4819,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-notifications"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4838,7 +4843,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-providers"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4860,7 +4865,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-proxy"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -4869,7 +4874,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-templates"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "base64 0.22.1",
  "fake",
@@ -4892,7 +4897,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-test-support"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "axum",
  "chrono",
@@ -4910,7 +4915,7 @@ dependencies = [
 
 [[package]]
 name = "oxploy-traefik"
-version = "0.1.0"
+version = "0.1.4"
 dependencies = [
  "base64 0.22.1",
  "hex",

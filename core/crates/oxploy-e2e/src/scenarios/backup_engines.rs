@@ -151,7 +151,7 @@ impl Engine {
                 self.query(env, "d.keeps.drop(); d.keeps.insertOne({x: 42}); d.blobs.drop(); d.blobs.insertOne({b: BinData(0, '3q2+7wD/')}); d.big.drop(); for (let i = 0; i < 60000; i++) { d.big.insertOne({n: i, p: 'x'.repeat(400)}); } print('done')").await.map(|_| ())
             }
             _ => {
-                self.query(env, "drop table if exists keeps; create table keeps(x int); insert into keeps values (42); drop table if exists blobs; create table blobs(b blob); insert into blobs values (X'DEADBEEF00FF'); drop table if exists big; create table big as with recursive seq(n) as (select 1 union all select n+1 from seq where n < 200000) select n, repeat('x', 400) as payload from seq").await.map(|_| ())
+                self.query(env, "drop table if exists keeps; create table keeps(x int); insert into keeps values (42); drop table if exists blobs; create table blobs(b blob); insert into blobs values (X'DEADBEEF00FF'); drop table if exists big; create table big as select (a.n*10000+b.n*1000+c.n*100+d.n*10+e.n) as n, repeat('x', 400) as payload from (select 0 n union select 1 union select 2 union select 3 union select 4 union select 5 union select 6 union select 7 union select 8 union select 9) a cross join (select 0 n union select 1 union select 2 union select 3 union select 4 union select 5 union select 6 union select 7 union select 8 union select 9) b cross join (select 0 n union select 1 union select 2 union select 3 union select 4 union select 5 union select 6 union select 7 union select 8 union select 9) c cross join (select 0 n union select 1 union select 2 union select 3 union select 4 union select 5 union select 6 union select 7 union select 8 union select 9) d cross join (select 0 n union select 1 union select 2 union select 3 union select 4 union select 5 union select 6 union select 7 union select 8 union select 9) e").await.map(|_| ())
             }
         }
     }
@@ -194,6 +194,18 @@ async fn task_status(api: &ApiClient, job_id: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The error of one task, when it failed.
+async fn task_error(api: &ApiClient, job_id: &str) -> Option<String> {
+    api.get(&format!("tasks/{job_id}"))
+        .await
+        .ok()?
+        .decode::<Value>()
+        .ok()?
+        .get("error")?
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// Whether a task reached `status`.
 async fn wait_status(
     env: &Env,
@@ -210,8 +222,7 @@ async fn wait_status(
 
 /// Watch process lists while a job runs: on this host, and in the engine's
 /// container. Returns whether a password was ever seen on a command line.
-async fn leak_seen(env: &Env, api: &ApiClient, job_id: &str, engine: &Engine) -> bool {
-    let mut leaked = false;
+async fn leak_seen(env: &Env, api: &ApiClient, job_id: &str, engine: &Engine) -> Option<String> {
     for _ in 0..900 {
         if matches!(
             task_status(api, job_id).await.as_deref(),
@@ -219,23 +230,25 @@ async fn leak_seen(env: &Env, api: &ApiClient, job_id: &str, engine: &Engine) ->
         ) {
             break;
         }
-        for password in [PW, ROOT_PW] {
-            if env.host_ps_contains(password) {
-                leaked = true;
+        for password in [PW, ROOT_PW, "MYSQL_PWD"] {
+            if let Some(line) = env.host_ps_line(password) {
+                return Some(format!("host ps: {line}"));
             }
-        }
-        if env.host_ps_contains("MYSQL_PWD") {
-            leaked = true;
         }
         if let Ok(result) = env.exec_in(engine.name, &[], &["ps", "-eo", "args"]).await {
             let out = result.output();
-            if out.contains(PW) || out.contains(ROOT_PW) || out.contains("MYSQL_PWD") {
-                leaked = true;
+            for password in [PW, ROOT_PW, "MYSQL_PWD"] {
+                if let Some(line) = out.lines().find(|l| l.contains(password)) {
+                    return Some(format!(
+                        "container ps: {}",
+                        line.replace(password, "***").chars().take(300).collect::<String>()
+                    ));
+                }
             }
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    leaked
+    None
 }
 
 /// Whether a MongoDB password config file is left in the container.
@@ -285,6 +298,11 @@ async fn run_engine(
             schedule: Some(if engine.scheduled { "* * * * *" } else { "0 3 * * *" }.to_owned()),
             retention: Some(3),
             destination_id: Some(destination.to_owned()),
+
+            wal_archiving: None,
+            replica_destination_id: None,
+            service_name: None,
+            compression_cpu_percentage: None,
         })
         .await
         .map(|a| a.id),
@@ -302,14 +320,17 @@ async fn run_engine(
     )?;
     let leaked = leak_seen(env, api, &job_id, engine).await;
     let ended = task_status(api, &job_id).await;
+    let ended_error = task_error(api, &job_id).await;
     env.is(
         &format!("{slug}: the manual backup ends done"),
         ended.as_deref() == Some("done"),
-        || format!("it is {ended:?}"),
+        || format!("it is {ended:?}: {ended_error:?}"),
     );
-    env.is(&format!("{slug}: no password on a host command line during the dump"), !leaked, || {
-        String::from("ps showed a password or MYSQL_PWD")
-    });
+    env.is(
+        &format!("{slug}: no password on a host command line during the dump"),
+        leaked.is_none(),
+        || leaked.clone().unwrap_or_default(),
+    );
     let leftover = mongo_config_left(env, engine).await;
     env.is(&format!("{slug}: no password config file is left after the dump"), !leftover, || {
         String::from("/tmp still holds one")
@@ -351,7 +372,11 @@ async fn run_engine(
     env.section(&format!("{slug}: drop the data, restore"));
     engine.drop_data(env).await;
     let dropped = engine.read_back(env).await;
-    env.is(&format!("{slug}: the data is gone after the drop"), dropped.is_err(), || {
+    let gone = match &dropped {
+        Err(_) => true,
+        Ok((row, blob)) => row == "none" && blob == "none",
+    };
+    env.is(&format!("{slug}: the data is gone after the drop"), gone, || {
         format!("it read {dropped:?}")
     });
     let restore = api.restore_backup(&backup, DATABASE_DEPLOY).await?;
@@ -374,8 +399,8 @@ async fn run_engine(
     );
     env.is(
         &format!("{slug}: no password on a host command line during the restore"),
-        !leaked,
-        || String::from("ps showed a password or MYSQL_PWD"),
+        leaked.is_none(),
+        || leaked.clone().unwrap_or_default(),
     );
     let leftover = mongo_config_left(env, engine).await;
     env.is(
@@ -479,6 +504,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 region: "us-east-1".to_owned(),
                 endpoint: s3.clone(),
                 organization_id: organization,
+
+                provider: None,
             })
             .await
             .map(|a| a.id),

@@ -37,10 +37,10 @@ while read -r name url branch pin; do
   fi
   echo "ready  $name $(git -C "ref/$name" rev-parse --short=10 HEAD)"
 done <<'REFS'
-dokploy https://github.com/Dokploy/dokploy.git    canary fe9ae2a7db
-coolify https://github.com/coollabsio/coolify.git main   8cbc55b3ca
-komodo  https://github.com/moghtech/komodo.git    main   780ac68b99
-pier    https://github.com/joveptesg/Pier.git      main   cc613fb416
-temps   https://github.com/gotempsh/temps.git     main   46aa31f3f1
+dokploy https://github.com/Dokploy/dokploy.git    canary 93d683c251
+coolify https://github.com/coollabsio/coolify.git main   3d00c4a8e9
+komodo  https://github.com/moghtech/komodo.git    main   92fd75dedf
+pier    https://github.com/joveptesg/Pier.git      main   cb9c8ce09e
+temps   https://github.com/gotempsh/temps.git     main   50e878633a
 ployer  https://github.com/nusendra/ployer.git    main   4fba4409f5
 REFS

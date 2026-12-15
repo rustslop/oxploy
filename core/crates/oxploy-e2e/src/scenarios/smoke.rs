@@ -401,6 +401,7 @@ async fn compose(env: &mut Env, api: &ApiClient, state: &State) -> Result<(), Fa
             name: "stack1".to_owned(),
             project_id: state.project.clone(),
             compose_source_type: Some("raw".to_owned()),
+            ..CreateCompose::default()
         })
         .await
         .map(|answer| answer.id),
@@ -492,6 +493,7 @@ async fn backup_and_restore(
             region: "us-east-1".to_owned(),
             endpoint: env.s3_url(),
             organization_id: state.organization.clone(),
+            ..CreateDestination::default()
         })
         .await
         .map(|answer| answer.id),
@@ -507,6 +509,7 @@ async fn backup_and_restore(
             schedule: Some("0 3 * * *".to_owned()),
             retention: Some(3),
             destination_id: Some(destination.clone()),
+            ..CreateBackup::default()
         })
         .await
         .map(|answer| answer.id),
@@ -779,6 +782,7 @@ async fn multi_server(env: &mut Env, api: &ApiClient, state: &State) -> Result<(
             username: "root".to_owned(),
             ssh_key_id: None,
             organization_id: state.organization.clone(),
+            jump_server_id: None,
         })
         .await
         .map(|answer| answer.id),

@@ -106,6 +106,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 name: "globstack".to_owned(),
                 project_id: project.clone(),
                 compose_source_type: Some("raw".to_owned()),
+                ..CreateCompose::default()
             })
             .await
             .map(|answer| answer.id),

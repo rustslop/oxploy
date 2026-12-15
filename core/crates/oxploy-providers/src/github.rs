@@ -86,6 +86,19 @@ pub struct Deployment {
 // Client
 // ---------------------------------------------------------------------------
 
+/// Install the ring rustls provider once, before an octocrab or reqwest
+/// client is built. The workspace graph carries both ring and aws-lc-rs
+/// providers (the latter through saml-rs), so rustls chooses none by
+/// default and a client build panics without an installed provider.
+fn ensure_crypto_provider() {
+    static CRYPTO: std::sync::Once = std::sync::Once::new();
+    CRYPTO.call_once(|| {
+        let _ = rustls::crypto::CryptoProvider::install_default(
+            rustls::crypto::ring::default_provider(),
+        );
+    });
+}
+
 /// A client of the API of GitHub.
 ///
 /// It asks as a personal access token, as a GitHub App itself or as the
@@ -154,6 +167,7 @@ const REFUSAL_MAX_CHARS: usize = 500;
 impl GitHubClient {
     /// Create a new GitHub client authenticated with a personal access token.
     pub fn new(token: &str) -> Result<Self, ProviderError> {
+        ensure_crypto_provider();
         let inner = Octocrab::builder().personal_token(token.to_owned()).build().map_err(|e| {
             ProviderError::Auth { provider: "github".to_owned(), reason: e.to_string() }
         })?;
@@ -189,6 +203,7 @@ impl GitHubClient {
         private_key_pem: &str,
         api_base: &str,
     ) -> Result<Self, ProviderError> {
+        ensure_crypto_provider();
         let auth = |reason: String| ProviderError::Auth { provider: "github".to_owned(), reason };
         let key = jsonwebtoken::EncodingKey::from_rsa_pem(private_key_pem.as_bytes())
             .map_err(|e| auth(format!("invalid GitHub App private key: {e}")))?;
@@ -915,6 +930,7 @@ pub async fn installation_access_token(
         token: String,
     }
 
+    ensure_crypto_provider();
     let signed = super::github_app::app_jwt(app_id, private_key_pem)?;
     let api_base = super::github_app::api_base_of(github_url);
 

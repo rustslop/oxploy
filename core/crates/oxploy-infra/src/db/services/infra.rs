@@ -330,6 +330,7 @@ pub async fn create_backup(
         include_encryption_key: Set(true),
         wal_archiving: Set(false),
         replica_destination_id: Set(None),
+        compression_cpu_percentage: Set(None),
         created_at: NotSet,
         last_success_at: Set(None),
         missing_alert_sent_at: Set(None),
@@ -2279,7 +2280,8 @@ pub async fn create_engine_database(
     app_name: String,
     database_name: Option<String>,
     database_user: Option<String>,
-    database_password: String,
+    // The already-encrypted password, as the six dedicated stores receive it.
+    password: String,
     docker_image: String,
     environment_id: String,
 ) -> Result<engine_database::Model, DbErr> {
@@ -2290,7 +2292,7 @@ pub async fn create_engine_database(
         app_name: Set(app_name),
         database_name: Set(database_name),
         database_user: Set(database_user),
-        database_password: Set(database_password),
+        database_password: Set(password),
         description: Set(None),
         docker_image: Set(docker_image),
         command: Set(None),

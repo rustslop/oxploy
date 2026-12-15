@@ -75,13 +75,17 @@ fn data_lines(env: &Env, relative: &str) -> Vec<String> {
 /// place): generated lines stamped in a closed hour must stand ahead
 /// of any real line of the still-open hour, or the collector stops at
 /// the real line and never reaches them this pass.
-fn write_lines(env: &Env, relative: &str, lines: &[String]) {
+fn append_lines(env: &Env, relative: &str, lines: &[String]) {
+    use std::io::Write as _;
     let path = env.data_dir().join(relative);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let text = lines.join("\n") + "\n";
-    let _ = std::fs::write(&path, text);
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        for line in lines {
+            let _ = writeln!(file, "{line}");
+        }
+    }
 }
 
 /// The traffic summary of an application, as the API answers it now.
@@ -102,34 +106,6 @@ fn visitor_requests(summary: &Value, visitor: &str) -> i64 {
             .find(|entry| entry["value"] == visitor)
             .and_then(|entry| entry["requests"].as_i64())
             .unwrap_or(0)
-    })
-}
-
-/// The default gateway of the Docker-in-Docker host: the address its
-/// containers see as the peer of a published-port request.
-async fn gateway_of(env: &Env, container: &str) -> Option<String> {
-    if let Ok(ran) = env.exec_in(container, &[], &["ip", "route"]).await {
-        let found = ran.stdout.lines().find_map(|line| {
-            let mut words = line.split_whitespace();
-            if words.next() == Some("default") { words.nth(1) } else { None }.map(str::to_owned)
-        });
-        if found.is_some() {
-            return found;
-        }
-    }
-    // Without `ip`: the gateway is the little-endian hex word of the
-    // default route in /proc/net/route.
-    let ran = env.exec_in(container, &[], &["cat", "/proc/net/route"]).await.ok()?;
-    ran.stdout.lines().find_map(|line| {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 3 || fields[1] != "00000000" {
-            return None;
-        }
-        let hex = fields[2];
-        let bytes: Vec<u8> = (0..4)
-            .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok())
-            .collect::<Option<Vec<u8>>>()?;
-        Some(format!("{}.{}.{}.{}", bytes[3], bytes[2], bytes[1], bytes[0]))
     })
 }
 
@@ -162,52 +138,55 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("The peer is trusted");
         let analytics = api.put("servers/local/traffic", json!({ "enabled": true })).await?;
         env.eq("the analytics turn on", &analytics.code(), &200);
-        let peer = match gateway_of(env, if caddy { "oxploy-caddy" } else { "oxploy-traefik" })
-            .await
-        {
-            Some(peer) => peer,
-            None => {
-                let probed = env
-                    .wait_for(15, Duration::from_secs(2), || async {
-                        fetch_with_xff(env, &app.host(), "/peer-probe", None).await == 200
-                    })
-                    .await;
-                env.is("a probe request answers", probed, || "it never answered 200".to_owned());
-                let found = env
-                    .wait_for(15, Duration::from_secs(2), || async {
-                        data_lines(env, log_file).iter().rev().any(|line| {
-                            serde_json::from_str::<Value>(line).is_ok_and(|value| {
-                                let peer = if caddy {
-                                    value["request"]["remote_ip"].as_str()
-                                } else {
-                                    value["ClientHost"].as_str()
-                                };
-                                peer.is_some_and(|peer| !peer.is_empty())
-                            })
-                        })
-                    })
-                    .await;
-                env.is("the peer the proxy logged is found", found, || {
-                    "no access log line named a peer".to_owned()
-                });
-                data_lines(env, log_file)
-                    .iter()
-                    .rev()
-                    .find_map(|line| {
-                        let value: Value = serde_json::from_str(line).ok()?;
+        // Learn the peer from a real logged request, then turn the
+        // analytics off and on again with the peer named: turning them
+        // on counts from the end of the log, so the generated lines
+        // appended next are read ahead of any real line of the
+        // still-open hour.
+        let probed = env
+            .wait_for(15, Duration::from_secs(2), || async {
+                fetch_with_xff(env, &app.host(), "/peer-probe", None).await == 200
+            })
+            .await;
+        env.is("a probe request answers", probed, || "it never answered 200".to_owned());
+        let peer_found = env
+            .wait_for(15, Duration::from_secs(2), || async {
+                data_lines(env, log_file).iter().rev().any(|line| {
+                    serde_json::from_str::<Value>(line).is_ok_and(|value| {
                         let peer = if caddy {
                             value["request"]["remote_ip"].as_str()
                         } else {
                             value["ClientHost"].as_str()
                         };
-                        peer.filter(|peer| !peer.is_empty()).map(str::to_owned)
+                        peer.is_some_and(|peer| !peer.is_empty())
                     })
-                    .unwrap_or_default()
-            }
-        };
+                })
+            })
+            .await;
+        env.is("the peer the proxy logged is found", peer_found, || {
+            "no access log line named a peer".to_owned()
+        });
+        let peer = data_lines(env, log_file)
+            .iter()
+            .rev()
+            .find_map(|line| {
+                let value: Value = serde_json::from_str(line).ok()?;
+                let peer = if caddy {
+                    value["request"]["remote_ip"].as_str()
+                } else {
+                    value["ClientHost"].as_str()
+                };
+                peer.filter(|peer| !peer.is_empty()).map(str::to_owned)
+            })
+            .unwrap_or_default();
         let peer = env.need("the peer the proxy sees", (!peer.is_empty()).then_some(peer))?;
+        let off = api.put("servers/local/traffic", json!({ "enabled": false })).await?;
+        env.eq("the analytics turn off", &off.code(), &200);
         let named = api
-            .put("servers/local/traffic", json!({ "ip_mode": "full", "trusted_proxies": [peer] }))
+            .put(
+                "servers/local/traffic",
+                json!({ "enabled": true, "ip_mode": "full", "trusted_proxies": [peer] }),
+            )
             .await?;
         env.eq("the trusted proxy is named", &named.code(), &200);
         // Generated lines in a closed hour go in before any real request
@@ -221,7 +200,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 config.contains("trusted_proxies") && config.contains(&peer),
                 || "the servers block does not name it".to_owned(),
             );
-            write_lines(
+            append_lines(
                 env,
                 log_file,
                 &[json!({
@@ -241,7 +220,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 .to_string()],
             );
         } else {
-            write_lines(
+            append_lines(
                 env,
                 log_file,
                 &[

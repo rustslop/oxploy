@@ -184,8 +184,20 @@ test("one more certificates request after the proxy is switched away and back", 
 	const domainId = domainBody.id ?? domainBody.data?.id;
 	expect(domainId, "the switched domain has an id").toBeTruthy();
 
-	const throughProxy = async (): Promise<number> =>
-		(await page.request.get(stack.proxy! + "/", { headers: { Host: host }, timeout: 15_000 })).status();
+	// A refused or reset connection while the proxy container is replaced
+	// reads as not-yet-200, never as a thrown poll.
+	const throughProxy = async (): Promise<number> => {
+		try {
+			return (
+				await page.request.get(stack.proxy! + "/", {
+					headers: { Host: host },
+					timeout: 15_000,
+				})
+			).status();
+		} catch {
+			return -1;
+		}
+	};
 
 	try {
 		const deployed = await page.request.post(
@@ -230,9 +242,17 @@ test("one more certificates request after the proxy is switched away and back", 
 		// switch's route rewrite still holds the lock.
 		await expect
 			.poll(
-				async () =>
-					(await page.request.delete(stack.url + "/api/v1/domains/" + domainId, { timeout: 15_000 }))
-						.ok(),
+				async () => {
+					try {
+						return (
+							await page.request.delete(stack.url + "/api/v1/domains/" + domainId, {
+								timeout: 15_000,
+							})
+						).ok();
+					} catch {
+						return false;
+					}
+				},
 				{ timeout: 60_000 },
 			)
 			.toBe(true);

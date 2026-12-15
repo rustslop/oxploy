@@ -203,6 +203,8 @@ test("a pull request preview is created by its webhook and redeployed from the p
 		.toBe(true);
 
 		// The Preview tab lists the preview, and its Redeploy button builds it again.
+		// Reopened: the list was read at page mount, before the webhook came in.
+		await openService(page, "browser-preview");
 		await page.getByRole("tab", { name: "Preview", exact: true }).click({ timeout: 30_000 });
 		await expect(page.getByText(/PR #7: Preview change/)).toBeVisible({ timeout: 30_000 });
 		await page.getByRole("button", { name: "Redeploy", exact: true }).click({ timeout: 30_000 });

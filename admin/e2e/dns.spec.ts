@@ -53,6 +53,21 @@ test("a domain added from the page gets its record made at the fake provider", a
 		timeout: 60_000,
 	});
 
+	// Auto DNS needs a public address for the record to point at: the
+	// stack's server has none configured, so one is named for this test
+	// (and the original restored after the domain is removed below).
+	const ipAnswer = await page.request.get(stack.url + "/api/v1/settings/server-ip", {
+		timeout: 30_000,
+	});
+	const originalIp =
+		((await ipAnswer.json().catch(() => null)) as { server_ip?: string | null } | null)
+			?.server_ip ?? "";
+	const namedIp = await page.request.post(stack.url + "/api/v1/settings/server-ip", {
+		data: { server_ip: "93.184.216.34" },
+		timeout: 30_000,
+	});
+	expect(namedIp.ok(), await namedIp.text()).toBe(true);
+
 	// Auto DNS: the domain is added from the application page, and the note the form
 	// keeps open says its record was made (DNS-004), not left to the user.
 	await openService(page, stack.application);
@@ -126,6 +141,10 @@ test("a domain added from the page gets its record made at the fake provider", a
 	await page.getByRole("button", { name: "Records of e2e.test" }).click({ timeout: 30_000 });
 	await expect(page.getByRole("cell", { name: "manual.e2e.test", exact: true })).toBeVisible({
 		timeout: 60_000,
+	});
+	await page.request.post(stack.url + "/api/v1/settings/server-ip", {
+		data: { server_ip: originalIp },
+		timeout: 30_000,
 	});
 	await page.getByRole("button", { name: "Delete manual.e2e.test" }).click({ timeout: 30_000 });
 	await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();

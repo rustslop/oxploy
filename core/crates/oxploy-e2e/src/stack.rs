@@ -453,11 +453,14 @@ mod tests {
     #[test]
     fn a_bind_is_an_address_with_a_port_or_nothing() {
         assert_eq!(bind(None).unwrap(), None);
+        // Blank is no bind: an empty dispatch input passes through as one.
+        assert_eq!(bind(Some("")).unwrap(), None);
+        assert_eq!(bind(Some("  ")).unwrap(), None);
         assert_eq!(
             bind(Some("0.0.0.0:20080")).unwrap(),
             Some("0.0.0.0:20080".parse::<SocketAddr>().unwrap())
         );
-        for value in ["0.0.0.0:0", "localhost:20080", "20080", ""] {
+        for value in ["0.0.0.0:0", "localhost:20080", "20080"] {
             let error = bind(Some(value)).unwrap_err().to_string();
             assert!(error.contains("OXPLOY_E2E_BIND") && error.contains(value), "{error}");
         }

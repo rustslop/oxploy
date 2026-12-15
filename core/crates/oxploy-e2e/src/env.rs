@@ -210,6 +210,8 @@ fn env_or(name: &str, default: &str) -> String {
 /// `OXPLOY_E2E_BIND`: nothing when it is unset, and an address with a port
 /// when it is one.
 pub(crate) fn bind(value: Option<&str>) -> Result<Option<SocketAddr>, E2eError> {
+    // A blank value (an empty dispatch input passed through) is no bind.
+    let value = value.filter(|value| !value.trim().is_empty());
     value.map_or(Ok(None), |value| {
         value.parse::<SocketAddr>().ok().filter(|addr| addr.port() != 0).map(Some).ok_or_else(
             || {
@@ -614,6 +616,14 @@ impl Env {
     }
 
     // ---- addresses ----
+
+    /// Whether the server under test listens where other machines reach
+    /// it (`OXPLOY_E2E_BIND`): a container in a DinD node can then be
+    /// given the host's gateway address as the panel's address.
+    #[must_use]
+    pub fn panel_externally_bound(&self) -> bool {
+        self.options.bind.is_some()
+    }
 
     /// Where a browser on this machine reaches the server under test: its
     /// SPA and its API, whatever address it was told to listen on.
@@ -2148,6 +2158,10 @@ impl Env {
                 "OXPLOY_CLOUDFLARED_IMAGE".to_owned(),
                 "oxploy-e2e-fake-cloudflared:latest".to_owned(),
             ),
+            // The agent image a two-node scenario builds on node B from
+            // the binary beside the runner (see `ensure_agent_image`):
+            // node B has no registry image of Oxploy's to pull.
+            ("OXPLOY_AGENT_IMAGE".to_owned(), "oxploy-e2e-agent:latest".to_owned()),
             // The releases the panel checks against: the stack's stand-in,
             // reached through the same OXPLOY_RELEASES_URL override a fork
             // deployment uses for its own releases, so a run never waits on

@@ -604,7 +604,6 @@ impl SshClient {
             }
         }
     }
-    }
 
     /// Download a file via SFTP.
     #[instrument(skip(self))]

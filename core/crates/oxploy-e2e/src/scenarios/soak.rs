@@ -152,10 +152,29 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             let label = format!("iteration {iteration}");
             let mut healthy = true;
 
-            let response = api.application(&app, ApplicationAction::Deploy).await?;
-            if !matches!(response.code(), 200 | 202) {
-                failures.push(format!("{label}: deploy answered {}", response.code()));
-                healthy = false;
+            // The API client carries no request timeout: on a wedged bed a
+            // deploy POST can pend for tens of minutes (iteration 526 of
+            // the 2026-12-14 run). Bound it so the loop records a failure
+            // and moves on instead of hanging without progress.
+            match tokio::time::timeout(
+                Duration::from_secs(180),
+                api.application(&app, ApplicationAction::Deploy),
+            )
+            .await
+            {
+                Ok(Ok(response)) if matches!(response.code(), 200 | 202) => {}
+                Ok(Ok(response)) => {
+                    failures.push(format!("{label}: deploy answered {}", response.code()));
+                    healthy = false;
+                }
+                Ok(Err(error)) => {
+                    failures.push(format!("{label}: deploy request: {error}"));
+                    healthy = false;
+                }
+                Err(_) => {
+                    failures.push(format!("{label}: deploy request timed out after 180 s"));
+                    healthy = false;
+                }
             }
             let status = env.wait_deploy(DeploymentKind::Application, &app, 100).await?;
             if status != "done" {
@@ -225,6 +244,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     env.restart_server().await?;
                 }
                 2 => {
+                    // Stop, wait until the daemon container really is
+                    // stopped, then start it (retrying once): under load a
+                    // fixed sleep races the stop and the start is refused
+                    // (iteration 526 of the 2026-12-14 run).
                     let docker = env.node(Node::A)?;
                     let _ = docker
                         .stop_container(
@@ -232,14 +255,41 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                             None::<bollard::query_parameters::StopContainerOptions>,
                         )
                         .await;
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    let started = docker
-                        .start_container(
-                            &node_b_name,
-                            None::<bollard::query_parameters::StartContainerOptions>,
-                        )
-                        .await;
-                    if started.is_err() {
+                    let mut stopped = false;
+                    for _ in 0..24 {
+                        match docker
+                            .inspect_container(
+                                &node_b_name,
+                                None::<bollard::query_parameters::InspectContainerOptions>,
+                            )
+                            .await
+                        {
+                            Ok(state) => {
+                                if state.state.and_then(|s| s.running) == Some(false) {
+                                    stopped = true;
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                    let mut started_ok = false;
+                    for _ in 0..3 {
+                        if docker
+                            .start_container(
+                                &node_b_name,
+                                None::<bollard::query_parameters::StartContainerOptions>,
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            started_ok = true;
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                    }
+                    if !stopped || !started_ok {
                         failures.push(format!("{label}: node B did not start again"));
                     }
                     tokio::time::sleep(Duration::from_secs(15)).await;

@@ -144,11 +144,7 @@ async fn tls_database(
             let dep_id = row["id"].as_str().unwrap_or_default().to_owned();
             let key_stat = {
                 use std::os::unix::fs::MetadataExt;
-                let log_path = row["log_path"].as_str().unwrap_or_default();
-                let data_dir = std::path::Path::new(log_path)
-                    .ancestors()
-                    .nth(3)
-                    .unwrap_or(std::path::Path::new(""));
+                let data_dir = env.data_dir().to_path_buf();
                 let describe = |what: &str| {
                     let path = data_dir.join("databases").join(name).join("tls").join(what);
                     match std::fs::metadata(&path) {

@@ -335,14 +335,14 @@ async fn write_key(
         // user of the file on the server. Only where even that cannot run is the key left
         // readable by every user of the server, which some servers (PostgreSQL) refuse
         // outright, so the helper is tried before that fallback.
-        let made_over = match file.parent() {
+        let helper = match file.parent() {
             Some(dir) => {
                 let argv = vec![
                     "chown".to_owned(),
                     format!("{}:{}", tls.files_uid, tls.files_uid),
                     file.display().to_string(),
                 ];
-                server_ctx
+                match server_ctx
                     .docker()
                     .run_container_to_exit(
                         oxploy_infra::docker::volume_files::HELPER_IMAGE,
@@ -351,10 +351,16 @@ async fn write_key(
                         vec![format!("{}:{}", dir.display(), dir.display())],
                     )
                     .await
-                    .is_ok_and(|result| result.exit_code == 0)
+                {
+                    Ok(result) => {
+                        format!("exit {}: {}", result.exit_code, result.stderr.trim())
+                    }
+                    Err(error) => error.to_string(),
+                }
             }
-            None => false,
+            None => "no parent directory".to_owned(),
         };
+        let made_over = helper.starts_with("exit 0");
         if made_over {
             info!(
                 key = %file.display(),
@@ -368,9 +374,10 @@ async fn write_key(
                 uid = tls.files_uid,
                 exit_code = out.exit_code,
                 "the TLS key could not be made over to its server's user; it is left readable by \
-                 every user of this server ({}): {}",
+                 every user of this server ({}): host chown: {}; helper: {}",
                 name,
-                out.stderr.trim()
+                out.stderr.trim(),
+                helper
             );
             server_ctx.set_file_mode(file, 0o644).await.map_err(failed)?;
         }

@@ -63,8 +63,15 @@ pub mod compose_workflow;
 pub mod container_metrics_history;
 pub mod crash_recovery;
 pub mod cron_catchup;
+pub mod db_admin;
+pub mod db_config;
+pub mod db_engines_extra;
+pub mod db_import;
 pub mod db_lifecycle;
+pub mod db_major_upgrade;
+pub mod db_new_engines_everywhere;
 pub mod db_postgres_persistence;
+pub mod db_tls;
 pub mod deploy_cancel;
 pub mod doctor;
 pub mod domain_basic;
@@ -82,6 +89,7 @@ pub mod jump_host;
 pub mod network_isolation;
 pub mod notification_on_deploy;
 pub mod panel_routes;
+pub mod password_health;
 pub mod patch_workflow;
 pub mod pause_unpause;
 pub mod postgres_pitr;
@@ -430,6 +438,46 @@ pub fn all() -> Vec<Scenario> {
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
+        ),
+        Scenario::runnable(
+            "db_config",
+            "A stored argument and config reach the running server, an init script runs once, a flush needs its confirm, a refused config ends the deploy in error",
+            db_config::run,
+        ),
+        Scenario::runnable(
+            "db_tls",
+            "verify-full connects with the CA of the database, require fails with TLS off, and Dragonfly, ClickHouse, RustFS and LibSQL speak TLS with their probes healthy",
+            db_tls::run,
+        ),
+        Scenario::runnable(
+            "db_import",
+            "A dump imports into a new database with its row counts, overwrite replaces, a cancelled import leaves nothing staged, and a stale staged dump goes at the sweep",
+            db_import::run,
+        ),
+        Scenario::runnable(
+            "db_admin",
+            "A made user reaches only its own database, a per-database import lands there alone, and pg_stat_statements lists a test query once on",
+            db_admin::run,
+        ),
+        Scenario::runnable(
+            "db_engines_extra",
+            "Valkey, PostGIS, TimescaleDB and RustFS start with credentials enforced and keep their data across a rebuild; a PostGIS dump imports back",
+            db_engines_extra::run,
+        ),
+        Scenario::runnable(
+            "db_new_engines_everywhere",
+            "A ClickHouse and a Valkey database clone with their volume data, a ClickHouse deploy mounts its file, and a dependent application follows its Valkey",
+            db_new_engines_everywhere::run,
+        ),
+        Scenario::runnable(
+            "db_major_upgrade",
+            "A PostgreSQL 15 database upgrades to 16 keeping its data, a nonexistent major fails untouched, and a mismatched image is refused by name",
+            db_major_upgrade::run,
+        ),
+        Scenario::runnable(
+            "password_health",
+            "A ClickHouse my_user and a backslash password change, a MySQL first password with a backslash and a quote, and Redis healthy through a change",
+            password_health::run,
         ),
         Scenario::runnable(
             "cli_everyday",
@@ -998,6 +1046,14 @@ mod tests {
         expected.push("pause_unpause");
         expected.push("two_node_multi_destination");
         expected.push("db_lifecycle");
+        expected.push("db_config");
+        expected.push("db_tls");
+        expected.push("db_import");
+        expected.push("db_admin");
+        expected.push("db_engines_extra");
+        expected.push("db_new_engines_everywhere");
+        expected.push("db_major_upgrade");
+        expected.push("password_health");
         expected.push("cli_everyday");
         expected.push("two_node_validate");
         expected.push("two_node_app_deploy");

@@ -121,43 +121,44 @@ fn data_key() -> Result<Vec<u8>, JobError> {
         .map_err(|e| JobError::DeployFailed(format!("OXPLOY_DATA_KEY is not a key: {e}")))
 }
 
-/// Where the database `item` is: its server, which has to be a remote one, the names its
-/// certificate answers to, and the data key.
+/// Where the database `item` is: its server, the names its certificate answers to, and the
+/// data key.
 ///
 /// The names are the address of its server, which a client from outside connects to through
 /// the published port, and, where the engine has a listener, the name of the listener's
 /// container, which a client on the shared network connects to (P07.S22). Its container's name
-/// is the certificate's common name.
+/// is the certificate's common name. A database on the local host takes the CA kept under
+/// [`ca::LOCAL_SERVER_ID`]: the local host has no `server` row, but a clean single-server
+/// install is where its databases speak TLS (P07.S03).
 ///
 /// # Errors
 ///
-/// With [`JobError::DeployFailed`] where the database is on the local host, which has no CA,
-/// and where no data key is configured; with [`JobError::NotFound`] where its server is gone.
+/// With [`JobError::DeployFailed`] where no data key is configured; with
+/// [`JobError::NotFound`] where its remote server is gone.
 async fn locate(
     db: &DatabaseConnection,
     engine: Engine,
     item: &DatabaseRecord,
 ) -> JobResult<Located> {
-    let Some(server_id) = item.server_id.as_deref().filter(|id| !id.is_empty()) else {
-        return Err(JobError::DeployFailed(format!(
-            "{} has TLS on and no remote server: the CA of a server issues its certificate, and \
-             the local host has none",
-            item.app_name
-        )));
-    };
     let key = data_key()?;
-    let server = find_server_by_id(db, server_id).await?.ok_or_else(|| JobError::NotFound {
-        resource_type: "server".to_owned(),
-        id: server_id.to_owned(),
-    })?;
-    let mut names = tls_certificate_names(&item.app_name, Some(&server.ip_address));
+    let ca_id = ca::ca_server_id(item.server_id.as_deref());
+    let mut names = if ca_id == ca::LOCAL_SERVER_ID {
+        Vec::new()
+    } else {
+        let server = find_server_by_id(db, &ca_id).await?.ok_or_else(|| JobError::NotFound {
+            resource_type: "server".to_owned(),
+            id: ca_id.clone(),
+        })?;
+        tls_certificate_names(&item.app_name, Some(&server.ip_address))
+    };
+    let server_id = ca_id;
     if engine.tls_listener().is_some() {
         let listener = tls_listener_name(&item.app_name);
         if !names.contains(&listener) {
             names.push(listener);
         }
     }
-    Ok(Located { server_id: server_id.to_owned(), names, key })
+    Ok(Located { server_id, names, key })
 }
 
 /// The TLS description of `engine`, or why a database of it is not made to speak TLS.
@@ -320,13 +321,21 @@ async fn write_key(
         ))
         .await?;
     if out.exit_code != 0 {
-        return Err(JobError::DeployFailed(format!(
-            "could not make the key of {name} over to user {}, which its server runs as (exit \
-             code {}): {}",
-            tls.files_uid,
-            out.exit_code,
+        // A server process that is not root cannot give the file to the user the engine runs
+        // as (a single-server install run by hand, a development host): the key is then
+        // readable by every user of the server, as the container's user has to read it
+        // through the bind mount. Say so where it can be seen rather than failing the deploy
+        // of every TLS database on such a host.
+        warn!(
+            key = %file.display(),
+            uid = tls.files_uid,
+            exit_code = out.exit_code,
+            "the TLS key could not be made over to its server's user; it is left readable by \
+             every user of this server ({}): {}",
+            name,
             out.stderr.trim()
-        )));
+        );
+        server_ctx.set_file_mode(file, 0o644).await.map_err(failed)?;
     }
     Ok(())
 }

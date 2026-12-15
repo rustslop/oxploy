@@ -1194,6 +1194,94 @@ pub async fn deploy_database(
     Ok(id)
 }
 
+/// The first environment of `project`: where every database a scenario makes belongs.
+pub async fn project_environment(
+    env: &Env,
+    api: &ApiClient,
+    project: &str,
+) -> Result<String, Failure> {
+    env.need_id(
+        "environment id",
+        async {
+            Ok::<_, E2eError>(
+                api.environments(project)
+                    .await?
+                    .data
+                    .into_iter()
+                    .next()
+                    .map_or_default(|environment| environment.id),
+            )
+        }
+        .await,
+    )
+}
+
+/// Wait until the product no longer says a deploy of database `id` is on its way, and say
+/// whether it ended `done`. A deploy may pull an image first: the wait is the generous one the
+/// lifecycle scenarios take.
+pub async fn wait_database_done(env: &Env, api: &ApiClient, kind: DatabaseKind, id: &str) -> bool {
+    let done = env
+        .wait_for(200, Duration::from_secs(3), || async {
+            api.database_status(kind, id).await.is_ok_and(|status| status == "done")
+        })
+        .await;
+    if done {
+        return true;
+    }
+    // One more read, to say `error` apart from a wait that ran out in the check that follows.
+    api.database_status(kind, id).await.is_ok_and(|status| status == "done")
+}
+
+/// Wait for a redeploy of database `id` to end `done`, apart from the `done` it already read
+/// before the queued deploy started: first `running`, then `done`.
+pub async fn wait_database_redeployed(
+    env: &Env,
+    api: &ApiClient,
+    kind: DatabaseKind,
+    id: &str,
+) -> bool {
+    let running = env
+        .wait_for(100, Duration::from_secs(3), || async {
+            api.database_status(kind, id).await.is_ok_and(|status| status == "running")
+        })
+        .await;
+    if !running {
+        return false;
+    }
+    wait_database_done(env, api, kind, id).await
+}
+
+/// Delete database `id` of `kind`, and check that its container name `app_name` is gone from
+/// the daemon and the API no longer knows the row.
+pub async fn delete_database(
+    env: &mut Env,
+    api: &ApiClient,
+    kind: DatabaseKind,
+    id: &str,
+    app_name: &str,
+) -> Result<(), Failure> {
+    let response = api.delete_database(kind, id).await?;
+    env.eq(&format!("{}: delete is accepted", kind.as_str()), &response.code(), &200);
+    let gone = env
+        .wait_for(15, Duration::from_secs(2), || {
+            let env: &Env = env;
+            async move {
+                env.container_exit(app_name).await.is_ok_and(|exit| exit == ContainerExit::Missing)
+            }
+        })
+        .await;
+    env.is(&format!("{}: delete removes the container", kind.as_str()), gone, || {
+        String::from("a container of that name is still on the daemon after 30 s")
+    });
+    let answer = api.get(&format!("{}/{id}", kind.as_str())).await?;
+    env.eq(
+        &format!("{}: a deleted database is no longer found", kind.as_str()),
+        &answer.code(),
+        &404,
+    );
+    Ok(())
+}
+
 /// Generate an ed25519 key pair with `ssh-keygen` on the runner host.
 ///
 /// It lives in the run's work directory, and the function returns its private

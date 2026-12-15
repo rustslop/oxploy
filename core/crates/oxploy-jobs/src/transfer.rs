@@ -1215,6 +1215,7 @@ async fn start_target_workload(
                 server_id: target_server_arg,
                 data_dir: data_dir.to_owned(),
                 log_path: deploy_log,
+                upgrade_to: None,
             };
             crate::db_deploy::run_database_deploy(db, db_job).await?;
             Ok(())

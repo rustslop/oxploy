@@ -660,6 +660,8 @@ shared_store!(ValkeyStore, Valkey);
 shared_store!(PostgisStore, Postgis);
 shared_store!(TimescaledbStore, Timescaledb);
 shared_store!(RustfsStore, Rustfs);
+shared_store!(CassandraStore, Cassandra);
+shared_store!(ScylladbStore, Scylladb);
 
 /// An engine a clone, a move between servers, a mount or a dependency edge can name (P07.S08,
 /// P07.S11). A handler mounted with a store that is not one fails to compile, so no check is left
@@ -704,6 +706,8 @@ macro_rules! for_every_engine {
             Engine::Postgis => PostgisStore::$method($($args)*).await,
             Engine::Timescaledb => TimescaledbStore::$method($($args)*).await,
             Engine::Rustfs => RustfsStore::$method($($args)*).await,
+            Engine::Cassandra => CassandraStore::$method($($args)*).await,
+            Engine::Scylladb => ScylladbStore::$method($($args)*).await,
         }
     };
 }
@@ -754,6 +758,12 @@ macro_rules! records_of_every_engine {
             }
             Engine::Rustfs => {
                 RustfsStore::$method($($args)*).await?.iter().map(RustfsStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Cassandra => {
+                CassandraStore::$method($($args)*).await?.iter().map(CassandraStore::to_record).collect::<Vec<_>>()
+            }
+            Engine::Scylladb => {
+                ScylladbStore::$method($($args)*).await?.iter().map(ScylladbStore::to_record).collect::<Vec<_>>()
             }
         }
     };
@@ -806,6 +816,16 @@ pub async fn find_database(
     id: &str,
 ) -> Result<Option<DatabaseRecord>, DbErr> {
     for_every_engine!(engine, find(db, id))
+}
+
+/// The image `id` of `engine` runs, as an upgrade leaves it (DBS-031).
+pub async fn set_database_image(
+    db: &DatabaseConnection,
+    engine: Engine,
+    id: &str,
+    image: &str,
+) -> Result<Option<DatabaseRecord>, DbErr> {
+    for_every_engine!(engine, edit(db, id, |row| row.set_docker_image(image.to_owned())))
 }
 
 /// The database `id` of `engine` with its status set to `status`, or `None` when there is none.

@@ -165,10 +165,17 @@ test("a channel made and edited through its event toggles saves the toggles as s
 	await dialog.getByLabel("Slack Webhook URL").fill("https://hooks.slack.com/services/e2e-toggle");
 	const appDeploy = dialog.getByRole("switch", { name: "App Deploy" });
 	await expect(appDeploy).toHaveAttribute("aria-checked", "false");
+	// The toggles sit below the dialog's fold: scroll the dialog itself, which a
+	// plain click's scroll-into-view does not reach.
+	await appDeploy.evaluate((el) => el.scrollIntoView({ block: "center" }));
 	await appDeploy.click();
+	await dialog
+		.getByRole("switch", { name: "Database Backup" })
+		.evaluate((el) => el.scrollIntoView({ block: "center" }));
 	await dialog.getByRole("switch", { name: "Database Backup" }).click();
 	const containerStatus = dialog.getByRole("switch", { name: "Container Status Changed" });
 	await expect(containerStatus).toHaveAttribute("aria-checked", "true");
+	await containerStatus.evaluate((el) => el.scrollIntoView({ block: "center" }));
 	await containerStatus.click();
 	await dialog.getByRole("button", { name: "Add Channel" }).click();
 
@@ -188,8 +195,17 @@ test("a channel made and edited through its event toggles saves the toggles as s
 	await expect(
 		editDialog.getByRole("heading", { name: "Edit Notification Events" }),
 	).toBeVisible();
+	await editDialog
+		.getByRole("switch", { name: "App Deploy" })
+		.evaluate((el) => el.scrollIntoView({ block: "center" }));
 	await editDialog.getByRole("switch", { name: "App Deploy" }).click();
+	await editDialog
+		.getByRole("switch", { name: "Weekly Digest" })
+		.evaluate((el) => el.scrollIntoView({ block: "center" }));
 	await editDialog.getByRole("switch", { name: "Weekly Digest" }).click();
+	await editDialog
+		.getByRole("switch", { name: "Scheduled Task" })
+		.evaluate((el) => el.scrollIntoView({ block: "center" }));
 	await editDialog.getByRole("switch", { name: "Scheduled Task" }).click();
 	await editDialog.getByRole("button", { name: "Save", exact: true }).click();
 
@@ -229,6 +245,9 @@ test("a routed deployment event lands in its Telegram thread on the fake Telegra
 	await dialog.getByLabel("Bot Token").fill("123456:E2EfakeToken");
 	await dialog.getByLabel("Chat ID").fill("-100123456");
 	await dialog.getByLabel("Thread per event (optional)").fill("app_deploy=777");
+	await dialog
+		.getByRole("switch", { name: "App Deploy" })
+		.evaluate((el) => el.scrollIntoView({ block: "center" }));
 	await dialog.getByRole("switch", { name: "App Deploy" }).click();
 	await dialog.getByRole("button", { name: "Add Channel" }).click();
 

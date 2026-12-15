@@ -358,19 +358,31 @@ test("the Resources forms save limits, container options and GPU and clear again
 	const gpuSwitch = page.getByRole("checkbox", { name: "Give the container GPU access" });
 	await gpuSwitch.click({ timeout: 30_000 });
 	await page.getByLabel("GPU driver").fill("nvidia", { timeout: 30_000 });
-	await page.getByLabel("Number of GPUs").fill("1", { timeout: 30_000 });
 	await page.getByLabel("GPU device IDs").fill('["GPU-e2e"]', { timeout: 30_000 });
 	await page.getByRole("button", { name: "Save GPU" }).click({ timeout: 30_000 });
 	await expect.poll(async () => (await applicationOf()).gpu_enabled, { timeout: 30_000 }).toBe(true);
+	await expect
+		.poll(
+			async () => JSON.stringify((await applicationOf()).gpu_device_ids).includes("GPU-e2e"),
+			{ timeout: 30_000 },
+		)
+		.toBe(true);
 	await openTab("Resources");
 	await expect(page.getByRole("checkbox", { name: "Give the container GPU access" })).toBeChecked();
 	await expect(page.getByLabel("GPU driver")).toHaveValue("nvidia");
+	await expect(page.getByLabel("GPU device IDs")).toHaveValue(/GPU-e2e/);
+
+	// A count and device IDs cannot both be set: the count replaces the IDs.
+	await page.getByLabel("GPU device IDs").fill("");
+	await page.getByLabel("Number of GPUs").fill("1", { timeout: 30_000 });
+	await page.getByRole("button", { name: "Save GPU" }).click({ timeout: 30_000 });
+	await expect.poll(async () => (await applicationOf()).gpu_count, { timeout: 30_000 }).toBe("1");
+	await openTab("Resources");
 	await expect(page.getByLabel("Number of GPUs")).toHaveValue("1");
 
 	await page.getByRole("checkbox", { name: "Give the container GPU access" }).click({ timeout: 30_000 });
 	await page.getByLabel("GPU driver").fill("");
 	await page.getByLabel("Number of GPUs").fill("");
-	await page.getByLabel("GPU device IDs").fill("");
 	await page.getByRole("button", { name: "Save GPU" }).click({ timeout: 30_000 });
 	await expect.poll(async () => (await applicationOf()).gpu_enabled, { timeout: 30_000 }).toBe(false);
 	await openTab("Resources");

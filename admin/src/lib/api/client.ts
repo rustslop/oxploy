@@ -2271,9 +2271,12 @@ export const telemetryApi = {
 			body: JSON.stringify(body),
 		}),
 
+	// An empty JSON body, not none: the route reads its optional body as JSON and
+	// refuses a bodyless request with a content type (UI-047).
 	testSaved: (id: string) =>
 		apiFetch<Schema<"TestResponse">>(`/telemetry/providers/${encodeURIComponent(id)}/test`, {
 			method: "POST",
+			body: JSON.stringify({}),
 		}),
 
 	/** Chooses the providers a server sends to, and runs its collector from them. */

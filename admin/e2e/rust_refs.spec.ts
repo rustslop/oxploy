@@ -39,10 +39,22 @@ test("the Dependencies page adds and removes an edge between the stack services"
 	expect(project, "the stack's project is listed").toBeTruthy();
 
 	const pickByText = async (select: ReturnType<typeof page.getByLabel>, includes: string) => {
-		const texts = (await select.locator("option").allTextContents()).map((text) => text.trim());
-		const label = texts.find((text) => text.includes(includes));
-		expect(label, "an option naming " + includes + " is offered").toBeTruthy();
-		await select.selectOption({ label: label! });
+		// The options are read from every service of the project and arrive after
+		// the form opens: wait for the one naming this service to be offered.
+		let label = "";
+		await expect
+			.poll(
+				async () => {
+					const texts = (await select.locator("option").allTextContents()).map((text) =>
+						text.trim(),
+					);
+					label = texts.find((text) => text.includes(includes)) ?? "";
+					return label;
+				},
+				{ timeout: 60_000 },
+			)
+			.not.toBe("");
+		await select.selectOption({ label });
 	};
 
 	await open(page, "dashboard/project/" + project!.id + "/dependencies");
@@ -188,8 +200,8 @@ test("a build made on the page runs to a version with its log", async ({ page })
 	await page.getByRole("button", { name: "Create Build" }).click();
 	const section = page.locator('section[aria-label="Create a build"]');
 	await section.getByLabel("Name", { exact: true }).fill("e2e-build");
-	await section.getByLabel("Builder").selectOption("dockerfile");
-	await section.getByLabel("Source").selectOption("dockerfile");
+	await section.getByLabel("Builder", { exact: true }).selectOption("dockerfile");
+	await section.getByLabel("Source", { exact: true }).selectOption("dockerfile");
 	await section.locator('textarea[placeholder="FROM \u2026"]').fill("FROM traefik/whoami:v1.10\n");
 	await section.getByRole("button", { name: "Create", exact: true }).click();
 

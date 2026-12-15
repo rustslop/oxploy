@@ -265,3 +265,183 @@ test("a backup of this database runs, downloads and restores from its page", asy
 	await expect(page.getByRole("heading", { name: "Log", exact: true })).toBeVisible({ timeout: 60_000 });
 	await expect.poll(statusOf, { timeout: 180_000 }).toBe("done");
 });
+
+// P17.S05/S07 (UI-010): against the running database, the Advanced tab saves a
+// custom config and the TLS switch, the Databases tab makes a logical database
+// and a user and grants the user on it, the Import tab imports a dump whose
+// statements pg_stat_statements then lists as the top queries, and the typed
+// confirms drop both again.
+test("a running database takes a config, TLS, logical databases, users, an import and query statistics", async ({
+	page,
+}) => {
+	test.setTimeout(300_000);
+	expect(stack.s3, "the stack publishes its S3 stand-in").toBeTruthy();
+
+	const databases = await page.request.get(`${stack.url}/api/v1/postgres`, { timeout: 30_000 });
+	const dbBody = (await databases.json()) as { data?: { id: string; name: string }[] };
+	const database = (dbBody.data ?? []).find((entry) => entry.name === stack.database);
+	expect(database, "the stack's database is listed").toBeTruthy();
+	const dbId = database!.id;
+
+	const deployed = await page.request.post(`${stack.url}/api/v1/postgres/${dbId}/deploy`, {
+		timeout: 30_000,
+	});
+	expect(deployed.ok(), await deployed.text()).toBe(true);
+	const statusOf = async () => {
+		const answer = await page.request
+			.get(`${stack.url}/api/v1/postgres/${dbId}`, { timeout: 10_000 })
+			.catch(() => null);
+		const body = (await answer?.json().catch(() => null)) as
+			| { application_status?: string; data?: { application_status?: string } }
+			| null;
+		return body?.application_status ?? body?.data?.application_status ?? "";
+	};
+	await expect.poll(statusOf, { timeout: 180_000 }).toBe("done");
+
+	await openService(page, stack.database);
+	await page.getByRole("button", { name: "Advanced", exact: true }).click({ timeout: 30_000 });
+	// The preload library makes the server keep what its statements cost, and
+	// the TLS switch makes it speak TLS with the certificate the server's CA
+	// issues; both take effect on this redeploy.
+	await page
+		.getByLabel("Custom config")
+		.fill("shared_preload_libraries = 'pg_stat_statements'", { timeout: 30_000 });
+	const tlsSwitch = page.getByRole("checkbox", { name: "Speak TLS" });
+	if (!(await tlsSwitch.isChecked())) await tlsSwitch.click({ timeout: 30_000 });
+	await page.getByLabel("What a client is told to ask of the connection").selectOption("require", {
+		timeout: 30_000,
+	});
+	await page.getByRole("button", { name: "Save", exact: true }).click({ timeout: 30_000 });
+	await expect
+		.poll(
+			async () => {
+				const answer = await page.request.get(`${stack.url}/api/v1/postgres/${dbId}`, {
+					timeout: 10_000,
+				});
+				const body = (await answer.json().catch(() => null)) as
+					| { config?: string; enable_ssl?: boolean; ssl_mode?: string }
+					| { data?: { config?: string; enable_ssl?: boolean; ssl_mode?: string } }
+					| null;
+				const row = "data" in (body ?? {}) ? body!.data : body;
+				return (
+					(row?.config ?? "").includes("pg_stat_statements") &&
+					row?.enable_ssl === true &&
+					row?.ssl_mode === "require"
+				);
+			},
+			{ timeout: 60_000 },
+		)
+		.toBe(true);
+	await page.getByRole("button", { name: "Deploy", exact: true }).click({ timeout: 30_000 });
+	await expect.poll(statusOf, { timeout: 240_000 }).toBe("done");
+
+	// The connection string tells a client what to ask of the TLS connection.
+	await page.getByRole("button", { name: "Connection", exact: true }).click({ timeout: 30_000 });
+	await expect(page.getByText(/sslmode=require/).first()).toBeVisible({ timeout: 30_000 });
+
+	// A logical database and a user of it, made from the Databases tab.
+	await page.getByRole("button", { name: "Databases", exact: true }).click({ timeout: 30_000 });
+	await page.getByLabel("Database name").fill("e2e_shop", { timeout: 30_000 });
+	await page.getByRole("button", { name: "Create", exact: true }).first().click({ timeout: 30_000 });
+	await expect(page.getByRole("cell", { name: "e2e_shop", exact: true })).toBeVisible({
+		timeout: 60_000,
+	});
+	await page.getByLabel("Username", { exact: true }).fill("e2e_reader", { timeout: 30_000 });
+	await page.getByLabel("Password", { exact: true }).fill("E2eReaderPass1", { timeout: 30_000 });
+	await page
+		.getByLabel("Database it may reach", { exact: true })
+		.selectOption("e2e_shop", { timeout: 30_000 });
+	await page.getByRole("button", { name: "Create", exact: true }).nth(1).click({ timeout: 30_000 });
+	await expect(page.getByRole("cell", { name: "e2e_reader", exact: true })).toBeVisible({
+		timeout: 60_000,
+	});
+	// The grant dialog lets the user make tables in the database too: the
+	// Grant button of the user's own row opens it.
+	await page
+		.locator("tr", { hasText: "e2e_reader" })
+		.getByRole("button", { name: "Grant", exact: true })
+		.click({ timeout: 30_000 });
+	await page.getByRole("dialog").getByLabel("Database", { exact: true }).selectOption("e2e_shop", {
+		timeout: 30_000,
+	});
+	await page
+		.getByRole("dialog")
+		.getByLabel("What it may do there", { exact: true })
+		.selectOption("ddl", { timeout: 30_000 });
+	await page.getByRole("dialog").getByRole("button", { name: "Grant", exact: true }).click({
+		timeout: 30_000,
+	});
+	await expect(page.getByRole("dialog")).toBeHidden({ timeout: 30_000 });
+
+	// A dump imported from the page: its statements load the extension, make a
+	// table and query it, which pg_stat_statements then lists.
+	await page.getByRole("button", { name: "Import", exact: true }).click({ timeout: 30_000 });
+	const dump = [
+		"CREATE EXTENSION IF NOT EXISTS pg_stat_statements;",
+		"CREATE TABLE e2e_items (id integer);",
+		"INSERT INTO e2e_items SELECT generate_series(1, 5);",
+		"SELECT count(*) FROM e2e_items;",
+	].join("\n");
+	await page.locator("#db-import-file").setInputFiles({
+		name: "e2e-dump.sql",
+		mimeType: "application/sql",
+		buffer: Buffer.from(dump, "utf-8"),
+	});
+	await page.getByRole("checkbox", { name: "Replace what the database holds" }).check({
+		timeout: 30_000,
+	});
+	await page.getByRole("button", { name: "Import", exact: true }).last().click({ timeout: 30_000 });
+	await expect(page.getByText("Import queued. Its log:")).toBeVisible({ timeout: 60_000 });
+	// The import has run once the statements it made are the ones
+	// pg_stat_statements lists; waiting for them, not for a 200, is what
+	// keeps the statistics read below honest.
+	await expect
+		.poll(async () => {
+			const answer = await page.request
+				.get(`${stack.url}/api/v1/postgres/${dbId}/query-stats?order=calls`, { timeout: 10_000 })
+				.catch(() => null);
+			const body = (await answer?.json().catch(() => null)) as
+					| { enabled?: boolean; items?: { query?: string }[] }
+					| null;
+			return (
+				body?.enabled === true &&
+				(body?.items ?? []).some((item) => (item.query ?? "").includes("e2e_items"))
+			);
+		}, { timeout: 180_000 })
+		.toBe(true);
+	await page.getByRole("button", { name: "Databases", exact: true }).click({ timeout: 30_000 });
+	await page.locator("#db-query-order").selectOption("calls", { timeout: 30_000 });
+	await page.getByRole("button", { name: "Refresh", exact: true }).click({ timeout: 30_000 });
+	await expect(page.getByText(/e2e_items/).first()).toBeVisible({ timeout: 60_000 });
+	const stats = await page.request.get(`${stack.url}/api/v1/postgres/${dbId}/query-stats`, {
+		timeout: 30_000,
+	});
+	const statsBody = (await stats.json().catch(() => null)) as
+		| { enabled?: boolean; items?: { query?: string }[] }
+		| null;
+	expect(statsBody?.enabled).toBe(true);
+	expect(statsBody?.items?.length).toBeGreaterThan(0);
+
+	// Both are dropped again, behind their typed confirms: each Drop button
+	// is the one in its own row.
+	await page
+		.locator("tr", { hasText: "e2e_reader" })
+		.getByRole("button", { name: "Drop", exact: true })
+		.click({ timeout: 30_000 });
+	await page.getByPlaceholder("Type the name to confirm").fill("e2e_reader", { timeout: 30_000 });
+	await page.getByRole("button", { name: "Drop", exact: true }).last().click({ timeout: 30_000 });
+	await expect(page.getByRole("dialog")).toBeHidden({ timeout: 60_000 });
+	await expect(page.getByRole("cell", { name: "e2e_reader", exact: true })).toBeHidden({
+		timeout: 60_000,
+	});
+	await page
+		.locator("tr", { hasText: "e2e_shop" })
+		.getByRole("button", { name: "Drop", exact: true })
+		.click({ timeout: 30_000 });
+	await page.getByPlaceholder("Type the name to confirm").fill("e2e_shop", { timeout: 30_000 });
+	await page.getByRole("button", { name: "Drop", exact: true }).last().click({ timeout: 30_000 });
+	await expect(page.getByRole("dialog")).toBeHidden({ timeout: 60_000 });
+	await expect(page.getByRole("cell", { name: "e2e_shop", exact: true })).toBeHidden({
+		timeout: 60_000,
+	});
+});

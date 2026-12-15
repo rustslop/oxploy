@@ -388,3 +388,231 @@ test("the Resources forms save limits, container options and GPU and clear again
 	await openTab("Resources");
 	await expect(page.getByRole("checkbox", { name: "Give the container GPU access" })).not.toBeChecked();
 });
+
+// P17.S03 (UI-006): the source picker's Docker and Git forms, the Source,
+// Build, Hooks and Rollbacks forms save from the page of a made application,
+// and the saved git source with its pinned commit, the post-deploy command
+// and the rollback keeping are applied at the deploy the page starts: the
+// fake repository builds and serves, the Logs tab shows the hook's marker,
+// and the snapshot the deploy kept restores to a new done deployment.
+test("the application forms save and the saved source and hook apply at deploy", async ({
+	page,
+}) => {
+	test.setTimeout(300_000);
+	expect(stack.github, "the stack's fake GitHub is published").toBeTruthy();
+	expect(stack.proxy, "the stack publishes its proxy").toBeTruthy();
+
+	const projects = await page.request.get(`${stack.url}/api/v1/projects`, { timeout: 30_000 });
+	const projectRows = (await projects.json()) as { data?: { id: string; name: string }[] };
+	const project = (projectRows.data ?? []).find((row) => row.name === stack.project);
+	expect(project, "the stack's project is listed").toBeTruthy();
+	const envs = await page.request.get(
+		`${stack.url}/api/v1/projects/${project!.id}/environments`,
+		{ timeout: 30_000 },
+	);
+	const envRows = (await envs.json()) as { data?: { id: string }[] };
+	const envId = (envRows.data ?? [])[0]?.id;
+	expect(envId, "the project has an environment").toBeTruthy();
+
+	const createdApp = await page.request.post(`${stack.url}/api/v1/applications`, {
+		data: {
+			name: "e2e-forms-app",
+			project_id: project!.id,
+			environment_id: envId,
+			source_type: "docker",
+			docker_image: "traefik/whoami:v1.10",
+			build_type: "dockerfile",
+		},
+		timeout: 30_000,
+	});
+	expect(createdApp.ok(), await createdApp.text()).toBe(true);
+	const appBody = (await createdApp.json()) as { id?: string; data?: { id: string } };
+	const appId = appBody.id ?? appBody.data?.id;
+	expect(appId, "the forms application has an id").toBeTruthy();
+
+	type AppRow = Record<string, unknown> & { data?: Record<string, unknown> };
+	const applicationOf = async (): Promise<Record<string, unknown>> => {
+		const answer = await page.request.get(`${stack.url}/api/v1/applications/${appId}`, {
+			timeout: 10_000,
+		});
+		const body = (await answer.json().catch(() => null)) as AppRow | null;
+		return (body?.data as Record<string, unknown>) ?? (body as Record<string, unknown>) ?? {};
+	};
+	const openTab = async (name: string) => {
+		await openService(page, "e2e-forms-app");
+		await page.getByRole("tab", { name, exact: true }).click({ timeout: 30_000 });
+	};
+	const deploymentsOf = async () => {
+		const answer = await page.request
+			.get(`${stack.url}/api/v1/deployments/application/${appId}`, { timeout: 10_000 })
+			.catch(() => null);
+		const body = (await answer?.json().catch(() => null)) as
+			| { status?: string }[]
+			| { data?: { status?: string }[] }
+			| null;
+		return Array.isArray(body) ? body : (body?.data ?? []);
+	};
+
+	try {
+		// The source picker on General: Docker first, then the Git form for the
+		// stack's fake repository, saved from the page.
+		await openService(page, "e2e-forms-app");
+		await page.getByRole("button", { name: "Docker", exact: true }).click({ timeout: 30_000 });
+		await page.getByPlaceholder("nginx:latest").fill("traefik/whoami:v1.10", { timeout: 30_000 });
+		await page.getByRole("button", { name: "Save Docker Source" }).click({ timeout: 30_000 });
+		await expect
+			.poll(async () => (await applicationOf()).source_type, { timeout: 30_000 })
+			.toBe("docker");
+
+		await page.getByRole("button", { name: "Git", exact: true }).click({ timeout: 30_000 });
+		await page
+			.getByPlaceholder("https://github.com/owner/repo.git")
+			.fill(stack.github! + "/acme/api.git", { timeout: 30_000 });
+		await page.locator('input[placeholder="main"]').first().fill("main", { timeout: 30_000 });
+		await page.getByRole("button", { name: "Save Git Source" }).click({ timeout: 30_000 });
+		await expect
+			.poll(async () => {
+				const row = await applicationOf();
+				return String(row.custom_git_url ?? row.repo_url ?? "");
+			}, { timeout: 30_000 })
+			.toContain("acme/api");
+
+		// The Source form pins the commit the fake holds and shallow-clones.
+		const pull = await page.request.get(stack.github! + "/repos/acme/api/pulls/7", {
+			headers: { Authorization: "Bearer fake-inst-1001" },
+			timeout: 30_000,
+		});
+		expect(pull.ok(), await pull.text()).toBe(true);
+		const headSha = ((await pull.json()) as { head: { sha: string } }).head.sha;
+
+		await openTab("Source");
+		await page.getByLabel("Pinned commit").fill(headSha, { timeout: 30_000 });
+		const shallow = page.getByRole("checkbox", { name: "Shallow clone" });
+		if (!(await shallow.isChecked())) await shallow.click({ timeout: 30_000 });
+		await page.getByRole("button", { name: "Save Source" }).click({ timeout: 30_000 });
+		await expect
+			.poll(async () => {
+				const row = await applicationOf();
+				return row.git_commit_sha === headSha && row.git_shallow_clone_enabled === true;
+			}, { timeout: 30_000 })
+			.toBe(true);
+
+		// Build: the Dockerfile path on the Builder form, the start command and
+		// the source-commit switch on Build Options.
+		await openTab("Build");
+		await page.getByLabel("Dockerfile path").fill("Dockerfile", { timeout: 30_000 });
+		await page.getByRole("button", { name: "Save Builder" }).click({ timeout: 30_000 });
+		await expect
+			.poll(async () => (await applicationOf()).dockerfile, { timeout: 30_000 })
+			.toBe("Dockerfile");
+		await page.getByLabel("Start command").fill("/bin/busybox httpd -f -p 80 -h /www", {
+			timeout: 30_000,
+		});
+		const includeCommit = page.getByRole("checkbox", {
+			name: "Include the source commit in the build",
+		});
+		if (!(await includeCommit.isChecked())) await includeCommit.click({ timeout: 30_000 });
+		await page.getByRole("button", { name: "Save Build Options" }).click({ timeout: 30_000 });
+		await expect
+			.poll(async () => {
+				const row = await applicationOf();
+				return (
+					String(row.start_command ?? "").includes("httpd") &&
+					row.include_source_commit_in_build === true
+				);
+			}, { timeout: 30_000 })
+			.toBe(true);
+
+		// Hooks: the post-deploy command whose marker the deploy log must carry.
+		await openTab("Hooks");
+		await page.getByLabel("Post-deploy command").fill("echo e2e-forms-post-deploy-marker", {
+			timeout: 30_000,
+		});
+		await page.getByRole("button", { name: "Save Commands" }).click({ timeout: 30_000 });
+		await expect
+			.poll(async () => String((await applicationOf()).post_deploy_command ?? ""), {
+				timeout: 30_000,
+			})
+			.toContain("e2e-forms-post-deploy-marker");
+
+		// Rollbacks: keep a snapshot of the deploy about to run.
+		await openTab("Rollbacks");
+		const keepSnapshots = page.getByRole("checkbox", {
+			name: "Keep a rollback snapshot of every deploy",
+		});
+		if (!(await keepSnapshots.isChecked())) await keepSnapshots.click({ timeout: 30_000 });
+		await page.getByRole("button", { name: "Save Rollback Settings" }).click({ timeout: 30_000 });
+		await expect
+			.poll(async () => (await applicationOf()).rollback_active, { timeout: 30_000 })
+			.toBe(true);
+
+		const domain = await page.request.post(stack.url + "/api/v1/domains", {
+			data: {
+				host: "e2e-forms-app.e2e.test",
+				https: false,
+				port: 80,
+				certificate_type: "none",
+				application_id: appId,
+			},
+			timeout: 30_000,
+		});
+		expect(domain.ok(), await domain.text()).toBe(true);
+
+		// The deploy starts from the page's Deploy button and builds the saved
+		// git source at its pinned commit.
+		await page.getByRole("button", { name: "Deploy", exact: true }).click({ timeout: 30_000 });
+		await expect
+			.poll(async () => (await deploymentsOf())[0]?.status ?? "", { timeout: 240_000 })
+			.toBe("done");
+		await expect
+			.poll(
+				async () => {
+					const answer = await page.request
+						.get(stack.proxy! + "/", {
+							headers: { Host: "e2e-forms-app.e2e.test" },
+							timeout: 15_000,
+						})
+						.catch(() => null);
+					return answer !== null && answer.ok() && (await answer.text()).includes("oxploy-e2e first");
+				},
+				{ timeout: 120_000 },
+			)
+			.toBe(true);
+
+		// Logs: the streamed deployment log carries the hook's marker.
+		await openTab("Logs");
+		await expect(page.getByText(/e2e-forms-post-deploy-marker/).first()).toBeVisible({
+			timeout: 60_000,
+		});
+
+		// The snapshot the deploy kept stands on Rollbacks, and restoring it
+		// runs a new deployment to done with no rebuild.
+		const before = (await deploymentsOf()).length;
+		await openTab("Rollbacks");
+		await expect(page.getByRole("button", { name: "Restore", exact: true }).first()).toBeVisible({
+			timeout: 60_000,
+		});
+		await page.getByRole("button", { name: "Restore", exact: true }).first().click({
+			timeout: 30_000,
+		});
+		await expect
+			.poll(
+				async () => {
+					const rows = await deploymentsOf();
+					return rows.length > before && rows[0]?.status === "done";
+				},
+				{ timeout: 180_000 },
+			)
+			.toBe(true);
+
+		// Terminal: the tab opens on its terminal (or says no server is assigned).
+		await page.getByRole("tab", { name: "Terminal", exact: true }).click({ timeout: 30_000 });
+		await expect(page.getByText(/Connected|Connecting|No server assigned/).first()).toBeVisible({
+			timeout: 30_000,
+		});
+	} finally {
+		await page.request
+			.delete(`${stack.url}/api/v1/applications/${appId}`, { timeout: 30_000 })
+			.catch(() => null);
+	}
+});

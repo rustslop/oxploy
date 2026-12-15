@@ -67,6 +67,7 @@
 | UI-046 | `POST /settings/reload-server` answers `ok` whatever happened | O | ✅ | `reload_server` now finds the panel container as the update does (`own_container`), answers the daemon and restart errors as an `ApiError`, and names the container it restarted. Verified 2026-12-12: `cargo test -p oxploy-api --test no_fake_success_tests reload_server` on real Postgres: `enterprise_endpoints::reload_server_without_daemon_answers_error_not_ok` passes (1 passed) — with a dead daemon client the route answers an error, not `ok` | — |
 | UI-047 | The saved-telemetry test sends a bodyless POST its route refuses as JSON | O | ✅ |   Found in CI run 49443541492: `POST /telemetry/providers/{id}/test` from the Telemetry page answered `Failed to parse the request body as JSON: EOF while parsing a value at line 1 column 0`, because the client sends a JSON content type with no body and the route reads its optional body as JSON. The client now sends an empty JSON body (`admin/src/lib/api/client.ts`, telemetryApi.testSaved). Verified 2026-12-15 in CI (run [49470454127](https://github.com/hmziqagent/oxploy/actions/runs/49470454127), 54 passed in 3.4m): `monitoring.spec.ts` tests a saved provider from its row and the sink answers, which is this row's acceptance. | — |
 | UI-048 | The Secrets page created providers in a nonexistent organization | O | ✅ |   Found in CI run 49455528098: creating a vault provider from the Secrets page answered 500 (`An unexpected error occurred`, hidden in the dialog until this batch made it show the refusal), because the page hardcoded organization_id `default` and `vault_provider.organization_id` is a foreign key to organizations, which no install has under that id. The page now sends the caller's real organization (the DNS page got the same correction in the same commit, its create form not driven here). Verified 2026-12-15 in CI (run [49470454127](https://github.com/hmziqagent/oxploy/actions/runs/49470454127), 54 passed in 3.4m): `variables.spec.ts` makes a provider on the Secrets page against a fake Vault, tests it connected, links and imports from it, which is this row's acceptance. | — |
+| UI-049 | A proxy switch is shadowed by the install's OXPLOY_PROXY | O | 🟡 | Found live in the browser stack: the local proxy choice was read from the OXPLOY_PROXY env var before the web_server_settings row, so a switch the Proxy page stored in the row never took effect on later reads while the install env named Traefik. The row now wins where both name a proxy, and the env only fills a fresh install that has no row yet. Browser verification is the Proxy page switch spec, pending its run. | P17.S31 |
 
 ## Steps
 
@@ -328,4 +329,12 @@
 - **Acceptance:** A vault provider made from the Secrets page is listed there and can be tested, linked and imported from.
 - **Verify:** `cd admin && bunx playwright test variables`
 - **Implemented:** 2026-12-15. Verified in CI run [49470454127](https://github.com/hmziqagent/oxploy/actions/runs/49470454127) (54 passed in 3.4m): variables.spec.ts makes, tests, links and imports from a provider made on the page.
+- **Size:** S
+### P17.S31 — A stored proxy choice wins over OXPLOY_PROXY
+- **Features:** UI-049
+- **Depends on:** P17.S21
+- **Do:** In `proxy_type_for_server` (core/crates/oxploy-jobs/src/proxy_routes.rs), read the local host's web_server_settings row first and fall back to OXPLOY_PROXY only while no row exists, so a switch stored in the row is the choice every later read sees. No new dependencies.
+- **Acceptance:** Switching this host from the Proxy page to no proxy and back shows the new choice on the page after each switch, with exactly one more certificates request after the switch back.
+- **Verify:** `cd admin && bunx playwright test proxy`
+- **Implemented:** 2026-12-15. The change is in; browser verification pending.
 - **Size:** S

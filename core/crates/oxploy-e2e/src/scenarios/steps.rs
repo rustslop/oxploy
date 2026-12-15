@@ -1614,6 +1614,85 @@ pub async fn ensure_cloudflared_fake(docker: &bollard::Docker) -> Result<(), Fai
     Ok(())
 }
 
+/// Build (once per daemon) the agent image on `docker`.
+///
+/// From the agent binary at `binary`, on a base with a libc, as the
+/// agent's own Dockerfile assembles its static build. Node B has no
+/// registry image of Oxploy's to pull, and the panel is pinned to this
+/// tag by `OXPLOY_AGENT_IMAGE` (see `Env::product_env`).
+pub async fn ensure_agent_image(
+    docker: &bollard::Docker,
+    binary: &std::path::Path,
+) -> Result<(), Failure> {
+    let image = "oxploy-e2e-agent:latest";
+    if docker.inspect_image(image).await.is_ok() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(binary)?;
+    let dockerfile = "FROM gcr.io/distroless/base-debian12:latest\nCOPY oxploy-agent /usr/local/bin/oxploy-agent\nENTRYPOINT [\"/usr/local/bin/oxploy-agent\"]\n";
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_path("Dockerfile")?;
+    header.set_size(dockerfile.len() as u64);
+    header.set_mode(0o644);
+    header.set_cksum();
+    archive.append(&header, std::io::Cursor::new(dockerfile.as_bytes()))?;
+    let mut header = tar::Header::new_gnu();
+    header.set_path("oxploy-agent")?;
+    header.set_size(bytes.len() as u64);
+    header.set_mode(0o755);
+    header.set_cksum();
+    archive.append(&header, std::io::Cursor::new(bytes))?;
+    let context = archive.into_inner()?;
+    let options = bollard::query_parameters::BuildImageOptionsBuilder::default()
+        .dockerfile("Dockerfile")
+        .t(image)
+        .rm(true)
+        .build();
+    let body = bollard::body_full(axum::body::Bytes::from(context));
+    let mut stream = docker.build_image(options, None, Some(body));
+    while let Some(Ok(_event)) = futures_util::StreamExt::next(&mut stream).await {}
+    if docker.inspect_image(image).await.is_err() {
+        return Err(Failure::new("building the agent image failed"));
+    }
+    Ok(())
+}
+
+/// The gateway address of the host daemon's bridge network: where a
+/// container in a DinD node reaches this host, as a daemon in DinD
+/// reaches a registry the runner started beside it.
+///
+/// # Errors
+///
+/// When the host daemon cannot be asked, or its bridge network names
+/// no gateway.
+pub async fn host_bridge_gateway(env: &Env) -> Result<String, Failure> {
+    let docker = env.host_docker()?;
+    let networks = docker
+        .list_networks(Some(
+            bollard::query_parameters::ListNetworksOptionsBuilder::default().build(),
+        ))
+        .await
+        .map_err(|e| Failure::new(format!("the host daemon could not list its networks: {e}")))?;
+    let bridge = networks
+        .iter()
+        .find(|network| network.name.as_deref() == Some("bridge"))
+        .ok_or_else(|| Failure::new("the host daemon reports no bridge network"))?;
+    let id = bridge
+        .id
+        .as_deref()
+        .ok_or_else(|| Failure::new("the host daemon's bridge network has no id"))?;
+    let inspected = docker
+        .inspect_network(id, None::<bollard::query_parameters::InspectNetworkOptions>)
+        .await
+        .map_err(|e| Failure::new(format!("the bridge network could not be read: {e}")))?;
+    inspected
+        .ipam
+        .and_then(|ipam| ipam.config)
+        .and_then(|configs| configs.into_iter().find_map(|config| config.gateway))
+        .ok_or_else(|| Failure::new("the bridge network names no gateway"))
+}
+
 // ---- Steps the backup scenarios share (P08) ----
 
 /// The organization of the first project, whose id destinations carry.

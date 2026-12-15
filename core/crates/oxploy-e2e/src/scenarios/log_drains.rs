@@ -9,7 +9,10 @@
 //! The sink runs on node B because the drain runs there: it is published
 //! on the loopback of node B's network namespace, where the drain's
 //! host-network container reaches it, and the runner reads what it took
-//! from its Docker log.
+//! from its Docker log. New Relic gets a second, TLS sink: the nrlogs
+//! plugin dials TLS whatever its config says, so no plain-HTTP sink can
+//! ever take its POSTs (OBS-015); the drain is told not to verify the
+//! sink's self-signed certificate, by its loopback address (OBS-015).
 
 use std::time::Duration;
 
@@ -67,11 +70,108 @@ class H(BaseHTTPRequestHandler):
 HTTPServer(('0.0.0.0', 8080), H).serve_forever()
 "#;
 
+/// The TLS sink: the plain one, wrapped in TLS with a self-signed
+/// certificate for 127.0.0.1 (a stand-in's, made for this scenario and
+/// good for ten years from 2026). New Relic's nrlogs plugin dials TLS
+/// whatever its config says, so this is the only sink it can reach.
+const TLS_SINK_SCRIPT: &str = r#"from http.server import BaseHTTPRequestHandler, HTTPServer
+import gzip, ssl
+CERT = '''-----BEGIN CERTIFICATE-----
+MIIDJTCCAg2gAwIBAgIUCgsUqsABzWhiUsemgtjbmsyffgowDQYJKoZIhvcNAQEL
+BQAwFDESMBAGA1UEAwwJMTI3LjAuMC4xMB4XDTI2MTIxNTE1NDgwM1oXDTM2MTIx
+MjE1NDgwM1owFDESMBAGA1UEAwwJMTI3LjAuMC4xMIIBIjANBgkqhkiG9w0BAQEF
+AAOCAQ8AMIIBCgKCAQEAvIkX4HBC1CdcO8atnpO6DS+khHKlXiBhWUAOcVEbOs7o
+8CyZHbOYd7PSORfjuzzbTHSE/LZP/p8M8p2EX1NH/54/eSFMw4Aa+t7PTdgkhDCn
+Dc+l5M35/7JR+/gFGHD0Lu4U5m6I316Icru7+G+PwerodT4CrsdlOfUzb68+SOIx
+Vx2PW99RkQHnhivoXSUoagnjEQfkutlUigNCH5iiyH83WuOmeapje1VAvcL/r5g/
+iFva78R3d8s8HHpcHOQhlzzyRXqf+xBwr6ALWPO5GfUAFAO7ik0Nlepwpr7E1Kld
+BQWEkA9e6ZET1kM/6FewGYv6P2INNFoq9tvhNYUOQQIDAQABo28wbTAdBgNVHQ4E
+FgQU/QDOthMiaKGZBZ410f9G5rhnBO0wHwYDVR0jBBgwFoAU/QDOthMiaKGZBZ41
+0f9G5rhnBO0wDwYDVR0TAQH/BAUwAwEB/zAaBgNVHREEEzARhwR/AAABgglsb2Nh
+bGhvc3QwDQYJKoZIhvcNAQELBQADggEBAA2CNmX4755vLqy7KmB0S9X+xBjcThsI
+uhh/pEiFEI5ksVx/w8lRvCzzVZ7qyFA/0LFSR1SIzzBD+Gsq9RRfESWGgC2ELGv+
+txnfjdvBJuTPgwF9h2oj/GBs+fL7+cA5j78pLA5QsCyusKf5FeDxurQHL5ghbDzy
+16vd03zrqtDG9igZ7nFI1gr7poOwrm21Rhvx0YDeRvPANdU0vXDJvPuHeNVKo0BH
+s4BxMzfkUqkYbic114+NrQmFQlg7p4AQW0yABk1cmIjsuxsXESbbA2K4umD0Mf6R
+jRVGB82+PwssLKVLxU6EdIvcCW6JMRIiNh0esWEBI/scn96nAYtIaz0=
+-----END CERTIFICATE-----'''
+KEY = '''-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC8iRfgcELUJ1w7
+xq2ek7oNL6SEcqVeIGFZQA5xURs6zujwLJkds5h3s9I5F+O7PNtMdIT8tk/+nwzy
+nYRfU0f/nj95IUzDgBr63s9N2CSEMKcNz6Xkzfn/slH7+AUYcPQu7hTmbojfXohy
+u7v4b4/B6uh1PgKux2U59TNvrz5I4jFXHY9b31GRAeeGK+hdJShqCeMRB+S62VSK
+A0IfmKLIfzda46Z5qmN7VUC9wv+vmD+IW9rvxHd3yzwcelwc5CGXPPJFep/7EHCv
+oAtY87kZ9QAUA7uKTQ2V6nCmvsTUqV0FBYSQD17pkRPWQz/oV7AZi/o/Yg00Wir2
+2+E1hQ5BAgMBAAECggEAL9hcqlTi6MMKWZMcaWNU8la2WfRcOgxemA80+xXZoq1y
+mMzAmLSEi1Ajl+CTpucVQgxJ2XYMy/GiEAngV26jlV+b/Qnx2KUwc5zKoBcrgS51
+noAlOfD5siWXP6nb5S15ElXSEP5ZFtJ/LxqsY6owIcaS8nnnpWItsq0ivgOLe2QX
+5HF0q3AQYUbIO7n0BPA1wVCFGtMKzoyXP7Mq6c4CJ2SvDFp/XuKqCH+57q09ScQp
++L2kBvcXQzxhP+67OYoMlB0+WuWT0SbgjOvPR10tR1/1QQ6ZoS8EQxlDGH/8WNpm
+qlf+uf93La3X6mYUvlLqphknaGLaMIbBR8wsSfHLnwKBgQDqNJRpqZcB7PpBF4D9
+LkXtXWBL31Jw9UK8M7XoKjs1oKRwEGB9YWVjbcP4jWXz2tbJjCGDmwMCP2VC+gYo
+OrcxcKZRqdBcc7uw/kNUGqOvbgp9Alil6o51z2kIBOIkhns0YWryHfPtRWE5Ux5x
+idBEfJOAurMjNMRKL0/vW7bgnwKBgQDOFIfqA4M+dxbL0gvbUqP9XxW/QWgoKZ4r
+2LFwcoHKsIjcUQ2ugsrqgEK0VoTONwOq/5jcunWtXfYjrLGthLVMWWLky2nhpuvO
+thb+E7EJ+oWU3sSCjV0XDdV4xGqrmx+c0VcPP4Bgm3tt3lI4LbmD/p+fGynv8RYr
+bKuRNwtFHwKBgQDUVbFMjrXayBgnVYDbic1aI3M/tovO332Ola9ReqBNwYP0GdTx
+N5EtcQHgYYnSaVCcUBC+eZZjvkg3TeixJnKaP1B672N5vm+nSw6NvM00KqcVqT/n
+xN090DqgS5UfmlEvLzc/pYpWTrWTvFj4hQKuZOdyKVJqE9f2jiiBkPwfbwKBgBr2
+xr3QzdhbfqkWh6Sf0IMzcMYAid9Parmz9auP3/mkVZP2KwMda+148MFl3KSawCkc
+nmSrJQCVHcKXMvxQM+SUgYMMNoNm8s2uN53w96YlmFrdNvsaAgclMTxG/uoLNvyu
+y2RcW7DIR0Md5sYg/XgO1dXcmQUjF1KBOoWanSfjAoGBAJQPcbaAt298IiOEh2IH
+8tlAZ9qo20dWboxwjYKxKZJxvgfSMfVnuIj4I/WqJuooTM3fVk+N/PA/TCkYBNcz
+xjSETqU0DyOJlNvL6YY6jiuNgCpBgzM0eU+A63oH19VKwZGs6PBBoK3p3FDQO/B7
+ftPB1enKM+o8knZaBOMZqDff
+-----END PRIVATE KEY-----'''
+open('/tmp/sink-cert.pem', 'w').write(CERT)
+open('/tmp/sink-key.pem', 'w').write(KEY)
+class H(BaseHTTPRequestHandler):
+    def _take(self):
+        n = int(self.headers.get('Content-Length', 0) or 0)
+        body = self.rfile.read(n) if n else b''
+        if body[:2] == b'\x1f\x8b':
+            try:
+                body = gzip.decompress(body)
+            except Exception:
+                pass
+        text = body.decode('utf-8', 'replace')
+        print('SINKPOST ' + self.path + ' body=' + text[:2000], flush=True)
+        self.send_response(202)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(b'{}')
+    def do_POST(self):
+        self._take()
+    def log_message(self, *args):
+        pass
+server = HTTPServer(('0.0.0.0', 8080), H)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain('/tmp/sink-cert.pem', '/tmp/sink-key.pem')
+server.socket = ctx.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
+"#;
+
 /// What the sink on node B has logged so far.
 async fn sink_log(env: &Env) -> String {
     let Ok(node_b) = env.node(Node::B) else { return String::new() };
     let name = format!("oxploy-e2e-{}-sink", env.run_id());
     crate::docker::logs(node_b, &name, 2000).await.unwrap_or_default()
+}
+
+/// What the TLS sink on node B has logged so far.
+async fn tls_sink_log(env: &Env) -> String {
+    let Ok(node_b) = env.node(Node::B) else { return String::new() };
+    let name = format!("oxploy-e2e-{}-sinks", env.run_id());
+    crate::docker::logs(node_b, &name, 2000).await.unwrap_or_default()
+}
+
+/// Wait until the TLS sink's log holds every needle.
+async fn wait_tls_sink(env: &Env, needles: &[&str]) -> bool {
+    env.wait_for(45, Duration::from_secs(2), || async {
+        let text = tls_sink_log(env).await;
+        needles.iter().all(|needle| text.contains(needle))
+    })
+    .await
 }
 
 /// Wait until the sink's log holds every needle.
@@ -140,6 +240,35 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let sink_port = sink.ports.get(&8080).map_or(0, |addr| addr.port());
         env.is("the sink published its port", sink_port > 0, || "it published none".to_owned());
         let base = format!("http://127.0.0.1:{sink_port}");
+        // The TLS twin, for New Relic: nrlogs dials TLS whatever its
+        // config says, so a plain sink can never take its POSTs.
+        let tls_sink = crate::docker::start(
+            &node_b,
+            &crate::docker::Spec {
+                run_id: env.run_id().to_owned(),
+                role: "sinks",
+                image: "python:3-alpine",
+                env: Vec::new(),
+                cmd: vec![
+                    "python3".to_owned(),
+                    "-u".to_owned(),
+                    "-c".to_owned(),
+                    TLS_SINK_SCRIPT.to_owned(),
+                ],
+                privileged: false,
+                binds: Vec::new(),
+                ports: vec![8080],
+                network: None,
+                static_ip: None,
+                fixed_ports: false,
+            },
+        )
+        .await?;
+        let tls_sink_port = tls_sink.ports.get(&8080).map_or(0, |addr| addr.port());
+        env.is("the TLS sink published its port", tls_sink_port > 0, || {
+            "it published none".to_owned()
+        });
+        let base_tls = format!("https://127.0.0.1:{tls_sink_port}");
 
         // The drain's config directory on node B, made before the panel
         // writes into it over SFTP.
@@ -224,16 +353,18 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "new relic",
             json!({
                 "kind": "new_relic",
-                "newrelic": { "license_key": LICENSE_KEY, "base_uri": format!("{base}/log/v1") },
+                "newrelic": { "license_key": LICENSE_KEY, "base_uri": format!("{base_tls}/log/v1") },
             }),
         )
         .await?;
-        let reached = wait_sink(env, &[MARKER, "/log/v1"]).await;
+        let reached = wait_tls_sink(env, &[MARKER, "/log/v1"]).await;
         let drain_log =
             crate::docker::logs(&node_b, "oxploy-log-drain", 100).await.unwrap_or_default();
+        let tls_seen = tls_sink_log(env).await;
         env.is("the logs reach the New Relic sink", reached, || {
             format!(
-                "no POST to the New Relic path held the marker; the drain logged: {}",
+                "no POST to the New Relic path held the marker; the TLS sink logged: {}; the drain logged: {}",
+                tls_seen.chars().take(600).collect::<String>(),
                 drain_log.chars().take(1500).collect::<String>()
             )
         });

@@ -28,6 +28,10 @@ on:
         description: "OXPLOY_E2E_RUNTIME for the e2e job: swarm (default) or standalone (P04.S04)"
         required: false
         default: ""
+      bind:
+        description: "OXPLOY_E2E_BIND for the e2e job: an address with a port, such as 0.0.0.0:3210, where the panel listens for other machines"
+        required: false
+        default: ""
       only:
         description: "Comma-separated dispatch job groups to run: e2e, browser, browser-ssh, proofs, admin, lint, plan, check, test, billing, bench; empty keeps the default dispatch jobs"
         required: false
@@ -190,6 +194,7 @@ jobs:
         env:
           OXPLOY_E2E_PROXY: ${{ inputs.proxy || 'traefik' }}
           OXPLOY_E2E_RUNTIME: ${{ inputs.runtime }}
+          OXPLOY_E2E_BIND: ${{ inputs.bind }}
         run: |
           if [ -n "${{ inputs.scenarios }}" ]; then
             just e2e ${{ inputs.scenarios }}

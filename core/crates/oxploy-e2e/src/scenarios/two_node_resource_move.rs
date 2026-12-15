@@ -72,6 +72,18 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             format!("exit: {:?}", written.exit_code)
         });
 
+        // A provisioned remote server is a Swarm manager (the product
+        // provisions it that way, P03); the harness's node B starts as a
+        // plain daemon, so init Swarm on it before anything deploys
+        // there, as two_node_smoke does for its seed service.
+        let node_b = env.node(Node::B)?.clone();
+        let swarm = crate::docker::init_swarm(&node_b, server_b.address).await;
+        let swarm_text = match &swarm {
+            Ok(()) => String::new(),
+            Err(error) => format!("{error:?}"),
+        };
+        env.is("node B is a swarm manager", swarm.is_ok(), || swarm_text);
+
         env.section("Move the application from node A to node B");
         let moved = api
             .post(

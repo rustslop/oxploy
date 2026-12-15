@@ -515,6 +515,35 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
         let listener_logs =
             env.container_logs("tls-libsql-replica-tls", 20).await.unwrap_or_default();
         env.is("the replica listener logs (diagnostic)", false, || listener_logs);
+        let cert_path = env.data_dir().join("databases/tls-libsql/tls/server.crt");
+        let cert_sans = std::process::Command::new("openssl")
+            .args(["x509", "-in"])
+            .arg(&cert_path)
+            .args(["-noout", "-subject", "-ext", "subjectAltName"])
+            .output()
+            .map(|out| {
+                format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                )
+            })
+            .unwrap_or_else(|error| format!("openssl unavailable: {error}"));
+        env.is("the primary certificate names (diagnostic)", false, || cert_sans);
+        let probe = env
+            .run_once(
+                "oxploy-network",
+                "python:3-alpine",
+                &[
+                    "python3",
+                    "-c",
+                    "import base64,os,ssl,socket; open('/tmp/ca.crt','wb').write(base64.b64decode(os.environ['CA_B64'])); ctx=ssl.create_default_context(cafile='/tmp/ca.crt'); s=ctx.wrap_socket(socket.create_connection(('tls-libsql',5001),timeout=10),server_hostname='tls-libsql'); print(s.getpeercert().get('subjectAltName')); print('CONNECTED')",
+                ],
+                &[format!("CA_B64={ca_b64}")],
+            )
+            .await
+            .unwrap_or_default();
+        env.is("a verifying TLS connect to the primary port (diagnostic)", false, || probe);
     }
     delete_database(env, api, DatabaseKind::Libsql, &replica_id, "tls-libsql-replica").await?;
     delete_database(env, api, DatabaseKind::Libsql, &id, "tls-libsql").await

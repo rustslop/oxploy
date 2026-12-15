@@ -302,7 +302,25 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             !read_data(env, "traefik/traefik.yml").contains(PROXY_IP),
             || "forwardedHeaders.trustedIPs still names it".to_owned(),
         );
+        // The log Traefik holds open is its own (root, 0600): make it
+        // appendable from here first, or the generated line silently
+        // never lands and the hour of the switches counts short.
+        let chmodded = env
+            .exec_in(
+                "oxploy-traefik",
+                &[],
+                &["chmod", "666", "/etc/oxploy/traefik/dynamic/access.log"],
+            )
+            .await?;
+        env.is("the traefik access log can be appended to", chmodded.succeeded(), || {
+            chmodded.output()
+        });
         append_lines(&traefik_log, &[traefik_line(hour + 600, &app.host(), "/switch-hour-old2")])?;
+        let old2_landed =
+            read_data(env, "traefik/dynamic/access.log").contains("/switch-hour-old2");
+        env.is("the second switch-hour line landed in the log", old2_landed, || {
+            "the access log holds no /switch-hour-old2 line".to_owned()
+        });
         switch_to(env, &app.host(), "caddy").await?;
         env.is(
             "Caddy names no trusted proxy after the switch back (P12.S23)",

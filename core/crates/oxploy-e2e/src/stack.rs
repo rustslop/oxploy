@@ -408,6 +408,7 @@ mod tests {
         // published proxy port; the fixture's is the one a real stack carries.
         ready.proxy = Some("http://127.0.0.1:8080".to_owned());
         ready.s3 = Some("http://127.0.0.1:8333".to_owned());
+        ready.telegram = Some("http://127.0.0.1:8443".to_owned());
         // The password is the one this run made up, and the line carries it whole: the browser
         // suite has no other way to learn it.
         assert_eq!(ready.password, env.admin_password());

@@ -187,6 +187,16 @@ async fn one_engine(
         .unwrap_or_default();
     let ended = wait_job(api, &job_id).await;
     env.eq(&format!("{slug}: the per-database import ends done"), &ended, &"done".to_owned());
+    if ended != "done" {
+        let detail = api
+            .get(&format!("tasks/{job_id}"))
+            .await
+            .ok()
+            .and_then(|response| response.decode::<Value>().ok());
+        env.is(&format!("{slug}: diagnostic import task"), detail.is_none(), || {
+            format!("{detail:?}")
+        });
+    }
     let imported =
         query_as(env, kind, name, ALICE, ALICE_PASSWORD, "otherdb", "select x from imp").await;
     env.is(

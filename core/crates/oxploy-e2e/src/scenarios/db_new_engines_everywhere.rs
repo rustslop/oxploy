@@ -67,6 +67,16 @@ async fn clone_with_data(
             &status,
             &"done".to_owned(),
         );
+        if status != "done" {
+            let detail = api
+                .get(&format!("tasks/{job_id}"))
+                .await
+                .ok()
+                .and_then(|response| response.decode::<Value>().ok());
+            env.is(&format!("{}: diagnostic clone task", kind.as_str()), detail.is_none(), || {
+                format!("{detail:?}")
+            });
+        }
     }
     let done = wait_database_done(env, api, kind, &cloned.id).await;
     env.is(&format!("{}: the clone deploy ends done", kind.as_str()), done, || {
@@ -155,6 +165,17 @@ async fn clickhouse_everywhere(
     let mounted =
         env.exec_in(name, &[], &["cat", "/tmp/oxploy-mount.txt"]).await.unwrap_or_default();
     env.eq("the deploy mounted the file", &mounted.stdout.trim(), &"mounted-by-oxploy");
+    if mounted.stdout.trim() != "mounted-by-oxploy" {
+        let listed = env
+            .exec_in(
+                name,
+                &[],
+                &["sh", "-c", "ls -la /tmp/ 2>&1 | head -20; stat /tmp/oxploy-mount.txt 2>&1"],
+            )
+            .await
+            .unwrap_or_default();
+        env.is("the mount target (diagnostic)", false, || listed.output());
+    }
 
     let cloned =
         clone_with_data(env, api, DatabaseKind::Clickhouse, &id, "everywhere-clickhouse-clone")

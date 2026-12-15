@@ -226,6 +226,16 @@ async fn postgis_and_timescale(
                 .unwrap_or_default();
             let ended = wait_job(api, &job_id).await;
             env.eq("the postgis import ends done", &ended, &"done".to_owned());
+            if ended != "done" {
+                let detail = api
+                    .get(&format!("tasks/{job_id}"))
+                    .await
+                    .ok()
+                    .and_then(|response| response.decode::<Value>().ok());
+                env.is("the postgis import task (diagnostic)", detail.is_none(), || {
+                    format!("{detail:?}")
+                });
+            }
             let counted = psql(env, clone_name, "select count(*) from keeps").await;
             env.is("the imported row count matches", counted.as_deref() == Ok("1"), || {
                 format!("it was {counted:?}")
@@ -380,6 +390,10 @@ async fn cassandra_and_scylla(
     let id = deploy_database(env, api, kind, &request(kind, name, environment)).await?;
     let done = wait_database_done(env, api, kind, &id).await;
     env.is(&format!("{slug}: the deploy ends done"), done, || String::from("it did not end done"));
+    if !done {
+        let logs = env.container_logs(name, 40).await.unwrap_or_default();
+        env.is(&format!("{slug}: diagnostic container logs"), false, || logs);
+    }
     let unauthenticated = cql(env, kind, name, "", "DESCRIBE KEYSPACES").await;
     env.is(
         &format!("{slug}: a client with no password is refused"),

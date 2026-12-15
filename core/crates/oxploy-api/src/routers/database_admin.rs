@@ -356,14 +356,17 @@ impl Admin {
                 "-d".to_owned(),
                 database.to_owned(),
             ],
-            Family::Sql => vec![
-                self.client.to_owned(),
-                "-u".to_owned(),
-                "root".to_owned(),
-                "-N".to_owned(),
-                "-B".to_owned(),
-                format!("--database={database}"),
-            ],
+            Family::Sql => {
+                let mut argv = vec![self.client.to_owned(), "-u".to_owned(), "root".to_owned()];
+                // MySQL's client does not find the server's socket in the image's container
+                // (reached over TCP, as `change-password` does): root over TCP. MariaDB's
+                // socket answers.
+                if self.client == "mysql" {
+                    argv.extend(["-h".to_owned(), "127.0.0.1".to_owned()]);
+                }
+                argv.extend(["-N".to_owned(), "-B".to_owned(), format!("--database={database}")]);
+                argv
+            }
         }
     }
 
@@ -960,11 +963,14 @@ pub async fn query_stats<S: EngineStore>(
         params.order.column()
     );
     let listed = admin.lines(&database, &query).await?;
-    let items = match listed.first() {
-        Some(json) => serde_json::from_str(json).map_err(|e| {
+    // psql wraps a long unaligned line across lines; the JSON is the lines joined back.
+    let joined = listed.concat();
+    let items = if joined.is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(&joined).map_err(|e| {
             ApiError::Upstream(format!("pg_stat_statements answered what is not a list: {e}"))
-        })?,
-        None => Vec::new(),
+        })?
     };
     Ok(Json(QueryStats { enabled: true, hint: None, items }))
 }

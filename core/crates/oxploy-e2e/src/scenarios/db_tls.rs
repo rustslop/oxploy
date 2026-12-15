@@ -83,6 +83,27 @@ async fn tls_database(
     env.is(&format!("{}: the TLS deploy ends done", kind.as_str()), done, || {
         String::from("it did not end done; its probe is part of the deploy")
     });
+    if kind == DatabaseKind::Libsql {
+        if let Some(docker) = env.inner() {
+            let listed = docker
+                .list_containers(Some(
+                    bollard::query_parameters::ListContainersOptionsBuilder::default()
+                        .all(true)
+                        .build(),
+                ))
+                .await
+                .unwrap_or_default();
+            let found: Vec<String> = listed
+                .iter()
+                .map(|container| format!("{:?} state={:?}", container.names, container.state))
+                .collect();
+            env.is(
+                "the containers right after the libsql deploy (diagnostic)",
+                found.iter().any(|entry| entry.contains("tls-libsql-tls")),
+                || found.join("; "),
+            );
+        }
+    }
     if !done {
         let status = api.database_status(kind, &id).await.unwrap_or_default();
         let state = match (env.inner(), env.container(name).await) {
@@ -125,8 +146,8 @@ async fn tls_database(
                 use std::os::unix::fs::MetadataExt;
                 let log_path = row["log_path"].as_str().unwrap_or_default();
                 let data_dir = std::path::Path::new(log_path)
-                    .parent()
-                    .and_then(|deployments| deployments.parent())
+                    .ancestors()
+                    .nth(3)
                     .unwrap_or(std::path::Path::new(""));
                 let describe = |what: &str| {
                     let path = data_dir.join("databases").join(name).join("tls").join(what);

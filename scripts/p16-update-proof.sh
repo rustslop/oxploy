@@ -100,9 +100,12 @@ D build -q -t localhost:20063/oxploy:broken "$WORK/broken" > "$WORK/build-broken
 check "build broken image from real v0.1.2" "$?" "$(tail -n 3 $WORK/build-broken.log)"
 D push localhost:20063/oxploy:broken > "$WORK/push-broken.log" 2>&1
 check "push broken image to local registry" "$?" "$(tail -n 3 $WORK/push-broken.log)"
-echo "== scheduled auto-update image: good branch copy tagged v9.9.9 =="
-D tag localhost:20063/oxploy:branch localhost:20063/oxploy:v9.9.9
-check "tag the branch image as v9.9.9 for the scheduled pass" "$?" "docker tag failed"
+echo "== scheduled auto-update image: branch copy with a v9.9.9 marker, tagged v9.9.9 =="
+mkdir -p "$WORK/v99"
+printf '%s\n' 'FROM localhost:20063/oxploy:branch' 'LABEL oxploy.sched-proof="v9.9.9"' 'RUN echo sched-proof-v9.9.9 > /etc/oxploy-sched-proof.txt' > "$WORK/v99/Dockerfile"
+D build -q -t localhost:20063/oxploy:v9.9.9 "$WORK/v99" > "$WORK/build-v99.log" 2>&1
+check "build the v9.9.9 image (branch copy plus the sched-proof marker file)" "$?" "$(tail -n 3 $WORK/build-v99.log)"
+rm -rf "$WORK/v99"
 D push localhost:20063/oxploy:v9.9.9 > "$WORK/push-v99.log" 2>&1
 check "push the v9.9.9 image to the local registry (the scheduled pass pulls it by that tag)" "$?" "$(tail -n 3 $WORK/push-v99.log)"
 rm -rf "$WORK/broken"
@@ -188,12 +191,16 @@ poll_outcome() {
   want="$1"; tries="$2"; n=0
   while [ $n -lt $tries ]; do
     out=$(curl -fsS -m 10 -b "$JAR" http://127.0.0.1:20061/api/v1/settings/update-status 2>/dev/null || true)
+    printf "%s" "$out" > "$WORK/last-poll-status.json"
     got=$(printf "%s" "$out" | python3 -c "import json,sys; d=json.load(sys.stdin); print((d.get('last') or {}).get('outcome') or '')" 2>/dev/null || true)
     echo "poll outcome=$got"
     if [ "$got" = "$want" ]; then printf "%s" "$out" > "$WORK/last-status.json"; return 0; fi
     n=$((n+1)); sleep 10
   done
   return 1
+}
+fail_detail() {
+  python3 -c "import json,sys; d=json.load(open(sys.argv[1])); l=d.get('last') or {}; print('error=%s' % l.get('error')); print('log-tail=%s' % (d.get('log') or '')[-1200:])" "$WORK/last-poll-status.json" 2>/dev/null || echo "no poll status captured"
 }
 echo "== update to the deliberately broken image (expect rolled_back) =="
 trigger_update "{\"image\":\"localhost:20063/oxploy:broken\"}" | tee "$WORK/broken-start.txt"
@@ -301,7 +308,7 @@ login "$JAR"
 check "re-login on the stand-in panel" "$?" "login failed"
 curl -fsS -m 15 -b "$JAR" http://127.0.0.1:20061/api/v1/settings/update-status > "$WORK/status-before-sched.json" 2>/dev/null
 check "update-status readable before the scheduled pass" "$?" "status endpoint failed"
-PREV_STARTED=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); l=d.get('last') or {}; print(l.get('started_at') or 0)" "$WORK/status-before-sched.json" 2>/dev/null)
+PREV_STARTED=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); l=d.get('last') or {}; print(l.get('startedAt') or 0)" "$WORK/status-before-sched.json" 2>/dev/null)
 if [ -z "$PREV_STARTED" ]; then PREV_STARTED=0; fi
 echo "before the scheduled pass: last update started_at=$PREV_STARTED (the manual broken-image update, automatic=false); this phase POSTs no update"
 curl -fsS -m 15 -b "$JAR" http://127.0.0.1:20061/api/v1/settings/auto-update > "$WORK/auto-before.json" 2>/dev/null
@@ -330,7 +337,7 @@ PY
 . "$WORK/window.env"
 echo "computed auto-update window: $WINDOW in $WINDOW_TZ at boot+$(( $(date +%s) - BOOT_EPOCH ))s (first tick at boot+300s)"
 printf '{"enabled":true,"window":"%s"}' "$WINDOW" > "$WORK/auto-put.json"
-code=$(curl -sS -m 15 -b "$JAR" -X PUT -H "content-type: application/json" -d @"$WORK/auto-put.json" -w "%{http_code}" -o "$WORK/auto-after-put.json" 2>/dev/null || true)
+code=$(curl -sS -m 15 -b "$JAR" -X PUT -H "content-type: application/json" -d @"$WORK/auto-put.json" -w "%{http_code}" -o "$WORK/auto-after-put.json" http://127.0.0.1:20061/api/v1/settings/auto-update || true)
 if [ "$code" = "200" ]; then res=0; else res=1; fi
 check "PUT /settings/auto-update enables the schedule with a window covering now (still no manual update POST)" "$res" "code=$code body=$(cat $WORK/auto-after-put.json 2>/dev/null)"
 python3 - "$WORK/auto-after-put.json" "$WINDOW" <<'PY'
@@ -348,7 +355,7 @@ n=0
 while [ $n -lt 72 ]; do
   out=$(curl -fsS -m 10 -b "$JAR" http://127.0.0.1:20061/api/v1/settings/update-status 2>/dev/null || true)
   if [ -z "$out" ]; then login "$JAR" >/dev/null 2>&1 || true; fi
-  info=$(printf "%s" "$out" | python3 -c "import json,sys; d=json.load(sys.stdin); l=d.get('last') or {}; print('%s %s %s %s %s' % (l.get('started_at') or 0, 'True' if l.get('automatic') else 'False', l.get('outcome') or '-', l.get('to_image') or '-', d.get('running')))" 2>/dev/null || true)
+  info=$(printf "%s" "$out" | python3 -c "import json,sys; d=json.load(sys.stdin); l=d.get('last') or {}; print('%s %s %s %s %s' % (l.get('startedAt') or 0, 'True' if l.get('automatic') else 'False', l.get('outcome') or '-', l.get('toImage') or '-', d.get('running')))" 2>/dev/null || true)
   S_START=0; S_AUTO=False; S_OUTCOME=-; S_TO=-; S_RUN=False
   if [ -n "$info" ]; then set -- $info; S_START=$1; S_AUTO=$2; S_OUTCOME=$3; S_TO=$4; S_RUN=$5; fi
   if [ "$LOGFOUND" != "0" ]; then
@@ -373,8 +380,8 @@ d = json.load(open(sys.argv[1]))
 l = d.get("last") or {}
 boot, prev = int(sys.argv[2]), int(sys.argv[3])
 print("scheduled last:", l)
-ok = (l.get("automatic") is True and l.get("started_at", 0) >= boot and l.get("started_at", 0) > prev
-      and l.get("to_image") == "localhost:20063/oxploy:v9.9.9" and l.get("outcome") == "done")
+ok = (l.get("automatic") is True and l.get("startedAt", 0) >= boot and l.get("startedAt", 0) > prev
+      and l.get("toImage") == "localhost:20063/oxploy:v9.9.9" and l.get("outcome") == "done")
 sys.exit(0 if ok else 1)
 PY
 check "scheduled update-status: automatic, started_at after this boot and after the manual update, outcome done" "$?" "$(cat $WORK/sched-status.json 2>/dev/null)"
@@ -396,9 +403,11 @@ V99ID=$(D inspect --format "{{.Id}}" localhost:20063/oxploy:v9.9.9 2>/dev/null |
 PANELIMG=$(D inspect oxploy --format "{{.Image}}" 2>/dev/null || true)
 if [ -n "$V99ID" ] && [ "$PANELIMG" = "$V99ID" ]; then res=0; else res=1; fi
 check "panel now runs the v9.9.9 image the scheduled pass pulled" "$res" "panel image $PANELIMG != v9.9.9 $V99ID"
+D exec oxploy sh -c "cat /etc/oxploy-sched-proof.txt" 2>/dev/null | grep -q sched-proof-v9.9.9
+check "the running panel carries the v9.9.9 marker file (not the branch image it booted from)" "$?" "marker file missing in the running panel"
 echo "== scheduled phase done: disable auto-update, restore the fork env =="
 printf '{"enabled":false}' > "$WORK/auto-off.json"
-code=$(curl -sS -m 15 -b "$JAR" -X PUT -H "content-type: application/json" -d @"$WORK/auto-off.json" -w "%{http_code}" -o "$WORK/auto-off-resp.json" 2>/dev/null || true)
+code=$(curl -sS -m 15 -b "$JAR" -X PUT -H "content-type: application/json" -d @"$WORK/auto-off.json" -w "%{http_code}" -o "$WORK/auto-off-resp.json" http://127.0.0.1:20061/api/v1/settings/auto-update || true)
 if [ "$code" = "200" ]; then res=0; else res=1; fi
 check "auto-update disabled again (before the fork env is restored, so the restored panel's fresh tick cannot fire mid-upgrade)" "$res" "code=$code body=$(cat $WORK/auto-off-resp.json 2>/dev/null)"
 D rm -f p16-releases >/dev/null 2>&1
@@ -436,7 +445,7 @@ PY
   grep -q "202" "$WORK/v011-start.txt"
   check "upgrade accepted (202, explicit signed image)" "$?" "$(cat $WORK/v011-start.txt)"
   poll_outcome done 60
-  check "upgrade to v0.1.3 done" "$?" "outcome never became done"
+  check "upgrade to v0.1.3 done" "$?" "outcome never became done; $(fail_detail)"
   wait_health
   check "panel healthy after upgrade" "$?" "no health after upgrade"
   login "$JAR"

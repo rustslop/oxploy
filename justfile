@@ -65,6 +65,11 @@ test-admin:
 # node B are killed at random. Minutes from OXPLOY_E2E_SOAK_MINUTES (default
 # 30 in the scenario; 1440 is the plan's 24 hours).
 soak:
+    #!/usr/bin/env bash
+    # The test-bed VM's disk lives on this host: a full host disk wedges the
+    # guest mid-soak (2026-12-15). Fail fast instead.
+    free_kb=$(df --output=avail -k . | tail -1)
+    if [ "$free_kb" -lt 20971520 ]; then echo "soak: under 20 GiB free on this host ($free_kb KiB); free space first" >&2; exit 2; fi
     just e2e soak
 
 bench:

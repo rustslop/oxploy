@@ -872,11 +872,32 @@ async fn clickhouse_user_refused(
 /// What mongosh itself says when the lifecycle's change-password form is asked by hand
 /// (the diagnostic the 502 alone cannot give): the same command, through this runner's exec
 /// with the container's own environment, as the product's exec inherits it.
-async fn mongo_change_diagnostic(env: &mut Env, engine: &Engine) {
-    use bollard::container::LogOutput;
-    use bollard::exec::{CreateExecOptions, StartExecOptions, StartExecResults};
-    use futures_util::StreamExt;
-
+async fn mongo_change_diagnostic(env: &mut Env, api: &ApiClient, engine: &Engine) {
+    // What the row itself says: the user the change-password handler will quote.
+    let row_user: Option<String> = match api.get("mongo").await {
+        Ok(response) => response
+            .decode::<serde_json::Value>()
+            .ok()
+            .and_then(|value| value.as_array().cloned())
+            .and_then(|rows| rows.into_iter().find(|row| row["app_name"] == engine.name))
+            .and_then(|row| row["database_user"].as_str().map(str::to_owned)),
+        Err(_) => None,
+    };
+    env.is("mongo: the row user is app (diagnostic)", row_user.as_deref() == Some("app"), || {
+        format!("the row database_user is {row_user:?}")
+    });
+    // The change with the row's own user and the initial password, changing nothing.
+    let user = row_user.as_deref().unwrap_or("app");
+    let noop_line = format!(
+        "mongosh --quiet -u '{user}' -p '{}' --authenticationDatabase admin \
+         admin --eval 'db.changeUserPassword(\"{user}\", \"{}\")' </dev/null",
+        engine.initial_password(),
+        engine.initial_password()
+    );
+    let noop =
+        env.exec_in(engine.name, &[], &["sh", "-c", noop_line.as_str()]).await.unwrap_or_default();
+    env.is("mongo: the change with the row user (diagnostic)", noop.succeeded(), || noop.output());
+    // The change for real, with the literals and the container's environment.
     let container_env: Vec<String> = match env.inner() {
         Some(docker) => match env.container(engine.name).await {
             Ok(Some(id)) => docker
@@ -890,104 +911,6 @@ async fn mongo_change_diagnostic(env: &mut Env, engine: &Engine) {
         },
         None => Vec::new(),
     };
-    // What the deploy gave the image: the root user and password it made, from the row.
-    let env_user =
-        container_env.iter().find_map(|entry| entry.strip_prefix("MONGO_INITDB_ROOT_USERNAME="));
-    let env_password =
-        container_env.iter().find_map(|entry| entry.strip_prefix("MONGO_INITDB_ROOT_PASSWORD="));
-    env.is(
-        "mongo: the container env username is app (diagnostic)",
-        env_user == Some("app"),
-        || format!("username in the container env: {env_user:?}"),
-    );
-    env.is(
-        "mongo: the container env password is the initial (diagnostic)",
-        env_password == Some(engine.initial_password()),
-        || "the container env password differs from the initial".to_owned(),
-    );
-    // The product's own exec, exactly as `exec_in_container` makes it (no env, no stdin, no
-    // tty), with a no-op change: the new password is the initial one, so a success changes
-    // nothing and the real change below still authenticates with it.
-    let noop_line = format!(
-        "mongosh --quiet -u 'app' -p '{}' --authenticationDatabase admin \
-         admin --eval 'db.changeUserPassword(\"app\", \"{}\")' </dev/null",
-        engine.initial_password(),
-        engine.initial_password()
-    );
-    let product_exec: Option<(bool, String)> = match (env.inner(), env.container(engine.name).await)
-    {
-        (Some(docker), Ok(Some(container_id))) => {
-            let created = docker
-                .create_exec(
-                    &container_id,
-                    CreateExecOptions {
-                        attach_stdin: Some(false),
-                        attach_stdout: Some(true),
-                        attach_stderr: Some(true),
-                        tty: Some(false),
-                        cmd: Some(vec!["sh".to_owned(), "-c".to_owned(), noop_line]),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .ok()
-                .map(|exec| exec.id);
-            match created {
-                Some(exec_id) => {
-                    let started = docker
-                        .start_exec(
-                            &exec_id,
-                            Some(StartExecOptions {
-                                tty: false,
-                                detach: false,
-                                output_capacity: None,
-                            }),
-                        )
-                        .await
-                        .ok();
-                    match started {
-                        Some(StartExecResults::Attached { output, .. }) => {
-                            let mut said = String::new();
-                            let mut stream = output;
-                            while let Some(item) = stream.next().await {
-                                if let Ok(
-                                    LogOutput::StdErr { message }
-                                    | LogOutput::StdOut { message }
-                                    | LogOutput::Console { message },
-                                ) = item
-                                {
-                                    said.push_str(&String::from_utf8_lossy(&message));
-                                }
-                            }
-                            let code = docker
-                                .inspect_exec(&exec_id)
-                                .await
-                                .ok()
-                                .and_then(|inspect| inspect.exit_code)
-                                .unwrap_or(-1);
-                            Some((code == 0, said))
-                        }
-                        _ => Some((false, "the product exec did not attach".to_owned())),
-                    }
-                }
-                None => Some((false, "the product exec could not be created".to_owned())),
-            }
-        }
-        _ => None,
-    };
-    match &product_exec {
-        Some((ok, said)) => {
-            env.is("mongo: the same change through the product exec (diagnostic)", *ok, || {
-                said.clone()
-            })
-        }
-        None => {
-            env.is("mongo: the same change through the product exec (diagnostic)", false, || {
-                "no inner daemon or container".to_owned()
-            })
-        }
-    }
-    // The runner's exec with the container's environment, changing the password for real.
     let line = format!(
         "mongosh --quiet -u 'app' -p '{}' --authenticationDatabase admin \
          admin --eval 'db.changeUserPassword(\"app\", \"N3wPassw0rd1\")' </dev/null",
@@ -1003,6 +926,7 @@ async fn mongo_change_diagnostic(env: &mut Env, engine: &Engine) {
         || result.output(),
     );
 }
+
 /// The LibSQL primary publishes its gRPC and admin ports, its admin API answers, and a replica of
 /// it serves what was written to it.
 async fn libsql_replica(
@@ -1134,7 +1058,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                         let _ = clickhouse_user_refused(env, &api, &environment).await;
                     }
                     if engine.kind == DatabaseKind::Mongo {
-                        mongo_change_diagnostic(env, &engine).await;
+                        mongo_change_diagnostic(env, &api, &engine).await;
                     }
                     env.fail(&format!("{kind}: the lifecycle"), &failure.message);
                     None

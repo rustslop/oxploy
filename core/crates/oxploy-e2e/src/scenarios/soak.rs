@@ -48,6 +48,35 @@ async fn newest_status(api: &ApiClient, kind: DeploymentKind, id: &str) -> Optio
         .and_then(|deployment| deployment.status)
 }
 
+/// How many tasks carry `status` (the list's total, first page).
+async fn task_total(api: &ApiClient, status: &str) -> Option<u64> {
+    let response = api.get(&format!("tasks?status={status}&per_page=1")).await.ok()?;
+    let body: serde_json::Value = response.decode().ok()?;
+    body.get("total")?.as_u64()
+}
+
+/// Names of exited containers on a daemon: what repeated deploys and
+/// chaos restarts must not leave behind (P18.S04).
+async fn exited_containers(docker: &bollard::Docker) -> Vec<String> {
+    let Ok(listed) = docker
+        .list_containers(Some(
+            bollard::query_parameters::ListContainersOptionsBuilder::default().all(true).build(),
+        ))
+        .await
+    else {
+        return Vec::new();
+    };
+    listed
+        .iter()
+        .filter(|one| {
+            one.state
+                .as_ref()
+                .is_some_and(|state| format!("{state:?}").eq_ignore_ascii_case("Exited"))
+        })
+        .filter_map(|one| one.names.as_ref().and_then(|names| names.first()).cloned())
+        .collect()
+}
+
 /// The scenario: the loop above, for the minutes the environment allows.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
@@ -318,6 +347,36 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             if Instant::now() >= deadline {
                 break;
             }
+        }
+        // The acceptance checks that only mean something at the end
+        // (P18.S04): no jobs left queued or running, the row still there,
+        // one last restore proven, and no leaked Docker objects on either
+        // node — the stack teardown would hide all four afterwards.
+        env.section("Final checks");
+        let queued = task_total(&api, "queued").await;
+        let running = task_total(&api, "running").await;
+        env.is("no queued jobs remain", queued == Some(0), || {
+            format!("queued tasks at the end: {queued:?}")
+        });
+        env.is("no running jobs remain", running == Some(0), || {
+            format!("running tasks at the end: {running:?}")
+        });
+        let final_restore = api.restore_backup(&backup, Duration::from_secs(180)).await;
+        env.is(
+            "the last backup still restores",
+            matches!(&final_restore, Ok(response) if matches!(response.code(), 200 | 202)),
+            || match &final_restore {
+                Ok(response) => format!("restore answered {}", response.code()),
+                Err(error) => format!("restore request: {error}"),
+            },
+        );
+        let value = psql(env, DB_NAME, READ_ROW).await?;
+        env.eq("the row is still there at the end", value.stdout.trim_end(), "42");
+        for (label, node) in [("node A", Node::A), ("node B", Node::B)] {
+            let leaked = exited_containers(env.node(node)?).await;
+            env.is(&format!("no exited containers leaked on {label}"), leaked.is_empty(), || {
+                leaked.join(", ")
+            });
         }
         env.is(
             &format!("soak completed {iteration} iterations with no stuck work"),

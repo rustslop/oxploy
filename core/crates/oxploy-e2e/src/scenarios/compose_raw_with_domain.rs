@@ -25,6 +25,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 name: "stack".to_owned(),
                 project_id: project,
                 compose_source_type: Some("raw".to_owned()),
+                ..CreateCompose::default()
             })
             .await
             .map(|answer| answer.id),

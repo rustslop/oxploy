@@ -130,6 +130,7 @@ async fn send(
 struct FakeRegistry {
     port: u16,
     requests: Arc<Mutex<Vec<String>>>,
+    handle: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl FakeRegistry {
@@ -138,7 +139,7 @@ impl FakeRegistry {
         let port = listener.local_addr().unwrap().port();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&requests);
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { return };
                 let recorded = Arc::clone(&recorded);
@@ -149,11 +150,17 @@ impl FakeRegistry {
                 });
             }
         });
-        Self { port, requests }
+        Self { port, requests, handle: Some(handle) }
     }
 
     fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
+    }
+
+    fn stop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
     }
 
     fn paths(&self) -> Vec<String> {
@@ -224,22 +231,30 @@ async fn serve_registry(
     Ok(())
 }
 
-/// An unreachable registry with no local catalog must be an upstream error,
-/// not `200 {"templates": []}` — the empty list pretends the marketplace is
-/// just empty while every fetch fails.
+/// An unreachable registry with no local catalog serves the bundled
+/// catalog (TPL-011) and says so: never `200 {"templates": []}`, which
+/// would pretend the marketplace is just empty while every fetch fails
+/// (TPL-012). The remote block names the registry it could not reach.
 #[tokio::test]
-async fn unreachable_registry_without_local_catalog_is_an_upstream_error() {
+async fn unreachable_registry_without_local_catalog_serves_the_bundled_catalog() {
     if skip_without_database().await {
         return;
     }
     let (state, _dir) = state_with_registry(UNROUTABLE_REGISTRY).await;
     let (status, body) = send(&state, "GET", "/compose/templates", None).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
-    let detail = body["detail"].as_str().unwrap_or_default();
-    assert!(
-        detail.contains("template registry") && detail.contains(UNROUTABLE_REGISTRY),
-        "the error must name the registry and its URL: {body}"
-    );
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let templates = body["templates"].as_array().unwrap();
+    assert_eq!(templates.len(), 353, "the bundled catalog lists with no network");
+    assert!(templates.iter().any(|t| t["id"] == json!("uptime-kuma")));
+    assert_eq!(body["remote"]["status"], json!("unavailable"), "{body}");
+    let error = body["remote"]["error"].as_str().unwrap_or_default();
+    assert!(error.contains(UNROUTABLE_REGISTRY), "remote.error must name the registry: {body}");
+    // Search narrows the bundled list (TPL-010).
+    let (status, body) = send(&state, "GET", "/compose/templates?search=uptime%20kuma", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let found = body["templates"].as_array().unwrap();
+    assert!(found.iter().any(|t| t["id"] == json!("uptime-kuma")), "{body}");
+    assert!(found.len() < 353, "search must narrow the list: {body}");
 }
 
 /// Same for tags: `{"tags": []}` from a dead registry is indistinguishable
@@ -286,8 +301,10 @@ async fn unreachable_registry_still_serves_a_present_local_catalog() {
 
     let (status, body) = send(&state, "GET", "/compose/templates", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["templates"].as_array().map(Vec::len), Some(1), "{body}");
-    assert_eq!(body["templates"][0]["id"], json!("starter"), "{body}");
+    let templates = body["templates"].as_array().unwrap();
+    assert!(templates.iter().any(|t| t["id"] == json!("starter")), "{body}");
+    assert_eq!(templates.len(), 354, "the local entry joins the 353 bundled ones: {body}");
+    assert_eq!(body["remote"]["status"], json!("unavailable"), "{body}");
 }
 
 /// List, tags and preview must all read the configured registry URL —
@@ -303,8 +320,9 @@ async fn list_tags_and_preview_use_the_configured_registry() {
 
     let (status, body) = send(&state, "GET", "/compose/templates", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["templates"].as_array().map(Vec::len), Some(1), "{body}");
-    assert_eq!(body["templates"][0]["id"], json!("wordpress"), "{body}");
+    let templates = body["templates"].as_array().unwrap();
+    assert!(templates.iter().any(|t| t["id"] == json!("wordpress")), "{body}");
+    assert_eq!(templates.len(), 354, "the registry entry joins the 353 bundled ones: {body}");
 
     let (status, body) =
         send(&state, "GET", "/compose/templates/tags?template_id=wordpress", None).await;
@@ -330,5 +348,39 @@ async fn list_tags_and_preview_use_the_configured_registry() {
         paths.contains(&"/meta.json".to_owned())
             && paths.contains(&"/blueprints/wordpress/docker-compose.yml".to_owned()),
         "the configured registry must have been fetched: {paths:?}"
+    );
+}
+
+/// Refresh replaces the cached remote list (TPL-009): after a refresh the
+/// cache on disk holds the registry's list, a listing serves it while the
+/// registry is down, and a refresh against a dead registry with no cache
+/// is an upstream error that writes nothing.
+#[tokio::test]
+async fn refresh_caches_the_remote_list_and_a_dead_refresh_writes_nothing() {
+    if skip_without_database().await {
+        return;
+    }
+    let mut fake = FakeRegistry::start().await;
+    let (state, dir) = state_with_registry(&fake.base_url()).await;
+    let (status, body) = send(&state, "POST", "/compose/templates/refresh", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let cache_path = dir.path().join("templates/.registry/meta.json");
+    let cached = std::fs::read_to_string(&cache_path).unwrap();
+    assert!(cached.contains("wordpress"), "{cached}");
+
+    fake.stop();
+    let (status, body) = send(&state, "GET", "/compose/templates", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["remote"]["status"], json!("cached"), "{body}");
+    let templates = body["templates"].as_array().unwrap();
+    assert!(templates.iter().any(|t| t["id"] == json!("wordpress")), "{body}");
+
+    let (dead_state, dead_dir) = state_with_registry(UNROUTABLE_REGISTRY).await;
+    let (status, body) =
+        send(&dead_state, "POST", "/compose/templates/refresh", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(
+        !dead_dir.path().join("templates/.registry/meta.json").exists(),
+        "a failed refresh must leave no cache behind"
     );
 }

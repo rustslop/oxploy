@@ -137,6 +137,7 @@ use crate::state::AppState;
         (name = "ws", description = "WebSocket streams of terminals, logs and container statistics."),
         (name = "mcp", description = "The MCP server of the panel (PLT-017): `POST /mcp` answers JSON-RPC over Streamable HTTP with tools read from this document, and `GET` and `PUT /settings/mcp` read and turn the toggle that exposes its write tools."),
         (name = "billing", description = "Billing and subscription endpoints."),
+        (name = "imports", description = "Importers for external panel instances (REL-007, REL-008)."),
         (name = "prometheus", description = "GET /metrics`: what the panel measures of itself, in the Prometheus text"),
     ),
     components(schemas(crate::error::ProblemJson)),
@@ -174,7 +175,13 @@ use crate::state::AppState;
         crate::routers::auth::oauth_authorize,
         crate::routers::auth::oauth_callback,
 
+        crate::routers::import_source::preview,
+        crate::routers::import_source::import,
+
         crate::routers::organization::accept_invitation,
+        crate::routers::organization::get_invitation_by_token,
+        crate::routers::organization::accept_invitation_by_token,
+        crate::routers::organization::decline_invitation_by_token,
 
         crate::routers::sso::sso_login,
         crate::routers::sso::sso_callback,

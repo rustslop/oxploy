@@ -193,8 +193,24 @@ pub async fn status(
 ) -> Result<Json<HealthMonitorResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     application_of(&state, &id).await?;
-    let policy = policy_of(&state.db, &id).await?;
-    Ok(Json(policy.into()))
+    // No policy saved yet answers the defaults the first save would use, so the
+    // page can offer the form that creates one instead of an error (UI-040).
+    let policy =
+        match application_health_monitor::Entity::find_by_id(id.clone()).one(&state.db).await? {
+            Some(saved) => HealthMonitorResponse::from(saved),
+            None => HealthMonitorResponse {
+                failure_threshold: DEFAULT_FAILURE_THRESHOLD,
+                max_restarts: DEFAULT_MAX_RESTARTS,
+                interval_secs: DEFAULT_INTERVAL_SECS,
+                consecutive_failures: 0,
+                restarts: 0,
+                limit_reached: false,
+                last_status: None,
+                last_checked_at: None,
+                last_restarted_at: None,
+            },
+        };
+    Ok(Json(policy))
 }
 
 /// `PUT /applications/{id}/health-monitor`: hand the application to the
@@ -332,7 +348,7 @@ pub async fn results(
 ) -> Result<Json<Vec<HealthResultResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     application_of(&state, &id).await?;
-    policy_of(&state.db, &id).await?;
+    // No policy yet means no checks yet: the list is empty, not an error.
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
     if !(1..=MAX_LIMIT).contains(&limit) {
         return Err(field_validation_error(

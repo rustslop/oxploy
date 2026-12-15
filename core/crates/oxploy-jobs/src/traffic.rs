@@ -429,6 +429,7 @@ pub async fn set_trusted_proxies(
     trusted: &[TrustedProxy],
     previous: &[TrustedProxy],
 ) -> Result<TrustedProxiesChange, InfraError> {
+    let data_dir = if ctx.is_local() { data_dir } else { "/etc/oxploy" };
     match proxy_type {
         ProxyType::Traefik => set_traefik_trusted_proxies(ctx, data_dir, trusted, previous).await,
         ProxyType::Caddy => set_caddy_trusted_proxies(ctx, data_dir, trusted, previous).await,

@@ -495,8 +495,12 @@ fn container_command(
 }
 
 fn cookie_secret() -> String {
+    // oauth2-proxy takes the secret's own bytes as the AES key: it
+    // must be 16, 24 or 32 bytes long. Hex-encoding 32 random bytes
+    // gives a 64-byte string it refuses at startup (live on
+    // `forward_auth`: the container exited before serving).
     use rand::RngCore as _;
-    let mut bytes = [0u8; 32];
+    let mut bytes = [0u8; 16];
     rand::rng().fill_bytes(&mut bytes);
     hex::encode(bytes)
 }

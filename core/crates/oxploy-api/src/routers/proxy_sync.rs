@@ -429,7 +429,7 @@ pub async fn store_server_proxy_type<C: sea_orm::ConnectionTrait>(
         )
         .one(db)
         .await?;
-        let is_new = existing.is_none();
+        let creating = existing.is_none();
         let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel =
             match existing {
                 Some(model) => model.into(),
@@ -439,10 +439,11 @@ pub async fn store_server_proxy_type<C: sea_orm::ConnectionTrait>(
                 },
             };
         active.proxy_type = Set(proxy_type.to_string());
-        // A fresh install has no settings row yet: updating one that is
-        // not there answers "None of the records are updated" (a 500 on
-        // the first proxy switch), so a missing row is inserted.
-        if is_new {
+        // A fresh install has no settings row yet: insert it, as the
+        // wildcard save does. Updating a row that is not there made
+        // the first proxy switch of a fresh host a 500 (live on
+        // `proxy_switch_routes`, where nothing had stored settings).
+        if creating {
             active
                 .insert(db)
                 .await
@@ -482,6 +483,7 @@ pub async fn store_server_wildcard_domain(
     if oxploy_infra::server::is_local_server_id(server_id) {
         let existing =
             oxploy_infra::db::services::core::find_web_server_settings(db, "default").await?;
+        let creating = existing.is_none();
         let mut active: oxploy_infra::db::entities::web_server_settings::ActiveModel =
             match existing {
                 Some(model) => model.into(),
@@ -491,10 +493,18 @@ pub async fn store_server_wildcard_domain(
                 },
             };
         active.wildcard_domain = Set(wildcard_domain.map(str::to_owned));
-        active
-            .update(db)
-            .await
-            .map_err(|e| ApiError::Internal(format!("failed to store the wildcard domain: {e}")))?;
+        // A fresh install has no settings row yet: insert it, as moving
+        // the panel domain does. Updating a row that is not there made
+        // the first wildcard save a 500 (live on `domain_toggle`).
+        if creating {
+            active.insert(db).await.map_err(|e| {
+                ApiError::Internal(format!("failed to store the wildcard domain: {e}"))
+            })?;
+        } else {
+            active.update(db).await.map_err(|e| {
+                ApiError::Internal(format!("failed to store the wildcard domain: {e}"))
+            })?;
+        }
         return Ok(());
     }
     let id = server_id.unwrap_or_default();
@@ -587,8 +597,12 @@ async fn remove_old_route_files(
     app_name: &str,
     data_dir: &str,
 ) {
+    // A remote server's route files live under its own `/etc/oxploy` tree,
+    // where its proxy binds read them: the panel's data path means nothing
+    // there (as `write_route_files` already applies).
+    let base = if ctx.is_local() { data_dir } else { "/etc/oxploy" };
     for relative in proxy.app_route_files(app_name) {
-        let _ = ctx.remove_file_if_exists(&PathBuf::from(data_dir).join(relative)).await;
+        let _ = ctx.remove_file_if_exists(&PathBuf::from(base).join(relative)).await;
     }
 }
 
@@ -835,9 +849,12 @@ pub async fn remove_proxy_config(
         })?)
     };
     let proxy_type = proxy_type_for_server(db, server_id).await;
+    // A resolved context means a remote server, whose route files live
+    // under its `/etc/oxploy` tree, not the panel's data path.
+    let base = if ctx.is_some() { "/etc/oxploy" } else { data_dir };
     for other in ProxyType::ALL {
         for relative in proxy_of(other).app_route_files(app_name) {
-            let path = PathBuf::from(data_dir).join(relative);
+            let path = PathBuf::from(base).join(relative);
             let removed = if let Some(ctx) = &ctx {
                 ctx.remove_file_if_exists(&path).await
             } else {
@@ -882,20 +899,30 @@ pub async fn write_certificate_files(
 ) -> Result<PathBuf, ApiError> {
     validate_certificate_pem(certificate_chain, private_key)?;
 
-    let files = oxploy_proxy::certificate_files(cert_id);
-    let dir = traefik_certificates_dir(data_dir).join(cert_id);
-    let chain_path = PathBuf::from(data_dir).join(&files.certificate);
-    let key_path = PathBuf::from(data_dir).join(&files.key);
-    let dynamic = format!(
-        "tls:\n  certificates:\n    - certFile: {}\n      keyFile: {}\n",
-        chain_path.display(),
-        key_path.display()
-    );
-    let dyn_path = traefik_dynamic_dir(data_dir).join(format!("certificate-{cert_id}.yml"));
-
     let ctx = ServerContext::resolve(db, server_id).await.map_err(|e| {
         ApiError::Internal(format!("failed to resolve server for certificate write: {e}"))
     })?;
+    // A remote server's tree is its `/etc/oxploy`, where its proxy binds
+    // read: the panel's data path would leave the files unread there.
+    let base = if ctx.is_local() { data_dir } else { "/etc/oxploy" };
+    let files = oxploy_proxy::certificate_files(cert_id);
+    let dir = traefik_certificates_dir(base).join(cert_id);
+    let chain_path = PathBuf::from(base).join(&files.certificate);
+    let key_path = PathBuf::from(base).join(&files.key);
+    // The dynamic file is read by the Traefik container, where the
+    // traefik directory is mounted at its config dir: the host's
+    // absolute data path does not exist in there, so the certificate
+    // must be named by its container path or Traefik serves its own
+    // default certificate instead (live on `certificate_update`).
+    let dynamic = format!(
+        "tls:\n  certificates:\n    - certFile: {}/certificates/{}/chain.crt\n      keyFile: {}/certificates/{}/privkey.key\n",
+        oxploy_traefik::TRAEFIK_CONTAINER_CONFIG_DIR,
+        cert_id,
+        oxploy_traefik::TRAEFIK_CONTAINER_CONFIG_DIR,
+        cert_id,
+    );
+    let dyn_path = traefik_dynamic_dir(base).join(format!("certificate-{cert_id}.yml"));
+
     let write_res: Result<(), ApiError> = async {
         ctx.write_file_atomic(&chain_path, certificate_chain.as_bytes())
             .await
@@ -982,10 +1009,11 @@ pub async fn remove_certificate_files(
     cert_id: &str,
     data_dir: &str,
 ) {
-    let dir = traefik_certificates_dir(data_dir).join(cert_id);
-    let dyn_path = traefik_dynamic_dir(data_dir).join(format!("certificate-{cert_id}.yml"));
     match ServerContext::resolve(db, server_id).await {
         Ok(ctx) => {
+            let base = if ctx.is_local() { data_dir } else { "/etc/oxploy" };
+            let dir = traefik_certificates_dir(base).join(cert_id);
+            let dyn_path = traefik_dynamic_dir(base).join(format!("certificate-{cert_id}.yml"));
             if let Err(e) = ctx.remove_dir_all_if_exists(&dir).await {
                 warn!(path = %dir.display(), error = %e, "failed to remove certificate files");
             }

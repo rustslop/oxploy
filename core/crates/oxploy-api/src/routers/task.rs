@@ -201,17 +201,24 @@ pub struct CreateTaskTemplateRequest {
     pub name: String,
     /// An optional note.
     pub description: Option<String>,
-    /// What a run puts on the queue: `deploy`, `compose_deploy` or
-    /// `database_deploy`.
+    /// What a run puts on the queue: `deploy`, `compose_deploy`,
+    /// `database_deploy`, `backup` or `restore`.
     pub kind: String,
-    /// The application, compose or database record the run deploys.
+    /// The application, compose or database record the run deploys, or the
+    /// backup a `backup` or `restore` template names.
     pub target_id: String,
 }
 
-/// The kinds a template can hold: those whose manual route is one id.
+/// The kinds a template can hold: those whose manual route is one id. A
+/// `backup` or a `restore` template names a backup record, and a run starts
+/// the job its manual route starts (P02.S08).
 fn template_kind(name: &str) -> Result<JobKind, ApiError> {
     match one_kind(name)? {
-        kind @ (JobKind::Deploy | JobKind::ComposeDeploy | JobKind::DatabaseDeploy) => Ok(kind),
+        kind @ (JobKind::Deploy
+        | JobKind::ComposeDeploy
+        | JobKind::DatabaseDeploy
+        | JobKind::Backup
+        | JobKind::Restore) => Ok(kind),
         other => Err(ApiError::BadRequest(format!(
             "a template cannot hold a {other}; use the manual route of that kind"
         ))),
@@ -399,6 +406,12 @@ pub async fn run_template(
             .1["job_id"]
                 .as_str()
                 .map_or_default(str::to_owned)
+        }
+        JobKind::Backup => {
+            crate::routers::backup::enqueue_template_backup(&state, &auth, &target_id).await?
+        }
+        JobKind::Restore => {
+            crate::routers::backup::enqueue_template_restore(&state, &auth, &target_id).await?
         }
         // [`template_kind`] lets no other kind be saved.
         _ => return Err(ApiError::NotFound(format!("task template {id} not found"))),

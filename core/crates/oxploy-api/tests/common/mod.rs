@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, dead_code)]
 //! P14 verification wire suites: S01 RBAC, S03 account lifecycle, S04 token
 //! scopes, S05 OAuth providers, S10 groups/capabilities/service users,
 //! S11 step-up/CLI login/setup token, S12 trusted origins.

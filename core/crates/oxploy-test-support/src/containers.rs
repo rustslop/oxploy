@@ -268,7 +268,8 @@ fn announce(why: &str) {
     ));
 }
 
-pub(crate) fn say(line: &str) {
+/// Say why a test is not running, on stderr, where the harness shows it.
+pub fn say(line: &str) {
     use std::io::Write;
 
     let _ = writeln!(std::io::stderr().lock(), "{line}");

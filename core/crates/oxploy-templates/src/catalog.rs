@@ -111,7 +111,7 @@ struct RawBundledTemplate {
     category: Option<String>,
     logo: String,
     #[serde(default)]
-    port: Option<u16>,
+    port: Option<serde_json::Value>,
 }
 
 /// The filters of a catalog search. Every field is optional; an empty or
@@ -236,6 +236,22 @@ pub fn suggest<'a>(entries: &'a [CatalogEntry], prompt: &str, limit: usize) -> V
     suggestions
 }
 
+/// The port a bundled entry declares. Upstream writes it as a string
+/// (`"3001"`, and for a template with several ports `"80, 2112"`), so
+/// it is read as text and the first port taken; an unreadable value
+/// declares none rather than losing the whole catalog.
+fn parse_port(value: Option<&serde_json::Value>) -> Option<u16> {
+    match value {
+        Some(serde_json::Value::Number(number)) => {
+            number.as_u64().and_then(|n| u16::try_from(n).ok())
+        }
+        Some(serde_json::Value::String(text)) => {
+            text.split(',').next()?.trim().parse::<u16>().ok().filter(|port| *port > 0)
+        }
+        _ => None,
+    }
+}
+
 fn decode(json: &str) -> Result<Vec<BundledTemplate>, String> {
     let raw: BTreeMap<String, RawBundledTemplate> =
         serde_json::from_str(json).map_err(|e| format!("invalid catalog JSON: {e}"))?;
@@ -260,7 +276,7 @@ fn decode(json: &str) -> Result<Vec<BundledTemplate>, String> {
                     category: raw.category,
                 },
                 compose,
-                port: raw.port,
+                port: parse_port(raw.port.as_ref()),
             })
         })
         .collect()
@@ -329,4 +345,69 @@ fn lists(field: Option<&str>, category: &str) -> bool {
     field.is_some_and(|field| {
         field.split(',').any(|candidate| candidate.trim().eq_ignore_ascii_case(category))
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// P17b: one entry whose port is written differently must not empty the
+    /// whole bundled catalog; the vendored meilisearch entry is the canary.
+    #[test]
+    fn the_bundled_catalog_decodes_and_carries_meilisearch() {
+        let all = bundled();
+        assert!(all.len() > 300, "bundled templates: {}", all.len());
+        let meilisearch = find_bundled("meilisearch").expect("meilisearch is bundled");
+        assert_eq!(meilisearch.port, Some(7700));
+        assert!(meilisearch.compose.contains("meilisearch"), "its compose is decoded");
+    }
+
+    #[test]
+    fn catalog_parses_all() {
+        let all = bundled();
+        assert_eq!(all.len(), 353);
+        for template in all {
+            let parsed = serde_yaml::from_str::<serde_yaml::Value>(&template.compose);
+            assert!(
+                parsed.is_ok(),
+                "template {} does not parse: {:?}",
+                template.entry.id,
+                parsed.as_ref().err()
+            );
+            let document = parsed.unwrap_or_default();
+            assert!(
+                document
+                    .get("services")
+                    .is_some_and(|s| s.as_mapping().is_some_and(|m| !m.is_empty())),
+                "template {} has no services",
+                template.entry.id
+            );
+            assert_eq!(template.entry.format, TemplateFormat::MagicCompose);
+        }
+    }
+
+    #[test]
+    fn catalog_filter_searches_and_tags_without_a_network() {
+        let entries: Vec<CatalogEntry> = bundled().iter().map(|t| t.entry.clone()).collect();
+        let found = filter(
+            &entries,
+            &CatalogQuery { search: Some("uptime kuma".to_owned()), ..Default::default() },
+        );
+        assert!(found.iter().any(|e| e.id == "uptime-kuma"), "search missed uptime-kuma");
+        let only_magic = filter(
+            &entries,
+            &CatalogQuery { format: Some(TemplateFormat::MagicCompose), ..Default::default() },
+        );
+        assert_eq!(only_magic.len(), 353);
+        // A category nothing declares filters everything out rather than matching all.
+        let by_category = filter(
+            &entries,
+            &CatalogQuery { category: Some("no-such-category".to_owned()), ..Default::default() },
+        );
+        assert!(
+            matches!(by_category.as_slice(), []),
+            "a category nothing declares matches nothing"
+        );
+    }
 }

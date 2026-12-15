@@ -193,6 +193,7 @@ pub fn upload_pack_response(pack: &[u8], side_band: bool) -> Vec<u8> {
 struct Served {
     head: Oid,
     pack: Arc<Vec<u8>>,
+    branches: Vec<(String, Oid)>,
 }
 
 /// A sample repository, its whole history already packed for serving.
@@ -228,7 +229,11 @@ impl GitRepo {
         let pack = pack_history(&repo, head)?;
         Ok(Self {
             path: path.to_owned(),
-            served: RwLock::new(Served { head, pack: Arc::new(pack) }),
+            served: RwLock::new(Served {
+                head,
+                pack: Arc::new(pack),
+                branches: vec![(BRANCH.to_owned(), head)],
+            }),
         })
     }
 
@@ -242,6 +247,23 @@ impl GitRepo {
     #[must_use]
     pub fn pack(&self) -> Arc<Vec<u8>> {
         self.served.read().unwrap_or_else(PoisonError::into_inner).pack.clone()
+    }
+
+    /// Point a branch name at a commit of this history, so a clone of
+    /// that branch gets it. The pack already holds such a commit.
+    pub fn add_branch(&self, name: &str, at: Oid) {
+        let mut served = self.served.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, oid)) = served.branches.iter_mut().find(|(n, _)| n == name) {
+            *oid = at;
+        } else {
+            served.branches.push((name.to_owned(), at));
+        }
+    }
+
+    /// The branches served, as (name, head) pairs.
+    #[must_use]
+    pub fn branches(&self) -> Vec<(String, Oid)> {
+        self.served.read().unwrap_or_else(PoisonError::into_inner).branches.clone()
     }
 
     /// Where the repository is.
@@ -262,8 +284,15 @@ impl GitRepo {
         let parent = repo.head()?.peel_to_commit()?;
         let head = commit_files(&repo, &author, files, message, &[&parent])?;
         let pack = pack_history(&repo, head)?;
-        *self.served.write().unwrap_or_else(PoisonError::into_inner) =
-            Served { head, pack: Arc::new(pack) };
+        let mut served = self.served.write().unwrap_or_else(PoisonError::into_inner);
+        served.head = head;
+        served.pack = Arc::new(pack);
+        for (name, oid) in &mut served.branches {
+            if name == BRANCH {
+                *oid = head;
+            }
+        }
+        drop(served);
         Ok(head)
     }
 }
@@ -381,6 +410,132 @@ impl GitServer {
             server.abort();
             let _ = server.await;
         }
+    }
+}
+
+/// What a fake GitHub saw: tokens minted, and clone attempts with and
+/// without the minted token.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FakeGitHubSeen {
+    /// Installation tokens minted at the fake API.
+    pub minted: usize,
+    /// Clone requests that carried the minted token.
+    pub authorized_clones: usize,
+    /// Clone requests refused for carrying no (or a wrong) token.
+    pub rejected_clones: usize,
+}
+
+/// The token the fake GitHub mints. A test-only string, never a secret.
+pub const FAKE_GITHUB_TOKEN: &str = "ghs_e2e_fake_token";
+
+/// A GitHub lookalike on one origin: token minting API plus private clone.
+///
+/// The clone answers only clones carrying the minted token. One origin,
+/// because a token is given only to a clone on the pages of the GitHub
+/// that minted it, port included.
+#[derive(Debug)]
+pub struct FakeGitHub {
+    addr: SocketAddr,
+    server: Option<JoinHandle<std::io::Result<()>>>,
+    seen: Arc<std::sync::Mutex<FakeGitHubSeen>>,
+}
+
+type FakeState = (Arc<GitRepo>, Arc<std::sync::Mutex<FakeGitHubSeen>>);
+
+impl FakeGitHub {
+    /// Serve the fake GitHub on a free loopback port.
+    ///
+    /// # Errors
+    ///
+    /// When no loopback port can be bound.
+    pub async fn start(repo: Arc<GitRepo>) -> Result<Self, E2eError> {
+        let seen = Arc::new(std::sync::Mutex::new(FakeGitHubSeen::default()));
+        let router = Router::new()
+            .route("/app/installations/{id}/access_tokens", axum::routing::post(mint_token))
+            .fallback(fake_git_serve)
+            .with_state((repo, seen.clone()) as FakeState);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        Ok(Self { addr, server: Some(server), seen })
+    }
+
+    /// The GitHub's base URL, as an account's `github_url` names it.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("http://{addr}", addr = self.addr)
+    }
+
+    /// What the fake GitHub has seen so far.
+    #[must_use]
+    pub fn seen(&self) -> FakeGitHubSeen {
+        *self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Stop serving.
+    pub async fn stop(mut self) {
+        if let Some(server) = self.server.take() {
+            server.abort();
+            let _ = server.await;
+        }
+    }
+}
+
+async fn mint_token(State((_, seen)): State<FakeState>, request: Request) -> Response {
+    let bearer = request.headers().get(axum::http::header::AUTHORIZATION);
+    let signed = bearer.and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("Bearer "));
+    if !signed {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    seen.lock().unwrap_or_else(PoisonError::into_inner).minted += 1;
+    axum::Json(serde_json::json!({
+        "token": FAKE_GITHUB_TOKEN,
+        "expires_at": "2099-01-01T00:00:00Z",
+    }))
+    .into_response()
+}
+
+async fn fake_git_serve(State((repo, seen)): State<FakeState>, request: Request) -> Response {
+    use base64::Engine;
+    let expected = base64::engine::general_purpose::STANDARD
+        .encode(format!("x-access-token:{FAKE_GITHUB_TOKEN}"));
+    let presented = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if presented != format!("Basic {expected}") {
+        seen.lock().unwrap_or_else(PoisonError::into_inner).rejected_clones += 1;
+        return Response::builder()
+            .status(StatusCode::UNAUTHORIZED)
+            .header(axum::http::header::WWW_AUTHENTICATE, "Basic realm=\"fake github\"")
+            .body(Body::from("authentication required"))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    seen.lock().unwrap_or_else(PoisonError::into_inner).authorized_clones += 1;
+    let Some((_, endpoint)) = endpoint(request.uri().path()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if endpoint == Endpoint::Advertise {
+        if request.uri().query() != Some("service=git-upload-pack") {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        return reply(
+            "application/x-git-upload-pack-advertisement",
+            advertisement(repo.head(), BRANCH),
+        );
+    }
+    let body = axum::body::to_bytes(request.into_body(), 1024 * 1024).await;
+    let Ok(body) = body else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let served = repo.served.read().unwrap_or_else(PoisonError::into_inner);
+    match parse_fetch(&body) {
+        Ok(fetch) if fetch.wants.contains(&served.head) => reply(
+            "application/x-git-upload-pack-result",
+            upload_pack_response(&served.pack, fetch.side_band),
+        ),
+        _ => StatusCode::BAD_REQUEST.into_response(),
     }
 }
 

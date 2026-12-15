@@ -35,6 +35,11 @@ const POSTGRES_SERVICE_NAME: &str = "oxploy-postgres";
 pub const DATA_SUBDIRS: &[&str] = &[
     "traefik/dynamic",
     "traefik/dynamic/certificates",
+    // Uploaded certificates live here (`certificate_files`); setup must
+    // create it as the panel's user before the Caddy container mounts
+    // it, or Docker creates it root-owned and every upload on a Caddy
+    // host fails with permission denied (live on `certificate_update`).
+    "traefik/certificates",
     "traefik/acme",
     "caddy/sites",
     "caddy/data",
@@ -733,6 +738,7 @@ mod tests {
         let expected = [
             "traefik/dynamic",
             "traefik/dynamic/certificates",
+            "traefik/certificates",
             "traefik/acme",
             "caddy/sites",
             "caddy/data",

@@ -19,6 +19,7 @@
 		DNS_CREDENTIAL_KEYS,
 		DNS_PROVIDER_TYPES,
 		dnsProvidersApi,
+		organizationsApi,
 		type DnsProvider,
 		type DnsProviderType,
 	} from "$lib/api/client";
@@ -34,6 +35,10 @@
 	};
 
 	const providers = useQuery(() => dnsProvidersApi.list());
+	// A provider belongs to an organization the FK on the table checks: the
+	// caller's own, not a literal "default" that no install has.
+	const organizations = useQuery(() => organizationsApi.list());
+	const organizationId = $derived(organizations.data?.[0]?.id ?? "default");
 
 	const columns: Column<DnsProvider>[] = [
 		{ label: "Name", value: (provider) => provider.name, class: "font-medium" },
@@ -70,7 +75,7 @@
 				name: draft.name.trim(),
 				provider_type: draft.provider_type,
 				config,
-				organization_id: "default",
+				organization_id: organizationId,
 			});
 		},
 		{

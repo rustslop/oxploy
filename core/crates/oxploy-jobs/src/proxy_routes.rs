@@ -366,9 +366,10 @@ pub async fn remove_routes(
     app_name: &str,
     data_dir: &str,
 ) {
+    let base = routes_base_dir(ctx, data_dir);
     for other in ProxyType::ALL {
         for relative in proxy_of(other).app_route_files(app_name) {
-            let path = Path::new(data_dir).join(relative);
+            let path = Path::new(base).join(relative);
             if let Err(e) = ctx.remove_file_if_exists(&path).await {
                 warn!(path = %path.display(), error = %e, "failed to remove a route file");
             }
@@ -380,6 +381,15 @@ pub async fn remove_routes(
     {
         warn!(proxy = %proxy_type, error = %e, "proxy not reloaded after a route file was removed");
     }
+}
+
+/// The directory route files go under on the server `ctx` names: the
+/// panel's data directory where that is the panel host, and `/etc/oxploy`
+/// on any other server, where provisioning made the tree (SRV-003) and the
+/// proxy's binds read it from. Writing a remote server's routes under the
+/// panel's own data path would leave them where no proxy looks.
+fn routes_base_dir<'a>(ctx: &ServerContext, data_dir: &'a str) -> &'a str {
+    if ctx.is_local() { data_dir } else { "/etc/oxploy" }
 }
 
 /// Write the files of the routes on the server and nothing else: the proxy
@@ -397,8 +407,9 @@ pub async fn write_route_files(
     routes: &ProxyAppRoutes,
     data_dir: &str,
 ) -> Result<(), ProxyRouteError> {
+    let base = routes_base_dir(ctx, data_dir);
     for file in proxy.render_app_routes(routes)? {
-        let path = Path::new(data_dir).join(&file.path);
+        let path = Path::new(base).join(&file.path);
         ctx.write_file_atomic(&path, &file.content)
             .await
             .map_err(|source| ProxyRouteError::Write { path, source: Box::new(source) })?;
@@ -804,8 +815,9 @@ async fn remove_panel_route_files(
     proxy: &dyn ReverseProxy,
     data_dir: &str,
 ) -> Result<(), ProxyRouteError> {
+    let base = routes_base_dir(ctx, data_dir);
     for relative in proxy.app_route_files(PANEL_UPSTREAM) {
-        let path = Path::new(data_dir).join(relative);
+        let path = Path::new(base).join(relative);
         ctx.remove_file_if_exists(&path)
             .await
             .map_err(|source| ProxyRouteError::Write { path, source: Box::new(source) })?;
@@ -949,6 +961,10 @@ pub async fn write_initial_config(
     data_dir: &str,
 ) -> Result<(), ProxyRouteError> {
     let config = proxy.initial_config();
+    // The paths are on the server the context names: the panel's own data
+    // directory where that is the panel host, and the tree provisioning
+    // makes (SRV-003) on any other server.
+    let data_dir = if ctx.is_local() { data_dir } else { "/etc/oxploy" };
     for directory in &config.directories {
         let path = Path::new(data_dir).join(directory);
         ctx.create_dir_all(&path)
@@ -1134,7 +1150,7 @@ async fn proxy_container_spec(
     data_dir: &str,
     proxy_type: ProxyType,
 ) -> Option<ProxyContainerSpec> {
-    let base = Path::new(data_dir);
+    let base = Path::new(if ctx.is_local() { data_dir } else { "/etc/oxploy" });
     let network = oxploy_domain::compose::OXPLOY_NETWORK;
     match proxy_type {
         ProxyType::Traefik => {

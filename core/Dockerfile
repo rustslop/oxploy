@@ -203,9 +203,9 @@ RUN set -eux; \
     curl -fsSL "https://github.com/docker/compose/releases/download/v${DOCKER_COMPOSE_VERSION}/docker-compose-linux-${COMPOSE_ARCH}" -o /usr/local/lib/docker/cli-plugins/docker-compose; \
     echo "${COMPOSE_SHA}  /usr/local/lib/docker/cli-plugins/docker-compose" | sha256sum -c -; \
     chmod +x /usr/local/lib/docker/cli-plugins/docker-compose; \
-    curl -fsSL "https://github.com/docker/buildx/releases/download/v${DOCKER_BUILDX_VERSION}/buildx-v${DOCKER_BUILDX_VERSION}.linux-${BUILDX_ARCH}" -o /usr/local/lib/docker/cli-plugins/buildx; \
-    echo "${BUILDX_SHA}  /usr/local/lib/docker/cli-plugins/buildx" | sha256sum -c -; \
-    chmod +x /usr/local/lib/docker/cli-plugins/buildx; \
+    curl -fsSL "https://github.com/docker/buildx/releases/download/v${DOCKER_BUILDX_VERSION}/buildx-v${DOCKER_BUILDX_VERSION}.linux-${BUILDX_ARCH}" -o /usr/local/lib/docker/cli-plugins/docker-buildx; \
+    echo "${BUILDX_SHA}  /usr/local/lib/docker/cli-plugins/docker-buildx" | sha256sum -c -; \
+    chmod +x /usr/local/lib/docker/cli-plugins/docker-buildx; \
     docker --version; docker compose version; docker buildx version
 
 # Nixpacks CLI (builder used by jobs::build), pinned by version and sha256

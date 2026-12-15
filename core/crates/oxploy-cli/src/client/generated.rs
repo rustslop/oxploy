@@ -612,6 +612,9 @@ pub mod schemas {
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct BackupResponse {
         pub app_name: String,
+        #[doc = "CPU percentage the dump compression may use (BAK-017); `None` is unbounded."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub compression_cpu_percentage: Option<i64>,
         pub database: String,
         pub database_type: String,
         pub destination_id: String,
@@ -1008,6 +1011,7 @@ pub mod schemas {
         pub compose_files: Vec<String>,
         pub compose_source_type: String,
         pub compose_status: String,
+        pub compose_type: String,
         pub created_at: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub description: Option<String>,
@@ -1239,6 +1243,9 @@ pub mod schemas {
         pub compose_path: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub compose_source_type: Option<String>,
+        #[doc = "`docker-compose` (the default) or `stack` for a Swarm stack (CMP-004)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub compose_type: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub custom_git_branch: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1250,6 +1257,9 @@ pub mod schemas {
         #[doc = "Explicit environment to parent the compose to. When absent the project's default (or first) environment is used — the project id is never stored as the environment id (run-2 finding 8)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub environment_id: Option<String>,
+        #[doc = "The GitHub account (for its App) a `github` compose clones with (CMP-028, CMP-036)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub github_id: Option<String>,
         pub name: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub network_id: Option<String>,
@@ -1700,11 +1710,11 @@ pub mod schemas {
         #[doc = "An optional note."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub description: Option<String>,
-        #[doc = "What a run puts on the queue: `deploy`, `compose_deploy` or `database_deploy`."]
+        #[doc = "What a run puts on the queue: `deploy`, `compose_deploy`, `database_deploy`, `backup` or `restore`."]
         pub kind: String,
         #[doc = "What the user calls it. Not empty."]
         pub name: String,
-        #[doc = "The application, compose or database record the run deploys."]
+        #[doc = "The application, compose or database record the run deploys, or the backup a `backup` or `restore` template names."]
         pub target_id: String,
     }
 
@@ -20191,6 +20201,124 @@ pub mod operations {
         const METHOD: Method = Method::Get;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/health";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /imports` `POST /imports`: read the source again and create what the preview showed. The source is never written to; a resource that fails to create is reported under `failures` and the rest still import."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostImports;
+    impl Operation for PostImports {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/imports";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /imports/preview` `POST /imports/preview`: read the source and show what an import would create. Env values and database passwords never leave the panel here."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostImportsPreview;
+    impl Operation for PostImportsPreview {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/imports/preview";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetInvitationsByToken`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetInvitationsByTokenParams {
+        pub token: String,
+    }
+
+    #[doc = "`GET /invitations/{token}` The invitation one token names, as the Accept Invitation page reads it."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetInvitationsByToken;
+    impl Operation for GetInvitationsByToken {
+        type Params = GetInvitationsByTokenParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/invitations/{token}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostInvitationsByTokenAccept`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostInvitationsByTokenAcceptParams {
+        pub token: String,
+    }
+
+    #[doc = "`POST /invitations/{token}/accept` Accept the invitation one token names, for the account that already exists."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostInvitationsByTokenAccept;
+    impl Operation for PostInvitationsByTokenAccept {
+        type Params = PostInvitationsByTokenAcceptParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/invitations/{token}/accept";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostInvitationsByTokenDecline`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostInvitationsByTokenDeclineParams {
+        pub token: String,
+    }
+
+    #[doc = "`POST /invitations/{token}/decline` Decline the invitation one token names (UI-043)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostInvitationsByTokenDecline;
+    impl Operation for PostInvitationsByTokenDecline {
+        type Params = PostInvitationsByTokenDeclineParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/invitations/{token}/decline";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);

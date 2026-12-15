@@ -18,8 +18,20 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let status = deploy(env, &api, &app).await?;
         env.eq("image app deploys on a clean install", status.as_str(), "done");
         let _ = env.wait_service(&app.service(), "1/1", 15).await?;
-        let replicas = env.service_replicas(&app.service()).await?;
-        env.eq("service reaches 1 replica", replicas.as_str(), "1/1");
+        if env.is_standalone() {
+            let running = env
+                .container_details(&app.service())
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|c| c.running);
+            env.is("a container runs the application", running, || {
+                String::from("no running container for the application")
+            });
+        } else {
+            let replicas = env.service_replicas(&app.service()).await?;
+            env.eq("service reaches 1 replica", replicas.as_str(), "1/1");
+        }
 
         env.section("Its domain");
         // Until the domain exists the proxy has no route for this host.

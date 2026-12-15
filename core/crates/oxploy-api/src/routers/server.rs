@@ -1193,6 +1193,40 @@ pub async fn validate(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    // The panel's own host is validated under the `local` sentinel the servers
+    // page picks, whether or not a server row names it: no lookup may refuse it
+    // before the local checks below get to run (UI-014).
+    if oxploy_infra::server::is_local_server_id(Some(&id)) {
+        let report = oxploy_infra::server::provision::check_prerequisites(&LocalExecutor::new())
+            .await
+            .map_err(|e| ApiError::Internal(format!("validation failed: {e}")))?;
+        let mut checks = vec![CheckStatus {
+            name: "ssh".to_owned(),
+            passed: true,
+            detail: "the local host needs no SSH".to_owned(),
+        }];
+        checks.extend(report.checks);
+        let docker = checks
+            .iter()
+            .find(|check| check.name == "docker_version")
+            .filter(|check| !check.detail.starts_with(NOT_CHECKED))
+            .map(|check| check.passed);
+        let valid = docker == Some(true);
+        let mut answer = serde_json::json!({
+            "ssh": true,
+            "docker": docker,
+            "valid": valid,
+            "checks": checks,
+        });
+        if !valid
+            && let Some(failed) =
+                checks.iter().find(|check| check.name == "docker_version" && !check.passed)
+        {
+            answer["message"] = serde_json::json!(failed.detail);
+        }
+        return Ok(Json(answer));
+    }
+
     let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;

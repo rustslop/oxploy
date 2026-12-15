@@ -49,11 +49,27 @@ test("a queued deployment leaves the queue page after Clean queues, and a runnin
 		)
 		.toBe(true);
 
+	const before = await queueRows();
+	const queued = before.find((row) => row.status === "queued");
+	const running = before.find((row) => row.status === "running");
+	expect(queued?.deployment_id, "the queued row names its deployment").toBeTruthy();
+	expect(running?.deployment_id, "the running row names its deployment").toBeTruthy();
+
+	const deploymentStatus = async (id: string): Promise<string | null | undefined> => {
+		const answer = await page.request.get(
+			`${stack.url}/api/v1/deployments/application/${application!.id}`,
+		);
+		const rows = (await answer.json()) as { id: string; status?: string | null }[];
+		return rows.find((row) => row.id === id)?.status;
+	};
+
 	await open(page, "dashboard/deployments/queue");
 	await expect(page.getByRole("heading", { name: "Deployment queue", exact: true })).toBeVisible();
+	const table = page.locator("table");
 	await expect(
-		page.locator("table").getByRole("cell", { name: stack.application, exact: true }).first(),
+		table.getByRole("cell", { name: stack.application, exact: true }).first(),
 	).toBeVisible();
+	await expect(table.getByText(running!.deployment_id!, { exact: true }).first()).toBeVisible();
 
 	await page
 		.getByRole("button", { name: `Clean queues for ${stack.application}` })
@@ -63,19 +79,24 @@ test("a queued deployment leaves the queue page after Clean queues, and a runnin
 	// Clean queues reports how many it cancelled, and the page shows it.
 	await expect(page.getByText(/Cleaned \d+ queued deployment\(s\)/)).toBeVisible();
 
-	// The queued job is cancelled and leaves the table; the running one stays.
+	// The queued deployment is cancelled and leaves the queue. The running one
+	// is not cancelled; it stays listed while running and may finish on its own
+	// before the check, so compare both by id instead of expecting the run to
+	// last past a fixed timeout.
+	await expect
+		.poll(async () => deploymentStatus(queued!.deployment_id!), { timeout: 15_000 })
+		.toBe("cancelled");
+	const runningStatus = await deploymentStatus(running!.deployment_id!);
+	expect(runningStatus, "clean queues leaves the running deployment alone").not.toBe("cancelled");
 	await expect
 		.poll(
-			async () => {
-				const rows = await queueRows();
-				return (
-					!rows.some((row) => row.status === "queued") &&
-					rows.some((row) => row.status === "running")
-				);
-			},
+			async () => !(await queueRows()).some((row) => row.id === queued!.id),
 			{ timeout: 15_000 },
 		)
 		.toBe(true);
-	const table = page.locator("table");
-	await expect(table.getByText("running", { exact: true }).first()).toBeVisible();
+	const stillQueued = (await queueRows()).some((row) => row.id === running!.id);
+	if (stillQueued) {
+		await expect(table.getByText(running!.deployment_id!, { exact: true }).first()).toBeVisible();
+		await expect(table.getByText("running", { exact: true }).first()).toBeVisible();
+	}
 });

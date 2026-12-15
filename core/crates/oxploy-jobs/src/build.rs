@@ -775,6 +775,16 @@ const DEFAULT_SPA_CADDYFILE: &str = "\
 }
 ";
 
+/// The Caddyfile of a non-SPA Caddy static site: the image's own site is
+/// not relied on for a root (its welcome page answered where the files
+/// were not), so the root is named here as the SPA one names it.
+const DEFAULT_CADDYFILE: &str = "\
+:80 {
+    root * /usr/share/caddy
+    file_server
+}
+";
+
 /// Build a static site by serving files from a directory.
 ///
 /// Honors `static_image` (BLD-013, default `nginx:alpine`), `is_static_spa`,
@@ -943,25 +953,16 @@ fn static_build_files<'a>(
             )
         }
         StaticServerKind::Caddy => {
-            if is_static_spa {
-                let dockerfile = format!(
-                    "FROM {static_image}\n\
-                     COPY {publish_dir} /usr/share/caddy\n\
-                     RUN rm -f /usr/share/caddy/{STATIC_DOCKERFILE_NAME} /usr/share/caddy/{STATIC_CADDYFILE_NAME}\n\
-                     COPY {STATIC_CADDYFILE_NAME} /etc/caddy/Caddyfile\n\
-                     RUN caddy validate --config /etc/caddy/Caddyfile\n\
-                     EXPOSE 80\n"
-                );
-                (dockerfile, Some((STATIC_CADDYFILE_NAME, DEFAULT_SPA_CADDYFILE)))
-            } else {
-                let dockerfile = format!(
-                    "FROM {static_image}\n\
-                     COPY {publish_dir} /usr/share/caddy\n\
-                     RUN rm -f /usr/share/caddy/{STATIC_DOCKERFILE_NAME} /usr/share/caddy/{STATIC_CADDYFILE_NAME}\n\
-                     EXPOSE 80\n"
-                );
-                (dockerfile, None)
-            }
+            let conf = if is_static_spa { DEFAULT_SPA_CADDYFILE } else { DEFAULT_CADDYFILE };
+            let dockerfile = format!(
+                "FROM {static_image}\n\
+                 COPY {publish_dir} /usr/share/caddy\n\
+                 RUN rm -f /usr/share/caddy/{STATIC_DOCKERFILE_NAME} /usr/share/caddy/{STATIC_CADDYFILE_NAME}\n\
+                 COPY {STATIC_CADDYFILE_NAME} /etc/caddy/Caddyfile\n\
+                 RUN caddy validate --config /etc/caddy/Caddyfile\n\
+                 EXPOSE 80\n"
+            );
+            (dockerfile, Some((STATIC_CADDYFILE_NAME, conf)))
         }
         StaticServerKind::Httpd => {
             let dockerfile = format!(
@@ -1854,6 +1855,21 @@ mod tests {
             conf.contains("try_files $uri $uri/ /index.html;"),
             "spa config missing fallback: {conf}"
         );
+    }
+
+    #[test]
+    fn test_static_caddy_non_spa_writes_an_explicit_root_caddyfile() {
+        // A non-SPA Caddy site writes its own Caddyfile naming the root
+        // its files were copied to, rather than relying on the base
+        // image's own site (whose welcome page answered in its place).
+        let (df, cfg) =
+            static_build_files(".", "caddy:2-alpine", StaticServerKind::Caddy, false, None);
+        let (_, conf) = cfg.unwrap();
+        assert!(conf.starts_with(":80 {\n"), "site opens on its own line: {conf}");
+        assert!(conf.contains("\n    root * /usr/share/caddy\n"), "{conf}");
+        assert!(!conf.contains("try_files"), "non-SPA has no fallback: {conf}");
+        assert!(df.contains("COPY . /usr/share/caddy"), "{df}");
+        assert!(df.contains("caddy validate"), "{df}");
     }
 
     #[test]

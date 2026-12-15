@@ -29,6 +29,7 @@ use crate::nodes::{REMOTE_ROLE, SSH_PORT, SSH_USER, SSHD_LOG};
 use crate::releases::Releases;
 use crate::report::Out;
 use crate::sink::Sink;
+use crate::telegram::Telegram;
 use crate::{E2eError, Failure};
 
 /// The port the daemon inside `docker:dind` listens on, without TLS.
@@ -346,6 +347,7 @@ pub struct Env {
     sink: Option<Sink>,
     git: Option<GitServer>,
     releases: Option<Releases>,
+    telegram: Option<Telegram>,
     repos: HashMap<String, Arc<GitRepo>>,
     server: Option<Child>,
     admin: Option<ApiClient>,
@@ -393,6 +395,7 @@ impl Env {
             sink: None,
             git: None,
             releases: None,
+            telegram: None,
             repos: HashMap::new(),
             server: None,
             admin: None,
@@ -602,6 +605,19 @@ impl Env {
             || "https://api.github.com/repos/hmziqagent/oxploy/releases".to_owned(),
             Releases::url,
         )
+    }
+
+    /// The Telegram Bot API base the panel is given: the stand-in's, or the
+    /// real API before the stand-in has started.
+    #[must_use]
+    pub fn telegram_url(&self) -> String {
+        self.telegram.as_ref().map_or_else(|| "https://api.telegram.org".to_owned(), Telegram::url)
+    }
+
+    /// The Telegram stand-in, where the stack publishes it for a spec.
+    #[must_use]
+    pub fn telegram_stand_in_url(&self) -> Option<String> {
+        self.telegram.as_ref().map(|stand_in| stand_in.url())
     }
 
     /// Where the server under test reaches the webhook sink.
@@ -1865,6 +1881,7 @@ impl Env {
         self.git = Some(GitServer::start(&repos).await?);
         self.sink = Some(Sink::start().await?);
         self.releases = Some(Releases::start().await?);
+        self.telegram = Some(Telegram::start().await?);
         Ok(())
     }
 
@@ -1885,6 +1902,9 @@ impl Env {
             // the real host's rate limits. Before the stand-in starts, the
             // fork's releases are the fallback.
             ("OXPLOY_RELEASES_URL".to_owned(), self.releases_url()),
+            // The Telegram stand-in: a channel test proves its message lands in
+            // the thread of its event without a real bot (UI-041).
+            ("OXPLOY_TELEGRAM_API_BASE".to_owned(), self.telegram_url()),
             ("OXPLOY_UPDATE_IMAGE_REPOSITORY".to_owned(), "ghcr.io/hmziqagent/oxploy".to_owned()),
             // A browser spec fake SMTP speaks plain (no STARTTLS): the panel is
             // opted in for the harness, as a deployment with a private relay would.
@@ -2328,6 +2348,9 @@ impl Env {
         }
         if let Some(releases) = self.releases.take() {
             releases.stop().await;
+        }
+        if let Some(telegram) = self.telegram.take() {
+            telegram.stop().await;
         }
         match &self.host {
             None => self.out.line("== Teardown removed 0 container(s): no daemon was ever reached"),

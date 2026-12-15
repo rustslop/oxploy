@@ -207,3 +207,86 @@ test("a channel made and edited through its event toggles saves the toggles as s
 		.first();
 	await expect(reloaded).toContainText("4 of 25 events on", { timeout: 30_000 });
 });
+
+// P17.S23 (UI-041): a Telegram channel made from the page with a thread for the
+// deploy event, and App Deploy turned on in its dialog, lands a deployment's
+// message in that thread on the stack's fake Telegram (UI-041's stand-in).
+test("a routed deployment event lands in its Telegram thread on the fake Telegram", async ({
+	page,
+}) => {
+	test.setTimeout(300_000);
+	expect(stack.telegram, "the stack publishes its Telegram stand-in").toBeTruthy();
+
+	await open(page, "dashboard/settings/notifications");
+	await expect(page.getByRole("heading", { name: "Notifications", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+	await page.getByRole("button", { name: "Add Channel" }).first().click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog.getByRole("heading", { name: "Add Notification Channel" })).toBeVisible();
+	await dialog.getByLabel("Name", { exact: true }).fill("E2E Telegram");
+	await dialog.getByLabel("Type").selectOption("telegram");
+	await dialog.getByLabel("Bot Token").fill("123456:E2EfakeToken");
+	await dialog.getByLabel("Chat ID").fill("-100123456");
+	await dialog.getByLabel("Thread per event (optional)").fill("app_deploy=777");
+	await dialog.getByRole("switch", { name: "App Deploy" }).click();
+	await dialog.getByRole("button", { name: "Add Channel" }).click();
+
+	const card = page
+		.locator("div.rounded-xl.border.bg-transparent", { hasText: "E2E Telegram" })
+		.first();
+	await expect(card).toContainText("E2E Telegram", { timeout: 30_000 });
+	await expect(card).toContainText("telegram");
+
+	// The channel's id, as the page lists it, names the route the event takes.
+	const channels = await page.request.get(stack.url + "/api/v1/notifications", {
+		timeout: 30_000,
+	});
+	const listBody = (await channels.json()) as
+		| { data?: { id: string; name?: string }[] }
+		| { id: string; name?: string }[];
+	const channel = (Array.isArray(listBody) ? listBody : (listBody.data ?? [])).find(
+		(row) => row.name === "E2E Telegram",
+	);
+	expect(channel, "the Telegram channel is listed").toBeTruthy();
+
+	const route = await page.request.post(stack.url + "/api/v1/notifications/routes", {
+		data: { name: "E2E telegram deploy", channel_ids: [channel!.id], events: ["app_deploy"] },
+		timeout: 30_000,
+	});
+	expect(route.ok(), await route.text()).toBe(true);
+
+	const applications = await page.request.get(stack.url + "/api/v1/applications", {
+		timeout: 30_000,
+	});
+	const listed = (await applications.json()) as { data?: { id: string; name: string }[] };
+	const application = (listed.data ?? []).find((entry) => entry.name === stack.application);
+	expect(application, "the stack's application is listed").toBeTruthy();
+	const deployed = await page.request.post(
+		stack.url + "/api/v1/applications/" + application!.id + "/deploy",
+		{ timeout: 30_000 },
+	);
+	expect(deployed.ok()).toBe(true);
+
+	// The fake Telegram holds the message, in the thread the dialog named.
+	await expect
+		.poll(
+			async () => {
+				const answer = await page.request
+					.get(stack.telegram! + "/__e2e__/messages", { timeout: 10_000 })
+					.catch(() => null);
+				const body = (await answer?.json().catch(() => null)) as
+					| { messages?: { chat_id?: string; message_thread_id?: string }[] }
+					| null;
+				return (
+					(body?.messages ?? []).some(
+						(message) =>
+							message.chat_id === "-100123456" && message.message_thread_id === "777",
+					) === true
+				);
+			},
+			{ timeout: 240_000 },
+		)
+		.toBe(true);
+});
+

@@ -125,7 +125,11 @@
 			name: "server_id",
 			label: "Server",
 			kind: "select",
-			options: [{ value: "", label: "The default server" }, ...(servers.data ?? []).map((s) => ({ value: s.id, label: s.name }))],
+			options: [
+			{ value: "", label: "The default server" },
+			{ value: "local", label: "This host (the panel's own server)" },
+			...(servers.data ?? []).filter((s) => s.id !== "local").map((s) => ({ value: s.id, label: s.name })),
+		],
 			help: "The server the compose runs on.",
 		},
 		{

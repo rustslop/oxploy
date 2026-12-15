@@ -45,6 +45,7 @@ const FIELDS = {
 	oxploy_e2e_database: "browser-db",
 	oxploy_e2e_proxy: "http://127.0.0.1:8080",
 	oxploy_e2e_s3: "http://127.0.0.1:8333",
+	oxploy_e2e_telegram: "http://127.0.0.1:8443",
 };
 
 /** Shaped like the password of a real run, which the runner makes up as 64 hex characters (`Env::new` in env.rs). */
@@ -90,6 +91,7 @@ describe("the E2E stack's ready line (admin suite vs oxploy-e2e --stack)", () =>
 			database: "browser-db",
 			proxy: "http://127.0.0.1:8080",
 			s3: "http://127.0.0.1:8333",
+			telegram: "http://127.0.0.1:8443",
 		});
 	});
 

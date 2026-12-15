@@ -95,14 +95,23 @@ test("a template deploys into a chosen environment with its edited value", async
 		}
 	});
 
-	await search.fill("meili");
+	// The catalog page read its environments when it opened, before the second
+	// one was made above: reload it so the form offers the new environment.
+	await open(page, `dashboard/project/${project!.id}/environment/${envId}/templates`);
+	await page.getByLabel("Search templates").fill("meili");
 	await expect(page.getByText(/2 of 354 templates/)).toBeVisible({ timeout: 60_000 });
-	await page.getByRole("button", { name: /Deploy meilisearch/i }).first().click({ timeout: 30_000 });
+	// The bundled Meilisearch (the other match is the local catalog's blueprint
+	// of it): its row is the one whose Source reads Bundled.
+	await page
+		.locator("tr", { hasText: /meilisearch/i })
+		.filter({ hasText: "Bundled" })
+		.getByRole("button", { name: /Deploy meilisearch/i })
+		.click({ timeout: 30_000 });
 	const deployForm = page.locator("form", { hasText: "Deploy Meilisearch" });
 	await expect(deployForm).toBeVisible({ timeout: 30_000 });
 	await deployForm.getByLabel("Name of the compose").fill("e2e-template");
-	await deployForm.getByLabel("Environment").selectOption(secondEnvId!);
-	await deployForm.getByLabel("Server").selectOption("local");
+	await deployForm.getByLabel("Environment").selectOption(secondEnvId!, { timeout: 30_000 });
+	await deployForm.getByLabel("Server").selectOption("local", { timeout: 30_000 });
 	await deployForm.getByLabel("Variables").fill("SERVICE_PASSWORD_MEILISEARCH=e2e-edited-pass");
 	await deployForm.getByRole("button", { name: "Deploy", exact: true }).click();
 	await expect(page.getByText(/e2e-template is made and its deploy is queued/)).toBeVisible({

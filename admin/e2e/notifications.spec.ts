@@ -141,7 +141,7 @@ test("a routed deployment event reaches its channel alone", async ({ page }) => 
 test("a channel made and edited through its event toggles saves the toggles as shown", async ({
 	page,
 }) => {
-	test.setTimeout(240_000);
+	test.setTimeout(180_000);
 
 	const eventsOf = async (name: string) => {
 		const answer = await page.request.get(stack.url + "/api/v1/notifications");
@@ -176,7 +176,8 @@ test("a channel made and edited through its event toggles saves the toggles as s
 	await expect(containerStatus).toHaveAttribute("aria-checked", "true");
 	await containerStatus.press("Space");
 	await expect(containerStatus).toHaveAttribute("aria-checked", "false");
-	await dialog.getByRole("button", { name: "Add Channel" }).click();
+	// The footer submit sits below the dialog's fold with the toggles: keyboard again.
+	await dialog.getByRole("button", { name: "Add Channel" }).press("Space");
 
 	const card = page.locator("div.rounded-xl.border.bg-transparent", { hasText: "E2E Toggle Slack" }).first();
 	await expect(card).toContainText("3 of 25 events on", { timeout: 30_000 });
@@ -197,7 +198,7 @@ test("a channel made and edited through its event toggles saves the toggles as s
 	await editDialog.getByRole("switch", { name: "App Deploy" }).press("Space");
 	await editDialog.getByRole("switch", { name: "Weekly Digest" }).press("Space");
 	await editDialog.getByRole("switch", { name: "Scheduled Task" }).press("Space");
-	await editDialog.getByRole("button", { name: "Save", exact: true }).click();
+	await editDialog.getByRole("button", { name: "Save", exact: true }).press("Space");
 
 	await expect(card).toContainText("4 of 25 events on", { timeout: 30_000 });
 	row = await eventsOf("E2E Toggle Slack");
@@ -220,7 +221,7 @@ test("a channel made and edited through its event toggles saves the toggles as s
 test("a routed deployment event lands in its Telegram thread on the fake Telegram", async ({
 	page,
 }) => {
-	test.setTimeout(300_000);
+	test.setTimeout(240_000);
 	expect(stack.telegram, "the stack publishes its Telegram stand-in").toBeTruthy();
 
 	await open(page, "dashboard/settings/notifications");
@@ -240,7 +241,7 @@ test("a routed deployment event lands in its Telegram thread on the fake Telegra
 		"aria-checked",
 		"true",
 	);
-	await dialog.getByRole("button", { name: "Add Channel" }).click();
+	await dialog.getByRole("button", { name: "Add Channel" }).press("Space");
 
 	const card = page
 		.locator("div.rounded-xl.border.bg-transparent", { hasText: "E2E Telegram" })
@@ -295,7 +296,7 @@ test("a routed deployment event lands in its Telegram thread on the fake Telegra
 					) === true
 				);
 			},
-			{ timeout: 240_000 },
+			{ timeout: 180_000 },
 		)
 		.toBe(true);
 });

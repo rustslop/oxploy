@@ -1052,16 +1052,6 @@ async fn pull_request_in_turn(
 ///
 /// The error says why GitHub could not be asked, or that it knows no such
 /// pull request. It says the latter only where every account asked did.
-pub(crate) async fn pull_request_of(
-    state: &AppState,
-    app: &ApplicationModel,
-    owner: &str,
-    repo: &str,
-    pr_number: u64,
-) -> Result<(oxploy_providers::github::PullRequest, RepositoryAccount), ApiError> {
-    pull_request_of_with(state, app, owner, repo, pr_number, &on_github_itself).await
-}
-
 /// [`pull_request_of`] with the accounts to ask given instead of only
 /// those on GitHub itself: the seam the in-crate tests ask through a
 /// fake enterprise account with. Production asks through

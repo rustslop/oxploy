@@ -72,7 +72,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             Some(docker) => {
                 crate::docker::run_privileged_once(
                     &docker,
-                    "tonistiigi/binfmt:qemu-v8.0.0",
+                    "tonistiigi/binfmt:latest",
                     &["--install", "arm64"],
                 )
                 .await

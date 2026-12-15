@@ -779,10 +779,11 @@ const DEFAULT_SPA_CADDYFILE: &str = "\
 /// not relied on for a root (its welcome page answered where the files
 /// were not), so the root is named here as the SPA one names it.
 const DEFAULT_CADDYFILE: &str = "\
-:80 {\
-    root * /usr/share/caddy\
-    file_server\
-}\n";
+:80 {
+    root * /usr/share/caddy
+    file_server
+}
+";
 
 /// Build a static site by serving files from a directory.
 ///
@@ -1864,7 +1865,8 @@ mod tests {
         let (df, cfg) =
             static_build_files(".", "caddy:2-alpine", StaticServerKind::Caddy, false, None);
         let (_, conf) = cfg.unwrap();
-        assert!(conf.contains("root * /usr/share/caddy"), "{conf}");
+        assert!(conf.starts_with(":80 {\n"), "site opens on its own line: {conf}");
+        assert!(conf.contains("\n    root * /usr/share/caddy\n"), "{conf}");
         assert!(!conf.contains("try_files"), "non-SPA has no fallback: {conf}");
         assert!(df.contains("COPY . /usr/share/caddy"), "{df}");
         assert!(df.contains("caddy validate"), "{df}");

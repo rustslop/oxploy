@@ -415,7 +415,9 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 	await expect
 		.poll(async () => {
 			const answer = await page.request
-				.get(`${stack.url}/api/v1/postgres/${dbId}/query-stats?order=calls`, { timeout: 10_000 })
+				.get(`${stack.url}/api/v1/postgres/${dbId}/query-stats?order=calls&limit=200`, {
+					timeout: 10_000,
+				})
 				.catch(() => null);
 			const body = (await answer?.json().catch(() => null)) as
 					| { enabled?: boolean; items?: { query?: string }[] }
@@ -428,6 +430,8 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 		.toBe(true);
 	await page.getByRole("button", { name: "Databases", exact: true }).click({ timeout: 30_000 });
 	await page.locator("#db-query-order").selectOption("calls", { timeout: 30_000 });
+	// The import's statements ran once each, under the default top-20 cut.
+	await page.locator("#db-query-limit").fill("200", { timeout: 30_000 });
 	await page.getByRole("button", { name: "Refresh", exact: true }).click({ timeout: 30_000 });
 	await expect(page.getByText(/e2e_items/).first()).toBeVisible({ timeout: 60_000 });
 	const stats = await page.request.get(`${stack.url}/api/v1/postgres/${dbId}/query-stats`, {

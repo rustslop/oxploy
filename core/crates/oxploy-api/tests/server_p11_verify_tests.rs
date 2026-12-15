@@ -1634,6 +1634,10 @@ async fn cloud_api_against_a_fake_hetzner_full_create_segment_and_status_sync() 
         ])
         .env("P11B_CLOUD_CHILD", "1")
         .env("OXPLOY_HETZNER_API_BASE", &base)
+        // The test-only data key: the parent hands it to the child in its
+        // environment, and the child puts its AppState on the same key (see
+        // cloud_api_fake_hetzner_body), which is what the job half reads.
+        .env("OXPLOY_DATA_KEY", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -1660,7 +1664,16 @@ async fn fake_seen(base: &str) -> String {
 }
 
 async fn cloud_api_fake_hetzner_body(base: &str) {
-    let state = state().await;
+    let mut state = state().await;
+    // The job half of this flow decrypts stored secrets with the key in
+    // the environment of its process (oxploy_jobs::secrets), while a test
+    // AppState carries a generated key of its own. The parent process set
+    // OXPLOY_DATA_KEY for this child, so the state encrypts with it too.
+    {
+        let hex = std::env::var("OXPLOY_DATA_KEY").unwrap();
+        let key = oxploy_auth::parse_key(&hex).unwrap();
+        state.encryption_key = Some(std::sync::Arc::new(key));
+    }
     let org = new_organization(&state).await;
 
     // CLD-001: a token is validated against its provider before it is

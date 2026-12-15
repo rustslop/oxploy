@@ -2,8 +2,11 @@
 # P16.S04/S11/S15 proof on GitHub native Docker (workflow_dispatch only):
 # installer compose on the signed fork image, release check via
 # OXPLOY_RELEASES_URL, broken-image rollback, recreate persistence,
-# conditional upgrade to the next signed release. See ci.yml job
-# panel-update-proof.
+# a live scheduled auto-update firing against a local releases stand-in
+# (PLT-004: the panel recreated on stand-in env, auto-update enabled with
+# a window covering now, and its own 5-minute first tick must start the
+# update with no manual POST), conditional upgrade to the next signed
+# release. See ci.yml job panel-update-proof.
 set -u
 WT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d /tmp/p16-upd2.XXXXXX)
@@ -20,6 +23,7 @@ cleanup() {
   if [ "${P16_KEEP:-0}" = "1" ]; then echo "KEEP set: leaving stack up"; return; fi
   D compose -p p16inst -f "$WORK/installer-compose.yml" down -v --timeout 10 >/dev/null 2>&1
   D rm -f p16-reg >/dev/null 2>&1
+  D rm -f p16-releases >/dev/null 2>&1
   D rmi localhost:20063/oxploy:broken >/dev/null 2>&1
   echo "cleanup done"
 }
@@ -96,6 +100,11 @@ D build -q -t localhost:20063/oxploy:broken "$WORK/broken" > "$WORK/build-broken
 check "build broken image from real v0.1.2" "$?" "$(tail -n 3 $WORK/build-broken.log)"
 D push localhost:20063/oxploy:broken > "$WORK/push-broken.log" 2>&1
 check "push broken image to local registry" "$?" "$(tail -n 3 $WORK/push-broken.log)"
+echo "== scheduled auto-update image: good branch copy tagged v9.9.9 =="
+D tag localhost:20063/oxploy:branch localhost:20063/oxploy:v9.9.9
+check "tag the branch image as v9.9.9 for the scheduled pass" "$?" "docker tag failed"
+D push localhost:20063/oxploy:v9.9.9 > "$WORK/push-v99.log" 2>&1
+check "push the v9.9.9 image to the local registry (the scheduled pass pulls it by that tag)" "$?" "$(tail -n 3 $WORK/push-v99.log)"
 rm -rf "$WORK/broken"
 echo "== installer stack up =="
 D compose -p p16inst -f "$WORK/installer-compose.yml" up -d > "$WORK/up.log" 2>&1
@@ -212,6 +221,203 @@ wait_health
 check "panel healthy after recreate" "$?" "no health after recreate"
 D exec oxploy sh -c "cat /etc/oxploy/p16-marker.txt" 2>/dev/null | grep -q p16-marker
 check "data-dir marker survives container recreate" "$?" "marker missing after recreate"
+echo "== scheduled auto-update: a live scheduled pass starts an update (PLT-004) =="
+echo "no POST /settings/update-server happens in this phase: the only update trigger allowed here is spawn_auto_update's own tick"
+mkdir -p "$WORK/standin"
+cat > "$WORK/standin/state.json" <<'JSONEOF'
+{"tag_name":"v9.9.9","name":"Oxploy v9.9.9 (stand-in)","body":"Scheduled auto-update proof release.","published_at":"2026-12-15T00:00:00Z","html_url":"https://example.invalid/oxploy/releases/v9.9.9","prerelease":false,"draft":false}
+JSONEOF
+cat > "$WORK/standin/standin.py" <<'PYEOF'
+import json, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+    def do_GET(self):
+        with open("/standin/state.json") as f:
+            state = json.load(f)
+        path = urlparse(self.path).path.rstrip("/") or "/"
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        print(ts + " GET " + self.path + " from " + self.client_address[0] + " tag=" + str(state.get("tag_name")), flush=True)
+        if path.endswith("/releases/latest"):
+            body, code = json.dumps(state).encode(), 200
+        elif path.endswith("/releases"):
+            body, code = json.dumps([state]).encode(), 200
+        else:
+            body, code = b"{}", 404
+        self.send_response(code)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+ThreadingHTTPServer(("0.0.0.0", 18081), Handler).serve_forever()
+PYEOF
+PANEL_NET=$(D inspect oxploy --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' 2>/dev/null | awk '{print $1}')
+echo "panel network for the releases stand-in: ${PANEL_NET:-unknown}"
+if [ -n "$PANEL_NET" ]; then res=0; else res=1; fi
+check "panel container is on a named network the stand-in can join" "$res" "inspect found no network"
+D pull python:3-alpine > "$WORK/pull-python.log" 2>&1
+check "pull python:3-alpine for the releases stand-in" "$?" "$(tail -n 2 $WORK/pull-python.log)"
+D rm -f p16-releases >/dev/null 2>&1
+D run -d --name p16-releases --network "$PANEL_NET" -v "$WORK/standin:/standin:ro" -p 18081:18081 python:3-alpine python3 /standin/standin.py > "$WORK/standin-up.log" 2>&1
+check "releases stand-in container up on the panel network" "$?" "$(cat $WORK/standin-up.log)"
+n=0; standin_ok=1
+while [ $n -lt 30 ]; do
+  if curl -fsS -m 3 http://127.0.0.1:18081/releases/latest > "$WORK/standin-latest.json" 2>/dev/null; then standin_ok=0; break; fi
+  n=$((n+1)); sleep 2
+done
+check "releases stand-in answers /releases/latest" "$standin_ok" "$(D logs --tail 10 p16-releases 2>&1)"
+python3 - "$WORK/standin-latest.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print("stand-in latest:", d.get("tag_name"))
+sys.exit(0 if d.get("tag_name") == "v9.9.9" else 1)
+PY
+check "releases stand-in reports v9.9.9 (newer than the running 0.1.3 panel)" "$?" "$(cat $WORK/standin-latest.json 2>/dev/null)"
+cp "$WORK/installer-compose.yml" "$WORK/installer-compose.fork.yml"
+python3 - "$WORK/installer-compose.yml" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+old_url = "OXPLOY_RELEASES_URL=https://api.github.com/repos/hmziqagent/oxploy/releases"
+old_repo = "OXPLOY_UPDATE_IMAGE_REPOSITORY=ghcr.io/hmziqagent/oxploy"
+assert t.count(old_url) == 1 and t.count(old_repo) == 1, "fork env lines not found exactly once"
+t = t.replace(old_url, "OXPLOY_RELEASES_URL=http://p16-releases:18081/releases")
+t = t.replace(old_repo, "OXPLOY_UPDATE_IMAGE_REPOSITORY=localhost:20063/oxploy")
+p.write_text(t)
+print("compose env now: stand-in releases URL + local image repository")
+PY
+check "compose env pointed at the stand-in releases and the local image repository" "$?" "env swap failed"
+BOOT_EPOCH=$(date +%s)
+echo "recreating the panel at epoch $BOOT_EPOCH; spawn_auto_update's first tick is due 5 minutes after this panel boots"
+D compose -p p16inst -f "$WORK/installer-compose.yml" up -d --force-recreate oxploy > "$WORK/recreate-sched.log" 2>&1
+check "panel recreated on the stand-in env (fresh scheduler clock)" "$?" "$(tail -n 3 $WORK/recreate-sched.log)"
+wait_health
+check "panel healthy on the stand-in env" "$?" "no health; panel log: $(D logs --tail 15 oxploy 2>&1 | tail -n 5)"
+login "$JAR"
+check "re-login on the stand-in panel" "$?" "login failed"
+curl -fsS -m 15 -b "$JAR" http://127.0.0.1:20061/api/v1/settings/update-status > "$WORK/status-before-sched.json" 2>/dev/null
+check "update-status readable before the scheduled pass" "$?" "status endpoint failed"
+PREV_STARTED=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); l=d.get('last') or {}; print(l.get('started_at') or 0)" "$WORK/status-before-sched.json" 2>/dev/null)
+if [ -z "$PREV_STARTED" ]; then PREV_STARTED=0; fi
+echo "before the scheduled pass: last update started_at=$PREV_STARTED (the manual broken-image update, automatic=false); this phase POSTs no update"
+curl -fsS -m 15 -b "$JAR" http://127.0.0.1:20061/api/v1/settings/auto-update > "$WORK/auto-before.json" 2>/dev/null
+cat "$WORK/auto-before.json"; echo
+python3 - "$WORK/auto-before.json" > "$WORK/window.env" <<'PY'
+import json, sys
+from datetime import datetime, timedelta, timezone
+d = json.load(open(sys.argv[1]))
+tzname = (d.get("timezone") or "UTC").strip() or "UTC"
+tz = None
+try:
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo(tzname)
+except Exception as e:
+    print(f"WARN: zone {tzname} unavailable ({e}); falling back to UTC", file=sys.stderr)
+    tz = timezone.utc
+    tzname = "UTC"
+now = datetime.now(tz)
+start = (now - timedelta(hours=1)).replace(second=0, microsecond=0)
+end = (now + timedelta(hours=2)).replace(second=0, microsecond=0)
+window = start.strftime("%H:%M") + "-" + end.strftime("%H:%M")
+print("WINDOW=" + window)
+print("WINDOW_TZ=" + tzname)
+print(f"now in {tzname}: {now.isoformat()}; window {window} covers the tick 5 minutes after boot (an overnight window wraps, Window::contains handles from>to)", file=sys.stderr)
+PY
+. "$WORK/window.env"
+echo "computed auto-update window: $WINDOW in $WINDOW_TZ at boot+$(( $(date +%s) - BOOT_EPOCH ))s (first tick at boot+300s)"
+printf '{"enabled":true,"window":"%s"}' "$WINDOW" > "$WORK/auto-put.json"
+code=$(curl -sS -m 15 -b "$JAR" -X PUT -H "content-type: application/json" -d @"$WORK/auto-put.json" -w "%{http_code}" -o "$WORK/auto-after-put.json" 2>/dev/null || true)
+if [ "$code" = "200" ]; then res=0; else res=1; fi
+check "PUT /settings/auto-update enables the schedule with a window covering now (still no manual update POST)" "$res" "code=$code body=$(cat $WORK/auto-after-put.json 2>/dev/null)"
+python3 - "$WORK/auto-after-put.json" "$WINDOW" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print("auto-update after PUT:", d)
+sys.exit(0 if d.get("enabled") is True and d.get("window") == sys.argv[2] else 1)
+PY
+check "auto-update reads back enabled with the computed window and timezone" "$?" "$(cat $WORK/auto-after-put.json 2>/dev/null)"
+PREV_STANDIN_LINES=$(D logs p16-releases 2>/dev/null | wc -l)
+echo "stand-in log lines before enabling: $PREV_STANDIN_LINES; waiting for the scheduled tick (poll cap 12 minutes, expected at boot+~300s plus the updater run)..."
+SCHED_OK=1
+LOGFOUND=1
+n=0
+while [ $n -lt 72 ]; do
+  out=$(curl -fsS -m 10 -b "$JAR" http://127.0.0.1:20061/api/v1/settings/update-status 2>/dev/null || true)
+  if [ -z "$out" ]; then login "$JAR" >/dev/null 2>&1 || true; fi
+  info=$(printf "%s" "$out" | python3 -c "import json,sys; d=json.load(sys.stdin); l=d.get('last') or {}; print('%s %s %s %s %s' % (l.get('started_at') or 0, 'True' if l.get('automatic') else 'False', l.get('outcome') or '-', l.get('to_image') or '-', d.get('running')))" 2>/dev/null || true)
+  S_START=0; S_AUTO=False; S_OUTCOME=-; S_TO=-; S_RUN=False
+  if [ -n "$info" ]; then set -- $info; S_START=$1; S_AUTO=$2; S_OUTCOME=$3; S_TO=$4; S_RUN=$5; fi
+  if [ "$LOGFOUND" != "0" ]; then
+    if D logs oxploy 2>/dev/null | grep -q "the panel started an update of itself"; then
+      LOGFOUND=0
+      echo "panel log line seen: the panel started an update of itself (scheduled tick, captured before the swap replaces this container)"
+      D logs oxploy > "$WORK/panel-sched-trigger.log" 2>/dev/null || true
+    fi
+  fi
+  echo "scheduled poll $n at boot+$(( $(date +%s) - BOOT_EPOCH ))s: started_at=$S_START automatic=$S_AUTO outcome=$S_OUTCOME to_image=$S_TO running=$S_RUN"
+  if [ "$S_AUTO" = "True" ] && [ "$S_OUTCOME" != "-" ] && [ "$S_TO" = "localhost:20063/oxploy:v9.9.9" ]; then
+    printf "%s" "$out" > "$WORK/sched-status.json"
+    SCHED_OK=0
+    break
+  fi
+  n=$((n+1)); sleep 10
+done
+check "scheduled pass started an update on its own (automatic=true to localhost:20063/oxploy:v9.9.9, no manual POST /settings/update-server in this phase)" "$SCHED_OK" "last poll info=$info; status-before=$(cat $WORK/status-before-sched.json 2>/dev/null); panel log: $(D logs --tail 20 oxploy 2>&1 | tail -n 8); stand-in log: $(D logs --tail 20 p16-releases 2>&1 | tail -n 8)"
+python3 - "$WORK/sched-status.json" "$BOOT_EPOCH" "$PREV_STARTED" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+l = d.get("last") or {}
+boot, prev = int(sys.argv[2]), int(sys.argv[3])
+print("scheduled last:", l)
+ok = (l.get("automatic") is True and l.get("started_at", 0) >= boot and l.get("started_at", 0) > prev
+      and l.get("to_image") == "localhost:20063/oxploy:v9.9.9" and l.get("outcome") == "done")
+sys.exit(0 if ok else 1)
+PY
+check "scheduled update-status: automatic, started_at after this boot and after the manual update, outcome done" "$?" "$(cat $WORK/sched-status.json 2>/dev/null)"
+check "panel log names the scheduled trigger (the panel started an update of itself)" "$LOGFOUND" "trigger line never seen in panel logs"
+D logs p16-releases > "$WORK/standin-after.log" 2>/dev/null || true
+tail -n +$((PREV_STANDIN_LINES+1)) "$WORK/standin-after.log" > "$WORK/standin-new.log" 2>/dev/null || true
+echo "stand-in requests since enabling:"; cat "$WORK/standin-new.log"
+grep -q "GET /releases/latest" "$WORK/standin-new.log"
+check "releases stand-in recorded the scheduled pass's own GET /releases/latest after enabling" "$?" "no new stand-in request; log: $(cat $WORK/standin-new.log 2>/dev/null)"
+wait_health
+check "panel healthy after the scheduled update (on the v9.9.9 image)" "$?" "no health after scheduled update"
+login "$JAR"
+code=$(curl -sS -m 15 -b "$JAR" -w "%{http_code}" -o "$WORK/project-after-sched.json" "http://127.0.0.1:20061/api/v1/projects/$PROJECT_ID" 2>/dev/null || true)
+if [ "$code" = "200" ]; then res=0; else res=1; fi
+check "marker project intact after the scheduled update" "$res" "code=$code body=$(cat $WORK/project-after-sched.json 2>/dev/null)"
+D exec oxploy sh -c "cat /etc/oxploy/p16-marker.txt" 2>/dev/null | grep -q p16-marker
+check "data-dir marker intact after the scheduled update" "$?" "marker missing after scheduled update"
+V99ID=$(D inspect --format "{{.Id}}" localhost:20063/oxploy:v9.9.9 2>/dev/null || true)
+PANELIMG=$(D inspect oxploy --format "{{.Image}}" 2>/dev/null || true)
+if [ -n "$V99ID" ] && [ "$PANELIMG" = "$V99ID" ]; then res=0; else res=1; fi
+check "panel now runs the v9.9.9 image the scheduled pass pulled" "$res" "panel image $PANELIMG != v9.9.9 $V99ID"
+echo "== scheduled phase done: disable auto-update, restore the fork env =="
+printf '{"enabled":false}' > "$WORK/auto-off.json"
+code=$(curl -sS -m 15 -b "$JAR" -X PUT -H "content-type: application/json" -d @"$WORK/auto-off.json" -w "%{http_code}" -o "$WORK/auto-off-resp.json" 2>/dev/null || true)
+if [ "$code" = "200" ]; then res=0; else res=1; fi
+check "auto-update disabled again (before the fork env is restored, so the restored panel's fresh tick cannot fire mid-upgrade)" "$res" "code=$code body=$(cat $WORK/auto-off-resp.json 2>/dev/null)"
+D rm -f p16-releases >/dev/null 2>&1
+cp "$WORK/installer-compose.fork.yml" "$WORK/installer-compose.yml"
+echo "removing the updater-created panel container so compose recreates it from the restored fork env (its data lives in the named volumes, untouched)"
+D rm -f oxploy >/dev/null 2>&1
+D compose -p p16inst -f "$WORK/installer-compose.yml" up -d oxploy > "$WORK/recreate-fork2.log" 2>&1
+check "panel recreated on the fork env after the scheduled proof" "$?" "$(tail -n 3 $WORK/recreate-fork2.log)"
+wait_health
+check "panel healthy on the restored fork env" "$?" "no health after restore"
+login "$JAR"
+curl -fsS -m 15 -b "$JAR" http://127.0.0.1:20061/api/v1/settings/auto-update > "$WORK/auto-restored.json" 2>/dev/null
+python3 - "$WORK/auto-restored.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print("auto-update on restored panel:", d)
+sys.exit(0 if d.get("enabled") is False else 1)
+PY
+check "auto-update stays disabled on the restored panel (persisted in the database)" "$?" "$(cat $WORK/auto-restored.json 2>/dev/null)"
 if [ "$V011" = "1" ]; then
   echo "== upgrade to v0.1.3 through the panel update path =="
   gh release view v0.1.3 -R hmziqagent/oxploy >/dev/null 2>&1 || gh release create v0.1.3 -R hmziqagent/oxploy --title "Oxploy v0.1.3" --generate-notes >/dev/null 2>&1

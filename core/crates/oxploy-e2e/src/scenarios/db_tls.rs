@@ -11,7 +11,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures_util::future::BoxFuture;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::steps::{
     DB_PASSWORD, delete_database, deploy_database, project, project_environment, wait_database_done,
@@ -83,6 +83,89 @@ async fn tls_database(
     env.is(&format!("{}: the TLS deploy ends done", kind.as_str()), done, || {
         String::from("it did not end done; its probe is part of the deploy")
     });
+    if !done {
+        let status = api.database_status(kind, &id).await.unwrap_or_default();
+        let state = match (env.inner(), env.container(name).await) {
+            (Some(docker), Ok(Some(cid))) => match docker
+                .inspect_container(&cid, None::<bollard::query_parameters::InspectContainerOptions>)
+                .await
+            {
+                Ok(inspect) => format!(
+                    "status={:?} running={:?} exit={:?} error={:?}",
+                    inspect.state.as_ref().and_then(|state| state.status),
+                    inspect.state.as_ref().and_then(|state| state.running),
+                    inspect.state.as_ref().and_then(|state| state.exit_code),
+                    inspect.state.as_ref().and_then(|state| state.error.clone()),
+                ),
+                Err(error) => format!("inspect failed: {error}"),
+            },
+            _ => "no container".to_owned(),
+        };
+        env.is(&format!("{}: diagnostic deploy state", kind.as_str()), false, || {
+            format!("database status={status} container {state}")
+        });
+        let logs = env.container_logs(name, 40).await.unwrap_or_default();
+        env.is(&format!("{}: diagnostic container logs", kind.as_str()), false, || logs);
+        let deployment = async {
+            let list = api.get("deployments").await.ok()?;
+            let decoded = list.decode::<Value>().ok()?;
+            let rows = match &decoded {
+                Value::Array(rows) => rows.clone(),
+                Value::Object(map) => {
+                    map.get("data").and_then(Value::as_array).cloned().unwrap_or_default()
+                }
+                _ => return None,
+            };
+            let row = rows
+                .iter()
+                .find(|row| row["title"].as_str().is_some_and(|title| title.contains(name)))?;
+            let message = row["error_message"].as_str().unwrap_or_default().to_owned();
+            let dep_id = row["id"].as_str().unwrap_or_default().to_owned();
+            let key_stat = {
+                use std::os::unix::fs::MetadataExt;
+                let data_dir = env.data_dir().to_path_buf();
+                let describe = |what: &str| {
+                    let path = data_dir.join("databases").join(name).join("tls").join(what);
+                    match std::fs::metadata(&path) {
+                        Ok(meta) => format!(
+                            "{} uid={} gid={} mode={:o} size={}",
+                            what,
+                            meta.uid(),
+                            meta.gid(),
+                            meta.mode() & 0o7777,
+                            meta.len()
+                        ),
+                        Err(error) => format!("{what}: {error}"),
+                    }
+                };
+                format!("{}; {}", describe("server.key"), describe("server.crt"))
+            };
+            let tail = match api.get(&format!("deployments/{dep_id}/logs")).await {
+                Ok(answer) => {
+                    let body = answer.body;
+                    body.chars().rev().take(1500).collect::<String>().chars().rev().collect()
+                }
+                Err(_) => String::new(),
+            };
+            Some(format!("error_message: {message}\nfiles: {key_stat}\nlog tail: {tail}"))
+        }
+        .await
+        .unwrap_or_default();
+        env.is(&format!("{}: diagnostic deployment", kind.as_str()), false, || deployment);
+        let shown = env
+            .exec_in(
+                name,
+                &[],
+                &[
+                    "sh",
+                    "-c",
+                    "ls -la /etc/postgresql/certs /etc/dragonfly/certs /etc/clickhouse-server/certs /etc/mysql/certs 2>&1 | head -30",
+                ],
+            )
+            .await
+            .unwrap_or_default();
+        env.is(&format!("{}: diagnostic certs listing", kind.as_str()), false, || shown.output());
+    }
     let (ca, connection) = ca_and_connection(env, api, kind, &id).await?;
     Ok((id, ca, connection))
 }
@@ -145,7 +228,7 @@ async fn dragonfly_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Res
         .exec_in(
             "tls-dragonfly",
             std::slice::from_ref(&auth),
-            &["redis-cli", "--tls", "--insecure", "ping"],
+            &["redis-cli", "--tls", "--cacert", "/etc/dragonfly/certs/ca.crt", "ping"],
         )
         .await
         .unwrap_or_default();
@@ -172,7 +255,7 @@ async fn clickhouse_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Re
     let secure = env
         .exec_in(
             "tls-clickhouse",
-            &[],
+            &["SSL_CERT_FILE=/etc/clickhouse-server/certs/ca.crt".to_owned()],
             &[
                 "clickhouse-client",
                 "--secure",
@@ -272,15 +355,31 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
     env.section("libsql: a replica with TLS on");
     let mut replica = tls_request(DatabaseKind::Libsql, "tls-libsql-replica", environment);
     replica.sqld_node = Some("replica".to_owned());
-    replica.sqld_primary_url = Some("http://tls-libsql:5001".to_owned());
+    replica.sqld_primary_url = Some("https://tls-libsql:5001".to_owned());
     replica.database_root_password = None;
     let replica_id = deploy_database(env, api, DatabaseKind::Libsql, &replica).await?;
     let done = wait_database_done(env, api, DatabaseKind::Libsql, &replica_id).await;
     env.is("the TLS replica deploy ends done", done, || String::from("it did not end done"));
-    let served = libsql_https(env, "tls-libsql-replica-tls", &ca_b64, "select x from keeps").await;
+    // A replica answers from its own copy once replication lands; give it a few rounds
+    // before calling the read broken, and say what its containers logged when it never does.
+    let mut served =
+        libsql_https(env, "tls-libsql-replica-tls", &ca_b64, "select x from keeps").await;
+    for _ in 0..3 {
+        if served.contains("42") {
+            break;
+        }
+        served = libsql_https(env, "tls-libsql-replica-tls", &ca_b64, "select x from keeps").await;
+    }
     env.is("the replica serves the primary's row over https", served.contains("42"), || {
         served.clone()
     });
+    if !served.contains("42") {
+        let logs = env.container_logs("tls-libsql-replica", 30).await.unwrap_or_default();
+        env.is("the replica container logs (diagnostic)", false, || logs);
+        let listener_logs =
+            env.container_logs("tls-libsql-replica-tls", 20).await.unwrap_or_default();
+        env.is("the replica listener logs (diagnostic)", false, || listener_logs);
+    }
     delete_database(env, api, DatabaseKind::Libsql, &replica_id, "tls-libsql-replica").await?;
     delete_database(env, api, DatabaseKind::Libsql, &id, "tls-libsql").await
 }

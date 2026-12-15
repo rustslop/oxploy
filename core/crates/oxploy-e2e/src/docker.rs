@@ -934,12 +934,17 @@ pub async fn container_id(docker: &Docker, name: &str) -> Result<Option<String>,
     let options = ListContainersOptionsBuilder::default()
         .filters(&HashMap::from([("name".to_owned(), vec![name.to_owned()])]))
         .build();
-    Ok(docker
-        .list_containers(Some(options))
-        .await?
-        .into_iter()
-        .next()
-        .and_then(|container| container.id))
+    let listed = docker.list_containers(Some(options)).await?;
+    // An exact name wins over a container whose name merely contains it (`tls-libsql` over
+    // its TLS listener `tls-libsql-tls`), as `docker ps` callers mean the name they asked for.
+    let exact = format!("/{name}");
+    let picked = listed.iter().find(|container| {
+        container
+            .names
+            .as_ref()
+            .is_some_and(|names| names.iter().any(|candidate| candidate == &exact))
+    });
+    Ok(picked.or_else(|| listed.first()).and_then(|container| container.id.clone()))
 }
 
 /// What became of the containers whose name contains the name that was asked for.
@@ -964,11 +969,19 @@ pub async fn container_exit(docker: &Docker, name: &str) -> Result<ContainerExit
         .all(true)
         .filters(&HashMap::from([("name".to_owned(), vec![name.to_owned()])]))
         .build();
-    let Some(container) = docker
-        .list_containers(Some(options))
-        .await?
-        .into_iter()
-        .find(|container| container.id.is_some())
+    let listed = docker.list_containers(Some(options)).await?;
+    let exact = format!("/{name}");
+    let position = listed
+        .iter()
+        .position(|container| {
+            container
+                .names
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|candidate| candidate == &exact))
+        })
+        .or_else(|| listed.iter().position(|container| container.id.is_some()));
+    let Some(container) =
+        position.and_then(|index| listed.into_iter().nth(index)).filter(|c| c.id.is_some())
     else {
         return Ok(ContainerExit::Missing);
     };
@@ -1090,9 +1103,18 @@ async fn inspect_application_container(
         builder = builder.all(true);
     }
     let options = builder.build();
-    let Some(container) =
-        docker.list_containers(Some(options)).await?.into_iter().find(|c| c.id.is_some())
-    else {
+    let listed = docker.list_containers(Some(options)).await?;
+    let exact = format!("/{name}");
+    let position = listed
+        .iter()
+        .position(|container| {
+            container
+                .names
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|candidate| candidate == &exact))
+        })
+        .or_else(|| listed.iter().position(|container| container.id.is_some()));
+    let Some(container) = position.and_then(|index| listed.into_iter().nth(index)) else {
         return Ok(None);
     };
     let id = container.id.unwrap_or_default();

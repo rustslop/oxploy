@@ -854,16 +854,19 @@ impl Engine {
                 check: None,
                 check_user: "postgres",
             },
-            // Both images read every `.cnf` in this directory, so the server needs nothing.
+            // Both images read every `.cnf` in this directory, but the file is also named to
+            // the server directly: an image build that does not include that directory
+            // (the Debian build includes `mysql.conf.d` instead) would never read it there,
+            // and neither its check nor its start would refuse a bad file.
             Self::Mysql => EngineConfig {
                 path: "/etc/mysql/conf.d/oxploy.cnf",
-                args: &[],
-                check: Some(&["mysqld", "--validate-config"]),
+                args: &["--defaults-extra-file=$config"],
+                check: Some(&["mysqld", "--validate-config", "--defaults-extra-file=$config"]),
                 check_user: "mysql",
             },
             Self::Mariadb => EngineConfig {
                 path: "/etc/mysql/conf.d/oxploy.cnf",
-                args: &[],
+                args: &["--defaults-extra-file=$config"],
                 // MariaDB 11 has no `--validate-config`; it is new in 13.1.
                 check: None,
                 check_user: "mysql",
@@ -1111,7 +1114,10 @@ impl Engine {
                         image: "caddy:2-alpine",
                         port: 8443,
                         dir: "/etc/oxploy-tls",
+                        // The image declares no entrypoint: its command is the whole argv, so
+                        // ours must name the program itself.
                         args: &[
+                            "caddy",
                             "run",
                             "--config",
                             // [`TLS_LISTENER_CONFIG_FILE`], which a `const fn` cannot spell by name.
@@ -1137,6 +1143,29 @@ impl Engine {
                     listener: None,
                 },
             },
+            Self::Sqlite | Self::Cassandra | Self::Scylladb => return None,
+        })
+    }
+
+    /// The user the engine's image runs its server as, by the name the image gives it.
+    ///
+    /// The uid behind the name is the image's business, not the engine's: the Alpine build
+    /// of PostgreSQL runs its server as uid 70 where the Debian build runs it as 999, so a
+    /// TLS key made over to a fixed uid is refused by one of them ("must be owned by the
+    /// database user"). The deploy asks the image (`id -u`) and falls back to
+    /// [`EngineTls::files_uid`] where the image cannot say.
+    pub const fn server_user(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Postgres | Self::Postgis | Self::Timescaledb => "postgres",
+            Self::Mysql | Self::Mariadb => "mysql",
+            Self::Mongo => "mongodb",
+            Self::Redis => "redis",
+            Self::Keydb => "keydb",
+            Self::Valkey => "valkey",
+            Self::Dragonfly => "dfly",
+            Self::Clickhouse => "clickhouse",
+            Self::Libsql => "sqld",
+            Self::Rustfs => "rustfs",
             Self::Sqlite | Self::Cassandra | Self::Scylladb => return None,
         })
     }
@@ -1259,7 +1288,14 @@ impl Engine {
         let adds_preload = self == Self::Timescaledb
             && !config.lines().any(|line| sets_setting(line, "shared_preload_libraries"));
         if !adds_listen && !adds_preload {
-            return config.to_owned();
+            // A file that does not end in a newline can lose its last line where a server
+            // stops reading there: the stored config is trimmed on its way in, so the
+            // newline is put back here for every engine alike.
+            let mut file = config.to_owned();
+            if !file.ends_with('\n') {
+                file.push('\n');
+            }
+            return file;
         }
         let mut file = config.trim_end().to_owned();
         if adds_listen {
@@ -1611,9 +1647,9 @@ impl Engine {
         let quoted = |variable: &str| {
             format!("\"$(cat {PROBE_PASSWORD_FILE} 2>/dev/null || echo \"${variable}\")\"")
         };
-        // The image's `redis-cli` speaks TLS. It is not given the CA: the certificate names the
-        // container and its server, not loopback.
-        let dragonfly_tls = if tls { "--tls --insecure " } else { "" };
+        // The image's `redis-cli` speaks TLS and verifies the server against the CA mounted
+        // beside its certificate: `--insecure` is not a flag this binary knows.
+        let dragonfly_tls = if tls { "--tls --cacert /etc/dragonfly/certs/ca.crt " } else { "" };
         // The image ships `curl`; the certificate names the container and its server, not loopback.
         let rustfs_scheme = if tls { "https" } else { "http" };
         let rustfs_insecure = if tls { "k" } else { "" };

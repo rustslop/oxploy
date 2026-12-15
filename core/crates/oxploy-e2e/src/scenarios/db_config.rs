@@ -149,6 +149,23 @@ async fn refused_config(env: &mut Env, api: &ApiClient, environment: &str) -> Re
     env.is("the deploy with a refused config ends error", status, || {
         String::from("the deploy did not end error within ten minutes")
     });
+    if env.container(name).await.ok().flatten().is_some() {
+        let shown = env
+            .exec_in(
+                name,
+                &[],
+                &[
+                    "sh",
+                    "-c",
+                    "ls -la /etc/mysql/ /etc/mysql/conf.d/ /etc/mysql/mysql.conf.d/ 2>&1; grep -rn includedir /etc/my.cnf /etc/mysql/my.cnf 2>/dev/null; echo ---FILE---; cat /etc/mysql/conf.d/oxploy.cnf; echo ---PRINTDEFAULTS---; mysqld --print-defaults 2>/dev/null | tr ' ' '\\n' | grep -i max_conn; echo ---VALIDATE---; mysqld --validate-config --user=mysql; echo validate-exit:$?",
+                ],
+            )
+            .await
+            .unwrap_or_default();
+        env.is("mysql: diagnostic (conf.d in the running container)", false, || shown.output());
+        let logs = env.container_logs(name, 30).await.unwrap_or_default();
+        env.is("mysql: diagnostic container logs", false, || logs);
+    }
     delete_database(env, api, DatabaseKind::Mysql, &id, name).await
 }
 

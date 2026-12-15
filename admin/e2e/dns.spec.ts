@@ -151,11 +151,36 @@ test("a domain added from the page gets its record made at the fake provider", a
 	await expect(page.getByRole("cell", { name: "manual.e2e.test", exact: true })).toBeHidden({
 		timeout: 60_000,
 	});
-	await page.getByRole("button", { name: "Delete E2E Cloudflare" }).click({ timeout: 30_000 });
-	await page.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
-	await expect(page.getByText("E2E Cloudflare", { exact: true }).first()).toBeHidden({
-		timeout: 60_000,
-	});
+	// The provider goes once nothing it tracks still stands; the tracked
+	// record's own removal trails the domain's, so the delete is retried
+	// until the row is gone.
+	await expect
+		.poll(
+			async () => {
+				if (
+					await page
+						.getByText("E2E Cloudflare", { exact: true })
+						.first()
+						.isHidden()
+						.catch(() => false)
+				) {
+					return true;
+				}
+				await page
+					.getByRole("button", { name: "Delete E2E Cloudflare" })
+					.click({ timeout: 5_000 })
+					.catch(() => {});
+				await page
+					.getByRole("dialog")
+					.getByRole("button", { name: "Delete", exact: true })
+					.click({ timeout: 5_000 })
+					.catch(() => {});
+				await page.waitForTimeout(2_000);
+				return false;
+			},
+			{ timeout: 120_000 },
+		)
+		.toBe(true);
 });
 
 // P17.S06 (UI-012): the forward-auth form of the Proxy page deploys the auth

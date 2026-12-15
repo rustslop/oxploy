@@ -429,6 +429,7 @@ test("the application forms save and the saved source and hook apply at deploy",
 	const appBody = (await createdApp.json()) as { id?: string; data?: { id: string } };
 	const appId = appBody.id ?? appBody.data?.id;
 	expect(appId, "the forms application has an id").toBeTruthy();
+	let formsDomainId: string | undefined;
 
 	type AppRow = Record<string, unknown> & { data?: Record<string, unknown> };
 	const applicationOf = async (): Promise<Record<string, unknown>> => {
@@ -559,6 +560,10 @@ test("the application forms save and the saved source and hook apply at deploy",
 			timeout: 30_000,
 		});
 		expect(domain.ok(), await domain.text()).toBe(true);
+		const domainBody = (await domain.json().catch(() => null)) as
+			| { id?: string; data?: { id: string } }
+			| null;
+		formsDomainId = domainBody?.id ?? domainBody?.data?.id;
 
 		// The deploy starts from the page's Deploy button and builds the saved
 		// git source at its pinned commit.
@@ -613,6 +618,14 @@ test("the application forms save and the saved source and hook apply at deploy",
 			timeout: 30_000,
 		});
 	} finally {
+		// The domain goes with the application: left standing, a later
+		// server-address change would track a record for it (dns.spec.ts
+		// names a public address after this spec has run).
+		if (formsDomainId) {
+			await page.request
+				.delete(`${stack.url}/api/v1/domains/${formsDomainId}`, { timeout: 30_000 })
+				.catch(() => null);
+		}
 		await page.request
 			.delete(`${stack.url}/api/v1/applications/${appId}`, { timeout: 30_000 })
 			.catch(() => null);

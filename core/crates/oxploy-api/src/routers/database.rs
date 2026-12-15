@@ -2515,8 +2515,11 @@ pub async fn connection<S: EngineStore>(
             "file": CA_FILE,
             "certificate": ca.certificate,
         })),
-        // A database with TLS off on a server that has no CA yet has nothing to download.
-        Err(e) if tls.is_none() && matches!(e, ApiError::NotFound(_)) => None,
+        // No CA to offer: a database on the local host has none by
+        // construction (`database_ca` answers BadRequest for it), and a
+        // server whose CA was not made yet answers NotFound. Neither stops
+        // the read answering its URLs; only the download does.
+        Err(ApiError::NotFound(_) | ApiError::BadRequest(_)) => None,
         Err(e) => return Err(e),
     };
     let certificate = match item.server_id.as_deref() {

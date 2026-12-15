@@ -1038,7 +1038,7 @@ mod tests {
 /// (`web_server_settings.id = "default"`), inserting it where there is
 /// none yet.
 async fn persist_proxy_choice(database_url: &str, proxy_type: ProxyType) -> Result<()> {
-    use sea_orm::{ActiveModelTrait, EntityTrait, Set, sea_query::OnConflict};
+    use sea_orm::{EntityTrait, Set, sea_query::OnConflict};
     type Settings = oxploy_infra::db::entities::web_server_settings::Entity;
     let db = sea_orm::Database::connect(database_url)
         .await

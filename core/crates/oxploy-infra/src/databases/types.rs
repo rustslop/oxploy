@@ -1341,10 +1341,6 @@ impl Engine {
                 if let Some(user) = secrets.database_user {
                     vars.push(pair("CLICKHOUSE_USER", user));
                 }
-                // The user the image makes is the instance's admin user, as the row's user is
-                // on every other engine: without access management it cannot change its own
-                // password (DBS-013), which `change-password` does with ALTER USER.
-                vars.push(pair("CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT", "1"));
                 vars.push(pair("CLICKHOUSE_PASSWORD", secrets.password));
                 if let Some(name) = secrets.database_name {
                     vars.push(pair("CLICKHOUSE_DB", name));

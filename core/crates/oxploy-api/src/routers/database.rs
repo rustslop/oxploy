@@ -1749,29 +1749,13 @@ fn build_alter_password_sql(database_user: &str, new_password: &str) -> String {
     format!("ALTER USER {quoted_role} WITH PASSWORD '{}';", super::sql_quote(new_password))
 }
 
-/// A command run in the container to change a password. Every value that comes from a request
-/// or a row is quoted for what reads it, so no password can end the argument it is in.
+/// A shell line run in the container to change a password. Every value that comes from a
+/// request or a row is quoted for what reads it, so no password can end the argument it is
+/// in.
 #[derive(Debug)]
 enum PasswordCommand {
     /// `sh -c` with the line.
     Shell(String),
-    /// A program and its arguments, with the current password in its environment and so on no
-    /// command line.
-    Program { argv: Vec<String>, environment: Vec<(String, String)> },
-}
-
-/// `text` as a string literal of ClickHouse, quotes included. ClickHouse reads a backslash as
-/// the start of an escape and `''` as one quote, both in the same literal (the string literals
-/// of its syntax reference), so the backslash is doubled and the quote stays doubled (DBS-041).
-/// `text` as a quoted identifier of ClickHouse, backticks included: a backslash or a
-/// backtick in the name is escaped for the identifier, where a string literal would read
-/// a backtick as ending the name (DBS-041, DBS-044).
-fn clickhouse_identifier(text: &str) -> String {
-    format!("`{}`", text.replace('\\', "\\\\").replace('`', "\\`"))
-}
-
-fn clickhouse_literal(text: &str) -> String {
-    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
 }
 
 /// The command that changes the password in the running container of `existing`, which has to be
@@ -1819,12 +1803,12 @@ fn password_command(
             // `db.changeUserPassword()` only an authenticated client may run: here the root user
             // the image made, on the admin database.
             let js = format!(
-                "db.getSiblingDB(\"admin\").changeUserPassword({}, {})",
+                "db.changeUserPassword({}, {})",
                 super::js_quote(&user()),
                 super::js_quote(new_password)
             );
             shell(format!(
-                "mongosh --quiet -u {} -p {} --authenticationDatabase admin --eval {}",
+                "mongosh --quiet -u {} -p {} --authenticationDatabase admin admin --eval {} </dev/null",
                 super::sh_quote(&user()),
                 super::sh_quote(current),
                 super::sh_quote(&js)
@@ -1846,27 +1830,26 @@ fn password_command(
             super::sh_quote(current),
             super::sh_quote(new_password)
         )),
-        // The image makes the user once, from its environment, so the change has to reach the
-        // server itself; a later start keeps whatever the server then has. The name goes in as a
-        // literal too, so that a backslash in it is read as one (DBS-044).
+        // The image makes the user in `users.d` XML, whose storage is read-only for
+        // `ALTER USER` (Code 495): the password lives in that file, so the change rewrites
+        // it in the running container and reloads the server's configuration with SIGHUP,
+        // which is how the entrypoint's own file is re-read. The heredoc is quoted, so the
+        // password reaches the file as written, and a `]]>` in it is split across CDATA
+        // sections, which read back as one string.
         Engine::Clickhouse => {
-            let statement = format!(
-                "ALTER USER {} IDENTIFIED WITH sha256_password BY {}",
-                clickhouse_identifier(&user()),
-                clickhouse_literal(new_password)
+            let password = new_password.replace("]]>", "]]]]><![CDATA[>");
+            let xml = format!(
+                "<clickhouse>\n  <users>\n    <default remove=\"remove\">\n    </default>\n    \
+                 <{user}>\n      <profile>default</profile>\n      <networks>\n        \
+                 <ip>::/0</ip>\n      </networks>\n      <password><![CDATA[{password}]]></password>\n      \
+                 <quota>default</quota>\n      <access_management>0</access_management>\n    \
+                 </{user}>\n  </users>\n</clickhouse>\n",
+                user = user(),
             );
-            Ok(PasswordCommand::Program {
-                argv: vec![
-                    "clickhouse-client".to_owned(),
-                    "--user".to_owned(),
-                    user(),
-                    "--query".to_owned(),
-                    statement,
-                ],
-                environment: vec![("CLICKHOUSE_PASSWORD".to_owned(), current.to_owned())],
-            })
-        }
-        // Cassandra and ScyllaDB take the change as CQL, as the superuser the image made.
+            shell(format!(
+                "cat > /etc/clickhouse-server/users.d/default-user.xml <<'OXEOF'\n{xml}OXEOF\nkill -HUP 1"
+            ))
+        } // Cassandra and ScyllaDB take the change as CQL, as the superuser the image made.
         Engine::Cassandra | Engine::Scylladb => {
             let alter = format!(
                 "ALTER USER cassandra WITH PASSWORD {}",
@@ -1896,18 +1879,6 @@ async fn run_password_command(
 ) -> Result<oxploy_infra::docker::ExecResult, ApiError> {
     let run = match command {
         PasswordCommand::Shell(line) => ctx.docker().exec_in_container(container, "sh", line).await,
-        PasswordCommand::Program { argv, environment } => {
-            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-            let environment: Vec<(&str, &str)> =
-                environment.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-            ctx.docker().exec_output(container, &argv, &environment).await.map(|output| {
-                oxploy_infra::docker::ExecResult {
-                    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                    stderr: output.stderr,
-                    exit_code: output.exit_code,
-                }
-            })
-        }
     };
     run.map_err(|e| {
         ApiError::Upstream(format!(

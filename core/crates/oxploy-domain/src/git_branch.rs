@@ -37,7 +37,12 @@ pub fn is_valid_branch_name(name: &str) -> bool {
         && !name.ends_with('/')
         && !name.ends_with('.')
         && !name.contains("..")
-        && !name.split('/').any(|component| component.is_empty() || component.ends_with(".lock"))
+        && !name.split('/').any(|component| {
+            component.is_empty()
+                || std::path::Path::new(component)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lock"))
+        })
 }
 
 /// Validate a git branch name, returning an error with context on failure.

@@ -157,7 +157,7 @@ async fn refused_config(env: &mut Env, api: &ApiClient, environment: &str) -> Re
                 &[
                     "sh",
                     "-c",
-                    "ls -la /etc/mysql/conf.d/; echo ---FILE---; cat /etc/mysql/conf.d/oxploy.cnf; echo ---VALIDATE---; mysqld --validate-config --user=mysql; echo validate-exit:$?",
+                    "ls -la /etc/mysql/ /etc/mysql/conf.d/ /etc/mysql/mysql.conf.d/ 2>&1; grep -rn includedir /etc/my.cnf /etc/mysql/my.cnf 2>/dev/null; echo ---FILE---; cat /etc/mysql/conf.d/oxploy.cnf; echo ---VALIDATE---; mysqld --validate-config --user=mysql; echo validate-exit:$?",
                 ],
             )
             .await

@@ -301,6 +301,14 @@ async fn write_database_files(
             binds.push(format!("{}:{}", file.display(), where_to.path));
         } else {
             binds.push(format!("{}:{}:ro", file.display(), where_to.path));
+            // The MySQL and MariaDB images disagree on the directory their configuration
+            // includes: the Oracle Linux build reads `conf.d`, the Debian build
+            // `mysql.conf.d`, and a file in the other is never read at all (its bad values
+            // neither refuse the config check nor stop the server). The file is mounted at
+            // both, so whichever the image reads is the one that is there.
+            if matches!(engine, Engine::Mysql | Engine::Mariadb) {
+                binds.push(format!("{}:/etc/mysql/mysql.conf.d/oxploy.cnf:ro", file.display()));
+            }
         }
     } else if engine == Engine::Cassandra
         && let Some(where_to) = engine.config()
@@ -496,21 +504,22 @@ async fn check_config(
     engine: Engine,
     image: &str,
     app_name: &str,
-    config_bind: Option<&str>,
+    config_binds: &[String],
 ) -> JobResult<()> {
-    let (Some(config), Some(bind)) = (engine.config(), config_bind) else {
+    let (Some(config), false) = (engine.config(), config_binds.is_empty()) else {
         return Ok(());
     };
+    let binds: Vec<String> = config_binds.to_vec();
     let Some(check) = config.check else {
         return Ok(());
     };
     let argv: Vec<String> = check.iter().map(|part| part.replace("$config", config.path)).collect();
     let result = docker
-        .run_container_to_exit(image, Some(config.check_user), &argv, vec![bind.to_owned()])
+        .run_container_to_exit(image, Some(config.check_user), &argv, binds)
         .await
         .map_err(|e| {
-            JobError::DeployFailed(format!("the config check of {app_name} could not run: {e}"))
-        })?;
+        JobError::DeployFailed(format!("the config check of {app_name} could not run: {e}"))
+    })?;
     if result.exit_code != 0 {
         let said: String = format!("{}{}", result.stderr.trim(), result.stdout.trim())
             .chars()
@@ -1443,18 +1452,22 @@ async fn start_container(
     // Boxed: the deploy is also one step of a move between servers, whose future has a size
     // to keep.
     let files = Box::pin(write_database_files(db, &server_ctx, data_dir, engine, item)).await?;
-    let config_bind = files
+    let config_binds: Vec<String> = files
         .iter()
-        .find(|bind| {
-            engine.config().is_some_and(|config| bind.ends_with(&format!(":{}:ro", config.path)))
+        .filter(|bind| {
+            engine.config().is_some_and(|config| {
+                bind.ends_with(&format!(":{}:ro", config.path))
+                    || bind.ends_with(":/etc/mysql/mysql.conf.d/oxploy.cnf:ro")
+            })
         })
-        .cloned();
+        .cloned()
+        .collect();
     Box::pin(check_config(
         server_ctx.docker(),
         engine,
         &item.docker_image,
         &item.app_name,
-        config_bind.as_deref(),
+        &config_binds,
     ))
     .await?;
     binds.extend(files);

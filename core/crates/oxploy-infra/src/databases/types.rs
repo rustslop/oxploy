@@ -1259,7 +1259,14 @@ impl Engine {
         let adds_preload = self == Self::Timescaledb
             && !config.lines().any(|line| sets_setting(line, "shared_preload_libraries"));
         if !adds_listen && !adds_preload {
-            return config.to_owned();
+            // A file that does not end in a newline can lose its last line where a server
+            // stops reading there: the stored config is trimmed on its way in, so the
+            // newline is put back here for every engine alike.
+            let mut file = config.to_owned();
+            if !file.ends_with('\n') {
+                file.push('\n');
+            }
+            return file;
         }
         let mut file = config.trim_end().to_owned();
         if adds_listen {

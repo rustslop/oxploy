@@ -1629,7 +1629,9 @@ pub async fn ensure_agent_image(
         return Ok(());
     }
     let bytes = std::fs::read(binary)?;
-    let dockerfile = "FROM gcr.io/distroless/base-debian12:latest\nCOPY oxploy-agent /usr/local/bin/oxploy-agent\nENTRYPOINT [\"/usr/local/bin/oxploy-agent\"]\n";
+    // The base carries the glibc the runner-built binary was linked
+    // against; a smaller base misses a library it needs at startup.
+    let dockerfile = "FROM ubuntu:24.04\nCOPY oxploy-agent /usr/local/bin/oxploy-agent\nENTRYPOINT [\"/usr/local/bin/oxploy-agent\"]\n";
     let mut archive = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();
     header.set_path("Dockerfile")?;

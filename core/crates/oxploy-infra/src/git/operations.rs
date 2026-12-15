@@ -262,6 +262,16 @@ pub fn clone_repository(
                 .to_owned(),
         ));
     }
+    // The URL and the branch reach git (git2, and the CLI on the LFS path)
+    // as arguments, not through a shell, but an argument starting with `-`
+    // is an option and an `ext::` URL is a command: refuse both shapes
+    // here, at the one boundary every clone crosses (P18.S01). The URL is
+    // never echoed: it may carry a token.
+    validate_clone_url(url)?;
+    if let Some(branch) = options.branch.as_deref() {
+        oxploy_domain::git_branch::validate_branch_name(branch)
+            .map_err(|message| InfraError::OperationFailed(message))?;
+    }
     let options = CloneOptions { commit_sha, ..options.clone() };
 
     if options.git_lfs_enabled {
@@ -429,6 +439,45 @@ fn checkout_commit(repo: &Repository, sha: &str) -> Checkout {
 /// out: it may carry a token.
 fn commit_not_found(sha: &str) -> InfraError {
     InfraError::OperationFailed(format!("commit {sha} is not in the repository"))
+}
+
+/// Whether `url` may be handed to git as a clone source.
+///
+/// Refuses an empty URL, one starting with `-` (an option to the git CLI),
+/// one with whitespace or control characters, the `<transport>::<address>`
+/// syntax (`ext::sh -c ...` would run a command), and any scheme outside
+/// http, https, ssh, git and file. A scheme-less value is a local path or
+/// an scp-like `git@host:path`; user-facing callers gate those further
+/// (the deploy job takes only its own http/https/ssh/git@ URLs as-is).
+/// The URL itself is never put in the error: it may carry a token.
+fn validate_clone_url(url: &str) -> Result<(), InfraError> {
+    let refuse =
+        |why: &str| Err(InfraError::OperationFailed(format!("invalid repository URL: {why}")));
+    if url.is_empty() {
+        return refuse("it is empty");
+    }
+    if url.starts_with('-') {
+        return refuse("it must not start with '-'");
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return refuse("it must not contain whitespace or control characters");
+    }
+    if let Some((transport, _)) = url.split_once("::")
+        && !transport.is_empty()
+        && !transport.contains('/')
+        && transport.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return refuse("transport URLs such as ext:: are not allowed");
+    }
+    if let Some((scheme, _)) = url.split_once("://")
+        && !matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "http" | "https" | "ssh" | "git" | "file"
+        )
+    {
+        return refuse("its scheme is not http, https, ssh, git or file");
+    }
+    Ok(())
 }
 
 /// Whether a ref can go into a fetch.

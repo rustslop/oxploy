@@ -214,6 +214,7 @@ When you finish a step: update its feature rows, then run `python3 scripts/check
 | Doc | Purpose |
 |---|---|
 | [evidence](status/evidence.md) | What was tested, what was found, and the limits of this audit |
+| [threat model](status/threat-model.md) | Who attacks Oxploy, what stops each of them, and the test that pins it (P18.S01) |
 | [reference coverage](status/upstream-coverage.md) | Every unit from all six reference projects, mapped to a feature |
 | [decisions](decisions.md) | Locked decisions with reasons, and open questions |
 | [architecture](architecture.md) | Crates, data model, deploy flow, security boundaries |

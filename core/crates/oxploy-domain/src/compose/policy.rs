@@ -439,3 +439,79 @@ pub fn check_policy_yaml(
     }
     Ok(check_policy(&document, policy))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn all_on() -> ComposePolicy {
+        ComposePolicy {
+            refuse_privileged: true,
+            refuse_host_network: true,
+            refuse_host_mounts: true,
+        }
+    }
+
+    fn violations(yaml: &str) -> Vec<PolicyViolation> {
+        check_policy_yaml(yaml, &all_on()).expect("the policy reads the file")
+    }
+
+    #[test]
+    fn security_compose_policy_refuses_docker_socket_bind_mounts() {
+        for yaml in [
+            "services:\n  web:\n    image: busybox\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n",
+            "services:\n  web:\n    image: busybox\n    volumes:\n      - type: bind\n        source: /var/run/docker.sock\n        target: /run/docker.sock\n",
+            "services:\n  web:\n    image: busybox\n    volumes:\n      - /:/host\n",
+        ] {
+            let found = violations(yaml);
+            assert!(
+                found.iter().any(|v| v.check == PolicyCheck::HostMount),
+                "host mount named: {found:?} for {yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn security_compose_policy_refuses_privileged_and_host_network() {
+        let found = violations(
+            "services:\n  web:\n    image: busybox\n    privileged: true\n    network_mode: host\n",
+        );
+        assert!(found.iter().any(|v| v.check == PolicyCheck::Privileged), "{found:?}");
+        assert!(found.iter().any(|v| v.check == PolicyCheck::HostNetwork), "{found:?}");
+    }
+
+    #[test]
+    fn security_compose_policy_refuses_values_a_variable_fills_in() {
+        let found = violations(
+            "services:\n  web:\n    image: busybox\n    privileged: \"${PRIV}\"\n    volumes:\n      - ${HOST_DIR}:/data\n",
+        );
+        assert!(found.iter().any(|v| v.check == PolicyCheck::Unverifiable), "{found:?}");
+        assert_eq!(found.iter().filter(|v| v.check == PolicyCheck::Unverifiable).count(), 2);
+    }
+
+    #[test]
+    fn security_compose_policy_refuses_named_volume_bound_to_the_host() {
+        let found = violations(
+            "services:\n  web:\n    image: busybox\n    volumes:\n      - data:/data\nvolumes:\n  data:\n    driver_opts:\n      type: none\n      o: bind\n      device: /srv/host-data\n",
+        );
+        assert!(found.iter().any(|v| v.check == PolicyCheck::HostMount), "{found:?}");
+    }
+
+    #[test]
+    fn security_compose_policy_allows_named_volumes_and_relative_binds() {
+        let found = violations(
+            "services:\n  web:\n    image: busybox\n    volumes:\n      - data:/data\n      - ./html:/var/www/html\nvolumes:\n  data:\n",
+        );
+        assert!(found.is_empty(), "nothing to refuse: {found:?}");
+    }
+
+    #[test]
+    fn security_compose_policy_off_refuses_nothing() {
+        let found = check_policy_yaml(
+            "services:\n  web:\n    image: busybox\n    privileged: true\n    volumes:\n      - /:/host\n",
+            &ComposePolicy::default(),
+        )
+        .expect("an off policy does not read the file");
+        assert!(found.is_empty());
+    }
+}

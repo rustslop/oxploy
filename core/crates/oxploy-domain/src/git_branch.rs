@@ -24,7 +24,20 @@ static VALID_BRANCH_RE: LazyLock<Regex> =
 #[must_use]
 #[instrument(skip_all)]
 pub fn is_valid_branch_name(name: &str) -> bool {
-    !name.is_empty() && VALID_BRANCH_RE.is_match(name)
+    // The character class alone would still pass `-upload-pack=...`-shaped
+    // and `../` names, which a git command line could read as an option or
+    // a path outside the refs: a leading dash or dot, a `..` component, an
+    // empty component, or a trailing slash or dot is refused as well
+    // (P18.S01).
+    !name.is_empty()
+        && VALID_BRANCH_RE.is_match(name)
+        && !name.starts_with('-')
+        && !name.starts_with('.')
+        && !name.starts_with('/')
+        && !name.ends_with('/')
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && !name.split('/').any(|component| component.is_empty() || component.ends_with(".lock"))
 }
 
 /// Validate a git branch name, returning an error with context on failure.
@@ -33,10 +46,11 @@ pub fn validate_branch_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("branch name must not be empty".into());
     }
-    if !VALID_BRANCH_RE.is_match(name) {
+    if !is_valid_branch_name(name) {
         return Err(format!(
-            "branch name {name:?} contains invalid characters; \
-             only alphanumeric, '.', '_', '-', '/' are allowed"
+            "branch name {name:?} contains invalid characters or an unsafe shape; \
+             only alphanumeric, '.', '_', '-', '/' are allowed, with no leading \
+             '-' or '.', no '..' component and no trailing '/' or '.'"
         ));
     }
     Ok(())
@@ -90,6 +104,24 @@ mod tests {
         assert!(!is_valid_branch_name("branch`code`"));
         assert!(!is_valid_branch_name("branch name"));
         assert!(!is_valid_branch_name("branch\tname"));
+    }
+
+    #[test]
+    fn security_branch_names_cannot_be_options_or_traversals() {
+        // Passed to a git command line as an argument by callers, so a
+        // leading dash would be read as an option and `..` as a ref path
+        // outside refs/heads.
+        assert!(!is_valid_branch_name("--upload-pack=touch"));
+        assert!(!is_valid_branch_name("-x"));
+        assert!(!is_valid_branch_name("../escape"));
+        assert!(!is_valid_branch_name("a/../b"));
+        assert!(!is_valid_branch_name("a//b"));
+        assert!(!is_valid_branch_name("/absolute"));
+        assert!(!is_valid_branch_name(".hidden"));
+        assert!(!is_valid_branch_name("trailing/"));
+        assert!(!is_valid_branch_name("trailing."));
+        assert!(!is_valid_branch_name("release.lock"));
+        assert!(validate_branch_name("--upload-pack=touch").is_err());
     }
 
     #[test]

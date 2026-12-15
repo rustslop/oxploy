@@ -70,11 +70,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.assert_only_on(&app.service(), Node::B).await?;
 
         env.section("The proxy config of each node");
-        // The panel's data directory path is the same string on both nodes: the
-        // config of node B was written there over SSH, node A's sits in the
-        // runner's own copy of that directory on this host.
+        // Node B's config sits in its own `/etc/oxploy` tree, where its
+        // proxy binds read it; node A's sits in the runner's copy of the
+        // panel data directory on this host.
         let data_dir = env.work_dir().join("data");
-        let dynamic_b = format!("{}/traefik/dynamic", data_dir.display());
+        let dynamic_b = "/etc/oxploy/traefik/dynamic".to_owned();
         let b_container = env.remote_container().unwrap_or_default();
         let on_b = env
             .host_exec(
@@ -181,7 +181,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("node B no longer runs oxploy-traefik", !names.contains("oxploy-traefik"), || {
             format!("docker ps on node B answered {names:?}")
         });
-        let sites_b = format!("{}/caddy/sites", data_dir.display());
+        let sites_b = "/etc/oxploy/caddy/sites".to_owned();
         let on_sites_b = env
             .host_exec(
                 &b_container,

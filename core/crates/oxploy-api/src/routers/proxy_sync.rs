@@ -597,8 +597,12 @@ async fn remove_old_route_files(
     app_name: &str,
     data_dir: &str,
 ) {
+    // A remote server's route files live under its own `/etc/oxploy` tree,
+    // where its proxy binds read them: the panel's data path means nothing
+    // there (as `write_route_files` already applies).
+    let base = if ctx.is_local() { data_dir } else { "/etc/oxploy" };
     for relative in proxy.app_route_files(app_name) {
-        let _ = ctx.remove_file_if_exists(&PathBuf::from(data_dir).join(relative)).await;
+        let _ = ctx.remove_file_if_exists(&PathBuf::from(base).join(relative)).await;
     }
 }
 
@@ -845,9 +849,12 @@ pub async fn remove_proxy_config(
         })?)
     };
     let proxy_type = proxy_type_for_server(db, server_id).await;
+    // A resolved context means a remote server, whose route files live
+    // under its `/etc/oxploy` tree, not the panel's data path.
+    let base = if ctx.is_some() { "/etc/oxploy" } else { data_dir };
     for other in ProxyType::ALL {
         for relative in proxy_of(other).app_route_files(app_name) {
-            let path = PathBuf::from(data_dir).join(relative);
+            let path = PathBuf::from(base).join(relative);
             let removed = if let Some(ctx) = &ctx {
                 ctx.remove_file_if_exists(&path).await
             } else {
@@ -892,10 +899,16 @@ pub async fn write_certificate_files(
 ) -> Result<PathBuf, ApiError> {
     validate_certificate_pem(certificate_chain, private_key)?;
 
+    let ctx = ServerContext::resolve(db, server_id).await.map_err(|e| {
+        ApiError::Internal(format!("failed to resolve server for certificate write: {e}"))
+    })?;
+    // A remote server's tree is its `/etc/oxploy`, where its proxy binds
+    // read: the panel's data path would leave the files unread there.
+    let base = if ctx.is_local() { data_dir } else { "/etc/oxploy" };
     let files = oxploy_proxy::certificate_files(cert_id);
-    let dir = traefik_certificates_dir(data_dir).join(cert_id);
-    let chain_path = PathBuf::from(data_dir).join(&files.certificate);
-    let key_path = PathBuf::from(data_dir).join(&files.key);
+    let dir = traefik_certificates_dir(base).join(cert_id);
+    let chain_path = PathBuf::from(base).join(&files.certificate);
+    let key_path = PathBuf::from(base).join(&files.key);
     // The dynamic file is read by the Traefik container, where the
     // traefik directory is mounted at its config dir: the host's
     // absolute data path does not exist in there, so the certificate
@@ -908,11 +921,8 @@ pub async fn write_certificate_files(
         oxploy_traefik::TRAEFIK_CONTAINER_CONFIG_DIR,
         cert_id,
     );
-    let dyn_path = traefik_dynamic_dir(data_dir).join(format!("certificate-{cert_id}.yml"));
+    let dyn_path = traefik_dynamic_dir(base).join(format!("certificate-{cert_id}.yml"));
 
-    let ctx = ServerContext::resolve(db, server_id).await.map_err(|e| {
-        ApiError::Internal(format!("failed to resolve server for certificate write: {e}"))
-    })?;
     let write_res: Result<(), ApiError> = async {
         ctx.write_file_atomic(&chain_path, certificate_chain.as_bytes())
             .await
@@ -999,10 +1009,11 @@ pub async fn remove_certificate_files(
     cert_id: &str,
     data_dir: &str,
 ) {
-    let dir = traefik_certificates_dir(data_dir).join(cert_id);
-    let dyn_path = traefik_dynamic_dir(data_dir).join(format!("certificate-{cert_id}.yml"));
     match ServerContext::resolve(db, server_id).await {
         Ok(ctx) => {
+            let base = if ctx.is_local() { data_dir } else { "/etc/oxploy" };
+            let dir = traefik_certificates_dir(base).join(cert_id);
+            let dyn_path = traefik_dynamic_dir(base).join(format!("certificate-{cert_id}.yml"));
             if let Err(e) = ctx.remove_dir_all_if_exists(&dir).await {
                 warn!(path = %dir.display(), error = %e, "failed to remove certificate files");
             }

@@ -179,8 +179,7 @@ async fn one_engine(
     // overwrite: otherdb already holds Alice's `owned` table, and an import into a database
     // that holds something without it is refused.
     let dump = "create table imp(x int); insert into imp values (7);\n";
-    let response =
-        api.import_database_logical(kind, &id, "otherdb", dump.as_bytes(), true).await?;
+    let response = api.import_database_logical(kind, &id, "otherdb", dump.as_bytes(), true).await?;
     accepted(&format!("the per-database import into the {slug} server"), &response)?;
     let job_id = response
         .decode::<Value>()

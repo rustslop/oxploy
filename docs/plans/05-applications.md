@@ -202,7 +202,7 @@
 - **Acceptance:** A DB-backed app moves from node A to B with data intact. Killing the move midway leaves A's copy working.
 - **Verify:** `just e2e two_node_resource_move`
 - **Size:** XL
-- **Implemented:** 2026-12-03, verified in part 2026-12-15 (see the feature rows). Still owed: DBS-024 (clone a database) - the two-node scenario moves and clones an application, not a database, so the database clone half has no live proof yet.
+- **Implemented:** 2026-12-03, verified in part 2026-12-15 (see the feature rows). DBS-024 (clone a database) verified 2026-12-15: `just e2e db_new_engines_everywhere` PASS on CI run 49657653154 (ClickHouse and Valkey clones with volume data serve the source row after their deploy).
 
 ### P05.S10 — Patch editor
 - **Features:** APP-015

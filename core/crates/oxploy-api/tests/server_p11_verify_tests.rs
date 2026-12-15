@@ -80,11 +80,21 @@ async fn send(
     uri: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
+    send_as(state, AUTH_TOKEN, method, uri, body).await
+}
+
+async fn send_as(
+    state: &AppState,
+    token: &str,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let app = routers::build_api_v1(state).with_state(state.clone());
     let mut req = Request::builder()
         .method(method)
         .uri(uri)
-        .header("cookie", format!("__Host-oxploy_session={AUTH_TOKEN}"));
+        .header("cookie", format!("__Host-oxploy_session={token}"));
     if body.is_some() {
         req = req.header("content-type", "application/json");
     }
@@ -434,6 +444,10 @@ async fn health_checks_record_unreachable_and_alert_once() {
 }
 
 async fn ws_upgrade_status(state: &AppState, uri: &str) -> u16 {
+    ws_upgrade_status_as(state, uri, AUTH_TOKEN).await
+}
+
+async fn ws_upgrade_status_as(state: &AppState, uri: &str, token: &str) -> u16 {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -444,7 +458,7 @@ async fn ws_upgrade_status(state: &AppState, uri: &str) -> u16 {
     });
     let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let request = format!(
-        "GET {uri} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: __Host-oxploy_session={AUTH_TOKEN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        "GET {uri} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: __Host-oxploy_session={token}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
     );
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut buf = vec![0u8; 4096];
@@ -1453,15 +1467,39 @@ struct FakeRoute {
     body: Value,
 }
 
-/// A stand-in for the Hetzner API on a loopback port. Answers from the route
-/// table and records every request as `METHOD path body`.
-fn start_fake_hetzner(routes: Vec<FakeRoute>) -> String {
+/// The path a provider asked for, with percent escapes read back: an id
+/// with a hyphen travels as `inst%2D1`, and the route table names it plain.
+fn percent_decode(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' && at + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[at + 1..at + 3]).unwrap_or_default();
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                at += 3;
+                continue;
+            }
+        }
+        out.push(bytes[at]);
+        at += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A stand-in for a cloud API on a loopback port. Answers from the route
+/// table and records every request as `METHOD path body`. The control path
+/// `/__set_off` replaces the body of the GET route `off_path` with `off_body`,
+/// so a test child can make the provider report its server off.
+fn start_fake_cloud(routes: Vec<FakeRoute>, off_path: &'static str, off_body: Value) -> String {
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
         std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let routes = std::sync::Arc::new(std::sync::Mutex::new(routes));
+    let off_body = std::sync::Arc::new(off_body);
     let seen_thread = std::sync::Arc::clone(&seen);
     let routes_thread = std::sync::Arc::clone(&routes);
     std::thread::spawn(move || {
@@ -1469,6 +1507,7 @@ fn start_fake_hetzner(routes: Vec<FakeRoute>) -> String {
             let Ok(mut stream) = stream else { continue };
             let routes = std::sync::Arc::clone(&routes_thread);
             let seen = std::sync::Arc::clone(&seen_thread);
+            let off_body = std::sync::Arc::clone(&off_body);
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut request_line = String::new();
@@ -1498,7 +1537,7 @@ fn start_fake_hetzner(routes: Vec<FakeRoute>) -> String {
                 let (method, path) =
                     (parts.first().copied().unwrap_or(""), parts.get(1).copied().unwrap_or(""));
                 let body_text = String::from_utf8_lossy(&bytes).into_owned();
-                let bare_path = path.split('?').next().unwrap_or(path);
+                let bare_path = percent_decode(path.split('?').next().unwrap_or(path));
                 // Control paths for the cloud test, which runs in a child
                 // process: they are not provider calls and are not recorded.
                 let (status_code, payload) = if bare_path == "/__seen" {
@@ -1507,8 +1546,8 @@ fn start_fake_hetzner(routes: Vec<FakeRoute>) -> String {
                     {
                         let mut table = routes.lock().unwrap();
                         for route in table.iter_mut() {
-                            if route.method == "GET" && route.path == "/servers/42" {
-                                route.body["server"]["status"] = json!("off");
+                            if route.method == "GET" && route.path == off_path {
+                                route.body = (*off_body).clone();
                             }
                         }
                     }
@@ -1535,6 +1574,7 @@ fn start_fake_hetzner(routes: Vec<FakeRoute>) -> String {
                 let reason = match status_code {
                     200 => "OK",
                     201 => "Created",
+                    202 => "Accepted",
                     204 => "No Content",
                     _ => "Not Found",
                 };
@@ -1562,57 +1602,63 @@ async fn cloud_api_against_a_fake_hetzner_full_create_segment_and_status_sync() 
         "server_type": {"name": "cx22"}, "image": {"name": "ubuntu-24.04"},
         "created": "2026-01-01T00:00:00+00:00"
     });
-    let base = start_fake_hetzner(vec![
-        FakeRoute {
-            method: "GET",
-            path: "/locations",
-            status: 200,
-            body: json!({"locations": [{"name": "fsn1", "city": "Falkenstein", "country": "DE"}]}),
-        },
-        FakeRoute {
-            method: "GET",
-            path: "/server_types",
-            status: 200,
-            body: json!({"server_types": [{"name": "cx22", "cores": 2, "memory": 4, "disk": 40, "architecture": {"x86": true}, "locations": [{"location": "fsn1", "available": true, "deprecation": null}]}]}),
-        },
-        FakeRoute {
-            method: "GET",
-            path: "/images",
-            status: 200,
-            body: json!({"images": [{"name": "ubuntu-24.04", "os_flavor": "ubuntu", "os_version": "24.04"}]}),
-        },
-        FakeRoute {
-            method: "GET",
-            path: "/ssh_keys",
-            status: 200,
-            body: json!({"ssh_keys": [{"id": 7, "name": "oxploy", "public_key": "ssh-ed25519 AAAAC3test"}]}),
-        },
-        FakeRoute {
-            method: "POST",
-            path: "/ssh_keys",
-            status: 201,
-            body: json!({"ssh_key": {"id": 7, "name": "oxploy", "public_key": "ssh-ed25519 AAAAC3test"}}),
-        },
-        FakeRoute {
-            method: "POST",
-            path: "/servers",
-            status: 201,
-            body: json!({"server": server_json.clone()}),
-        },
-        FakeRoute {
-            method: "GET",
-            path: "/servers/42",
-            status: 200,
-            body: json!({"server": server_json.clone()}),
-        },
-        FakeRoute { method: "DELETE", path: "/servers/42", status: 204, body: json!(null) },
-        FakeRoute {
-            method: "GET",
-            path: "/servers",
-            status: 200,
-            body: json!({"servers": [server_json.clone()]}),
-        },
-    ]);
+    let mut off_server = server_json.clone();
+    off_server["status"] = json!("off");
+    let base = start_fake_cloud(
+        vec![
+            FakeRoute {
+                method: "GET",
+                path: "/locations",
+                status: 200,
+                body: json!({"locations": [{"name": "fsn1", "city": "Falkenstein", "country": "DE"}]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/server_types",
+                status: 200,
+                body: json!({"server_types": [{"name": "cx22", "cores": 2, "memory": 4, "disk": 40, "architecture": {"x86": true}, "locations": [{"location": "fsn1", "available": true, "deprecation": null}]}]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/images",
+                status: 200,
+                body: json!({"images": [{"name": "ubuntu-24.04", "os_flavor": "ubuntu", "os_version": "24.04"}]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/ssh_keys",
+                status: 200,
+                body: json!({"ssh_keys": [{"id": 7, "name": "oxploy", "public_key": "ssh-ed25519 AAAAC3test"}]}),
+            },
+            FakeRoute {
+                method: "POST",
+                path: "/ssh_keys",
+                status: 201,
+                body: json!({"ssh_key": {"id": 7, "name": "oxploy", "public_key": "ssh-ed25519 AAAAC3test"}}),
+            },
+            FakeRoute {
+                method: "POST",
+                path: "/servers",
+                status: 201,
+                body: json!({"server": server_json.clone()}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/servers/42",
+                status: 200,
+                body: json!({"server": server_json.clone()}),
+            },
+            FakeRoute { method: "DELETE", path: "/servers/42", status: 204, body: json!(null) },
+            FakeRoute {
+                method: "GET",
+                path: "/servers",
+                status: 200,
+                body: json!({"servers": [server_json.clone()]}),
+            },
+        ],
+        "/servers/42",
+        json!({"server": off_server}),
+    );
     // The provider client reads its base from the environment when it is
     // made, per request. Mutating this process's environment is unsafe in
     // edition 2024 and denied crate-wide, so the test runs itself in a
@@ -1937,6 +1983,758 @@ async fn cloud_api_fake_hetzner_body(base: &str) {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+// ---------------------------------------------------------------------------
+// CLD-003, CLD-004, CLD-005 through the API against fake Vultr,
+// DigitalOcean and Hostinger stand-ins.
+// ---------------------------------------------------------------------------
+
+const P11C_DATA_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+
+fn spawn_cloud_child(test_name: &str, marker: &str, env_name: &str, base: &str) {
+    let exe = std::env::current_exe().unwrap();
+    let output = std::process::Command::new(exe)
+        .args([test_name, "--exact", "--nocapture"])
+        .env("P11C_CLOUD_CHILD", marker)
+        .env(env_name, base)
+        .env("OXPLOY_DATA_KEY", P11C_DATA_KEY)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "the cloud child process failed:\n{stdout}\n{stderr}");
+}
+
+async fn cloud_child_state() -> (AppState, String) {
+    let mut state = state().await;
+    let hex = std::env::var("OXPLOY_DATA_KEY").unwrap();
+    let key = oxploy_auth::parse_key(&hex).unwrap();
+    state.encryption_key = Some(std::sync::Arc::new(key));
+    let org = new_organization(&state).await;
+    (state, org)
+}
+
+async fn store_cloud_token(state: &AppState, org: &str, provider: &str, name: &str) -> String {
+    use sea_orm::EntityTrait;
+    let token = "fake-token-123";
+    let (status, body) = call_json(
+        state,
+        "POST",
+        "/cloud-providers/tokens",
+        json!({"name": name, "provider": provider, "token": token, "organization_id": org}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains(token), "the token must not come back: {body}");
+    let token_id = body["id"].as_str().unwrap().to_owned();
+    let row =
+        oxploy_infra::db::entities::cloud_provider_token::Entity::find_by_id(token_id.clone())
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(row.token.starts_with("enc:"), "the token is stored encrypted: {}", row.token);
+    assert!(!row.token.contains(token), "the plaintext must not be stored");
+    let (status, body) =
+        call(state, "POST", &format!("/cloud-providers/tokens/{token_id}/validate")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    token_id
+}
+
+async fn create_cloud_script(state: &AppState, org: &str, name: &str, script_text: &str) -> String {
+    use sea_orm::EntityTrait;
+    let (status, body) = call_json(
+        state,
+        "POST",
+        "/cloud-init-scripts",
+        json!({"name": name, "script": script_text, "organization_id": org}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let script_id = body["id"].as_str().unwrap().to_owned();
+    let row = oxploy_infra::db::entities::cloud_init_script::Entity::find_by_id(script_id.clone())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.script.starts_with("enc:"), "the script is stored encrypted");
+    assert!(!row.script.contains(script_text), "the plaintext must not be at rest");
+    script_id
+}
+
+async fn insert_cloud_ssh_key(state: &AppState, org: &str) {
+    use sea_orm::ActiveModelTrait;
+    let now = chrono::Utc::now().naive_utc().to_string();
+    oxploy_infra::db::entities::ssh_key::ActiveModel {
+        ssh_key_id: Set("p11c-cloud-key".to_string()),
+        private_key: Set("p11c-fake-private-key".to_string()),
+        public_key: Set("ssh-ed25519 AAAAC3FakeP11c".to_string()),
+        name: Set("p11c-cloud-key".to_string()),
+        description: Set(None),
+        created_at: Set(now),
+        last_used_at: Set(None),
+        organization_id: Set(org.to_string()),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+}
+
+fn recorded_body(logged: &str, prefix: &str) -> Value {
+    let line = logged
+        .lines()
+        .find(|line| line.starts_with(prefix))
+        .unwrap_or_else(|| panic!("no {prefix:?} was recorded: {logged}"));
+    let body = line.strip_prefix(prefix).unwrap_or_default();
+    serde_json::from_str(body)
+        .unwrap_or_else(|error| panic!("{prefix:?} body is not JSON ({error}): {body}"))
+}
+
+async fn run_provision_job_to_ssh_wait(
+    state: &AppState,
+    server_id: &str,
+    job_id: &str,
+    cloud_id: &str,
+    ip_address: &str,
+    script_marker: &str,
+) {
+    use sea_orm::EntityTrait;
+    let data_dir = std::env::temp_dir()
+        .join(format!("p11c-cloud-{}-{}", std::process::id(), unique_docker_name("dir")))
+        .to_string_lossy()
+        .into_owned();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let job = oxploy_jobs::cloud_provision::CloudProvisionJob {
+        server_id: server_id.to_owned(),
+        data_dir: data_dir.clone(),
+    };
+    let stopped = tokio::time::timeout(
+        std::time::Duration::from_secs(45),
+        oxploy_jobs::cloud_provision::run(&state.db, job_id, &job),
+    )
+    .await;
+    assert!(stopped.is_err(), "the job must be waiting on SSH to the fake address: {stopped:?}");
+    let row = oxploy_infra::db::entities::server::Entity::find_by_id(server_id.to_owned())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.cloud_provider_server_id.as_deref(), Some(cloud_id));
+    assert_eq!(row.ip_address, ip_address);
+    assert_eq!(row.cloud_provision_status.as_deref(), Some("provisioning"));
+    let log_path = oxploy_jobs::server_patching::JobLog::new(&data_dir, Some(server_id), job_id)
+        .unwrap()
+        .path()
+        .to_owned();
+    let logs = std::fs::read_to_string(&log_path).unwrap();
+    assert!(!logs.contains(script_marker), "no log holds the script: {logs}");
+    assert!(logs.contains("Creating the server"), "the log tells the create: {logs}");
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+async fn assert_cloud_status_off(state: &AppState, server_id: &str, cloud_id: &str) {
+    use sea_orm::EntityTrait;
+    oxploy_jobs::cloud_provision::status_pass(&state.db).await;
+    let row = oxploy_infra::db::entities::server::Entity::find_by_id(server_id.to_owned())
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.cloud_status.as_deref(), Some("off"), "status_pass keeps the provider status");
+    assert!(row.cloud_status_checked_at.is_some(), "the check time is kept");
+    let (status, body) = call(state, "GET", &format!("/servers/{server_id}/cloud")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], json!("off"), "{body}");
+    assert_eq!(body["provider_server_id"], json!(cloud_id), "{body}");
+    assert_eq!(body["provision_status"], json!("provisioning"), "{body}");
+}
+
+async fn close_job_and_delete_cloud(
+    state: &AppState,
+    server_id: &str,
+    job_id: &str,
+    base: &str,
+    delete_marker: &str,
+) -> Value {
+    {
+        use oxploy_infra::db::entities::enums::JobStatus;
+        use oxploy_jobs::queue::{Holder, transition};
+        transition(
+            &state.db,
+            job_id,
+            JobStatus::Queued,
+            JobStatus::Running,
+            Holder::Worker("p11c-test-worker"),
+            None,
+        )
+        .await
+        .unwrap();
+        transition(
+            &state.db,
+            job_id,
+            JobStatus::Running,
+            JobStatus::Done,
+            Holder::Worker("p11c-test-worker"),
+            None,
+        )
+        .await
+        .unwrap();
+    }
+    let (status, body) = call(state, "DELETE", &format!("/servers/{server_id}")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let seen_before = fake_seen(base).await;
+    assert!(
+        !seen_before.lines().any(|line| line.starts_with(delete_marker)),
+        "the provider must not be asked to delete without the field: {seen_before}"
+    );
+    let (status, body) = call_json(
+        state,
+        "DELETE",
+        &format!("/servers/{server_id}"),
+        json!({"delete_cloud_server": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cloud_server_deleted"], json!(true), "{body}");
+    let seen_after = fake_seen(base).await;
+    assert!(
+        seen_after.lines().any(|line| line.starts_with(delete_marker)),
+        "the delete must reach the provider: {seen_after}"
+    );
+    let (status, _body) = call(state, "GET", &format!("/servers/{server_id}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    body
+}
+
+#[tokio::test]
+async fn cloud_api_against_a_fake_vultr_full_create_segment_and_status_sync() {
+    if skip_without_database().await {
+        return;
+    }
+    let instance = json!({
+        "id": "inst-1", "label": "p11c-vultr-vm", "main_ip": "127.0.0.1",
+        "region": "ewr", "plan": "vhf-1c-1gb", "os_id": 2287,
+        "status": "active", "server_status": "ok", "power_status": "running",
+        "date_created": "2026-01-01T00:00:00+00:00",
+        "tags": ["oxploy-server-id:srv"]
+    });
+    let mut off_instance = instance.clone();
+    off_instance["power_status"] = json!("stopped");
+    let base = start_fake_cloud(
+        vec![
+            FakeRoute {
+                method: "GET",
+                path: "/account",
+                status: 200,
+                body: json!({"account": {"email": "a@b.c"}}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/regions",
+                status: 200,
+                body: json!({"regions": [{"id": "ewr", "city": "New Jersey", "country": "US"}]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/plans",
+                status: 200,
+                body: json!({"plans": [{"id": "vhf-1c-1gb", "cpu": 1, "ram": 1024, "disk": 25, "locations": ["ewr"]}]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/os",
+                status: 200,
+                body: json!({"os": [{"id": 2287, "name": "Ubuntu 24.04 LTS", "family": "ubuntu", "arch": "x64", "windows": false}]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/ssh-keys",
+                status: 200,
+                body: json!({"ssh_keys": [{"id": "key-old", "name": "existing", "ssh_key": "ssh-ed25519 AAAAC3existing"}]}),
+            },
+            FakeRoute {
+                method: "POST",
+                path: "/ssh-keys",
+                status: 201,
+                body: json!({"ssh_key": {"id": "key-1", "name": "oxploy", "ssh_key": "ssh-ed25519 AAAAC3FakeP11c"}}),
+            },
+            FakeRoute {
+                method: "POST",
+                path: "/instances",
+                status: 202,
+                body: json!({"instance": instance.clone()}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/instances/inst-1",
+                status: 200,
+                body: json!({"instance": instance.clone()}),
+            },
+            FakeRoute {
+                method: "DELETE",
+                path: "/instances/inst-1",
+                status: 204,
+                body: json!(null),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/instances",
+                status: 200,
+                body: json!({"instances": [instance.clone()]}),
+            },
+        ],
+        "/instances/inst-1",
+        json!({"instance": off_instance}),
+    );
+    if std::env::var("P11C_CLOUD_CHILD").as_deref() == Ok("vultr") {
+        let base = std::env::var("OXPLOY_VULTR_API_BASE")
+            .unwrap_or_else(|_| panic!("the child must be given the stand-in base"));
+        Box::pin(cloud_api_fake_vultr_body(&base)).await;
+        return;
+    }
+    spawn_cloud_child(
+        "cloud_api_against_a_fake_vultr_full_create_segment_and_status_sync",
+        "vultr",
+        "OXPLOY_VULTR_API_BASE",
+        &base,
+    );
+}
+
+async fn cloud_api_fake_vultr_body(base: &str) {
+    let (state, org) = cloud_child_state().await;
+    let token_id = store_cloud_token(&state, &org, "vultr", "fake-vultr").await;
+    for (uri, needle) in [
+        (format!("/cloud-providers/tokens/{token_id}/regions"), "ewr"),
+        (format!("/cloud-providers/tokens/{token_id}/sizes?region=ewr"), "vhf-1c-1gb"),
+        (format!("/cloud-providers/tokens/{token_id}/images"), "2287"),
+        (format!("/cloud-providers/tokens/{token_id}/ssh-keys"), "key-old"),
+    ] {
+        let (status, body) = call(&state, "GET", &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert!(body.to_string().contains(needle), "{uri} must answer from the stand-in: {body}");
+    }
+    let script_text = "#!/bin/sh\necho SECRET-MARKER-p11c-vultr";
+    let script_id = create_cloud_script(&state, &org, "p11c-vultr-init", script_text).await;
+    insert_cloud_ssh_key(&state, &org).await;
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/cloud-providers/servers",
+        json!({
+            "name": "p11c-vultr-vm",
+            "token_id": token_id,
+            "region": "ewr",
+            "size": "vhf-1c-1gb",
+            "image": "2287",
+            "ssh_key_id": "p11c-cloud-key",
+            "cloud_init_script_id": script_id,
+            "organization_id": org,
+            "port": 29997,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let job_id = body["job_id"].as_str().unwrap().to_owned();
+    let server_id = body["server"]["server_id"]
+        .as_str()
+        .or_else(|| body["server"]["id"].as_str())
+        .unwrap_or_else(|| panic!("the 202 answer must carry the server: {body}"))
+        .to_owned();
+    run_provision_job_to_ssh_wait(
+        &state,
+        &server_id,
+        &job_id,
+        "inst-1",
+        "127.0.0.1",
+        "SECRET-MARKER-p11c-vultr",
+    )
+    .await;
+    {
+        use base64::Engine as _;
+        let logged = fake_seen(base).await;
+        assert!(logged.contains("POST /ssh-keys "), "the key upload happened: {logged}");
+        let create = recorded_body(&logged, "POST /instances ");
+        assert_eq!(create["label"], json!("p11c-vultr-vm"), "{create}");
+        assert_eq!(create["hostname"], json!("p11c-vultr-vm"), "{create}");
+        assert_eq!(create["region"], json!("ewr"), "{create}");
+        assert_eq!(create["plan"], json!("vhf-1c-1gb"), "{create}");
+        assert_eq!(create["os_id"], json!(2287), "{create}");
+        assert_eq!(create["sshkey_id"], json!(["key-1"]), "{create}");
+        assert_eq!(create["tags"], json!([format!("oxploy-server-id:{server_id}")]), "{create}");
+        let encoded = create["user_data"].as_str().unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&decoded),
+            script_text,
+            "the cloud-init script is sent base64-encoded as user_data"
+        );
+    }
+    assert_eq!(raw_http_get(base, "/__set_off").await, "ok");
+    assert_cloud_status_off(&state, &server_id, "inst-1").await;
+    let deleted =
+        close_job_and_delete_cloud(&state, &server_id, &job_id, base, "DELETE /instances/inst")
+            .await;
+    assert_eq!(deleted["cloud_server_note"], json!(null), "{deleted}");
+}
+
+#[tokio::test]
+async fn cloud_api_against_a_fake_digitalocean_full_create_segment_and_status_sync() {
+    if skip_without_database().await {
+        return;
+    }
+    let droplet = json!({
+        "id": 99, "name": "p11c-do-vm", "status": "active",
+        "networks": {"v4": [{"type": "public", "ip_address": "127.0.0.1"}]},
+        "region": {"slug": "nyc1"}, "size_slug": "s-1vcpu-1gb",
+        "image": {"slug": "ubuntu-24-04-x64"}, "created_at": "2026-01-01T00:00:00Z"
+    });
+    let mut off_droplet = droplet.clone();
+    off_droplet["status"] = json!("off");
+    let base = start_fake_cloud(
+        vec![
+            FakeRoute {
+                method: "GET",
+                path: "/account",
+                status: 200,
+                body: json!({"account": {"email": "a@b.c"}}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/regions",
+                status: 200,
+                body: json!({"regions": [{"slug": "nyc1", "name": "New York 1", "available": true}]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/sizes",
+                status: 200,
+                body: json!({"sizes": [{"slug": "s-1vcpu-1gb", "vcpus": 1, "memory": 1024, "disk": 25, "regions": ["nyc1"], "available": true}]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/images",
+                status: 200,
+                body: json!({"images": [{"slug": "ubuntu-24-04-x64", "distribution": "Ubuntu", "public": true}]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/account/keys",
+                status: 200,
+                body: json!({"ssh_keys": [{"id": 122, "name": "existing", "public_key": "ssh-ed25519 AAAAC3existing"}]}),
+            },
+            FakeRoute {
+                method: "POST",
+                path: "/account/keys",
+                status: 201,
+                body: json!({"ssh_key": {"id": 123, "name": "oxploy", "public_key": "ssh-ed25519 AAAAC3FakeP11c"}}),
+            },
+            FakeRoute {
+                method: "POST",
+                path: "/droplets",
+                status: 202,
+                body: json!({"droplet": droplet.clone()}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/droplets/99",
+                status: 200,
+                body: json!({"droplet": droplet.clone()}),
+            },
+            FakeRoute { method: "DELETE", path: "/droplets/99", status: 204, body: json!(null) },
+            FakeRoute {
+                method: "GET",
+                path: "/droplets",
+                status: 200,
+                body: json!({"droplets": [droplet.clone()]}),
+            },
+        ],
+        "/droplets/99",
+        json!({"droplet": off_droplet}),
+    );
+    if std::env::var("P11C_CLOUD_CHILD").as_deref() == Ok("digitalocean") {
+        let base = std::env::var("OXPLOY_DIGITALOCEAN_API_BASE")
+            .unwrap_or_else(|_| panic!("the child must be given the stand-in base"));
+        Box::pin(cloud_api_fake_digitalocean_body(&base)).await;
+        return;
+    }
+    spawn_cloud_child(
+        "cloud_api_against_a_fake_digitalocean_full_create_segment_and_status_sync",
+        "digitalocean",
+        "OXPLOY_DIGITALOCEAN_API_BASE",
+        &base,
+    );
+}
+
+async fn cloud_api_fake_digitalocean_body(base: &str) {
+    let (state, org) = cloud_child_state().await;
+    let token_id = store_cloud_token(&state, &org, "digitalocean", "fake-do").await;
+    for (uri, needle) in [
+        (format!("/cloud-providers/tokens/{token_id}/regions"), "nyc1"),
+        (format!("/cloud-providers/tokens/{token_id}/sizes?region=nyc1"), "s-1vcpu-1gb"),
+        (format!("/cloud-providers/tokens/{token_id}/images"), "ubuntu-24-04-x64"),
+        (format!("/cloud-providers/tokens/{token_id}/ssh-keys"), "existing"),
+    ] {
+        let (status, body) = call(&state, "GET", &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert!(body.to_string().contains(needle), "{uri} must answer from the stand-in: {body}");
+    }
+    let script_text = "#!/bin/sh\necho SECRET-MARKER-p11c-do";
+    let script_id = create_cloud_script(&state, &org, "p11c-do-init", script_text).await;
+    insert_cloud_ssh_key(&state, &org).await;
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/cloud-providers/servers",
+        json!({
+            "name": "p11c-do-vm",
+            "token_id": token_id,
+            "region": "nyc1",
+            "size": "s-1vcpu-1gb",
+            "image": "ubuntu-24-04-x64",
+            "ssh_key_id": "p11c-cloud-key",
+            "cloud_init_script_id": script_id,
+            "organization_id": org,
+            "port": 29996,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let job_id = body["job_id"].as_str().unwrap().to_owned();
+    let server_id = body["server"]["server_id"]
+        .as_str()
+        .or_else(|| body["server"]["id"].as_str())
+        .unwrap_or_else(|| panic!("the 202 answer must carry the server: {body}"))
+        .to_owned();
+    run_provision_job_to_ssh_wait(
+        &state,
+        &server_id,
+        &job_id,
+        "99",
+        "127.0.0.1",
+        "SECRET-MARKER-p11c-do",
+    )
+    .await;
+    {
+        let logged = fake_seen(base).await;
+        assert!(logged.contains("POST /account/keys "), "the key upload happened: {logged}");
+        let create = recorded_body(&logged, "POST /droplets ");
+        assert_eq!(create["name"], json!("p11c-do-vm"), "{create}");
+        assert_eq!(create["region"], json!("nyc1"), "{create}");
+        assert_eq!(create["size"], json!("s-1vcpu-1gb"), "{create}");
+        assert_eq!(create["image"], json!("ubuntu-24-04-x64"), "{create}");
+        assert_eq!(create["ssh_keys"], json!([123]), "{create}");
+        assert_eq!(create["tags"], json!([format!("oxploy-server-id:{server_id}")]), "{create}");
+        assert_eq!(create["user_data"], json!(script_text), "{create}");
+    }
+    assert_eq!(raw_http_get(base, "/__set_off").await, "ok");
+    assert_cloud_status_off(&state, &server_id, "99").await;
+    let deleted =
+        close_job_and_delete_cloud(&state, &server_id, &job_id, base, "DELETE /droplets/99").await;
+    assert_eq!(deleted["cloud_server_note"], json!(null), "{deleted}");
+}
+
+#[tokio::test]
+async fn cloud_api_against_a_fake_hostinger_full_create_segment_and_status_sync() {
+    if skip_without_database().await {
+        return;
+    }
+    let machine = json!({
+        "id": 77, "hostname": "p11c-hostinger-vm", "state": "running",
+        "ipv4": [{"address": "127.0.0.1"}], "data_center_id": 1,
+        "plan": "kvm2", "template": {"id": 5},
+        "created_at": "2026-01-01T00:00:00Z", "subscription_id": "sub-1"
+    });
+    let mut off_machine = machine.clone();
+    off_machine["state"] = json!("stopped");
+    let base = start_fake_cloud(
+        vec![
+            FakeRoute {
+                method: "GET",
+                path: "/api/vps/v1/virtual-machines",
+                status: 200,
+                body: json!([]),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/api/vps/v1/data-centers",
+                status: 200,
+                body: json!([{"id": 1, "city": "Vilnius", "location": "LT"}]),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/api/billing/v1/catalog",
+                status: 200,
+                body: json!([{"id": "hostingercom-vps-kvm2", "metadata": {"cpus": 2, "memory": 2048, "disk": 40960}, "prices": [{"id": "price-item-1"}]}]),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/api/vps/v1/templates",
+                status: 200,
+                body: json!([{"id": 5, "name": "Ubuntu 24.04"}]),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/api/vps/v1/public-keys",
+                status: 200,
+                body: json!([{"id": 3, "name": "oxploy", "key": "ssh-ed25519 AAAAC3FakeP11c"}]),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/api/vps/v1/post-install-scripts",
+                status: 200,
+                body: json!([]),
+            },
+            FakeRoute {
+                method: "POST",
+                path: "/api/vps/v1/post-install-scripts",
+                status: 201,
+                body: json!({"id": 9}),
+            },
+            FakeRoute {
+                method: "POST",
+                path: "/api/vps/v1/virtual-machines",
+                status: 201,
+                body: json!({"virtual_machine": machine.clone()}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/api/vps/v1/virtual-machines/77",
+                status: 200,
+                body: machine.clone(),
+            },
+            FakeRoute {
+                method: "DELETE",
+                path: "/api/billing/v1/subscriptions/sub-1/auto-renewal/disable",
+                status: 204,
+                body: json!(null),
+            },
+        ],
+        "/api/vps/v1/virtual-machines/77",
+        off_machine,
+    );
+    if std::env::var("P11C_CLOUD_CHILD").as_deref() == Ok("hostinger") {
+        let base = std::env::var("OXPLOY_HOSTINGER_API_BASE")
+            .unwrap_or_else(|_| panic!("the child must be given the stand-in base"));
+        Box::pin(cloud_api_fake_hostinger_body(&base)).await;
+        return;
+    }
+    spawn_cloud_child(
+        "cloud_api_against_a_fake_hostinger_full_create_segment_and_status_sync",
+        "hostinger",
+        "OXPLOY_HOSTINGER_API_BASE",
+        &base,
+    );
+}
+
+async fn cloud_api_fake_hostinger_body(base: &str) {
+    let (state, org) = cloud_child_state().await;
+    let token_id = store_cloud_token(&state, &org, "hostinger", "fake-hostinger").await;
+    for (uri, needle) in [
+        (format!("/cloud-providers/tokens/{token_id}/regions"), "Vilnius"),
+        (format!("/cloud-providers/tokens/{token_id}/sizes?region=1"), "price-item-1"),
+        (format!("/cloud-providers/tokens/{token_id}/images"), "5"),
+        (format!("/cloud-providers/tokens/{token_id}/ssh-keys"), "oxploy"),
+    ] {
+        let (status, body) = call(&state, "GET", &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert!(body.to_string().contains(needle), "{uri} must answer from the stand-in: {body}");
+    }
+    insert_cloud_ssh_key(&state, &org).await;
+    // A cloud-config script is refused for Hostinger before any order is placed.
+    let cloud_config_id = create_cloud_script(
+        &state,
+        &org,
+        "p11c-hostinger-config",
+        "#cloud-config\nruncmd:\n  - echo hi",
+    )
+    .await;
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/cloud-providers/servers",
+        json!({
+            "name": "p11c-hostinger-vm",
+            "token_id": token_id,
+            "region": "1",
+            "size": "price-item-1",
+            "image": "5",
+            "ssh_key_id": "p11c-cloud-key",
+            "cloud_init_script_id": cloud_config_id,
+            "organization_id": org,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("cloud-config"), "{body}");
+    let before = fake_seen(base).await;
+    assert!(
+        !before.lines().any(|line| line.starts_with("POST /api/vps/v1/virtual-machines")),
+        "a refused cloud-config must not order a machine: {before}"
+    );
+
+    let script_text = "#!/bin/sh\necho SECRET-MARKER-p11c-hostinger";
+    let script_id = create_cloud_script(&state, &org, "p11c-hostinger-init", script_text).await;
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/cloud-providers/servers",
+        json!({
+            "name": "p11c-hostinger-vm",
+            "token_id": token_id,
+            "region": "1",
+            "size": "price-item-1",
+            "image": "5",
+            "ssh_key_id": "p11c-cloud-key",
+            "cloud_init_script_id": script_id,
+            "organization_id": org,
+            "port": 29995,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let job_id = body["job_id"].as_str().unwrap().to_owned();
+    let server_id = body["server"]["server_id"]
+        .as_str()
+        .or_else(|| body["server"]["id"].as_str())
+        .unwrap_or_else(|| panic!("the 202 answer must carry the server: {body}"))
+        .to_owned();
+    run_provision_job_to_ssh_wait(
+        &state,
+        &server_id,
+        &job_id,
+        "77",
+        "127.0.0.1",
+        "SECRET-MARKER-p11c-hostinger",
+    )
+    .await;
+    {
+        let logged = fake_seen(base).await;
+        let script_post = recorded_body(&logged, "POST /api/vps/v1/post-install-scripts ");
+        assert_eq!(script_post["name"], json!(format!("oxploy-{server_id}")), "{script_post}");
+        assert_eq!(script_post["content"], json!(script_text), "{script_post}");
+        let create = recorded_body(&logged, "POST /api/vps/v1/virtual-machines ");
+        assert_eq!(create["item_id"], json!("price-item-1"), "{create}");
+        assert_eq!(create["setup"]["data_center_id"], json!(1), "{create}");
+        assert_eq!(create["setup"]["template_id"], json!(5), "{create}");
+        assert_eq!(create["setup"]["ssh_keys"], json!(["ssh-ed25519 AAAAC3FakeP11c"]), "{create}");
+        assert_eq!(create["setup"]["enable_backups"], json!(false), "{create}");
+        assert_eq!(create["setup"]["post_install_script_id"], json!(9), "{create}");
+    }
+    assert_eq!(raw_http_get(base, "/__set_off").await, "ok");
+    assert_cloud_status_off(&state, &server_id, "77").await;
+    let deleted = close_job_and_delete_cloud(
+        &state,
+        &server_id,
+        &job_id,
+        base,
+        "DELETE /api/billing/v1/subscriptions/sub-1/auto-renewal/disable",
+    )
+    .await;
+    assert!(
+        deleted["cloud_server_note"].as_str().unwrap_or_default().contains("not to renew"),
+        "the delete answer says the machine is only not renewed: {deleted}"
+    );
+}
+
 #[tokio::test]
 async fn terminal_refusal_is_audited_and_forwarded_for_is_ignored() {
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
@@ -2006,4 +2804,519 @@ async fn ws_upgrade_forwarded_status(state: &AppState) -> u16 {
     let n = read.map_or(0, |result| result.unwrap_or(0));
     let head = String::from_utf8_lossy(&buf[..n]).into_owned();
     head.split_whitespace().nth(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// P11 follow-up (verify/p11c): live terminal WebSockets against a real Docker
+// daemon (SRV-020 audit rows, DCK-017 attach, SRV-028 named sessions and the
+// run-command API, SRV-029 resize and SRV-030 streaming bounds).
+// ---------------------------------------------------------------------------
+
+type TestSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn start_ws_router(state: &AppState) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = routers::build_ws_router(state.clone()).with_state(state.clone());
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("ws://{address}"), task)
+}
+
+async fn ws_connect(base: &str, path: &str, token: &str) -> TestSocket {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let mut request = format!("{base}{path}").into_client_request().unwrap();
+    request.headers_mut().insert(
+        "cookie",
+        http::HeaderValue::from_str(&format!("__Host-oxploy_session={token}")).unwrap(),
+    );
+    let (socket, _response) = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        tokio_tungstenite::connect_async(request),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("the WebSocket handshake to {path} timed out"))
+    .unwrap_or_else(|error| panic!("the WebSocket handshake to {path} failed: {error}"));
+    socket
+}
+
+async fn ws_send_text(socket: &mut TestSocket, text: &str) {
+    use futures_util::SinkExt as _;
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(text.to_owned().into()))
+        .await
+        .unwrap();
+}
+
+async fn ws_read_until(socket: &mut TestSocket, needle: &str, wait: std::time::Duration) -> String {
+    use futures_util::StreamExt as _;
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut received = String::new();
+    while !received.contains(needle) {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(left, socket.next()).await {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text)))) => {
+                received.push_str(&text);
+            }
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(bytes)))) => {
+                received.push_str(&String::from_utf8_lossy(&bytes));
+            }
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(error))) => {
+                panic!("the terminal socket failed: {error}; received {received:?}");
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    received
+}
+
+async fn ws_close(mut socket: TestSocket) {
+    let _ = socket.close(None).await;
+}
+
+fn run_tty_container(clean: &mut DockerCleanup, name: &str) -> String {
+    clean.add(&["rm", "-f", name]);
+    let (ok, output) =
+        docker_cli(&["run", "-d", "-i", "-t", "--name", name, "busybox:stable", "sh"]);
+    assert!(ok, "docker run -it {name} failed: {output}");
+    let (ok, id) = docker_cli(&["inspect", "-f", "{{.Id}}", name]);
+    assert!(ok, "docker inspect {name} failed: {id}");
+    id.trim().to_owned()
+}
+
+async fn wait_for_audit_row(
+    state: &AppState,
+    action: &str,
+    needle: &str,
+) -> Vec<oxploy_infra::db::entities::audit_log::Model> {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    for _ in 0..80 {
+        let rows = oxploy_infra::db::entities::audit_log::Entity::find()
+            .filter(oxploy_infra::db::entities::audit_log::Column::Action.eq(action))
+            .all(&state.db)
+            .await
+            .unwrap();
+        let matching: Vec<_> = rows
+            .into_iter()
+            .filter(|row| row.metadata.as_deref().unwrap_or_default().contains(needle))
+            .collect();
+        if !matching.is_empty() {
+            return matching;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("no audit row {action} carrying {needle:?} was written");
+}
+
+async fn insert_member_session(state: &AppState, user_id: &str, email: &str, token: &str) {
+    use chrono::Utc;
+    let now = Utc::now().naive_utc();
+    oxploy_infra::db::entities::user::ActiveModel {
+        id: Set(user_id.to_string()),
+        first_name: Set("Member".to_string()),
+        last_name: Set("Test".to_string()),
+        is_registered: Set(true),
+        expiration_date: Set("2099-12-31".to_string()),
+        created_at_text: Set(now.to_string()),
+        created_at_ts: Set(now),
+        two_factor_enabled: Set(None),
+        email: Set(email.to_string()),
+        email_verified: Set(true),
+        image: Set(None),
+        banned: Set(None),
+        ban_reason: Set(None),
+        ban_expires: Set(None),
+        updated_at: Set(now),
+        role: Set("member".to_string()),
+        enable_paid_features: Set(false),
+        allow_impersonation: Set(false),
+        enable_enterprise_features: Set(false),
+        license_key: Set(None),
+        is_valid_enterprise_license: Set(false),
+        stripe_customer_id: Set(None),
+        stripe_subscription_id: Set(None),
+        servers_quantity: Set(0),
+        send_invoice_notifications: Set(false),
+        is_enterprise_cloud: Set(false),
+        bookmarked_templates: Set(None),
+        onboarding_completed_at: Set(None),
+        force_password_reset: Set(false),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+    oxploy_infra::db::entities::session::ActiveModel {
+        id: Set(format!("session-{user_id}")),
+        user_id: Set(user_id.to_string()),
+        token: Set(oxploy_auth::hash_session_token(token)),
+        expires_at: Set(now + chrono::TimeDelta::try_days(1).unwrap()),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ip_address: Set(None),
+        user_agent: Set(None),
+        impersonated_by: Set(None),
+        active_organization_id: Set(None),
+        is_revoked: Set(false),
+        last_active_at: Set(Some(now)),
+    }
+    .insert(&state.db)
+    .await
+    .unwrap();
+}
+
+async fn wait_for_session_cols(state: &AppState, session_id: &str, cols: u16, rows: u16) -> Value {
+    let mut last = json!(null);
+    for _ in 0..80 {
+        let (status, body) = call(state, "GET", &format!("/terminals/{session_id}")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        if body["cols"] == json!(cols) && body["rows"] == json!(rows) {
+            return body;
+        }
+        last = body;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the terminal session never took {cols}x{rows}: {last}");
+}
+
+#[tokio::test]
+async fn terminal_live_connection_audit_and_attach_to_a_container() {
+    if skip_without_docker().await || skip_without_database().await {
+        return;
+    }
+    if !ensure_busybox() {
+        return;
+    }
+    let state = state().await;
+    let mut clean = DockerCleanup::new();
+    let name = unique_docker_name("attach");
+    let container_id = run_tty_container(&mut clean, &name);
+    let (ws_base, ws_task) = start_ws_router(&state).await;
+
+    // SRV-020: a live terminal connection writes terminal.connect and
+    // terminal.disconnect audit rows with the container in their metadata.
+    let mut attached = ws_connect(
+        &ws_base,
+        &format!("/ws/docker-container-terminal/{container_id}?mode=attach"),
+        AUTH_TOKEN,
+    )
+    .await;
+    ws_send_text(&mut attached, "echo attach-ws-ok\n").await;
+    let seen =
+        ws_read_until(&mut attached, "attach-ws-ok", std::time::Duration::from_secs(20)).await;
+    assert!(seen.contains("attach-ws-ok"), "attach must relay the main process: {seen:?}");
+    let connected = wait_for_audit_row(&state, "terminal.connect", &container_id).await;
+    assert!(
+        connected.iter().any(|row| row.user_id.as_deref() == Some("test-admin-user-id")),
+        "the connect row names the user: {connected:?}"
+    );
+    ws_close(attached).await;
+    let disconnected = wait_for_audit_row(&state, "terminal.disconnect", &container_id).await;
+    assert!(
+        disconnected.iter().any(|row| row
+            .metadata
+            .as_deref()
+            .unwrap_or_default()
+            .contains("closed by the client")),
+        "the disconnect row says why the session ended: {disconnected:?}"
+    );
+
+    // DCK-017: a named session in attach mode joins the same main process.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/terminals",
+        json!({"name": "attach-session", "container_id": container_id, "mode": "attach"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["mode"], json!("attach"), "{body}");
+    let session_id = body["id"].as_str().unwrap().to_owned();
+    let mut named = ws_connect(&ws_base, &format!("/ws/terminals/{session_id}"), AUTH_TOKEN).await;
+    ws_send_text(&mut named, "echo attach-named-ok\n").await;
+    let seen =
+        ws_read_until(&mut named, "attach-named-ok", std::time::Duration::from_secs(20)).await;
+    assert!(
+        seen.contains("attach-named-ok"),
+        "the named attach session must relay output: {seen:?}"
+    );
+    ws_close(named).await;
+    let (status, body) =
+        call_json(&state, "DELETE", &format!("/terminals/{session_id}"), json!({"confirm": true}))
+            .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    ws_task.abort();
+}
+
+#[tokio::test]
+async fn terminal_named_session_shared_scrollback_permissions_and_execute_audit() {
+    if skip_without_docker().await || skip_without_database().await {
+        return;
+    }
+    if !ensure_busybox() {
+        return;
+    }
+    let state = state().await;
+    let mut clean = DockerCleanup::new();
+    let name = unique_docker_name("session");
+    let container_id = run_sleep_container(&mut clean, &name, &[]);
+    let (ws_base, ws_task) = start_ws_router(&state).await;
+
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/terminals",
+        json!({"name": "shared", "container_id": container_id, "cols": 80, "rows": 24}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let session_id = body["id"].as_str().unwrap().to_owned();
+
+    // A browser types, leaves, and a later browser reads the scrollback and
+    // goes on typing: the session outlives the socket that started it.
+    let mut first = ws_connect(&ws_base, &format!("/ws/terminals/{session_id}"), AUTH_TOKEN).await;
+    ws_send_text(&mut first, "echo first-line\n").await;
+    let seen = ws_read_until(&mut first, "first-line", std::time::Duration::from_secs(20)).await;
+    assert!(seen.contains("first-line"), "the session shell answers: {seen:?}");
+    ws_close(first).await;
+
+    let mut second = ws_connect(&ws_base, &format!("/ws/terminals/{session_id}"), AUTH_TOKEN).await;
+    let replay = ws_read_until(&mut second, "first-line", std::time::Duration::from_secs(20)).await;
+    assert!(
+        replay.contains("first-line"),
+        "a reconnecting browser reads the scrollback: {replay:?}"
+    );
+    ws_send_text(&mut second, "echo after-reconnect\n").await;
+    let seen =
+        ws_read_until(&mut second, "after-reconnect", std::time::Duration::from_secs(20)).await;
+    assert!(seen.contains("after-reconnect"), "the session goes on after reconnect: {seen:?}");
+    let (status, body) = call(&state, "GET", &format!("/terminals/{session_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["state"]["state"], json!("running"), "{body}");
+    ws_close(second).await;
+
+    // Two browsers attached at once both see what either types.
+    let mut left = ws_connect(&ws_base, &format!("/ws/terminals/{session_id}"), AUTH_TOKEN).await;
+    let _ = ws_read_until(&mut left, "after-reconnect", std::time::Duration::from_secs(20)).await;
+    let mut right = ws_connect(&ws_base, &format!("/ws/terminals/{session_id}"), AUTH_TOKEN).await;
+    let _ = ws_read_until(&mut right, "after-reconnect", std::time::Duration::from_secs(20)).await;
+    ws_send_text(&mut left, "echo both-see-me\n").await;
+    let left_seen =
+        ws_read_until(&mut left, "both-see-me", std::time::Duration::from_secs(20)).await;
+    let right_seen =
+        ws_read_until(&mut right, "both-see-me", std::time::Duration::from_secs(20)).await;
+    assert!(left_seen.contains("both-see-me"), "the typing browser sees it: {left_seen:?}");
+    assert!(right_seen.contains("both-see-me"), "the other browser sees it too: {right_seen:?}");
+    ws_close(left).await;
+    ws_close(right).await;
+
+    // SRV-028: one run through the API answers and leaves one audit row.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/terminals/execute",
+        json!({"container_id": container_id, "command": "echo exec-audit-ok"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["exit_code"], json!(0), "{body}");
+    assert_eq!(body["timed_out"], json!(false), "{body}");
+    assert_eq!(body["truncated"], json!(false), "{body}");
+    assert!(body["stdout"].as_str().unwrap_or_default().contains("exec-audit-ok"), "{body}");
+    let executed = wait_for_audit_row(&state, "terminal.execute", "echo exec-audit-ok").await;
+    let matching: Vec<_> = executed
+        .iter()
+        .filter(|row| row.metadata.as_deref().unwrap_or_default().contains("echo exec-audit-ok"))
+        .collect();
+    assert_eq!(matching.len(), 1, "one run leaves one audit row: {executed:?}");
+    let metadata = matching[0].metadata.as_deref().unwrap_or_default();
+    assert!(metadata.contains("\"exit_code\":0"), "{metadata}");
+    assert!(metadata.contains("\"timed_out\":false"), "{metadata}");
+
+    // A role without terminal access is refused on every route of the step.
+    insert_member_session(&state, "p11c-member", "p11c-member@example.com", "p11c-member-token")
+        .await;
+    for (method, uri, body) in [
+        ("GET", "/terminals".to_string(), None),
+        (
+            "POST",
+            "/terminals".to_string(),
+            Some(json!({"name": "denied", "container_id": container_id})),
+        ),
+        (
+            "POST",
+            "/terminals/execute".to_string(),
+            Some(json!({"container_id": container_id, "command": "echo no"})),
+        ),
+        ("DELETE", format!("/terminals/{session_id}"), Some(json!({"confirm": true}))),
+    ] {
+        let (status, answer) = send_as(&state, "p11c-member-token", method, &uri, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {answer}");
+    }
+    let upgrade =
+        ws_upgrade_status_as(&state, &format!("/ws/terminals/{session_id}"), "p11c-member-token")
+            .await;
+    assert_eq!(upgrade, 403, "a role without terminal access must not attach to a session");
+
+    let (status, body) =
+        call_json(&state, "DELETE", &format!("/terminals/{session_id}"), json!({"confirm": true}))
+            .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    ws_task.abort();
+}
+
+#[tokio::test]
+async fn terminal_resize_reaches_the_container_shell_and_named_session_size() {
+    if skip_without_docker().await || skip_without_database().await {
+        return;
+    }
+    if !ensure_busybox() {
+        return;
+    }
+    let state = state().await;
+    let mut clean = DockerCleanup::new();
+    let sleep_name = unique_docker_name("resize");
+    let sleep_id = run_sleep_container(&mut clean, &sleep_name, &[]);
+    let tty_name = unique_docker_name("resizetty");
+    let tty_id = run_tty_container(&mut clean, &tty_name);
+    let (ws_base, ws_task) = start_ws_router(&state).await;
+
+    // Exec socket: the resize control message resizes the exec PTY and is
+    // never typed into the shell.
+    let mut exec =
+        ws_connect(&ws_base, &format!("/ws/docker-container-terminal/{sleep_id}"), AUTH_TOKEN)
+            .await;
+    ws_send_text(&mut exec, "echo exec-ready\n").await;
+    let _ = ws_read_until(&mut exec, "exec-ready", std::time::Duration::from_secs(20)).await;
+    ws_send_text(&mut exec, r#"{"type":"resize","cols":111,"rows":37}"#).await;
+    ws_send_text(&mut exec, "stty size\n").await;
+    let sized = ws_read_until(&mut exec, "37 111", std::time::Duration::from_secs(20)).await;
+    assert!(sized.contains("37 111"), "the exec shell must take the size: {sized:?}");
+    assert!(!sized.contains("\"type\":\"resize\""), "resize must not be typed: {sized:?}");
+    ws_close(exec).await;
+
+    // Attach socket: the same message resizes the main process's TTY.
+    let mut attach = ws_connect(
+        &ws_base,
+        &format!("/ws/docker-container-terminal/{tty_id}?mode=attach"),
+        AUTH_TOKEN,
+    )
+    .await;
+    ws_send_text(&mut attach, "echo attach-ready\n").await;
+    let _ = ws_read_until(&mut attach, "attach-ready", std::time::Duration::from_secs(20)).await;
+    ws_send_text(&mut attach, r#"{"type":"resize","cols":99,"rows":29}"#).await;
+    ws_send_text(&mut attach, "stty size\n").await;
+    let sized = ws_read_until(&mut attach, "29 99", std::time::Duration::from_secs(20)).await;
+    assert!(sized.contains("29 99"), "the attached main process must take the size: {sized:?}");
+    assert!(!sized.contains("\"type\":\"resize\""), "resize must not be typed: {sized:?}");
+    ws_close(attach).await;
+
+    // A named session has one size: the last one a browser attached to it
+    // asked for, reflected in its view and in the shell itself.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/terminals",
+        json!({"name": "resize-session", "container_id": sleep_id, "cols": 80, "rows": 24}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["cols"], json!(80), "{body}");
+    assert_eq!(body["rows"], json!(24), "{body}");
+    let session_id = body["id"].as_str().unwrap().to_owned();
+    let mut first = ws_connect(&ws_base, &format!("/ws/terminals/{session_id}"), AUTH_TOKEN).await;
+    ws_send_text(&mut first, r#"{"type":"resize","cols":100,"rows":30}"#).await;
+    let _ = wait_for_session_cols(&state, &session_id, 100, 30).await;
+    let mut second = ws_connect(&ws_base, &format!("/ws/terminals/{session_id}"), AUTH_TOKEN).await;
+    ws_send_text(&mut second, r#"{"type":"resize","cols":120,"rows":40}"#).await;
+    let view = wait_for_session_cols(&state, &session_id, 120, 40).await;
+    assert_eq!(view["cols"], json!(120), "{view}");
+    assert_eq!(view["rows"], json!(40), "{view}");
+    ws_send_text(&mut second, "stty size\n").await;
+    let sized = ws_read_until(&mut second, "40 120", std::time::Duration::from_secs(20)).await;
+    assert!(sized.contains("40 120"), "the session shell takes the last size asked: {sized:?}");
+    assert!(!sized.contains("\"type\":\"resize\""), "resize must not be typed: {sized:?}");
+    ws_close(first).await;
+    ws_close(second).await;
+    let (status, body) =
+        call_json(&state, "DELETE", &format!("/terminals/{session_id}"), json!({"confirm": true}))
+            .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    ws_task.abort();
+}
+
+#[tokio::test]
+async fn terminal_execute_bounds_and_ends_the_command_in_a_container() {
+    if skip_without_docker().await || skip_without_database().await {
+        return;
+    }
+    if !ensure_busybox() {
+        return;
+    }
+    let state = state().await;
+    let mut clean = DockerCleanup::new();
+    let name = unique_docker_name("execbounds");
+    let container_id = run_sleep_container(&mut clean, &name, &[]);
+
+    // Several MiB written to both streams: the answer holds only the first
+    // 64 KiB of each and says it was truncated.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/terminals/execute",
+        json!({
+            "container_id": container_id,
+            "command": "dd if=/dev/zero bs=1024 count=200 2>/dev/null | tr '\\000' 'x'; dd if=/dev/zero bs=1024 count=200 2>/dev/null | tr '\\000' 'y' >&2",
+            "timeout_secs": 30,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["exit_code"], json!(0), "{body}");
+    assert_eq!(body["timed_out"], json!(false), "{body}");
+    assert_eq!(body["truncated"], json!(true), "{body}");
+    let stdout = body["stdout"].as_str().unwrap_or_default();
+    let stderr = body["stderr"].as_str().unwrap_or_default();
+    assert_eq!(stdout.len(), 64 * 1024, "stdout is bounded to 64 KiB");
+    assert_eq!(stderr.len(), 64 * 1024, "stderr is bounded to 64 KiB");
+    assert!(stdout.bytes().all(|byte| byte == b'x'), "stdout holds the start");
+    assert!(stderr.bytes().all(|byte| byte == b'y'), "stderr holds the start");
+
+    // A command still running when the API stops waiting is ended in the
+    // container, and nothing of its output is answered.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/terminals/execute",
+        json!({
+            "container_id": container_id,
+            "command": "trap '' TERM; exec sleep 60",
+            "timeout_secs": 1,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["timed_out"], json!(true), "{body}");
+    assert_eq!(body["exit_code"], json!(null), "{body}");
+    assert_eq!(body["stdout"], json!(""), "{body}");
+    assert_eq!(body["stderr"], json!(""), "{body}");
+    // Nothing of the command is left running in the container (it ignored
+    // TERM, so the KILL after the grace ended it).
+    let (ok, ps) = docker_cli(&[
+        "exec",
+        &container_id,
+        "sh",
+        "-c",
+        "for p in /proc/[0-9]*; do tr '\\0' ' ' < \"$p/cmdline\" 2>/dev/null; echo; done",
+    ]);
+    assert!(ok, "listing the container processes failed: {ps}");
+    assert!(
+        !ps.contains("sleep 60"),
+        "the timed-out command must not still run in the container: {ps}"
+    );
 }

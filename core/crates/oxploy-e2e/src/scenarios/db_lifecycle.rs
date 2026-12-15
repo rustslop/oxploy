@@ -869,6 +869,18 @@ async fn clickhouse_user_refused(
     );
     Ok(())
 }
+/// What mongosh itself says when the lifecycle's change-password form is asked by hand
+/// (the diagnostic the 502 alone cannot give): the same command, through this runner's exec.
+async fn mongo_change_diagnostic(env: &mut Env, engine: &Engine) {
+    let line = format!(
+        "mongosh --quiet -u 'app' -p '{}' --authenticationDatabase admin \
+         --eval 'db.getSiblingDB(\"admin\").changeUserPassword(\"app\", \"N3wPassw0rd1\")'",
+        engine.initial_password()
+    );
+    let result =
+        env.exec_in(engine.name, &[], &["sh", "-c", line.as_str()]).await.unwrap_or_default();
+    env.is("mongo: the same change by hand (diagnostic)", result.succeeded(), || result.output());
+}
 /// The LibSQL primary publishes its gRPC and admin ports, its admin API answers, and a replica of
 /// it serves what was written to it.
 async fn libsql_replica(
@@ -998,6 +1010,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     // it is the credentials or the server that differs.
                     if engine.kind == DatabaseKind::Clickhouse {
                         let _ = clickhouse_user_refused(env, &api, &environment).await;
+                    }
+                    if engine.kind == DatabaseKind::Mongo {
+                        mongo_change_diagnostic(env, &engine).await;
                     }
                     env.fail(&format!("{kind}: the lifecycle"), &failure.message);
                     None

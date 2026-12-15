@@ -812,3 +812,1130 @@ async fn build_cache_of_the_named_server() {
     );
     assert!(status.is_server_error(), "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// P11 follow-up (verify/p11b): Docker-backed proofs against a real daemon.
+//
+// Every container, volume and network here carries a unique `p11b-` name
+// and is removed by a Drop guard, because the daemon is shared with the
+// other tests of this binary. Nothing here initializes Swarm or touches a
+// system service.
+// ---------------------------------------------------------------------------
+
+fn unique_docker_name(tag: &str) -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos =
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() % 1_000_000_000);
+    format!("p11b-{tag}-{}-{nanos}", std::process::id())
+}
+
+/// Removes what it was given (containers, volumes, networks) when the test
+/// ends, pass or panic.
+struct DockerCleanup(Vec<Vec<String>>);
+
+impl DockerCleanup {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn add(&mut self, args: &[&str]) {
+        self.0.push(args.iter().map(|arg| arg.to_string()).collect());
+    }
+}
+
+impl Drop for DockerCleanup {
+    fn drop(&mut self) {
+        for args in self.0.iter().rev() {
+            let _ = std::process::Command::new("docker").args(args).output();
+        }
+    }
+}
+
+fn docker_cli(args: &[&str]) -> (bool, String) {
+    match std::process::Command::new("docker").args(args).output() {
+        Ok(output) => {
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&output.stderr));
+            (output.status.success(), text)
+        }
+        Err(error) => (false, error.to_string()),
+    }
+}
+
+fn docker_cli_available() -> bool {
+    docker_cli(&["version", "--format", "{{.Server.Version}}"]).0
+}
+
+/// `busybox:stable` is the helper image of the volume browser and the
+/// smallest container these tests can run; where it cannot be pulled there
+/// is nothing to prove against.
+fn ensure_busybox() -> bool {
+    if docker_cli(&["pull", "busybox:stable"]).0 {
+        return true;
+    }
+    oxploy_test_support::containers::say(
+        "SKIP: docker pull busybox:stable failed, so the Docker tests did not run",
+    );
+    false
+}
+
+fn run_sleep_container(clean: &mut DockerCleanup, name: &str, extra: &[&str]) -> String {
+    clean.add(&["rm", "-f", name]);
+    let mut args = vec!["run", "-d", "--name", name];
+    args.extend(extra.iter().copied());
+    args.push("busybox:stable");
+    args.push("sleep");
+    args.push("300");
+    let (ok, output) = docker_cli(&args);
+    assert!(ok, "docker run {name} failed: {output}");
+    let (ok, id) = docker_cli(&["inspect", "-f", "{{.Id}}", name]);
+    assert!(ok, "docker inspect {name} failed: {id}");
+    id.trim().to_owned()
+}
+
+async fn send_raw(state: &AppState, method: &str, uri: &str, body: Vec<u8>) -> (StatusCode, Value) {
+    let app = routers::build_api_v1(state).with_state(state.clone());
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("cookie", format!("__Host-oxploy_session={AUTH_TOKEN}"))
+        .header("content-type", "application/octet-stream")
+        .body(Body::from(body))
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1_000_000).await.unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "_raw": text }));
+    (status, value)
+}
+
+#[tokio::test]
+async fn containers_findable_by_name_label_stack_and_service() {
+    if skip_without_docker().await || skip_without_database().await {
+        return;
+    }
+    if !ensure_busybox() {
+        return;
+    }
+    let state = state().await;
+    let mut clean = DockerCleanup::new();
+    let svc = unique_docker_name("svc");
+    let stack = unique_docker_name("stack");
+    let one = unique_docker_name("one");
+    let two = unique_docker_name("two");
+    let id_one = run_sleep_container(
+        &mut clean,
+        &one,
+        &[
+            "--label",
+            &format!("com.oxploy.app-name={svc}"),
+            "--label",
+            &format!("com.docker.compose.project={stack}"),
+            "--label",
+            "p11b.role=target",
+        ],
+    );
+    let id_two = run_sleep_container(
+        &mut clean,
+        &two,
+        &[
+            "--label",
+            &format!("com.oxploy.app-name={}", unique_docker_name("other")),
+            "--label",
+            "p11b.role=other",
+        ],
+    );
+    let body_text = |body: &Value| body.to_string();
+
+    let (status, body) = call(
+        &state,
+        "GET",
+        &format!("/docker/containers/by-app-name?app_name={one}&server_id=local"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body_text(&body).contains(&id_one), "by-app-name must find {one}: {body}");
+    assert!(!body_text(&body).contains(&id_two), "by-app-name must not find {two}: {body}");
+
+    let (status, body) = call(
+        &state,
+        "GET",
+        &format!(
+            "/docker/containers/by-app-label?label_key=com.oxploy.app-name&label_value={svc}&server_id=local"
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body_text(&body).contains(&id_one), "by-app-label must find {one}: {body}");
+    assert!(!body_text(&body).contains(&id_two), "by-app-label must not find {two}: {body}");
+
+    let (status, body) = call(
+        &state,
+        "GET",
+        "/docker/containers/by-app-label?label_key=p11b.role&label_value=target&server_id=local",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body_text(&body).contains(&id_one), "by-app-label must find {one}: {body}");
+    assert!(!body_text(&body).contains(&id_two), "by-app-label must not find {two}: {body}");
+
+    let (status, body) =
+        call(&state, "GET", &format!("/docker/containers/stack/{stack}?server_id=local")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body_text(&body).contains(&id_one), "stack lookup must find {one}: {body}");
+    assert!(!body_text(&body).contains(&id_two), "stack lookup must not find {two}: {body}");
+
+    let (status, body) =
+        call(&state, "GET", &format!("/docker/containers/service/{svc}?server_id=local")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body_text(&body).contains(&id_one), "service lookup must find {one}: {body}");
+    assert!(!body_text(&body).contains(&id_two), "service lookup must not find {two}: {body}");
+
+    let (status, body) = call(
+        &state,
+        "GET",
+        &format!("/docker/containers/service/{}?server_id=local", unique_docker_name("nope")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!([]), "an unknown service answers an empty list: {body}");
+}
+
+#[tokio::test]
+async fn volume_file_browser_round_trips_into_a_mounted_container() {
+    if skip_without_docker().await || skip_without_database().await {
+        return;
+    }
+    if !ensure_busybox() {
+        return;
+    }
+    let state = state().await;
+    let mut clean = DockerCleanup::new();
+    let volume = unique_docker_name("vol");
+    clean.add(&["volume", "rm", "-f", &volume]);
+    let (ok, output) = docker_cli(&["volume", "create", &volume]);
+    assert!(ok, "docker volume create failed: {output}");
+
+    // Write through the browser, list it, read it back.
+    let text = "hello from the p11b volume browser";
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        &format!("/docker/volumes/{volume}/file?path=/hello.txt&server_id=local"),
+        json!({"content": text}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(true), "{body}");
+
+    let (status, body) =
+        call(&state, "GET", &format!("/docker/volumes/{volume}/files?path=/&server_id=local"))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["name"].as_str())
+            .any(|name| name == "hello.txt"),
+        "the listing must show hello.txt: {body}"
+    );
+
+    let (status, body) = call(
+        &state,
+        "GET",
+        &format!("/docker/volumes/{volume}/file?path=/hello.txt&server_id=local"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    {
+        use base64::Engine as _;
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(body["content"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&decoded),
+            text,
+            "the read-back must be the written file"
+        );
+    }
+
+    // The file is really in the volume: a container mounting it sees it.
+    let (ok, output) = docker_cli(&[
+        "run",
+        "--rm",
+        "-v",
+        &format!("{volume}:/data"),
+        "busybox:stable",
+        "cat",
+        "/data/hello.txt",
+    ]);
+    assert!(ok, "the mounting container could not read the file: {output}");
+    assert_eq!(output.trim(), text, "the mounting container must see the written content");
+
+    // A symlink out of the volume is refused with 400.
+    let (ok, output) = docker_cli(&[
+        "run",
+        "--rm",
+        "-v",
+        &format!("{volume}:/data"),
+        "busybox:stable",
+        "ln",
+        "-s",
+        "/etc",
+        "/data/esc",
+    ]);
+    assert!(ok, "making the symlink failed: {output}");
+    let (status, body) = call(
+        &state,
+        "GET",
+        &format!("/docker/volumes/{volume}/file?path=/esc/passwd&server_id=local"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a symlink out of the volume must be 400: {body}");
+
+    // Traversal and relative paths are refused.
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        &format!("/docker/volumes/{volume}/file?path=/../evil.txt&server_id=local"),
+        json!({"content": "x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        &format!("/docker/volumes/{volume}/file?path=relative.txt&server_id=local"),
+        json!({"content": "x"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // Delete needs confirm=true, and the root of the volume is refused.
+    let (status, body) = call(
+        &state,
+        "DELETE",
+        &format!("/docker/volumes/{volume}/file?path=/hello.txt&server_id=local"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "delete without confirm must be 422: {body}"
+    );
+    let (status, body) = call(
+        &state,
+        "DELETE",
+        &format!("/docker/volumes/{volume}/file?path=/&confirm=true&server_id=local"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "the volume root must be refused: {body}");
+    let (status, body) = call(
+        &state,
+        "DELETE",
+        &format!("/docker/volumes/{volume}/file?path=/hello.txt&confirm=true&server_id=local"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(
+        &state,
+        "GET",
+        &format!("/docker/volumes/{volume}/file?path=/hello.txt&server_id=local"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "the deleted file must be gone: {body}");
+}
+
+#[tokio::test]
+async fn network_inspect_and_recreate_conflict_then_idle() {
+    if skip_without_docker().await || skip_without_database().await {
+        return;
+    }
+    if !ensure_busybox() {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    let mut clean = DockerCleanup::new();
+    let net_name = unique_docker_name("net");
+    clean.add(&["network", "rm", &net_name]);
+
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/networks",
+        json!({"name": net_name, "organization_id": org, "server_id": "local", "driver": "bridge"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let network_id = body["network_id"].as_str().unwrap().to_owned();
+    let docker_id = body["docker_id"].as_str().unwrap_or_default().to_owned();
+    assert!(!docker_id.is_empty(), "the created network must have a Docker id: {body}");
+
+    // Inspect: the network answers with its name and no containers.
+    let (status, body) = call(&state, "GET", &format!("/networks/{network_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], json!(net_name), "{body}");
+    assert_eq!(body["driver"], json!("bridge"), "{body}");
+    assert_eq!(body["containers"], json!([]), "{body}");
+
+    // Recreate without confirm is a field error.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        &format!("/networks/{network_id}/recreate"),
+        json!({"confirm": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+
+    // With a container attached, recreate is 409 naming it, and the network
+    // is left as it is.
+    let holder = unique_docker_name("holder");
+    let _holder_id = run_sleep_container(&mut clean, &holder, &["--network", &net_name]);
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        &format!("/networks/{network_id}/recreate"),
+        json!({"confirm": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let detail = body["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains(&holder), "the 409 must name the container on the network: {detail}");
+    let (status, body) = call(&state, "GET", &format!("/networks/{network_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.to_string().contains(&holder),
+        "the network must still hold the container: {body}"
+    );
+
+    // Idle, recreate removes and makes it again from its row.
+    let (ok, output) = docker_cli(&["rm", "-f", &holder]);
+    assert!(ok, "stopping the holder failed: {output}");
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        &format!("/networks/{network_id}/recreate"),
+        json!({"confirm": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(true), "{body}");
+    assert_eq!(body["removed_first"], json!(true), "{body}");
+    let new_docker_id = body["docker_id"].as_str().unwrap_or_default();
+    assert!(!new_docker_id.is_empty(), "{body}");
+    let (status, body) = call(&state, "GET", &format!("/networks/{network_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["id"],
+        json!(new_docker_id),
+        "inspect must answer the recreated network: {body}"
+    );
+    assert_eq!(body["containers"], json!([]), "{body}");
+
+    // Removing through the API takes the Docker network away too.
+    let (status, body) = call(&state, "DELETE", &format!("/networks/{network_id}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (ok, _) = docker_cli(&["network", "inspect", &net_name]);
+    assert!(!ok, "the Docker network must be gone after the API delete");
+}
+
+#[tokio::test]
+async fn cluster_upload_writes_the_file_inside_the_container() {
+    if skip_without_docker().await || skip_without_database().await {
+        return;
+    }
+    if !ensure_busybox() {
+        return;
+    }
+    let state = state().await;
+    let mut clean = DockerCleanup::new();
+    let holder = unique_docker_name("up");
+    let holder_id = run_sleep_container(&mut clean, &holder, &[]);
+
+    let content = b"cluster-upload-content-p11b".to_vec();
+    let (status, body) = send_raw(
+        &state,
+        "POST",
+        &format!(
+            "/docker/containers/{holder_id}/upload?path=/tmp&filename=hello.txt&server_id=local"
+        ),
+        content.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(true), "{body}");
+
+    let (ok, output) = docker_cli(&["exec", &holder, "cat", "/tmp/hello.txt"]);
+    assert!(ok, "reading the uploaded file failed: {output}");
+    assert_eq!(output.trim(), String::from_utf8_lossy(&content).trim().to_owned());
+
+    // A filename carrying directories is reduced to its base name inside the
+    // destination, never written outside it.
+    let (status, body) = send_raw(
+        &state,
+        "POST",
+        &format!(
+            "/docker/containers/{holder_id}/upload?path=/tmp&filename=../evil.txt&server_id=local"
+        ),
+        b"evil".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (ok, output) = docker_cli(&["exec", &holder, "test", "-f", "/tmp/evil.txt"]);
+    assert!(ok, "the sanitized filename must land in /tmp: {output}");
+    let (ok, _) = docker_cli(&["exec", &holder, "test", "-f", "/evil.txt"]);
+    assert!(!ok, "nothing may be written outside the destination directory");
+
+    // A destination with traversal is refused with 400.
+    let (status, body) = send_raw(
+        &state,
+        "POST",
+        &format!(
+            "/docker/containers/{holder_id}/upload?path=/tmp/../etc&filename=x.txt&server_id=local"
+        ),
+        b"x".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn image_history_of_a_real_image_and_a_buildx_prune() {
+    if skip_without_docker().await || skip_without_database().await {
+        return;
+    }
+    if !docker_cli_available() {
+        return;
+    }
+    if !docker_cli(&["buildx", "version"]).0 {
+        oxploy_test_support::containers::say(
+            "SKIP: this Docker CLI has no buildx, so the prune did not run",
+        );
+        return;
+    }
+    if !docker_cli(&["pull", "busybox:stable"]).0 {
+        oxploy_test_support::containers::say(
+            "SKIP: docker pull busybox:stable failed, so image history did not run",
+        );
+        return;
+    }
+    let state = state().await;
+
+    let (status, body) =
+        call(&state, "GET", "/docker/image-history?image_ref=busybox:stable&server_id=local").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let history = body.as_array().unwrap();
+    assert!(!history.is_empty(), "a real image must answer its layers: {body}");
+    for layer in history {
+        assert!(layer["created_by"].is_string(), "each layer names its command: {layer}");
+        assert!(layer["size"].is_number(), "each layer carries its size: {layer}");
+    }
+    assert!(
+        history.iter().any(|layer| layer["tags"].to_string().contains("busybox:stable")),
+        "the newest layer must carry the image tag: {body}"
+    );
+
+    // The prune refuses without confirm, then reclaims for real.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/docker/buildx/prune?server_id=local",
+        json!({"confirm": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) =
+        call_json(&state, "POST", "/docker/buildx/prune?server_id=local", json!({"confirm": true}))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], json!(true), "{body}");
+    assert!(body["space_reclaimed_bytes"].is_number(), "{body}");
+    assert!(body["caches_deleted"].is_array(), "{body}");
+
+    // Pruning the build cache leaves images in place.
+    let (status, body) =
+        call(&state, "GET", "/docker/image-history?image_ref=busybox:stable&server_id=local").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.as_array().unwrap().is_empty(), "{body}");
+}
+
+#[tokio::test]
+async fn exposed_ports_shows_a_published_container_port() {
+    if skip_without_docker().await || skip_without_database().await {
+        return;
+    }
+    if !ensure_busybox() {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    insert_server(&state, "local", "127.0.0.1", 22, &org).await;
+    // A host port nobody in this test took yet.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host_port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let mut clean = DockerCleanup::new();
+    let holder = unique_docker_name("ports");
+    let _ = run_sleep_container(&mut clean, &holder, &["-p", &format!("{host_port}:80")]);
+
+    let (status, body) = call(&state, "GET", "/servers/local/security/exposed-ports").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ports = body["ports"].as_array().unwrap();
+    let found = ports.iter().find(|port| port["port"] == json!(host_port));
+    let found =
+        found.unwrap_or_else(|| panic!("the published port {host_port} must be listed: {body}"));
+    assert!(
+        found["addresses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|address| address == "0.0.0.0"),
+        "the published port listens for the network: {found}"
+    );
+    assert_eq!(found["docker_name"], json!(holder), "the container must be named: {found}");
+}
+
+#[tokio::test]
+async fn process_list_fields_ordering_and_cap() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    insert_server(&state, "local", "127.0.0.1", 22, &org).await;
+    let (status, body) = call(&state, "GET", "/servers/local/processes?limit=5").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let processes = body["processes"].as_array().unwrap();
+    assert!(!processes.is_empty() && processes.len() <= 5, "{body}");
+    let total = body["total"].as_u64().unwrap();
+    assert!(total >= processes.len() as u64, "{body}");
+    let mut previous_cpu = f64::INFINITY;
+    for process in processes {
+        assert!(process["pid"].as_u64().is_some_and(|pid| pid > 0), "{process}");
+        assert!(process["parent"].is_number(), "{process}");
+        assert!(!process["user"].as_str().unwrap_or_default().is_empty(), "{process}");
+        assert!(!process["state"].as_str().unwrap_or_default().is_empty(), "{process}");
+        assert!(!process["name"].as_str().unwrap_or_default().is_empty(), "{process}");
+        assert!(process["command"].is_string(), "{process}");
+        let cpu = process["cpu_percent"].as_f64().unwrap();
+        assert!(cpu >= 0.0, "{process}");
+        assert!(cpu <= previous_cpu, "processes are ordered by CPU use, busiest first: {body}");
+        previous_cpu = cpu;
+        assert!(process["memory_bytes"].is_number(), "{process}");
+        assert!(process["threads"].as_u64().is_some_and(|threads| threads >= 1), "{process}");
+        assert!(process["cpu_seconds"].is_number(), "{process}");
+    }
+    // The cap: asking for more than the maximum answers at most the maximum.
+    let (status, body) = call(&state, "GET", "/servers/local/processes?limit=5000").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["processes"].as_array().unwrap().len() <= 1000, "{body}");
+}
+
+// ---------------------------------------------------------------------------
+// CLD-001, CLD-006, CLD-007 through the API against a fake Hetzner stand-in.
+// ---------------------------------------------------------------------------
+
+struct FakeRoute {
+    method: &'static str,
+    path: &'static str,
+    status: u16,
+    body: Value,
+}
+
+/// A stand-in for the Hetzner API on a loopback port. Answers from the route
+/// table and records every request as `METHOD path body`.
+fn start_fake_hetzner(routes: Vec<FakeRoute>) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let routes = std::sync::Arc::new(std::sync::Mutex::new(routes));
+    let seen_thread = std::sync::Arc::clone(&seen);
+    let routes_thread = std::sync::Arc::clone(&routes);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let routes = std::sync::Arc::clone(&routes_thread);
+            let seen = std::sync::Arc::clone(&seen_thread);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() {
+                    return;
+                }
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => return,
+                        Ok(_) => {
+                            if line == "\r\n" || line == "\n" {
+                                break;
+                            }
+                            if let Some(value) =
+                                line.to_ascii_lowercase().strip_prefix("content-length:")
+                            {
+                                content_length = value.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+                let mut bytes = vec![0u8; content_length];
+                let _ = reader.read_exact(&mut bytes);
+                let parts: Vec<&str> = request_line.split_whitespace().collect();
+                let (method, path) =
+                    (parts.first().copied().unwrap_or(""), parts.get(1).copied().unwrap_or(""));
+                let body_text = String::from_utf8_lossy(&bytes).into_owned();
+                let bare_path = path.split('?').next().unwrap_or(path);
+                // Control paths for the cloud test, which runs in a child
+                // process: they are not provider calls and are not recorded.
+                let (status_code, payload) = if bare_path == "/__seen" {
+                    (200, seen.lock().unwrap().join("\n"))
+                } else if bare_path == "/__set_off" {
+                    {
+                        let mut table = routes.lock().unwrap();
+                        for route in table.iter_mut() {
+                            if route.method == "GET" && route.path == "/servers/42" {
+                                route.body["server"]["status"] = json!("off");
+                            }
+                        }
+                    }
+                    (200, "ok".to_string())
+                } else {
+                    seen.lock().unwrap().push(format!("{method} {path} {body_text}"));
+                    let (status_code, answer) = {
+                        let table = routes.lock().unwrap();
+                        table
+                            .iter()
+                            .find(|r| r.method == method && r.path == bare_path)
+                            .map_or_else(
+                                || (
+                                    404,
+                                    json!({"error": {"code": "not_found", "message": "no such route"}}),
+                                ),
+                                |route| (route.status, route.body.clone()),
+                            )
+                    };
+                    let payload =
+                        if status_code == 204 { String::new() } else { answer.to_string() };
+                    (status_code, payload)
+                };
+                let reason = match status_code {
+                    200 => "OK",
+                    201 => "Created",
+                    204 => "No Content",
+                    _ => "Not Found",
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status_code} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.flush();
+            });
+        }
+    });
+    base
+}
+
+#[tokio::test]
+async fn cloud_api_against_a_fake_hetzner_full_create_segment_and_status_sync() {
+    if skip_without_database().await {
+        return;
+    }
+    let server_json = json!({
+        "id": 42, "name": "p11b-cloud-vm", "status": "running",
+        "public_net": {"ipv4": {"ip": "127.0.0.1"}},
+        "datacenter": {"location": {"name": "fsn1"}},
+        "server_type": {"name": "cx22"}, "image": {"name": "ubuntu-24.04"},
+        "created": "2026-01-01T00:00:00+00:00"
+    });
+    let base = start_fake_hetzner(vec![
+        FakeRoute {
+            method: "GET",
+            path: "/locations",
+            status: 200,
+            body: json!({"locations": [{"name": "fsn1", "city": "Falkenstein", "country": "DE"}]}),
+        },
+        FakeRoute {
+            method: "GET",
+            path: "/server_types",
+            status: 200,
+            body: json!({"server_types": [{"name": "cx22", "cores": 2, "memory": 4, "disk": 40, "architecture": {"x86": true}, "locations": [{"location": "fsn1", "available": true, "deprecation": null}]}]}),
+        },
+        FakeRoute {
+            method: "GET",
+            path: "/images",
+            status: 200,
+            body: json!({"images": [{"name": "ubuntu-24.04", "os_flavor": "ubuntu", "os_version": "24.04"}]}),
+        },
+        FakeRoute { method: "GET", path: "/ssh_keys", status: 200, body: json!({"ssh_keys": []}) },
+        FakeRoute {
+            method: "POST",
+            path: "/ssh_keys",
+            status: 201,
+            body: json!({"ssh_key": {"id": 7, "name": "oxploy", "public_key": "ssh-ed25519 AAAAC3test"}}),
+        },
+        FakeRoute {
+            method: "POST",
+            path: "/servers",
+            status: 201,
+            body: json!({"server": server_json.clone()}),
+        },
+        FakeRoute {
+            method: "GET",
+            path: "/servers/42",
+            status: 200,
+            body: json!({"server": server_json.clone()}),
+        },
+        FakeRoute { method: "DELETE", path: "/servers/42", status: 204, body: json!(null) },
+        FakeRoute {
+            method: "GET",
+            path: "/servers",
+            status: 200,
+            body: json!({"servers": [server_json.clone()]}),
+        },
+    ]);
+    // The provider client reads its base from the environment when it is
+    // made, per request. Mutating this process's environment is unsafe in
+    // edition 2024 and denied crate-wide, so the test runs itself in a
+    // child process with the variable already set for it; the stand-in
+    // keeps serving while the child runs, and the child asks it what it
+    // recorded, and changes its mind, through the control paths above.
+    if std::env::var("P11B_CLOUD_CHILD").as_deref() == Ok("1") {
+        let base = std::env::var("OXPLOY_HETZNER_API_BASE")
+            .unwrap_or_else(|_| panic!("the child must be given the stand-in base"));
+        Box::pin(cloud_api_fake_hetzner_body(&base)).await;
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let output = std::process::Command::new(exe)
+        .args([
+            "cloud_api_against_a_fake_hetzner_full_create_segment_and_status_sync",
+            "--exact",
+            "--nocapture",
+        ])
+        .env("P11B_CLOUD_CHILD", "1")
+        .env("OXPLOY_HETZNER_API_BASE", &base)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(output.status.success(), "the cloud child process failed:\n{stdout}\n{stderr}");
+}
+
+/// One plain HTTP GET against the stand-in, answered with its body.
+async fn raw_http_get(base: &str, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let authority = base.strip_prefix("http://").unwrap_or(base);
+    let mut stream = tokio::net::TcpStream::connect(authority).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    text.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned()
+}
+
+/// What the stand-in recorded, asked over its control path.
+async fn fake_seen(base: &str) -> String {
+    raw_http_get(base, "/__seen").await
+}
+
+async fn cloud_api_fake_hetzner_body(base: &str) {
+    let state = state().await;
+    let org = new_organization(&state).await;
+
+    // CLD-001: a token is validated against its provider before it is
+    // stored, stored encrypted, and never sent back.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/cloud-providers/tokens",
+        json!({"name": "fake-hetzner", "provider": "hetzner", "token": "fake-token-123", "organization_id": org}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("fake-token-123"), "the token must not come back: {body}");
+    let token_id = body["id"].as_str().unwrap().to_owned();
+    {
+        use sea_orm::EntityTrait;
+        let row =
+            oxploy_infra::db::entities::cloud_provider_token::Entity::find_by_id(token_id.clone())
+                .one(&state.db)
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(row.token.starts_with("enc:"), "the token is stored encrypted: {}", row.token);
+        assert!(!row.token.contains("fake-token-123"), "the plaintext must not be stored");
+    }
+    let (status, body) =
+        call(&state, "POST", &format!("/cloud-providers/tokens/{token_id}/validate")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for (uri, needle) in [
+        (format!("/cloud-providers/tokens/{token_id}/regions"), "fsn1"),
+        (format!("/cloud-providers/tokens/{token_id}/sizes?region=fsn1"), "cx22"),
+        (format!("/cloud-providers/tokens/{token_id}/images"), "ubuntu-24.04"),
+        (format!("/cloud-providers/tokens/{token_id}/ssh-keys"), "ssh-keys"),
+    ] {
+        let (status, body) = call(&state, "GET", &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        assert!(body.to_string().contains(needle), "{uri} must answer from the stand-in: {body}");
+    }
+
+    // CLD-006: the script is stored encrypted; its text is read back over
+    // the API by the owner alone (the existing test) and here only its at
+    // rest form is checked.
+    let script_text = "#!/bin/sh\necho SECRET-MARKER-p11b\n";
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/cloud-init-scripts",
+        json!({"name": "p11b-init", "script": script_text, "organization_id": org}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let script_id = body["id"].as_str().unwrap().to_owned();
+    {
+        use sea_orm::EntityTrait;
+        let row =
+            oxploy_infra::db::entities::cloud_init_script::Entity::find_by_id(script_id.clone())
+                .one(&state.db)
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(row.script.starts_with("enc:"), "the script is stored encrypted");
+        assert!(!row.script.contains("SECRET-MARKER-p11b"), "the plaintext must not be at rest");
+    }
+
+    // The SSH key of Oxploy the job will upload its public half of.
+    {
+        use sea_orm::ActiveModelTrait;
+        let now = chrono::Utc::now().naive_utc().to_string();
+        oxploy_infra::db::entities::ssh_key::ActiveModel {
+            ssh_key_id: Set("p11b-cloud-key".to_string()),
+            private_key: Set("p11b-fake-private-key".to_string()),
+            public_key: Set("ssh-ed25519 AAAAC3FakeP11b".to_string()),
+            name: Set("p11b-cloud-key".to_string()),
+            description: Set(None),
+            created_at: Set(now),
+            last_used_at: Set(None),
+            organization_id: Set(org.clone()),
+        }
+        .insert(&state.db)
+        .await
+        .unwrap();
+    }
+
+    // CLD-002 (create segment): the API asks the provider that the order
+    // can be placed, writes the server row and queues the job.
+    let (status, body) = call_json(
+        &state,
+        "POST",
+        "/cloud-providers/servers",
+        json!({
+            "name": "p11b-cloud-vm",
+            "token_id": token_id,
+            "region": "fsn1",
+            "size": "cx22",
+            "image": "ubuntu-24.04",
+            "ssh_key_id": "p11b-cloud-key",
+            "cloud_init_script_id": script_id,
+            "organization_id": org,
+            "port": 29998,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let job_id = body["job_id"].as_str().unwrap().to_owned();
+    let server_id = body["server"]["server_id"]
+        .as_str()
+        .or_else(|| body["server"]["id"].as_str())
+        .unwrap_or_else(|| panic!("the 202 answer must carry the server: {body}"))
+        .to_owned();
+
+    // Run the queued job itself until it waits for SSH on the fake address:
+    // that proves the key upload, the create carrying the script as
+    // `user_data`, and the row keeping the provider's id and address. SSH
+    // to a stand-in cannot answer, so the run is stopped there by timeout;
+    // the remaining provisioning of a real machine is not claimed.
+    let job = oxploy_jobs::cloud_provision::CloudProvisionJob {
+        server_id: server_id.clone(),
+        data_dir: state.config.data_dir.clone(),
+    };
+    let stopped = tokio::time::timeout(
+        std::time::Duration::from_secs(45),
+        oxploy_jobs::cloud_provision::run(&state.db, &job_id, &job),
+    )
+    .await;
+    assert!(stopped.is_err(), "the job must be waiting on SSH to the fake address: {stopped:?}");
+    {
+        use sea_orm::EntityTrait;
+        let row = oxploy_infra::db::entities::server::Entity::find_by_id(server_id.clone())
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.cloud_provider_server_id.as_deref(), Some("42"), "the provider id is kept");
+        assert_eq!(row.ip_address, "127.0.0.1", "the provider address is kept");
+        assert_eq!(
+            row.cloud_provision_status.as_deref(),
+            Some("provisioning"),
+            "the interrupted run leaves the row where it stopped"
+        );
+    }
+    {
+        use base64::Engine as _;
+        let logged = fake_seen(base).await;
+        assert!(logged.contains("POST /ssh_keys"), "the key upload happened: {logged}");
+        assert!(logged.contains("POST /servers "), "the create happened: {logged}");
+        let create_body = logged
+            .lines()
+            .find(|line| line.starts_with("POST /servers "))
+            .unwrap_or_else(|| panic!("the create request was recorded: {logged}"));
+        let encoded = create_body
+            .split("\"user_data\":\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_else(|| panic!("the create carried user_data: {create_body}"));
+        let decoded = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&decoded),
+            script_text,
+            "the cloud-init script is sent as the user_data of the server"
+        );
+    }
+    // No log holds the script.
+    let (status, body) =
+        call(&state, "GET", &format!("/servers/{server_id}/cloud/jobs/{job_id}/logs")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("SECRET-MARKER-p11b"), "no log holds the script: {body}");
+    assert!(body.to_string().contains("Creating the server"), "the log tells the create: {body}");
+
+    // CLD-007 status sync: when the stand-in starts saying the server is
+    // off, the two-minute pass keeps that on the row, and GET answers it.
+    assert_eq!(raw_http_get(base, "/__set_off").await, "ok");
+    oxploy_jobs::cloud_provision::status_pass(&state.db).await;
+    {
+        use sea_orm::EntityTrait;
+        let row = oxploy_infra::db::entities::server::Entity::find_by_id(server_id.clone())
+            .one(&state.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row.cloud_status.as_deref(),
+            Some("off"),
+            "status_pass keeps what the provider says"
+        );
+        assert!(row.cloud_status_checked_at.is_some(), "the check time is kept");
+    }
+    let (status, body) = call(&state, "GET", &format!("/servers/{server_id}/cloud")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], json!("off"), "{body}");
+    assert_eq!(body["provider_server_id"], json!("42"), "{body}");
+    assert_eq!(body["provision_status"], json!("provisioning"), "{body}");
+
+    // CLD-007 delete: without the field, refused and nothing is deleted at
+    // the provider; with it, the stand-in receives the delete.
+    let (status, body) = call(&state, "DELETE", &format!("/servers/{server_id}")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let seen_before = fake_seen(base).await;
+    assert!(
+        !seen_before.lines().any(|line| line.starts_with("DELETE /servers/42")),
+        "the provider must not be asked to delete without the field"
+    );
+    let (status, body) = call_json(
+        &state,
+        "DELETE",
+        &format!("/servers/{server_id}"),
+        json!({"delete_cloud_server": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["cloud_server_deleted"], json!(true), "{body}");
+    let seen_after = fake_seen(base).await;
+    assert!(
+        seen_after.lines().any(|line| line.starts_with("DELETE /servers/42")),
+        "the delete must reach the provider: {seen_after}"
+    );
+    let (status, _body) = call(&state, "GET", &format!("/servers/{server_id}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn terminal_refusal_is_audited_and_forwarded_for_is_ignored() {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    if skip_without_database().await {
+        return;
+    }
+    let state = state().await;
+    let org = new_organization(&state).await;
+    insert_server(&state, "srv-term-audit", "127.0.0.1", 22, &org).await;
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/servers/srv-term-audit/security/terminal",
+        json!({"enabled": false}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // A refused upgrade is written to the audit log as terminal.denied.
+    let status_code = ws_upgrade_status(&state, "/ws/terminal?server_id=srv-term-audit").await;
+    assert_eq!(status_code, 403, "a disabled terminal must refuse the upgrade");
+    let rows = oxploy_infra::db::entities::audit_log::Entity::find()
+        .filter(oxploy_infra::db::entities::audit_log::Column::Action.eq("terminal.denied"))
+        .all(&state.db)
+        .await
+        .unwrap();
+    assert!(
+        rows.iter().any(|row| row.user_id.as_deref() == Some("test-admin-user-id")
+            && row.metadata.as_deref().unwrap_or_default().contains("terminal disabled")),
+        "the refusal must be in the audit log: {rows:?}"
+    );
+
+    // X-Forwarded-For is not read: with only the forwarded address allowed,
+    // the real peer (127.0.0.1) is still refused.
+    let (status, body) = call_json(
+        &state,
+        "PUT",
+        "/servers/srv-term-audit/security/terminal",
+        json!({"enabled": true, "allowedIps": ["10.9.8.7"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let status_code = ws_upgrade_forwarded_status(&state).await;
+    assert_eq!(status_code, 403, "a forwarded address must not let the peer in");
+}
+
+/// Like [`ws_upgrade_status`], but the upgrade carries an
+/// `X-Forwarded-For` naming an allowed address.
+async fn ws_upgrade_forwarded_status(state: &AppState) -> u16 {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = routers::build_ws_router(state.clone()).with_state(state.clone());
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let request = format!(
+        "GET /ws/terminal?server_id=srv-term-audit HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: __Host-oxploy_session={AUTH_TOKEN}\r\nX-Forwarded-For: 10.9.8.7\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut buf = vec![0u8; 4096];
+    let read = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut buf)).await;
+    server.abort();
+    let n = read.map_or(0, |result| result.unwrap_or(0));
+    let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+    head.split_whitespace().nth(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0)
+}

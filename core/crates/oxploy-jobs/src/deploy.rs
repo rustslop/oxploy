@@ -8254,6 +8254,26 @@ mod tests {
         assert!(!github_token_good_on("https://ghe.example.com/acme/api.git", ""));
         assert!(github_token_good_on("https://github.com/acme/api.git", "https://github.com"));
     }
+    /// PRV-024 (P05.S27): a github.com URL whose scheme or host differs
+    /// in case alone is cloned as written and given the installation
+    /// token of an account on GitHub itself, and of no other GitHub.
+    #[test]
+    fn mixed_case_github_url_clone_and_token_scope() {
+        assert!(is_github_https_url("https://GitHub.com/org/api.git"));
+        assert!(is_github_https_url("HTTPS://GITHUB.COM/org/api.git"));
+        assert!(!is_github_https_url("https://github.com@evil.example/org/api.git"));
+        assert!(!is_github_https_url("https://github.com/"));
+        assert!(github_token_good_on("https://GitHub.com/org/api.git", ""));
+        assert!(github_token_good_on("https://GitHub.com/org/api.git", "https://github.com"));
+        assert!(!github_token_good_on(
+            "https://GitHub.com/org/api.git",
+            "https://ghe.example.com/api/v3"
+        ));
+        let mut job = make_deploy_job();
+        job.source_type = "git".to_owned();
+        job.repository = Some("https://GitHub.com/org/api.git".to_owned());
+        assert_eq!(build_git_url(&job).unwrap(), "https://GitHub.com/org/api.git");
+    }
 
     /// P10.S14 (GIT-030): a gitlab job whose shared owner and repository are
     /// empty clones from the columns of its host, prefers them where the

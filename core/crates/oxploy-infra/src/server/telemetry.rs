@@ -39,7 +39,7 @@ pub const CONTAINER_NAME: &str = "oxploy-telemetry";
 
 /// The image the collector runs from: the contrib distribution, which holds
 /// every receiver and exporter a provider needs.
-pub const IMAGE: &str = "ghcr.io/open-telemetry/opentelemetry-collector-contrib/opentelemetry-collector-contrib:0.131.0";
+pub const IMAGE: &str = "ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.131.0";
 
 /// Environment variable naming another image for the collector, as a
 /// stand-in on a test bed is: set and not blank, it replaces [`IMAGE`].

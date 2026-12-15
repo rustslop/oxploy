@@ -709,7 +709,9 @@ pub fn check_custom(text: &str, parsers_only: bool) -> Option<String> {
         let key = parts.next().unwrap_or_default().to_ascii_lowercase();
         let mut chars = key.chars();
         if !chars.next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
-            || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+            || !chars.all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-' || c == '_'
+            })
         {
             return Some(format!("line {at} has an invalid key"));
         }

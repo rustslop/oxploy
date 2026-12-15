@@ -38,34 +38,33 @@ const AWS_SECRET: &str = "test-aws-secret-1234";
 /// The sink: answers 200 to everything, writes one line per POST to its
 /// log (path, the AWS target where there is one, and the body with any
 /// gzip taken off), and never the Authorization value.
-const SINK_SCRIPT: &str = "\
-from http.server import BaseHTTPRequestHandler, HTTPServer\n\
-import gzip\n\
-class H(BaseHTTPRequestHandler):\n\
-    def _take(self):\n\
-        n = int(self.headers.get('Content-Length', 0) or 0)\n\
-        body = self.rfile.read(n) if n else b''\n\
-        if body[:2] == b'\\\\x1f\\\\x8b':\n\
-            try:\n\
-                body = gzip.decompress(body)\n\
-            except Exception:\n\
-                pass\n\
-        text = body.decode('utf-8', 'replace')\n\
-        target = self.headers.get('X-Amz-Target', '')\n\
-        print('SINKPOST ' + self.path + ' target=' + target + ' body=' + text[:2000], flush=True)\n\
-        self.send_response(200)\n\
-        self.send_header('Content-Type', 'application/json')\n\
-        self.end_headers()\n\
-        self.wfile.write(b'{}')\n\
-    def do_POST(self):\n\
-        self._take()\n\
-    def do_GET(self):\n\
-        self._take()\n\
-    def do_PUT(self):\n\
-        self._take()\n\
-    def log_message(self, *args):\n\
-        pass\n\
-HTTPServer(('0.0.0.0', 8080), H).serve_forever()\n";
+const SINK_SCRIPT: &str = r#"from http.server import BaseHTTPRequestHandler, HTTPServer
+import gzip
+class H(BaseHTTPRequestHandler):
+    def _take(self):
+        n = int(self.headers.get('Content-Length', 0) or 0)
+        body = self.rfile.read(n) if n else b''
+        if body[:2] == b'\x1f\x8b':
+            try:
+                body = gzip.decompress(body)
+            except Exception:
+                pass
+        text = body.decode('utf-8', 'replace')
+        target = self.headers.get('X-Amz-Target', '')
+        print('SINKPOST ' + self.path + ' target=' + target + ' body=' + text[:2000], flush=True)
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(b'{}')
+    def do_POST(self):
+        self._take()
+    def do_GET(self):
+        self._take()
+    def do_PUT(self):
+        self._take()
+    def log_message(self, *args):
+        pass
+"#;
 
 /// What the sink on node B has logged so far.
 async fn sink_log(env: &Env) -> String {
@@ -157,6 +156,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }),
         )
         .await?;
+        // Node B runs the compose standalone: it is not joined to the
+        // panel host's swarm, and a raw compose needs no proxy on it.
+        let patched = api
+            .patch(&format!("servers/{}", server.id), json!({ "runtime_target": "standalone" }))
+            .await?;
+        env.eq("node B runs on the standalone runtime", &patched.code(), &200);
         let project = project(env, &api, "drains").await?;
         let stack = env.need_id(
             "compose id",

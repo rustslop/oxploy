@@ -106,10 +106,28 @@ fn visitor_requests(summary: &Value, visitor: &str) -> i64 {
 /// The default gateway of the Docker-in-Docker host: the address its
 /// containers see as the peer of a published-port request.
 async fn gateway_of(env: &Env) -> Option<String> {
-    let ran = env.exec_in("dind", &[], &["ip", "route"]).await.ok()?;
+    if let Ok(ran) = env.exec_in("dind", &[], &["ip", "route"]).await {
+        let found = ran.stdout.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            if words.next() == Some("default") { words.nth(1) } else { None }.map(str::to_owned)
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    // Without `ip`: the gateway is the little-endian hex word of the
+    // default route in /proc/net/route.
+    let ran = env.exec_in("dind", &[], &["cat", "/proc/net/route"]).await.ok()?;
     ran.stdout.lines().find_map(|line| {
-        let mut words = line.split_whitespace();
-        if words.next() == Some("default") { words.nth(1) } else { None }.map(str::to_owned)
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 3 || fields[1] != "00000000" {
+            return None;
+        }
+        let hex = fields[2];
+        let bytes: Vec<u8> = (0..4)
+            .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok())
+            .collect::<Option<Vec<u8>>>()?;
+        Some(format!("{}.{}.{}.{}", bytes[3], bytes[2], bytes[1], bytes[0]))
     })
 }
 

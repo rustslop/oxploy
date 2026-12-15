@@ -26,25 +26,24 @@ const API_KEY: &str = "test-otlp-key-1234";
 
 /// The sink script, as in `log_drains`: one line per POST, never a header
 /// value.
-const SINK_SCRIPT: &str = "\
-from http.server import BaseHTTPRequestHandler, HTTPServer\n\
-class H(BaseHTTPRequestHandler):\n\
-    def _take(self):\n\
-        n = int(self.headers.get('Content-Length', 0) or 0)\n\
-        if n:\n\
-            self.rfile.read(n)\n\
-        print('SINKPOST ' + self.path + ' len=' + str(n), flush=True)\n\
-        self.send_response(200)\n\
-        self.send_header('Content-Type', 'application/json')\n\
-        self.end_headers()\n\
-        self.wfile.write(b'{}')\n\
-    def do_POST(self):\n\
-        self._take()\n\
-    def do_GET(self):\n\
-        self._take()\n\
-    def log_message(self, *args):\n\
-        pass\n\
-HTTPServer(('0.0.0.0', 8080), H).serve_forever()\n";
+const SINK_SCRIPT: &str = r#"from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def _take(self):
+        n = int(self.headers.get('Content-Length', 0) or 0)
+        if n:
+            self.rfile.read(n)
+        print('SINKPOST ' + self.path + ' len=' + str(n), flush=True)
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(b'{}')
+    def do_POST(self):
+        self._take()
+    def do_GET(self):
+        self._take()
+    def log_message(self, *args):
+        pass
+"#;
 
 /// What the sink on node B has logged so far.
 async fn sink_log(env: &Env) -> String {
@@ -142,9 +141,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // node B from the runner host, so the test may honestly answer
         // failure there; what proves the endpoint is the collector's
         // POST below. The test must answer either way.
-        env.is("a connection test before saving answers", tested["success"].is_boolean(), || {
-            format!("the test answered {tested}")
-        });
+        env.is(
+            "a connection test before saving answers",
+            tested["success"].is_boolean()
+                || tested["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("connection test failed")),
+            || format!("the test answered {tested}"),
+        );
 
         let created = api
             .post(

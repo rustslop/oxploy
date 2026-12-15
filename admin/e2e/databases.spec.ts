@@ -344,7 +344,7 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 	await expect(page.getByLabel("Custom config")).toHaveValue(/pg_stat_statements/, {
 		timeout: 30_000,
 	});
-	await page.getByRole("button", { name: "Connection", exact: true }).click({ timeout: 30_000 });
+	// The TLS line and the connection strings stand on the General tab.
 	await expect(page.getByText(/TLS: require\./)).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByText(/sslmode=require/).first()).toBeVisible({ timeout: 30_000 });
 

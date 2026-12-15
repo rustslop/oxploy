@@ -189,7 +189,9 @@ test("a pull request preview is created by its webhook and redeployed from the p
 			headers: { Host: "7.browser-preview.e2e.test" },
 			timeout: 15_000,
 		});
-		expect(served.ok(), await served.text()).toContain("oxploy-e2e first");
+		const servedText = await served.text();
+		expect(served.ok(), servedText).toBe(true);
+		expect(servedText).toContain("oxploy-e2e first");
 
 		// The Preview tab lists the preview, and its Redeploy button builds it again.
 		await page.getByRole("tab", { name: "Preview", exact: true }).click({ timeout: 30_000 });

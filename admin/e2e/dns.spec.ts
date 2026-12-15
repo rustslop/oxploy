@@ -70,8 +70,11 @@ test("a domain added from the page gets its record made at the fake provider", a
 	const providers = await page.request.get(stack.url + "/api/v1/dns-providers", {
 		timeout: 30_000,
 	});
-	const providerRows = (await providers.json()) as { data?: { id: string; name: string }[] };
-	const provider = (providerRows.data ?? []).find((row) => row.name === "E2E Cloudflare");
+	const providerBody = (await providers.json()) as
+		| { id: string; name: string }[]
+		| { data?: { id: string; name: string }[] };
+	const providerRows = Array.isArray(providerBody) ? providerBody : (providerBody.data ?? []);
+	const provider = providerRows.find((row) => row.name === "E2E Cloudflare");
 	expect(provider, "the provider is listed").toBeTruthy();
 	const overview = await page.request.get(
 		stack.url + "/api/v1/dns-providers/" + provider!.id + "/managed-dns",

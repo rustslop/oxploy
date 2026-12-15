@@ -93,9 +93,23 @@ test("Branding uploads and removes a logo, and a reset restores the panel look",
 	await page.getByRole("button", { name: "Reset all branding" }).click();
 	await page.getByLabel("Type reset to confirm").fill("reset");
 	await page.getByRole("button", { name: "Reset branding" }).click();
-	await expect.poll(async () => (await publicBranding()).app_name, { timeout: 30_000 }).toBe("Oxploy");
-	await expect.poll(async () => (await publicBranding()).logo_url, { timeout: 30_000 }).toBeNull();
-	await expect.poll(async () => (await publicBranding()).configured, { timeout: 30_000 }).toBe(false);
+	// One healthy read says all three: the name is the default, no
+	// logo stands (absent, as after a reset, reads as none), and nothing is
+	// configured. Requiring the name in the same read keeps an error answer
+	// from passing for a reset.
+	await expect
+		.poll(
+			async () => {
+				const branding = await publicBranding();
+				return (
+					branding.app_name === "Oxploy" &&
+					(branding.logo_url ?? null) === null &&
+					(branding.configured ?? false) === false
+				);
+			},
+			{ timeout: 30_000 },
+		)
+		.toBe(true);
 });
 
 // P17.S27: the panel is moved to a domain through POST /settings/panel-domain and its

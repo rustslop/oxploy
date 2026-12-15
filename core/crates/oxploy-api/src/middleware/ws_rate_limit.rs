@@ -140,7 +140,8 @@ impl Drop for ConnectionGuard {
 pub struct WsConnectionGuard {
     /// The address of the TCP connection, where the server knows it.
     pub peer: Option<IpAddr>,
-    slot: ConnectionGuard,
+    /// The connection slot; held for the socket's life, released on drop.
+    pub slot: ConnectionGuard,
 }
 
 impl FromRequestParts<AppState> for WsConnectionGuard {

@@ -81,6 +81,18 @@ while true; do
     wait "$ssh_pid"
     status=$?
     set -e
+    # A trapped TERM/INT interrupts wait with 128+signal even when ssh itself
+    # exited 0: collect ssh's own status with one more wait when the signal
+    # arrived (wait returns 127 if the child was already reaped).
+    if [ "$status" -gt 128 ]; then
+        set +e
+        wait "$ssh_pid"
+        second=$?
+        set -e
+        if [ "$second" -ne 127 ]; then
+            status=$second
+        fi
+    fi
     if ! kill -0 "$ssh_pid" 2>/dev/null; then
         break
     fi

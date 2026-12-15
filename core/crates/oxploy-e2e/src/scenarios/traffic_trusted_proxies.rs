@@ -75,17 +75,17 @@ fn data_lines(env: &Env, relative: &str) -> Vec<String> {
 /// place): generated lines stamped in a closed hour must stand ahead
 /// of any real line of the still-open hour, or the collector stops at
 /// the real line and never reaches them this pass.
-fn append_lines(env: &Env, relative: &str, lines: &[String]) {
+fn append_lines(env: &Env, relative: &str, lines: &[String]) -> bool {
     use std::io::Write as _;
     let path = env.data_dir().join(relative);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        for line in lines {
-            let _ = writeln!(file, "{line}");
-        }
-    }
+    let mut file = match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    lines.iter().all(|line| writeln!(file, "{line}").is_ok())
 }
 
 /// The traffic summary of an application, as the API answers it now.
@@ -189,6 +189,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             )
             .await?;
         env.eq("the trusted proxy is named", &named.code(), &200);
+        // The log file Traefik made is root-owned (644): open it for
+        // appending from the proxy container's own shell first.
+        let proxy_container = if caddy { "oxploy-caddy" } else { "oxploy-traefik" };
+        let log_path_in_container =
+            if caddy { "/etc/caddy/access.log" } else { "/etc/oxploy/traefik/dynamic/access.log" };
+        let chmodded =
+            env.exec_in(proxy_container, &[], &["chmod", "666", log_path_in_container]).await?;
+        env.is("the access log can be appended to", chmodded.succeeded(), || chmodded.output());
         // Generated lines in a closed hour go in before any real request
         // of the still-open hour (the collector reads in order and stops
         // at the first line of the open hour).
@@ -200,7 +208,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 config.contains("trusted_proxies") && config.contains(&peer),
                 || "the servers block does not name it".to_owned(),
             );
-            append_lines(
+            let _appended = append_lines(
                 env,
                 log_file,
                 &[json!({
@@ -220,7 +228,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 .to_string()],
             );
         } else {
-            append_lines(
+            let _appended = append_lines(
                 env,
                 log_file,
                 &[
@@ -251,6 +259,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 ],
             );
         }
+        let landed = data_lines(env, log_file).iter().any(|line| line.contains("/xff-counted"));
+        env.is("the generated lines landed in the access log", landed, || {
+            "the access log holds no /xff-counted line".to_owned()
+        });
         env.eq("the application answers", &env.wait_route(&app.host(), 200, 15).await, &200);
         let counted = env
             .wait_for(40, Duration::from_secs(3), || async {

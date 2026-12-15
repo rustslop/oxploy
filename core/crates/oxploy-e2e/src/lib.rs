@@ -18,6 +18,7 @@ pub mod api;
 pub mod checks;
 pub mod docker;
 pub mod env;
+pub mod fake_github;
 pub mod git;
 pub mod nodes;
 pub mod releases;

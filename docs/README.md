@@ -25,14 +25,14 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 604 | 412 | 107 | 85 | 68% |
-| Dokploy | 314 | 270 | 39 | 5 | 86% |
-| Coolify | 344 | 266 | 71 | 7 | 77% |
-| Komodo | 84 | 53 | 18 | 13 | 63% |
+| **All reference features** | 604 | 433 | 86 | 85 | 72% |
+| Dokploy | 314 | 276 | 33 | 5 | 88% |
+| Coolify | 344 | 280 | 57 | 7 | 81% |
+| Komodo | 84 | 59 | 12 | 13 | 70% |
 | Pier | 108 | 83 | 6 | 19 | 77% |
-| Temps | 129 | 63 | 8 | 58 | 49% |
-| Ployer | 38 | 34 | 4 | 0 | 89% |
-| Oxploy engineering (O) | 310 | 239 | 68 | 3 | 77% |
+| Temps | 129 | 64 | 7 | 58 | 50% |
+| Ployer | 38 | 35 | 3 | 0 | 92% |
+| Oxploy engineering (O) | 310 | 252 | 55 | 3 | 81% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -45,7 +45,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 33 | 0 | 0 | 100% | 0 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 20 | 0 | 0 | 100% | 0 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 39 | 38 | 1 | 0 | 97% | 8 | P00, P01, P02, P03 |
-| P05 | [Applications and builds](plans/05-applications.md) | 33 | 91 | 50 | 41 | 0 | 55% | 51 | P00, P01, P02, P03, P04, P10 |
+| P05 | [Applications and builds](plans/05-applications.md) | 33 | 91 | 84 | 7 | 0 | 92% | 23 | P00, P01, P02, P03, P04, P10 |
 | P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 56 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P04, P08 |
 | P07 | [Databases](plans/07-databases.md) | 22 | 49 | 13 | 34 | 2 | 27% | 69 | P00, P01, P02, P03, P04, P09 |
 | P08 | [Backups and restore](plans/08-backups.md) | 12 | 30 | 30 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P07, P13 |
@@ -70,7 +70,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 
 Reference units mapped: **2017 of 2017** (708 Dokploy procedures; 311 Coolify route groups, actions, jobs and models; 341 Komodo API requests; 296 Pier routes and modules; 302 Temps crates and route groups; 59 Ployer routes and services). 67 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 313 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 285 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

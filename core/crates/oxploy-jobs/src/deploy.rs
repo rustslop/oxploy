@@ -7639,6 +7639,16 @@ mod tests {
         // the function silently ignores IO errors.
         append_log(&Some("/nonexistent/deeply/nested/path/log.txt".to_owned()), "oops").await;
     }
+    #[test]
+    fn github_https_url_reads_scheme_and_host_with_no_case() {
+        // PRV-024: a custom_git_url differing from https://github.com in
+        // case alone is still a github.com clone URL.
+        assert!(is_github_https_url("https://github.com/org/api.git"));
+        assert!(is_github_https_url("HTTPS://GitHub.com/org/api.git"));
+        assert!(is_github_https_url("https://GITHUB.COM/org/api.git"));
+        assert!(!is_github_https_url("https://gitlab.com/org/api.git"));
+        assert!(!is_github_https_url("git@github.com:org/api.git"));
+    }
 
     // -----------------------------------------------------------------------
     // build_service_spec (P04.S01 verification)

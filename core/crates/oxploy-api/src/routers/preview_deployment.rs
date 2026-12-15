@@ -1015,8 +1015,22 @@ async fn remove_preview_images(ctx: &ServerContext, preview_app_name: &str) {
         }
     };
     for tag in tags {
-        if let Err(e) = ctx.docker().remove_image(&tag).await {
-            tracing::warn!(image = %tag, error = %e, "failed to remove the image of a preview");
+        // A removed Swarm service's tasks take a moment to go, stopped
+        // containers included: removing their image in that window is
+        // refused, so try again while they settle (the same span
+        // `wait_for_preview_containers` allows) instead of leaving the
+        // image behind for good.
+        for attempt in 0..PREVIEW_TASKS_GONE_TRIES {
+            match ctx.docker().remove_image(&tag).await {
+                Ok(_) => break,
+                Err(e) if attempt + 1 < PREVIEW_TASKS_GONE_TRIES => {
+                    tracing::debug!(image = %tag, error = %e, "the image of a preview is not removable yet");
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                }
+                Err(e) => {
+                    tracing::warn!(image = %tag, error = %e, "failed to remove the image of a preview");
+                }
+            }
         }
     }
 }
@@ -1422,5 +1436,23 @@ mod tests {
         assert_eq!(json["preview_id"], "preview-123");
         assert_eq!(json["subdomain"], "pr-42-myapp");
         assert_eq!(json["status"], "created");
+    }
+    #[test]
+    fn github_url_repository_reads_the_host_with_no_case() {
+        // PRV-028: a git URL written with the host in another case names
+        // its repository on github.com as the lower-case one does.
+        for url in [
+            "git@GitHub.com:org/api.git",
+            "git@github.com:org/api.git",
+            "https://GitHub.com/org/api.git",
+            "https://github.com/Org/Api.git",
+        ] {
+            let (owner, repo) =
+                github_url_repository(url).unwrap_or_else(|| panic!("{url} names org/api"));
+            assert!(owner.eq_ignore_ascii_case("org"), "{url}: {owner}");
+            assert!(repo.eq_ignore_ascii_case("api"), "{url}: {repo}");
+        }
+        assert!(github_url_repository("git@GitLab.com:org/api.git").is_none());
+        assert!(github_url_repository("https://github.com/org/api/extra").is_none());
     }
 }

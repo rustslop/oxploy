@@ -4651,6 +4651,7 @@ dependencies = [
  "rand 0.9.5",
  "reqwest",
  "rustix",
+ "rustls",
  "sea-orm",
  "serde",
  "serde_json",

@@ -142,6 +142,17 @@ mod tests {
     }
 
     #[test]
+    fn preset_root_slash_is_the_repository_root() {
+        // The build form writes "/" for the root of the repository, so
+        // detection in "/" answers what detection in "" answers.
+        let root = fixture("root-slash", &[("Dockerfile", "FROM busybox\n")]);
+        let at_root = detect_repo(&root, "/").expect("detected at the root slash");
+        let at_empty = detect_repo(&root, "").expect("detected at the root");
+        cleanup(&root);
+        assert_eq!(at_root, at_empty);
+    }
+
+    #[test]
     fn preset_detects_nextjs_with_npm_commands() {
         let root = fixture(
             "next",

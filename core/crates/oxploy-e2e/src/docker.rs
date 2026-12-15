@@ -20,10 +20,10 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     AttachContainerOptionsBuilder, BuildImageOptionsBuilder, CreateContainerOptionsBuilder,
-    CreateImageOptionsBuilder, InspectContainerOptions, ListContainersOptionsBuilder,
-    ListImagesOptionsBuilder, ListNetworksOptionsBuilder, ListServicesOptionsBuilder,
-    ListTasksOptionsBuilder, ListVolumesOptionsBuilder, LogsOptionsBuilder,
-    RemoveContainerOptionsBuilder,
+    CreateImageOptionsBuilder, InspectContainerOptions, InspectNetworkOptions,
+    ListContainersOptionsBuilder, ListImagesOptionsBuilder, ListNetworksOptionsBuilder,
+    ListServicesOptionsBuilder, ListTasksOptionsBuilder, ListVolumesOptionsBuilder,
+    LogsOptionsBuilder, RemoveContainerOptionsBuilder, WaitContainerOptionsBuilder,
 };
 use futures_util::StreamExt;
 
@@ -564,6 +564,66 @@ pub async fn run_once(
     run
 }
 
+/// Run a privileged one-off container and report whether it exited 0.
+///
+/// For registrations that must reach the kernel a daemon shares with
+/// its containers (binfmt registration is kernel-global).
+///
+/// # Errors
+///
+/// When the image cannot be pulled, or the container cannot run.
+pub async fn run_privileged_once(
+    docker: &Docker,
+    image: &str,
+    cmd: &[&str],
+) -> Result<(bool, String), E2eError> {
+    ensure_image(docker, image).await?;
+    let config = ContainerCreateBody {
+        image: Some(image.to_owned()),
+        cmd: Some(cmd.iter().map(|arg| (*arg).to_owned()).collect()),
+        host_config: Some(HostConfig { privileged: Some(true), ..HostConfig::default() }),
+        ..ContainerCreateBody::default()
+    };
+    let created = docker.create_container(None, config).await?;
+    let attached = docker
+        .attach_container(
+            &created.id,
+            Some(
+                AttachContainerOptionsBuilder::default()
+                    .stdout(true)
+                    .stderr(true)
+                    .stream(true)
+                    .logs(true)
+                    .build(),
+            ),
+        )
+        .await;
+    let run: Result<(i64, String), E2eError> = async {
+        let mut stream = attached?.output;
+        docker
+            .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
+            .await?;
+        let mut output = String::new();
+        while let Some(chunk) = stream.next().await {
+            output.push_str(&chunk?.to_string());
+        }
+        let options = WaitContainerOptionsBuilder::default().condition("not-running").build();
+        let mut wait_stream = docker.wait_container(&created.id, Some(options));
+        let exit_code = match wait_stream.next().await {
+            Some(Ok(resp)) => resp.status_code,
+            _ => -1,
+        };
+        Ok((exit_code, output))
+    }
+    .await;
+    let _ = docker
+        .remove_container(
+            &created.id,
+            Some(RemoveContainerOptionsBuilder::default().force(true).build()),
+        )
+        .await;
+    run.map(|(code, output)| (code == 0, output))
+}
 /// One task of a service, as `docker service ps` lists it.
 #[derive(Debug, Clone)]
 pub struct TaskLine {
@@ -1282,6 +1342,55 @@ pub async fn create_service(docker: &Docker, name: &str, image: &str) -> Result<
 /// When the daemon cannot be asked.
 pub async fn daemon_version(docker: &Docker) -> Result<String, E2eError> {
     Ok(docker.version().await?.version.unwrap_or_default())
+}
+
+/// Start a throwaway registry (`registry:2`) on `docker`, published on all
+/// interfaces.
+///
+/// Says its published port and the default bridge's gateway address: the
+/// loopback port for a process on this host, the gateway for a daemon in
+/// a sibling container (the DinD host pushing to it).
+///
+/// # Errors
+///
+/// When the image cannot be pulled, the container cannot start, or the
+/// bridge gateway cannot be read.
+pub async fn start_registry(docker: &Docker, run_id: &str) -> Result<(u16, String), E2eError> {
+    ensure_image(docker, "registry:2").await?;
+    let name = format!("oxploy-e2e-{run_id}-registry");
+    let bindings: HashMap<String, Option<Vec<PortBinding>>> = HashMap::from([(
+        "5000/tcp".to_owned(),
+        Some(vec![PortBinding {
+            host_ip: Some("0.0.0.0".to_owned()),
+            host_port: Some(String::new()),
+        }]),
+    )]);
+    let config = ContainerCreateBody {
+        image: Some("registry:2".to_owned()),
+        labels: Some(HashMap::from([(RUN_LABEL.to_owned(), run_id.to_owned())])),
+        host_config: Some(HostConfig { port_bindings: Some(bindings), ..HostConfig::default() }),
+        ..ContainerCreateBody::default()
+    };
+    let options = CreateContainerOptionsBuilder::default().name(&name).build();
+    let created = docker.create_container(Some(options), config).await?;
+    docker
+        .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
+        .await?;
+    let settings = network_settings(docker, &created.id).await?;
+    let port = published_port(&settings, 5000).map_or(0, |addr| addr.port());
+    let networks =
+        docker.list_networks(Some(ListNetworksOptionsBuilder::default().build())).await?;
+    let bridge = networks.iter().find(|network| network.name.as_deref() == Some("bridge"));
+    let gateway = bridge
+        .and_then(|network| network.id.as_deref())
+        .ok_or_else(|| E2eError::Other("the host daemon reports no bridge network".to_owned()))?;
+    let inspected = docker.inspect_network(gateway, None::<InspectNetworkOptions>).await?;
+    let gateway_ip = inspected
+        .ipam
+        .and_then(|ipam| ipam.config)
+        .and_then(|configs| configs.into_iter().find_map(|config| config.gateway))
+        .ok_or_else(|| E2eError::Other("the bridge network names no gateway".to_owned()))?;
+    Ok((port, gateway_ip))
 }
 
 #[cfg(test)]

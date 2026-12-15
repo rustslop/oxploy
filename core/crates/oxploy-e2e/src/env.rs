@@ -23,6 +23,7 @@ use crate::api::{
 };
 use crate::checks::{Bug, Checks};
 use crate::docker::{ContainerExit, ExecResult, ServiceDetails, Throwaway};
+use crate::fake_github::FakeGitHub;
 use crate::git::{GitRepo, GitServer};
 use crate::nodes::{Node, Placement, RemoteNode, RemoteServer, Topology};
 use crate::nodes::{REMOTE_ROLE, SSH_PORT, SSH_USER, SSHD_LOG};
@@ -358,6 +359,8 @@ pub struct Env {
     sink: Option<Sink>,
     git: Option<GitServer>,
     releases: Option<Releases>,
+
+    github_fake: Option<FakeGitHub>,
     repos: HashMap<String, Arc<GitRepo>>,
     server: Option<Child>,
     admin: Option<ApiClient>,
@@ -372,6 +375,15 @@ pub struct Env {
     admin_password: String,
     data_key: String,
     secret: String,
+}
+
+/// Where a run's throwaway registry is reached from, per side.
+#[derive(Debug, Clone)]
+pub struct RegistryRef {
+    /// `127.0.0.1:{port}` for a process on this host.
+    pub loopback: String,
+    /// `{bridge gateway}:{port}` for the daemon in DinD.
+    pub gateway: String,
 }
 
 impl Env {
@@ -409,6 +421,7 @@ impl Env {
             sink: None,
             git: None,
             releases: None,
+            github_fake: None,
             repos: HashMap::new(),
             server: None,
             admin: None,
@@ -633,8 +646,33 @@ impl Env {
         self.git_url_of(crate::git::DOCKERFILE_REPO)
     }
 
+    /// Start a throwaway registry on the host daemon and say where it is
+    /// reached from: `loopback` by a process on this host (the server under
+    /// test, for digest reads), `gateway` by the daemon in DinD (for pushes
+    /// and pulls, which the daemon does itself).
+    pub async fn start_registry_gateway(&self) -> Result<RegistryRef, Failure> {
+        let (port, gateway_ip) = crate::docker::start_registry(self.host()?, &self.run_id)
+            .await
+            .map_err(Failure::from)?;
+        Ok(RegistryRef {
+            loopback: format!("127.0.0.1:{port}"),
+            gateway: format!("{gateway_ip}:{port}"),
+        })
+    }
+
     /// Where the server under test clones the repository `name` from.
     #[must_use]
+    /// The fake GitHub of this run, when it started.
+    pub fn fake_github(&self) -> Option<&FakeGitHub> {
+        self.github_fake.as_ref()
+    }
+
+    /// Where an App account names the fake GitHub as its API.
+    #[must_use]
+    pub fn fake_github_url(&self) -> String {
+        self.github_fake.as_ref().map_or_else(String::new, FakeGitHub::url)
+    }
+
     /// Where the server under test clones the repository `name` from.
     pub fn git_url_of(&self, name: &str) -> String {
         self.git.as_ref().map_or_else(String::new, |git| git.url(name))
@@ -1321,11 +1359,13 @@ impl Env {
                 // An empty value switches TLS off: the daemon answers on 2375, on loopback only.
                 env: vec!["DOCKER_TLS_CERTDIR=".to_owned()],
                 // Private bridge registries (the build-server scenario's local
-                // registry on a bridge network) are plain HTTP: a daemon that
-                // refuses them could never pull from a local registry at all.
+                // registry on a bridge network) and loopback registries are plain
+                // HTTP: a daemon that refuses them could never pull from a local
+                // registry at all.
                 cmd: vec![
                     "/usr/local/bin/dockerd-entrypoint.sh".to_owned(),
                     "--tls=false".to_owned(),
+                    "--insecure-registry=127.0.0.0/8".to_owned(),
                     "--insecure-registry=172.16.0.0/12".to_owned(),
                     "--insecure-registry=10.0.0.0/8".to_owned(),
                     "--insecure-registry=192.168.0.0/16".to_owned(),
@@ -1911,6 +1951,16 @@ impl Env {
                 )?),
             ),
             (
+                crate::git::COMMIT_REPO,
+                Arc::new(GitRepo::write(
+                    &self.work_dir.join(crate::git::COMMIT_REPO),
+                    &[
+                        (crate::git::PAGE, crate::git::FIRST_PAGE),
+                        ("Dockerfile", crate::git::COMMIT_DOCKERFILE),
+                    ],
+                )?),
+            ),
+            (
                 crate::git::ENVFLAGS_REPO,
                 Arc::new(GitRepo::write(
                     &self.work_dir.join(crate::git::ENVFLAGS_REPO),
@@ -1940,6 +1990,7 @@ impl Env {
         let repos = self.sample_repos()?;
         self.repos = repos.iter().map(|(name, repo)| ((*name).to_owned(), repo.clone())).collect();
         self.git = Some(GitServer::start(&repos).await?);
+        self.github_fake = Some(FakeGitHub::start().await?);
         self.sink = Some(Sink::start().await?);
         self.releases = Some(Releases::start().await?);
         Ok(())
@@ -2402,6 +2453,9 @@ impl Env {
         }
         if let Some(git) = self.git.take() {
             git.stop().await;
+        }
+        if let Some(fake) = self.github_fake.take() {
+            fake.stop().await;
         }
         if let Some(sink) = self.sink.take() {
             sink.stop().await;

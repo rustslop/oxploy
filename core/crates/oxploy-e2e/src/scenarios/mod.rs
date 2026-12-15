@@ -131,6 +131,24 @@ pub mod volume_backup_restore;
 pub mod volume_backup_schedule;
 pub mod webserver_restore_logs;
 
+pub mod app_build_options;
+pub mod app_github_deploy;
+pub mod app_github_patch_repo;
+pub mod build_resource;
+pub mod image_auto_update;
+pub mod preview_deploy_log_path;
+pub mod preview_fork_blocked;
+pub mod preview_fork_head;
+pub mod preview_fork_manual;
+pub mod preview_git_source_branch;
+pub mod preview_git_source_closed;
+pub mod preview_git_source_webhook;
+pub mod preview_lifecycle;
+pub mod preview_public_no_mounts;
+pub mod preview_public_no_secrets;
+pub mod preview_status_own;
+pub mod preview_teardown_race;
+pub mod two_node_resource_move;
 use crate::runner::Scenario;
 
 /// Every scenario, in the order `just e2e` runs them.
@@ -752,6 +770,97 @@ pub fn all() -> Vec<Scenario> {
             "Rotation keeps the keep count of dumps with their keys, over a thousand-file folder too",
             backup_rotation::run,
         ),
+        Scenario::runnable(
+            "app_build_options",
+            "Inline Dockerfile, command overrides, custom nginx validated, source commit and debug output, each by its effect",
+            app_build_options::run,
+        ),
+        Scenario::runnable(
+            "preview_lifecycle",
+            "Open, push and close a pull request: build, rebuild under one preview, zero leftovers",
+            preview_lifecycle::run,
+        ),
+        Scenario::runnable(
+            "preview_fork_blocked",
+            "A non-collaborator fork PR gets no preview and a blocked comment",
+            preview_fork_blocked::run,
+        ),
+        Scenario::runnable(
+            "preview_deploy_log_path",
+            "A webhook preview log stands in the data dir",
+            preview_deploy_log_path::run,
+        ),
+        Scenario::runnable(
+            "app_github_patch_repo",
+            "A private GitHub app is read through its App token",
+            app_github_patch_repo::run,
+        ),
+        Scenario::runnable(
+            "app_github_deploy",
+            "A private GitHub app deploys through its App token",
+            app_github_deploy::run,
+        ),
+        Scenario::runnable(
+            "preview_fork_head",
+            "A collaborator fork preview builds from the pull request head",
+            preview_fork_head::run,
+        ),
+        Scenario::runnable(
+            "preview_public_no_secrets",
+            "A public fork preview holds no production env",
+            preview_public_no_secrets::run,
+        ),
+        Scenario::runnable(
+            "preview_teardown_race",
+            "A preview torn down mid-build leaves nothing behind",
+            preview_teardown_race::run,
+        ),
+        Scenario::runnable(
+            "preview_fork_manual",
+            "A fork preview made by hand builds the head GitHub names",
+            preview_fork_manual::run,
+        ),
+        Scenario::runnable(
+            "preview_public_no_mounts",
+            "A public preview mounts none of the application mounts",
+            preview_public_no_mounts::run,
+        ),
+        Scenario::runnable(
+            "preview_status_own",
+            "A failed preview leaves the application status alone",
+            preview_status_own::run,
+        ),
+        Scenario::runnable(
+            "preview_git_source_branch",
+            "A git-source preview redeploys on its own branch",
+            preview_git_source_branch::run,
+        ),
+        Scenario::runnable(
+            "preview_git_source_closed",
+            "A closed pull request tears down git-source previews",
+            preview_git_source_closed::run,
+        ),
+        Scenario::waiting(
+            "preview_git_source_webhook",
+            "A PR webhook queues a preview of a github.com git-source app through its account",
+            "P05.S29",
+            preview_git_source_webhook::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_resource_move",
+            "An application with volume data moves from node A to node B, a cancelled move leaves the source working",
+            two_node_resource_move::run,
+        ),
+        Scenario::runnable(
+            "build_resource",
+            "A multi-platform build pushes a manifest list, versions increment, stats count runs",
+            build_resource::run,
+        ),
+        Scenario::runnable(
+            "image_auto_update",
+            "A new digest redeploys in redeploy mode and only alerts in notify mode",
+            image_auto_update::run,
+        ),
     ]
 }
 
@@ -778,7 +887,7 @@ mod tests {
     ];
 
     /// The step each scenario waits for. Every other one must pass today.
-    const WAITS_FOR: [(&str, &str); 0] = [];
+    const WAITS_FOR: [(&str, &str); 1] = [("preview_git_source_webhook", "P05.S29")];
 
     fn repo_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -927,6 +1036,24 @@ mod tests {
         expected.push("backup_restore_newest");
         expected.push("backup_restore_postgis");
         expected.push("backup_rotation");
+        expected.push("app_build_options");
+        expected.push("preview_lifecycle");
+        expected.push("preview_fork_blocked");
+        expected.push("preview_deploy_log_path");
+        expected.push("app_github_patch_repo");
+        expected.push("app_github_deploy");
+        expected.push("preview_fork_head");
+        expected.push("preview_public_no_secrets");
+        expected.push("preview_teardown_race");
+        expected.push("preview_fork_manual");
+        expected.push("preview_public_no_mounts");
+        expected.push("preview_status_own");
+        expected.push("preview_git_source_branch");
+        expected.push("preview_git_source_closed");
+        expected.push("preview_git_source_webhook");
+        expected.push("two_node_resource_move");
+        expected.push("build_resource");
+        expected.push("image_auto_update");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

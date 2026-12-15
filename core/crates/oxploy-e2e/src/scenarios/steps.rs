@@ -1890,6 +1890,331 @@ pub async fn volume_file_sha(env: &Env, name: &str) -> Result<String, Failure> {
     Ok(result.stdout.split_whitespace().next().unwrap_or_default().to_owned())
 }
 
+/// The webhook secret every fake-GitHub account of the scenarios is made with.
+pub const GITHUB_WEBHOOK_SECRET: &str = "fake-github-webhook-secret";
+
+/// Make a GitHub App account on the fake GitHub and return its `github_id`.
+///
+/// A git provider row, then its account naming the fake as the App's
+/// GitHub, with a fresh RSA key the runner generated (the server signs
+/// installation-token requests with it; the fake accepts any JWT and
+/// mints by installation id).
+pub async fn github_account(
+    env: &Env,
+    api: &ApiClient,
+    name: &str,
+    installation: &str,
+) -> Result<String, Failure> {
+    let organizations = api.organizations().await.map_err(Failure::from)?;
+    let organization = organizations.data.first().map_or_else(String::new, |org| org.id.clone());
+    let members = api.members(&organization).await.map_err(Failure::from)?;
+    let user_id = members.first().map_or_else(String::new, |member| member.user_id.clone());
+    let provider = api
+        .post(
+            "git-providers",
+            serde_json::json!({ "name": name, "provider_type": "github", "organization_id": organization, "user_id": user_id }),
+        )
+        .await.map_err(Failure::from)?;
+    accepted("create the git provider", &provider)?;
+    let provider: serde_json::Value = provider.decode().map_err(Failure::from)?;
+    let provider_id =
+        provider.get("id").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+    let key_path = std::env::temp_dir().join(format!(
+        "oxploy-fake-gh-{}-{}",
+        std::process::id(),
+        ulid::Ulid::new()
+    ));
+    let generated = std::process::Command::new("ssh-keygen")
+        .args(["-t", "rsa", "-b", "2048", "-m", "PEM", "-f"])
+        .arg(&key_path)
+        .args(["-N", "", "-q"])
+        .status();
+    let pem = std::fs::read_to_string(&key_path).map_err(Failure::from);
+    let _ = std::fs::remove_file(&key_path);
+    let _ = std::fs::remove_file(key_path.with_extension("pub"));
+    let _ = generated;
+    let pem = pem?;
+    let account = api
+        .post(
+            &format!("github/{provider_id}/account"),
+            serde_json::json!({
+                "github_app_id": 424242,
+                "github_installation_id": installation,
+                "github_url": env.fake_github_url(),
+                "github_private_key": pem,
+                "github_webhook_secret": GITHUB_WEBHOOK_SECRET,
+            }),
+        )
+        .await
+        .map_err(Failure::from)?;
+    accepted("create the GitHub account", &account)?;
+    let account: serde_json::Value = account.decode().map_err(Failure::from)?;
+    account
+        .get("github_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Failure::new(format!("the account answer names no github_id: {account}")))
+}
+
+/// The parts of a `pull_request` webhook payload one builder assembles.
+#[derive(Debug, Clone, Copy)]
+pub struct PullEvent<'a> {
+    /// The base URL the repository stands on.
+    pub repo_base: &'a str,
+    /// The action: `opened`, `synchronize`, `closed`.
+    pub action: &'a str,
+    /// The pull request number.
+    pub number: u64,
+    /// Its title.
+    pub title: &'a str,
+    /// The branch of its head.
+    pub head_ref: &'a str,
+    /// The commit of its head.
+    pub head_sha: &'a str,
+    /// The repository its head is in.
+    pub head_full_name: &'a str,
+    /// The branch it is opened against.
+    pub base_ref: &'a str,
+    /// Who opened it, as a login.
+    pub author: &'a str,
+    /// The base repository's owner.
+    pub owner: &'a str,
+    /// The base repository's name.
+    pub repo: &'a str,
+}
+
+/// A `pull_request` webhook payload for `owner/repo`, as GitHub writes it.
+#[must_use]
+pub fn pull_request_event(event: PullEvent<'_>) -> serde_json::Value {
+    let PullEvent {
+        repo_base,
+        action,
+        number,
+        title,
+        head_ref,
+        head_sha,
+        head_full_name,
+        base_ref,
+        author,
+        owner,
+        repo,
+    } = event;
+    let full_name = format!("{owner}/{repo}");
+    let from_fork = !head_full_name.eq_ignore_ascii_case(&full_name);
+    serde_json::json!({
+        "action": action,
+        "number": number,
+        "repository": { "full_name": full_name, "id": 111, "html_url": format!("{repo_base}/{full_name}"), "owner": { "login": owner } },
+        "pull_request": {
+            "number": number,
+            "title": title,
+            "html_url": format!("http://127.0.0.1/{full_name}/pull/{number}"),
+            "head": { "ref": head_ref, "sha": head_sha, "repo": { "full_name": head_full_name, "id": if from_fork { 222 } else { 111 }, "fork": from_fork } },
+            "base": { "ref": base_ref, "repo": { "full_name": full_name, "id": 111, "fork": false } },
+            "user": { "login": author },
+        },
+    })
+}
+
+/// Sign and deliver a GitHub webhook to the server under test, as the App would.
+pub async fn github_webhook(
+    env: &Env,
+    event: &str,
+    payload: &serde_json::Value,
+) -> Result<(u16, String), Failure> {
+    github_webhook_signed(env, GITHUB_WEBHOOK_SECRET, event, payload).await
+}
+
+/// Sign and deliver a GitHub webhook with an explicit secret (an application's
+/// manual webhook secret, for the manual-secret path).
+pub async fn github_webhook_signed(
+    env: &Env,
+    secret: &str,
+    event: &str,
+    payload: &serde_json::Value,
+) -> Result<(u16, String), Failure> {
+    use hmac::{Hmac, Mac as _};
+    use sha2::Sha256;
+    let body = payload.to_string();
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
+        .map_err(|e| Failure::new(format!("the webhook signature cannot be made: {e}")))?;
+    mac.update(body.as_bytes());
+    let signature = hex::encode(mac.finalize().into_bytes());
+    let response = env
+        .http()
+        .post(format!("{}github/webhook", env.api_base()))
+        .header("X-GitHub-Event", event)
+        .header("X-Hub-Signature-256", format!("sha256={signature}"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| Failure::from(E2eError::Http(e)))?;
+    let status = response.status().as_u16();
+    let text = response.text().await.map_err(|e| Failure::from(E2eError::Http(e)))?;
+    Ok((status, text))
+}
+
+/// Create a GitHub-source application naming `github_id` (when it names
+/// one) for `owner/repo` on the given builder, from the fake GitHub.
+pub async fn github_app(
+    api: &ApiClient,
+    project: &str,
+    name: &str,
+    build_type: &str,
+    owner: &str,
+    repo: &str,
+    github_id: Option<&str>,
+) -> Result<App, Failure> {
+    let created = api
+        .post(
+            "applications",
+            serde_json::json!({ "name": name, "project_id": project, "build_type": build_type, "source_type": "github" }),
+        )
+        .await.map_err(Failure::from)?;
+    accepted("create GitHub application", &created)?;
+    let created: serde_json::Value = created.decode().map_err(Failure::from)?;
+    let id = created.get("id").and_then(serde_json::Value::as_str).map(str::to_owned);
+    let Some(id) = id else {
+        return Err(Failure::new(format!("create application answered without an id: {created}")));
+    };
+    let app = App { id, name: name.to_owned() };
+    let mut body = serde_json::json!({ "owner": owner, "repository": repo, "branch": "main", "build_path": "/" });
+    if let Some(github_id) = github_id {
+        body["github_id"] = serde_json::Value::String(github_id.to_owned());
+    }
+    let saved = api
+        .post(&format!("applications/{}/save-github-provider", app.id), body)
+        .await
+        .map_err(Failure::from)?;
+    accepted("save the GitHub source", &saved)?;
+    Ok(app)
+}
+
+/// Turn preview deployments on for an application.
+pub async fn enable_previews(api: &ApiClient, app_id: &str) -> Result<(), Failure> {
+    let patched = api
+        .patch(
+            &format!("applications/{app_id}"),
+            serde_json::json!({ "is_preview_deployments_active": true }),
+        )
+        .await
+        .map_err(Failure::from)?;
+    accepted("enable previews", &patched)
+}
+
+/// The preview deployments of an application, as the API lists them.
+pub async fn previews_of(api: &ApiClient, app_id: &str) -> Vec<serde_json::Value> {
+    let Ok(response) = api.get("preview-deployments?page=1&limit=100").await else {
+        return Vec::new();
+    };
+    let Ok(body) = response.decode::<serde_json::Value>() else { return Vec::new() };
+    body.get("data").and_then(serde_json::Value::as_array).map_or_else(Vec::new, |rows| {
+        rows.iter()
+            .filter(|row| {
+                row.get("application_id").and_then(serde_json::Value::as_str) == Some(app_id)
+            })
+            .cloned()
+            .collect()
+    })
+}
+
+/// The pull request number a preview row names, as a number. The API
+/// writes it as a string (the column is text), so a row may carry
+/// either shape.
+#[must_use]
+pub fn pull_request_number_of(row: &serde_json::Value) -> Option<u64> {
+    row.get("pull_request_number").and_then(|value| {
+        value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse::<u64>().ok()))
+    })
+}
+
+/// Wait until a preview of `app_id` for pull request `number` stands, and
+/// return its row, or an empty object when the rounds ran out.
+pub async fn wait_preview(
+    env: &Env,
+    api: &ApiClient,
+    app_id: &str,
+    number: u64,
+) -> serde_json::Value {
+    for _ in 0..100 {
+        if let Some(row) = previews_of(api, app_id)
+            .await
+            .into_iter()
+            .find(|row| pull_request_number_of(row) == Some(number))
+        {
+            return row;
+        }
+        sleep(std::time::Duration::from_secs(3)).await;
+    }
+    let _ = env;
+    serde_json::Value::Null
+}
+
+/// The host a preview of pull request `number` answers on, over the
+/// application's domain (the default `{{pr_id}}.{{domain}}` template).
+#[must_use]
+pub fn preview_host(domain: &str, number: u64) -> String {
+    format!("{number}.{domain}")
+}
+
+/// Create a registry row naming `gateway` (`host:port`) as its URL and
+/// return its id. The throwaway registry needs no real credentials.
+pub async fn create_registry(
+    api: &ApiClient,
+    name: &str,
+    gateway: &str,
+) -> Result<String, Failure> {
+    let organizations = api.organizations().await.map_err(Failure::from)?;
+    let organization_id = organizations.data.first().map_or_else(String::new, |org| org.id.clone());
+    let created = api
+        .post(
+            "registry",
+            serde_json::json!({
+                "registry_name": name,
+                "username": "e2e",
+                "password": "e2e-pass-1",
+                "registry_url": format!("http://{gateway}"),
+                "registry_type": "self-hosted",
+                "organization_id": organization_id,
+            }),
+        )
+        .await
+        .map_err(Failure::from)?;
+    accepted("create the registry", &created)?;
+    let created: serde_json::Value = created.decode().map_err(Failure::from)?;
+    created
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Failure::new(format!("create registry answered without an id: {created}")))
+}
+
+/// Build `dockerfile` into `tag` with the host's docker CLI and push it.
+pub fn docker_build_push(dir: &std::path::Path, tag: &str) -> Result<(), Failure> {
+    let run = |mut command: std::process::Command| -> Result<(), Failure> {
+        let output = command.output().map_err(Failure::from)?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            let tail: String =
+                detail.chars().rev().take(600).collect::<String>().chars().rev().collect();
+            return Err(Failure::new(format!("docker for {tag} failed: {tail}")));
+        }
+        Ok(())
+    };
+    {
+        let mut command = std::process::Command::new("docker");
+        command.args(["build", "-t", tag]).arg(dir);
+        run(command)?;
+    }
+    {
+        let mut command = std::process::Command::new("docker");
+        command.args(["push", tag]);
+        run(command)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

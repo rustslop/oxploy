@@ -341,7 +341,8 @@ pub fn with_trusted_ips(
             .and_then(|headers| headers.get(&trusted_key))
             .and_then(proxies_listed);
         if trusted.is_empty() {
-            if !previous.is_empty() && listed.as_deref() == Some(previous)
+            if !previous.is_empty()
+                && listed.as_deref() == Some(previous)
                 && let Some(serde_yaml::Value::Mapping(headers)) = point.get_mut(&headers_key)
             {
                 headers.remove(&trusted_key);

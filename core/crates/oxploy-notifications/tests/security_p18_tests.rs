@@ -6,8 +6,6 @@
 //! the dispatcher's default client follows no redirect that could
 //! bounce it to a refused address after construction.
 
-#![allow(clippy::expect_used, clippy::unwrap_used)]
-
 use std::collections::BTreeMap;
 
 use oxploy_notifications::NotificationDispatcher;
@@ -46,15 +44,15 @@ fn security_every_url_sender_refuses_non_http_schemes() {
 
 #[test]
 fn security_url_sender_refusal_never_echoes_the_url() {
-    let error = SlackSender::new(reqwest::Client::new(), METADATA, None::<String>)
-        .expect_err("metadata URL is refused");
-    let text = error.to_string();
-    assert!(!text.contains("169.254"), "refusal names no address: {text}");
-    assert!(!text.contains("security-credentials"), "refusal names no path: {text}");
+    let rendered =
+        format!("{:?}", SlackSender::new(reqwest::Client::new(), METADATA, None::<String>));
+    assert!(rendered.contains("refused"), "the metadata URL is refused: {rendered}");
+    assert!(!rendered.contains("169.254"), "refusal names no address: {rendered}");
+    assert!(!rendered.contains("security-credentials"), "refusal names no path");
 }
 
 #[tokio::test]
-async fn security_dispatcher_does_not_follow_redirect() {
+async fn security_dispatcher_does_not_follow_redirect() -> Result<(), Box<dyn std::error::Error>> {
     let server = MockServer::start().await;
     let target = format!("{}/target", server.uri());
     Mock::given(method("POST"))
@@ -69,13 +67,12 @@ async fn security_dispatcher_does_not_follow_redirect() {
         .await;
 
     let mut dispatcher = NotificationDispatcher::new();
-    dispatcher
-        .register_webhook("hook", format!("{}/hook", server.uri()), BTreeMap::new())
-        .expect("loopback webhook registers");
+    dispatcher.register_webhook("hook", format!("{}/hook", server.uri()), BTreeMap::new())?;
     let message = NotificationMessage::new("title", "body");
     let outcome = dispatcher.send_to(NotificationChannel::Webhook, "hook", &message).await;
     assert!(outcome.is_err(), "a 302 is the sender's HTTP error, not a follow: {outcome:?}");
 
-    let requests = server.received_requests().await.expect("wiremock records requests");
+    let requests = server.received_requests().await.unwrap_or_default();
     assert_eq!(requests.len(), 1, "the redirect target was never requested");
+    Ok(())
 }

@@ -21,9 +21,10 @@
 //! bound (docs/status/threat-model.md), not a per-user quota.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use axum::extract::FromRequestParts;
+use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 
@@ -129,8 +130,18 @@ impl Drop for ConnectionGuard {
 ///
 /// Move the guard into the on_upgrade future so the slot lives as long
 /// as the socket. Over the limit this answers 429 Too Many Requests.
+///
+/// The guard also carries the TCP peer address (the same one
+/// `crate::ws::PeerAddress` extracts for the REST terminal routes),
+/// so a terminal handler whose other extractors already fill its
+/// signature needs no second extractor for the address its
+/// allow-list check reads.
 #[derive(Debug)]
-pub struct WsConnectionGuard(pub ConnectionGuard);
+pub struct WsConnectionGuard {
+    /// The address of the TCP connection, where the server knows it.
+    pub peer: Option<IpAddr>,
+    slot: ConnectionGuard,
+}
 
 impl FromRequestParts<AppState> for WsConnectionGuard {
     type Rejection = StatusCode;
@@ -140,11 +151,12 @@ impl FromRequestParts<AppState> for WsConnectionGuard {
         state: &AppState,
     ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
         let ip = extract_client_ip(parts);
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|ci| ci.0.ip());
         let tracker = state.ws_tracker.clone();
         async move {
             if let Some(guard) = tracker.acquire(&ip) {
                 tracing::debug!(ip = %ip, max = tracker.max_per_ip(), "WebSocket connection allowed");
-                Ok(Self(guard))
+                Ok(Self { peer, slot: guard })
             } else {
                 tracing::warn!(ip = %ip, max = tracker.max_per_ip(), "WebSocket connection rejected: IP at its concurrent connection limit");
                 Err(StatusCode::TOO_MANY_REQUESTS)
@@ -156,9 +168,6 @@ impl FromRequestParts<AppState> for WsConnectionGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{IpAddr, SocketAddr};
-
-    use axum::extract::ConnectInfo;
     use axum::http::Request;
 
     fn parts_with_peer(peer: IpAddr) -> Parts {

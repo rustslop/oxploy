@@ -710,7 +710,6 @@ pub async fn terminal_ws(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
-    PeerAddress(address): PeerAddress,
     Query(query): Query<TerminalQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     // Interactive shell on a remote server — mirror the REST server terminal
@@ -724,8 +723,12 @@ pub async fn terminal_ws(
         None => auth.require_capability(CapabilityResource::Server, Capability::Terminal)?,
     }
     let reauth = WsCredential::from_headers(&headers);
-    let session =
-        Session::new(&auth, Some(query.server_id.clone()), query.container_id.clone(), address);
+    let session = Session::new(
+        &auth,
+        Some(query.server_id.clone()),
+        query.container_id.clone(),
+        ws_guard.peer,
+    );
     check_before_upgrade(&state, &session).await?;
     let connection = TerminalConnection { reauth, session };
     Ok(ws.on_upgrade(move |socket| async move {
@@ -1314,8 +1317,6 @@ pub async fn compose_service_logs_ws(
 /// managed resources; a container that names no server before the upgrade
 /// is checked once its server is found, and the connection then ends with a
 /// close frame. A refusal before the upgrade answers `403` (SRV-020).
-// An extractor per concern: guard, auth, socket, state, headers, peer, path, query.
-#[allow(clippy::too_many_arguments)]
 #[instrument(skip(ws, state, auth, headers))]
 #[utoipa::path(
     get,
@@ -1333,7 +1334,6 @@ pub async fn container_terminal_ws(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
-    PeerAddress(address): PeerAddress,
     Path(container_id): Path<String>,
     Query(query): Query<ContainerTerminalQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -1348,7 +1348,7 @@ pub async fn container_terminal_ws(
             .await?
             .and_then(|owner| owner.server_id),
     };
-    let session = Session::new(&auth, server_id, Some(container_id.clone()), address);
+    let session = Session::new(&auth, server_id, Some(container_id.clone()), ws_guard.peer);
     check_before_upgrade(&state, &session).await?;
     let connection = TerminalConnection { reauth, session };
     Ok(ws.on_upgrade(move |socket| async move {
@@ -1542,7 +1542,6 @@ pub async fn terminal_session_ws(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
-    PeerAddress(address): PeerAddress,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let session = state
@@ -1555,7 +1554,7 @@ pub async fn terminal_session_ws(
         &auth,
         session.server_id().map(str::to_owned),
         session.target().container_id().map(str::to_owned),
-        address,
+        ws_guard.peer,
     )
     .named(Some(session.name().to_owned()));
     check_before_upgrade(&state, &audit).await?;

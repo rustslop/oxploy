@@ -143,8 +143,8 @@ Mitigations:
   and schemes outside http, https, ssh, git and file. The branch is
   validated with the domain branch validator, which now also refuses
   a leading `-` or `.`, a `..` or empty component, and a trailing
-  `/` or `.`. Pinned by `security_git_*` in
-  `core/crates/oxploy-infra/tests/security_p18_tests.rs` (including
+  `/` or `.`. Pinned by `security_git_*` in the test module of
+  `core/crates/oxploy-infra/src/git/operations.rs` (including
   that the `ext::` command does not run, and that a plain local clone
   of a named branch still works). Finding F2.
 - The CLI clone passes `--` before the URL and the branch only as the

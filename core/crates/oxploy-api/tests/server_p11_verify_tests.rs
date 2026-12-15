@@ -3397,7 +3397,11 @@ impl P11dSshMachine {
             "FROM alpine:3.21\nRUN apk add --no-cache openssh-server openssh-client\nRUN ssh-keygen -A\nRUN mkdir -p /root/.ssh && chmod 700 /root/.ssh\nCOPY authorized_keys /root/.ssh/authorized_keys\nRUN chmod 600 /root/.ssh/authorized_keys\nCMD [\"/usr/sbin/sshd\", \"-D\", \"-E\", \"/var/log/sshd.log\", \"-o\", \"PermitRootLogin=prohibit-password\", \"-o\", \"PasswordAuthentication=no\", \"-o\", \"KbdInteractiveAuthentication=no\"]\n"
         };
         std::fs::write(dir.join("Dockerfile"), dockerfile).unwrap();
+        oxploy_test_support::containers::say(&format!("p11d-ssh-machine: building {image}"));
         p11d_run_ok("docker", &["build", "-q", "-t", &image, dir.to_str().unwrap()]);
+        oxploy_test_support::containers::say(&format!(
+            "p11d-ssh-machine: built {image}, starting {name}"
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         let mut run_args: Vec<&str> = vec!["run", "-d", "--name", &name, "-p", "127.0.0.1::22"];
         if with_dockerd {
@@ -3448,6 +3452,36 @@ impl Drop for P11dSshMachine {
     }
 }
 
+/// Run this test binary again as a child (the marker env names which
+/// body it runs), live on this process's stdout so a failure or a hang
+/// is readable in the log as it happens, killed after `timeout_secs` so
+/// a stuck child fails this test instead of the whole job.
+fn p11d_run_child(test_name: &str, envs: &[(&str, &str)], timeout_secs: u64) {
+    let exe = std::env::current_exe().unwrap();
+    let mut command = std::process::Command::new(exe);
+    command.args([test_name, "--exact", "--nocapture"]);
+    for (name, value) in envs {
+        command.env(name, value);
+    }
+    let mut child = command.spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    loop {
+        match child.try_wait().unwrap() {
+            Some(status) => {
+                assert!(status.success(), "the {test_name} child process failed with {status}");
+                return;
+            }
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                panic!(
+                    "the {test_name} child process timed out after {timeout_secs}s and was killed"
+                );
+            }
+            None => std::thread::sleep(std::time::Duration::from_secs(2)),
+        }
+    }
+}
+
 /// Point a test state's data directory at `dir` (state creation itself is
 /// `state()`'s, whose key setup the child then replaces like the cloud
 /// child's).
@@ -3482,18 +3516,16 @@ async fn server_transfer_between_two_instances_moves_the_bundle() {
         .to_string_lossy()
         .into_owned();
     std::fs::create_dir_all(&base).unwrap();
-    let exe = std::env::current_exe().unwrap();
-    let output = std::process::Command::new(exe)
-        .args(["server_transfer_between_two_instances_moves_the_bundle", "--exact", "--nocapture"])
-        .env("P11D_TRANSFER_CHILD", "1")
-        .env("OXPLOY_DATA_DIR", &base)
-        .env("OXPLOY_DATA_KEY", P11C_DATA_KEY)
-        .output()
-        .unwrap();
+    p11d_run_child(
+        "server_transfer_between_two_instances_moves_the_bundle",
+        &[
+            ("P11D_TRANSFER_CHILD", "1"),
+            ("OXPLOY_DATA_DIR", &base),
+            ("OXPLOY_DATA_KEY", P11C_DATA_KEY),
+        ],
+        600,
+    );
     let _ = std::fs::remove_dir_all(&base);
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(output.status.success(), "the transfer child process failed:\n{stdout}\n{stderr}");
 }
 
 async fn p11d_transfer_body() {
@@ -3501,6 +3533,10 @@ async fn p11d_transfer_body() {
     let base = std::env::var("OXPLOY_DATA_DIR").unwrap();
     let (key_dir, private_pem, public_line) = p11d_make_keypair();
     let machine = P11dSshMachine::start(public_line.trim(), false);
+    oxploy_test_support::containers::say(&format!(
+        "p11d-transfer: SSH machine {} up on port {}",
+        machine.name, machine.port
+    ));
     // A process on the server that must survive the transfer untouched.
     let started =
         machine.exec("sleep 300 >/dev/null 2>&1 & echo $! > /tmp/p11d-app.pid; echo started");
@@ -3624,6 +3660,7 @@ async fn p11d_transfer_body() {
     .unwrap_or_else(|_| panic!("the transfer job timed out"))
     .unwrap_or_else(|error| panic!("the transfer job failed: {error}"));
     assert!(outcome.own_key_removed, "the outcome says the source key was taken out");
+    oxploy_test_support::containers::say("p11d-transfer: job done, checking both instances");
 
     // The target holds the server and its application, claimed, reached
     // with the key it made in the check.
@@ -3766,23 +3803,17 @@ async fn cloud_hetzner_provisioning_reaches_ready_on_an_ssh_machine() {
         .to_string_lossy()
         .into_owned();
     std::fs::create_dir_all(&base_dir).unwrap();
-    let exe = std::env::current_exe().unwrap();
-    let output = std::process::Command::new(exe)
-        .args([
-            "cloud_hetzner_provisioning_reaches_ready_on_an_ssh_machine",
-            "--exact",
-            "--nocapture",
-        ])
-        .env("P11D_CLOUD_READY_CHILD", "1")
-        .env("OXPLOY_HETZNER_API_BASE", &base)
-        .env("OXPLOY_DATA_DIR", &base_dir)
-        .env("OXPLOY_DATA_KEY", P11C_DATA_KEY)
-        .output()
-        .unwrap();
+    p11d_run_child(
+        "cloud_hetzner_provisioning_reaches_ready_on_an_ssh_machine",
+        &[
+            ("P11D_CLOUD_READY_CHILD", "1"),
+            ("OXPLOY_HETZNER_API_BASE", &base),
+            ("OXPLOY_DATA_DIR", &base_dir),
+            ("OXPLOY_DATA_KEY", P11C_DATA_KEY),
+        ],
+        1500,
+    );
     let _ = std::fs::remove_dir_all(&base_dir);
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    assert!(output.status.success(), "the cloud-ready child process failed:\n{stdout}\n{stderr}");
 }
 
 async fn p11d_cloud_ready_body() {
@@ -3795,6 +3826,10 @@ async fn p11d_cloud_ready_body() {
     });
     let (key_dir, private_pem, public_line) = p11d_make_keypair();
     let machine = P11dSshMachine::start(public_line.trim(), true);
+    oxploy_test_support::containers::say(&format!(
+        "p11d-cloud: SSH machine {} up on port {}",
+        machine.name, machine.port
+    ));
     {
         use sea_orm::ActiveModelTrait;
         oxploy_infra::db::entities::ssh_key::ActiveModel {
@@ -3846,6 +3881,7 @@ async fn p11d_cloud_ready_body() {
     .await
     .unwrap_or_else(|_| panic!("the cloud provision job timed out"))
     .unwrap_or_else(|error| panic!("the cloud provision job failed: {error}"));
+    oxploy_test_support::containers::say("p11d-cloud: provision job finished");
     assert_eq!(outcome.cloud_server_id, "42");
     assert_eq!(outcome.ip_address, "127.0.0.1");
     let row = oxploy_infra::db::entities::server::Entity::find_by_id(server_id.clone())

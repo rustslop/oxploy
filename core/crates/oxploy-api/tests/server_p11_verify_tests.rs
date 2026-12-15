@@ -1095,6 +1095,11 @@ async fn volume_file_browser_round_trips_into_a_mounted_container() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "a symlink out of the volume must be 400: {body}");
+    // Reading a directory instead of a file is the helper's wrong-kind exit:
+    // a field error, not a server error.
+    let (status, body) =
+        call(&state, "GET", &format!("/docker/volumes/{volume}/file?path=/&server_id=local")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "reading a directory must be 422: {body}");
 
     // Traversal and relative paths are refused.
     let (status, body) = call_json(
@@ -1576,7 +1581,12 @@ async fn cloud_api_against_a_fake_hetzner_full_create_segment_and_status_sync() 
             status: 200,
             body: json!({"images": [{"name": "ubuntu-24.04", "os_flavor": "ubuntu", "os_version": "24.04"}]}),
         },
-        FakeRoute { method: "GET", path: "/ssh_keys", status: 200, body: json!({"ssh_keys": []}) },
+        FakeRoute {
+            method: "GET",
+            path: "/ssh_keys",
+            status: 200,
+            body: json!({"ssh_keys": [{"id": 7, "name": "oxploy", "public_key": "ssh-ed25519 AAAAC3test"}]}),
+        },
         FakeRoute {
             method: "POST",
             path: "/ssh_keys",
@@ -1683,7 +1693,7 @@ async fn cloud_api_fake_hetzner_body(base: &str) {
         (format!("/cloud-providers/tokens/{token_id}/regions"), "fsn1"),
         (format!("/cloud-providers/tokens/{token_id}/sizes?region=fsn1"), "cx22"),
         (format!("/cloud-providers/tokens/{token_id}/images"), "ubuntu-24.04"),
-        (format!("/cloud-providers/tokens/{token_id}/ssh-keys"), "ssh-keys"),
+        (format!("/cloud-providers/tokens/{token_id}/ssh-keys"), "oxploy"),
     ] {
         let (status, body) = call(&state, "GET", &uri).await;
         assert_eq!(status, StatusCode::OK, "{uri}: {body}");
@@ -1897,7 +1907,8 @@ async fn terminal_refusal_is_audited_and_forwarded_for_is_ignored() {
         .await
         .unwrap();
     assert!(
-        rows.iter().any(|row| row.user_id.as_deref() == Some("test-admin-user-id")
+        rows.iter().any(|row| row.resource_id.as_deref() == Some("srv-term-audit")
+            && row.user_id.is_some()
             && row.metadata.as_deref().unwrap_or_default().contains("terminal disabled")),
         "the refusal must be in the audit log: {rows:?}"
     );

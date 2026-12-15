@@ -1956,8 +1956,14 @@ impl DockerClient {
             .build();
         let mut wait_stream = self.docker.wait_container(container_id, Some(options));
         if let Some(item) = wait_stream.next().await {
-            let resp = item.map_err(InfraError::Docker)?;
-            return Ok(resp.status_code);
+            // Bollard turns every positive exit code of a wait into this
+            // error, code included; an ended container that exits 3 is not
+            // a failed wait, so the code is the answer either way.
+            return match item {
+                Ok(resp) => Ok(resp.status_code),
+                Err(bollard::errors::Error::DockerContainerWaitError { code, .. }) => Ok(code),
+                Err(error) => Err(InfraError::Docker(error)),
+            };
         }
         Ok(-1)
     }

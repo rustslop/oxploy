@@ -968,11 +968,14 @@ fn cloudwatch_output(cloudwatch: &Cloudwatch, env: &mut HashMap<String, String>)
             lines.push_str(&port);
             lines.push('\n');
         }
-        lines.push_str(if https {
-            "    tls               On\n"
-        } else {
-            "    tls               Off\n"
-        });
+        // Over https no `tls` line is written: the plugin's flags carry
+        // no FLB_IO_TLS, so a `tls On` there is a config error ("does
+        // not support TLS") in Fluent Bit 5.1, and the default is what
+        // every working CloudWatch drain already runs with. Over http
+        // the TLS is turned off so the plain endpoint is dialled plain.
+        if !https {
+            lines.push_str("    tls               Off\n");
+        }
         if https && is_loopback_host(&host) {
             lines.push_str("    tls.verify        Off\n    tls.verify_hostname Off\n");
         }
@@ -1304,7 +1307,7 @@ mod tests {
             "{}",
             generated.config
         );
-        assert!(generated.config.contains("tls               On"), "{}", generated.config);
+        assert!(!generated.config.contains("tls               On"), "{}", generated.config);
         assert!(!generated.config.contains("tls.verify"), "{}", generated.config);
     }
 

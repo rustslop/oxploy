@@ -13,8 +13,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
-use axum::body::Body;
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::IntoResponse;
 use axum::response::Response;
@@ -50,7 +49,6 @@ type Shared = Arc<Mutex<State_>>;
 pub struct Cloudflare {
     addr: SocketAddr,
     calls: Calls,
-    state: Shared,
     server: Option<JoinHandle<std::io::Result<()>>>,
 }
 
@@ -70,7 +68,7 @@ impl Cloudflare {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let server = tokio::spawn(async move { axum::serve(listener, router).await });
-        Ok(Self { addr, calls, state, server: Some(server) })
+        Ok(Self { addr, calls, server: Some(server) })
     }
 
     /// The base URL to give the panel as `OXPLOY_DNS_API_BASE`.
@@ -95,15 +93,23 @@ impl Cloudflare {
 }
 
 /// What the stand-in received so far, for the suite to assert against.
-async fn seen(State(calls): State<Calls>) -> Response {
+async fn seen(State((calls, _state)): State<(Calls, Shared)>) -> Response {
     let lines = calls.lock().unwrap_or_else(PoisonError::into_inner).clone();
     axum::Json(json!({ "calls": lines })).into_response()
 }
 
 /// A Cloudflare-shaped answer of success.
+#[allow(clippy::needless_pass_by_value)]
 fn ok(result: Value) -> Response {
     (StatusCode::OK, axum::Json(json!({ "success": true, "errors": [], "result": result })))
         .into_response()
+}
+
+/// A Cloudflare-shaped list answer: the rows under `result`, with the
+/// pagination block a list carries beside it.
+#[allow(clippy::needless_pass_by_value)]
+fn ok_list(rows: Value) -> Response {
+    (StatusCode::OK, axum::Json(json!({ "success": true, "errors": [], "result": rows, "result_info": { "page": 1, "total_pages": 1 } }))).into_response()
 }
 
 /// A Cloudflare-shaped refusal.
@@ -125,7 +131,6 @@ fn bearer(request: &Request) -> bool {
 async fn serve(
     State((calls, state)): State<(Calls, Shared)>,
     Query(query): Query<HashMap<String, String>>,
-    Path(path): Path<Vec<String>>,
     request: Request,
 ) -> Response {
     let method = request.method().clone();
@@ -146,25 +151,24 @@ async fn serve(
     } else {
         Value::Null
     };
-    let segments: Vec<&str> = path.iter().map(String::as_str).collect();
+    // A fallback route captures no path parameters, so the segments are
+    // taken from the URI the request arrived on.
+    let segments: Vec<&str> = path_text.split('/').filter(|part| !part.is_empty()).collect();
     let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
-    match (method.as_str(), segments.as_slice()) {
-        ("GET", ["zones"]) => ok(json!({
-            "result": [{
-                "id": ZONE_ID,
-                "name": "e2e.test",
-                "status": "active",
-                "account": { "id": ACCOUNT_ID, "name": "E2E Account" },
-            }],
-            "result_info": { "page": 1, "total_pages": 1 },
-        })),
+    let response = match (method.as_str(), segments.as_slice()) {
+        ("GET", ["zones"]) => ok_list(json!([{
+            "id": ZONE_ID,
+            "name": "e2e.test",
+            "status": "active",
+            "account": { "id": ACCOUNT_ID, "name": "E2E Account" },
+        }])),
         ("GET", ["zones", zone, "dns_records"]) => {
             if *zone != ZONE_ID {
                 return not_found();
             }
             let rows: Vec<Value> =
                 state.records.iter().filter(|record| holds(record, &query)).cloned().collect();
-            ok(json!({ "result": rows }))
+            ok_list(json!(rows))
         }
         ("POST", ["zones", zone, "dns_records"]) => {
             if *zone != ZONE_ID {
@@ -188,10 +192,12 @@ async fn serve(
             if *zone != ZONE_ID {
                 return not_found();
             }
-            match state.records.iter().find(|record| record["id"] == *id).cloned() {
-                Some(record) => ok(record),
-                None => not_found(),
-            }
+            state
+                .records
+                .iter()
+                .find(|record| record["id"] == *id)
+                .cloned()
+                .map_or_else(not_found, ok)
         }
         ("PATCH", ["zones", zone, "dns_records", id]) => {
             if *zone != ZONE_ID {
@@ -228,7 +234,7 @@ async fn serve(
             if *account != ACCOUNT_ID {
                 return not_found();
             }
-            let name = query.get("name").map(String::as_str).unwrap_or_default();
+            let name = query.get("name").map_or_default(String::as_str);
             let rows: Vec<Value> = state
                 .tunnels
                 .iter()
@@ -237,7 +243,7 @@ async fn serve(
                 })
                 .cloned()
                 .collect();
-            ok(json!({ "result": rows }))
+            ok_list(json!(rows))
         }
         ("POST", ["accounts", account, "cfd_tunnel"]) => {
             if *account != ACCOUNT_ID {
@@ -259,10 +265,11 @@ async fn serve(
             if *account != ACCOUNT_ID {
                 return not_found();
             }
-            match state.tunnels.iter().find(|tunnel| tunnel["id"] == *id) {
-                Some(tunnel) => ok(tunnel["token"].clone()),
-                None => not_found(),
-            }
+            state
+                .tunnels
+                .iter()
+                .find(|tunnel| tunnel["id"] == *id)
+                .map_or_else(not_found, |tunnel| ok(tunnel["token"].clone()))
         }
         ("PUT", ["accounts", account, "cfd_tunnel", id, "configurations"]) => {
             if *account != ACCOUNT_ID {
@@ -273,7 +280,7 @@ async fn serve(
             }
             ok(body)
         }
-        ("DELETE", ["accounts", account, "cfd_tunnel", id, "connections"]) => {
+        ("DELETE", ["accounts", account, "cfd_tunnel", _id, "connections"]) => {
             if *account != ACCOUNT_ID {
                 return not_found();
             }
@@ -291,7 +298,9 @@ async fn serve(
             ok(json!({ "id": id }))
         }
         _ => not_found(),
-    }
+    };
+    drop(state);
+    response
 }
 
 /// Whether one held record answers a `GET /dns_records` query: the name and

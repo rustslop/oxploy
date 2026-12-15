@@ -125,7 +125,7 @@ impl Ready {
             Some(s3) => format!("{line} s3={s3}"),
             None => line,
         };
-        match &self.telegram {
+        let line = match &self.telegram {
             Some(telegram) => format!("{line} telegram={telegram}"),
             None => line,
         };

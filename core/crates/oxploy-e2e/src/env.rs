@@ -2058,7 +2058,7 @@ impl Env {
             .next()
             .and_then(|port| port.parse::<u16>().ok())
             .ok_or_else(|| Failure::new("the OIDC stand-in bound no port"))?;
-        let gateway = crate::docker::bridge_gateway(&self.host()?).await.map_err(Failure::from)?;
+        let gateway = crate::docker::bridge_gateway(self.host()?).await.map_err(Failure::from)?;
         let issuer = format!("http://{gateway}:{port}");
         oidc.set_issuer(issuer.clone());
         self.oidc_issuer = Some(issuer);

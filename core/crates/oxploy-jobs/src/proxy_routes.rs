@@ -80,7 +80,7 @@ pub async fn proxy_type_for_server(db: &DatabaseConnection, server_id: Option<&s
             Some(settings) => Some(settings.proxy_type),
             None => std::env::var("OXPLOY_PROXY")
                 .ok()
-                .and_then(|value| ProxyType::from_str_ci(&value).ok()),
+                .filter(|value| ProxyType::from_str_ci(value).is_ok()),
         }
     } else {
         server::Entity::find_by_id(server_id.unwrap_or_default())

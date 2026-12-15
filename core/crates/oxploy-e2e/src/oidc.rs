@@ -14,7 +14,6 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
-use axum::extract::State;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::{get, post};

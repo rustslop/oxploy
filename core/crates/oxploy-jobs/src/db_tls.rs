@@ -503,7 +503,7 @@ pub(crate) async fn start_listener(
         mounts: Some(scratch.to_vec()),
         ..Default::default()
     };
-    docker
+    let created = docker
         .create_and_start_container_body(
             &name,
             ContainerCreateBody {
@@ -516,7 +516,7 @@ pub(crate) async fn start_listener(
             },
         )
         .await?;
-    warn!(container = %name, "the TLS listener of the database was started");
+    warn!(container = %name, id = %created, "the TLS listener of the database was started");
     Ok(())
 }
 

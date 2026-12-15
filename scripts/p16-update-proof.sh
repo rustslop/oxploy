@@ -5,8 +5,8 @@
 # a live scheduled auto-update firing against a local releases stand-in
 # (PLT-004: the panel recreated on stand-in env, auto-update enabled with
 # a window covering now, and its own 5-minute first tick must start the
-# update with no manual POST), conditional upgrade to the next signed
-# release. See ci.yml job panel-update-proof.
+# update with no manual POST), conditional upgrade to the signed
+# v0.1.4 release. See ci.yml job panel-update-proof.
 set -u
 WT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d /tmp/p16-upd2.XXXXXX)
@@ -31,9 +31,9 @@ trap cleanup EXIT
 echo "== preflight: real signed images =="
 D pull ghcr.io/hmziqagent/oxploy:v0.1.2 > "$WORK/pull-v010.log" 2>&1
 check "pull ghcr.io/hmziqagent/oxploy:v0.1.2" "$?" "$(tail -n 3 $WORK/pull-v010.log)"
-V011=0
-D pull ghcr.io/hmziqagent/oxploy:v0.1.3 > "$WORK/pull-v011.log" 2>&1
-if [ "$?" = "0" ]; then V011=1; echo "v0.1.3 image available"; else echo "v0.1.3 image not available yet"; fi
+V014=0
+D pull ghcr.io/hmziqagent/oxploy:v0.1.4 > "$WORK/pull-v014.log" 2>&1
+if [ "$?" = "0" ]; then V014=1; echo "v0.1.4 image available"; else echo "v0.1.4 image not available yet"; fi
 echo "== branch panel image (signed v0.1.2 base + this branch binary) =="
 cat > "$WORK/Dockerfile.branch" <<'DEOF'
 FROM rust:1.100-bookworm AS builder
@@ -137,11 +137,11 @@ check "POST /settings/update-data answers" "$res" "code=$code body=$(cat $WORK/u
 python3 - "$WORK/update-data.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-ok = d.get("latestVersion") == "0.1.3" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.3" and d.get("updateAvailable") == (d.get("currentVersion") != "0.1.3")
+ok = d.get("latestVersion") == "0.1.4" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.4" and d.get("updateAvailable") == (d.get("currentVersion") != "0.1.4")
 print("update-data:", d)
 sys.exit(0 if ok else 1)
 PY
-check "update-data reads the fork latest release (v0.1.3 from a v0.1.2 panel, fork image)" "$?" "$(cat $WORK/update-data.json)"
+check "update-data reads the fork latest release (v0.1.4 from a v0.1.2 panel, fork image)" "$?" "$(cat $WORK/update-data.json)"
 code=$(curl -sS -m 20 -b "$JAR" -w "%{http_code}" -o "$WORK/changelog.json" "http://127.0.0.1:20061/api/v1/settings/changelog?limit=3" 2> "$WORK/changelog.err" || true)
 if [ "$code" = "200" ]; then res=0; else res=1; fi
 check "GET /settings/changelog answers" "$res" "code=$code body=$(cat $WORK/changelog.json) err=$(cat $WORK/changelog.err)"
@@ -149,11 +149,11 @@ python3 - "$WORK/changelog.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 entries = d.get("entries") or []
-ok = bool(entries) and entries[0].get("tag_name") == "v0.1.3"
+ok = bool(entries) and entries[0].get("tag_name") == "v0.1.4"
 print("changelog top:", entries[0] if entries else None)
 sys.exit(0 if ok else 1)
 PY
-check "changelog lists v0.1.3 first" "$?" "$(cat $WORK/changelog.json)"
+check "changelog lists v0.1.4 first" "$?" "$(cat $WORK/changelog.json)"
 echo "== marker project and data-dir file =="
 python3 - "$JAR" <<'PY' > "$WORK/marker.env"
 import json, sys, urllib.request
@@ -348,18 +348,17 @@ sys.exit(0 if d.get("enabled") is True and d.get("window") == sys.argv[2] else 1
 PY
 check "auto-update reads back enabled with the computed window and timezone" "$?" "$(cat $WORK/auto-after-put.json 2>/dev/null)"
 PREV_STANDIN_LINES=$(D logs p16-releases 2>/dev/null | wc -l)
-echo "stand-in log lines before enabling: $PREV_STANDIN_LINES; waiting for the scheduled tick (poll cap 12 minutes, expected at boot+~300s plus the updater run)..."
+echo "stand-in log lines before enabling: $PREV_STANDIN_LINES; waiting for the scheduled tick (poll cap 12 minutes at 3s cadence, expected at boot+~300s plus the updater run; the updater itself took 14s in run 49445202516, so the panel log is grepped every iteration before the container swap replaces it)..."
 SCHED_OK=1
 LOGFOUND=1
 n=0
-while [ $n -lt 72 ]; do
+while [ $n -lt 240 ]; do
   out=$(curl -fsS -m 10 -b "$JAR" http://127.0.0.1:20061/api/v1/settings/update-status 2>/dev/null || true)
-  if [ -z "$out" ]; then login "$JAR" >/dev/null 2>&1 || true; fi
   info=$(printf "%s" "$out" | python3 -c "import json,sys; d=json.load(sys.stdin); l=d.get('last') or {}; print('%s %s %s %s %s' % (l.get('startedAt') or 0, 'True' if l.get('automatic') else 'False', l.get('outcome') or '-', l.get('toImage') or '-', d.get('running')))" 2>/dev/null || true)
   S_START=0; S_AUTO=False; S_OUTCOME=-; S_TO=-; S_RUN=False
   if [ -n "$info" ]; then set -- $info; S_START=$1; S_AUTO=$2; S_OUTCOME=$3; S_TO=$4; S_RUN=$5; fi
   if [ "$LOGFOUND" != "0" ]; then
-    if D logs oxploy 2>/dev/null | grep -q "the panel started an update of itself"; then
+    if D logs oxploy 2>/dev/null | grep -a -q -E "started an update of itself|an update of the panel was started"; then
       LOGFOUND=0
       echo "panel log line seen: the panel started an update of itself (scheduled tick, captured before the swap replaces this container)"
       D logs oxploy > "$WORK/panel-sched-trigger.log" 2>/dev/null || true
@@ -371,7 +370,7 @@ while [ $n -lt 72 ]; do
     SCHED_OK=0
     break
   fi
-  n=$((n+1)); sleep 10
+  n=$((n+1)); sleep 3
 done
 check "scheduled pass started an update on its own (automatic=true to localhost:20063/oxploy:v9.9.9, no manual POST /settings/update-server in this phase)" "$SCHED_OK" "last poll info=$info; status-before=$(cat $WORK/status-before-sched.json 2>/dev/null); panel log: $(D logs --tail 20 oxploy 2>&1 | tail -n 8); stand-in log: $(D logs --tail 20 p16-releases 2>&1 | tail -n 8)"
 python3 - "$WORK/sched-status.json" "$BOOT_EPOCH" "$PREV_STARTED" <<'PY'
@@ -427,25 +426,25 @@ print("auto-update on restored panel:", d)
 sys.exit(0 if d.get("enabled") is False else 1)
 PY
 check "auto-update stays disabled on the restored panel (persisted in the database)" "$?" "$(cat $WORK/auto-restored.json 2>/dev/null)"
-if [ "$V011" = "1" ]; then
-  echo "== upgrade to v0.1.3 through the panel update path =="
-  gh release view v0.1.3 -R hmziqagent/oxploy >/dev/null 2>&1 || gh release create v0.1.3 -R hmziqagent/oxploy --title "Oxploy v0.1.3" --generate-notes >/dev/null 2>&1
-  gh release view v0.1.3 -R hmziqagent/oxploy >/dev/null 2>&1
-  check "v0.1.3 GitHub release exists for the fork check" "$?" "gh release view v0.1.3 failed"
+if [ "$V014" = "1" ]; then
+  echo "== upgrade to v0.1.4 through the panel update path =="
+  gh release view v0.1.4 -R hmziqagent/oxploy >/dev/null 2>&1 || gh release create v0.1.4 -R hmziqagent/oxploy --title "Oxploy v0.1.4" --generate-notes >/dev/null 2>&1
+  gh release view v0.1.4 -R hmziqagent/oxploy >/dev/null 2>&1
+  check "v0.1.4 GitHub release exists for the fork check" "$?" "gh release view v0.1.4 failed"
   curl -fsS -m 20 -b "$JAR" -X POST -H "content-type: application/json" -d "{}" http://127.0.0.1:20061/api/v1/settings/update-data > "$WORK/update-data2.json" 2>/dev/null
   python3 - "$WORK/update-data2.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-ok = d.get("latestVersion") == "0.1.3" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.3" and d.get("updateAvailable") == (d.get("currentVersion") != "0.1.3")
+ok = d.get("latestVersion") == "0.1.4" and d.get("image") == "ghcr.io/hmziqagent/oxploy:v0.1.4" and d.get("updateAvailable") == (d.get("currentVersion") != "0.1.4")
 print("update-data2:", d)
 sys.exit(0 if ok else 1)
 PY
-  check "update-data now offers v0.1.3 from the fork" "$?" "$(cat $WORK/update-data2.json)"
-  trigger_update "{\"image\":\"ghcr.io/hmziqagent/oxploy:v0.1.3\"}" | tee "$WORK/v011-start.txt"
-  grep -q "202" "$WORK/v011-start.txt"
-  check "upgrade accepted (202, explicit signed image)" "$?" "$(cat $WORK/v011-start.txt)"
+  check "update-data now offers v0.1.4 from the fork" "$?" "$(cat $WORK/update-data2.json)"
+  trigger_update "{\"image\":\"ghcr.io/hmziqagent/oxploy:v0.1.4\"}" | tee "$WORK/v014-start.txt"
+  grep -q "202" "$WORK/v014-start.txt"
+  check "upgrade accepted (202, explicit signed image)" "$?" "$(cat $WORK/v014-start.txt)"
   poll_outcome done 60
-  check "upgrade to v0.1.3 done" "$?" "outcome never became done; $(fail_detail)"
+  check "upgrade to v0.1.4 done" "$?" "outcome never became done; $(fail_detail)"
   wait_health
   check "panel healthy after upgrade" "$?" "no health after upgrade"
   login "$JAR"
@@ -454,13 +453,13 @@ PY
   check "marker project intact after upgrade" "$res" "code=$code body=$(cat $WORK/project-after-upgrade.json)"
   D exec oxploy sh -c "cat /etc/oxploy/p16-marker.txt" 2>/dev/null | grep -q p16-marker
   check "data-dir marker intact after upgrade" "$?" "marker missing after upgrade"
-  V011ID=$(D inspect --format "{{.Id}}" ghcr.io/hmziqagent/oxploy:v0.1.3)
+  V014ID=$(D inspect --format "{{.Id}}" ghcr.io/hmziqagent/oxploy:v0.1.4)
   PANELIMG=$(D inspect oxploy --format "{{.Image}}")
-  if [ "$PANELIMG" = "$V011ID" ]; then res=0; else res=1; fi
-  check "panel now runs the v0.1.3 image" "$res" "panel image $PANELIMG != v0.1.3 $V011ID"
+  if [ "$PANELIMG" = "$V014ID" ]; then res=0; else res=1; fi
+  check "panel now runs the v0.1.4 image" "$res" "panel image $PANELIMG != v0.1.4 $V014ID"
 else
-  skip "upgrade to v0.1.3" "v0.1.3 image not pullable at script start"
-  skip "panel now runs the v0.1.3 image" "v0.1.3 image not pullable at script start"
+  skip "upgrade to v0.1.4" "v0.1.4 image not pullable at script start"
+  skip "panel now runs the v0.1.4 image" "v0.1.4 image not pullable at script start"
 fi
 echo "== SUMMARY passes=$PASSN fails=$FAILN skips=$SKIPN =="
 if [ "$FAILN" = "0" ]; then exit 0; else exit 1; fi

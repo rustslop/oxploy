@@ -298,6 +298,23 @@ impl PreviewBuild {
 /// GitHub keeps it (PRV-014), and is built as a public one when its author is
 /// no collaborator (PRV-015).
 ///
+/// What a manual preview asks GitHub of one pull request: grouped so
+/// the seam variant stays a three-argument call.
+pub(crate) struct GithubPreviewAsk<'a> {
+    /// The base repository's owner.
+    pub owner: &'a str,
+    /// The base repository's name.
+    pub repo: &'a str,
+    /// The pull request number.
+    pub pr_number: u64,
+    /// The branch the request names, where GitHub gives none.
+    pub branch: &'a str,
+    /// The commit the request names, where GitHub gives none better.
+    pub commit_sha: Option<String>,
+    /// The GitHub accounts to ask, in turn.
+    pub ask: &'a (dyn Fn(&oxploy_infra::db::entities::github::Model) -> bool + Sync),
+}
+
 /// `owner/repo` is what the columns of a GitHub application name, and what a
 /// `git` source is cloned from on github.com, as its clone reads the repository
 /// ([`github_repository_of`]); an application that names neither is not asked.
@@ -315,12 +332,14 @@ async fn github_preview_build(
     github_preview_build_with_filter(
         state,
         app,
-        owner,
-        repo,
-        pr_number,
-        branch,
-        commit_sha,
-        &crate::routers::github::on_github_itself,
+        GithubPreviewAsk {
+            owner,
+            repo,
+            pr_number,
+            branch,
+            commit_sha,
+            ask: &crate::routers::github::on_github_itself,
+        },
     )
     .await
 }
@@ -329,17 +348,12 @@ async fn github_preview_build(
 /// instead of only those on GitHub itself: the seam the in-crate tests
 /// ask through a fake enterprise account with. Production asks through
 /// [`crate::routers::github::on_github_itself`] alone.
-#[allow(clippy::too_many_arguments)]
 async fn github_preview_build_with_filter(
     state: &AppState,
     app: &ApplicationModel,
-    owner: &str,
-    repo: &str,
-    pr_number: u64,
-    branch: &str,
-    commit_sha: Option<String>,
-    ask: &(dyn Fn(&oxploy_infra::db::entities::github::Model) -> bool + Sync),
+    request: GithubPreviewAsk<'_>,
 ) -> Result<(oxploy_providers::github::PullRequest, PreviewBuild), ApiError> {
+    let GithubPreviewAsk { owner, repo, pr_number, branch, commit_sha, ask } = request;
     let (pull_request, account) =
         crate::routers::github::pull_request_of_with(state, app, owner, repo, pr_number, ask)
             .await?;
@@ -1624,12 +1638,14 @@ mod tests {
         let (pr, build) = github_preview_build_with_filter(
             &state,
             &app,
-            "acme",
-            "api",
-            7,
-            "feat-x",
-            Some(head_sha.clone()),
-            &|_| true,
+            GithubPreviewAsk {
+                owner: "acme",
+                repo: "api",
+                pr_number: 7,
+                branch: "feat-x",
+                commit_sha: Some(head_sha.clone()),
+                ask: &|_| true,
+            },
         )
         .await
         .unwrap();

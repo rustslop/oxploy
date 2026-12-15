@@ -1047,6 +1047,38 @@ pub(crate) enum Vouched<'a> {
     ManualSecret(&'a [oxploy_infra::db::entities::application::Model]),
 }
 
+/// What one pull-request webhook spawns previews of: the fan-out
+/// context grouped so the seam variant stays a three-argument call.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SpawnPreviews<'a> {
+    /// The provider label the webhook came from, for the job's actor.
+    pub provider_label: &'a str,
+    /// The base repository's owner.
+    pub owner: &'a str,
+    /// The base repository's name.
+    pub repo: &'a str,
+    /// The branch the pull request is opened against.
+    pub base_branch: &'a str,
+    /// The host the pull request came from, where the payload names one.
+    pub came_from: Option<&'a str>,
+    /// The pull request number.
+    pub pr_number: u64,
+    /// The branch of its head.
+    pub pr_branch: &'a str,
+    /// Its title.
+    pub pr_title: &'a str,
+    /// The address of the pull request.
+    pub pr_url: &'a str,
+    /// The commit of its head, where GitHub gives it.
+    pub head_sha: Option<&'a str>,
+    /// Whether it comes from a fork.
+    pub from_fork: bool,
+    /// Who opened it, as GitHub writes the login.
+    pub author: Option<&'a str>,
+    /// What vouched for the webhook.
+    pub vouched: Vouched<'a>,
+}
+
 /// Whether `app` is one of the applications of the pull request of `owner/repo`
 /// whose base branch is `base_branch`, come from the host `came_from`, as
 /// [`spawn_matching_previews`] queues a preview for it (PRV-026).
@@ -1218,6 +1250,37 @@ pub(crate) async fn spawn_matching_previews(
 ) -> Result<PreviewSpawn, ApiError> {
     spawn_matching_previews_with_filter(
         state,
+        &SpawnPreviews {
+            provider_label,
+            owner,
+            repo,
+            base_branch,
+            came_from,
+            pr_number,
+            pr_branch,
+            pr_title,
+            pr_url,
+            head_sha,
+            from_fork,
+            author,
+            vouched,
+        },
+        &super::github::on_github_itself,
+    )
+    .await
+}
+
+/// [`spawn_matching_previews`] with the GitHub accounts to ask given
+/// instead of only those on GitHub itself: the seam the in-crate tests
+/// spawn through a fake enterprise account with. Production asks
+/// through [`super::github::on_github_itself`] alone, as documented
+/// there.
+pub(crate) async fn spawn_matching_previews_with_filter(
+    state: &AppState,
+    request: &SpawnPreviews<'_>,
+    ask_accounts: &(dyn Fn(&oxploy_infra::db::entities::github::Model) -> bool + Sync),
+) -> Result<PreviewSpawn, ApiError> {
+    let SpawnPreviews {
         provider_label,
         owner,
         repo,
@@ -1231,34 +1294,7 @@ pub(crate) async fn spawn_matching_previews(
         from_fork,
         author,
         vouched,
-        &super::github::on_github_itself,
-    )
-    .await
-}
-
-/// [`spawn_matching_previews`] with the GitHub accounts to ask given
-/// instead of only those on GitHub itself: the seam the in-crate tests
-/// spawn through a fake enterprise account with. Production asks
-/// through [`super::github::on_github_itself`] alone, as documented
-/// there.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn spawn_matching_previews_with_filter(
-    state: &AppState,
-    provider_label: &str,
-    owner: &str,
-    repo: &str,
-    base_branch: &str,
-    came_from: Option<&str>,
-    pr_number: u64,
-    pr_branch: &str,
-    pr_title: &str,
-    pr_url: &str,
-    head_sha: Option<&str>,
-    from_fork: bool,
-    author: Option<&str>,
-    vouched: Vouched<'_>,
-    ask_accounts: &(dyn Fn(&oxploy_infra::db::entities::github::Model) -> bool + Sync),
-) -> Result<PreviewSpawn, ApiError> {
+    } = *request;
     use sea_orm::TransactionTrait;
 
     let applications = match vouched {
@@ -1808,19 +1844,21 @@ mod tests {
 
         let spawn = spawn_matching_previews_with_filter(
             &state,
-            "github",
-            "org",
-            "api",
-            "main",
-            Some("github.com"),
-            7,
-            "feat-x",
-            "Feat",
-            "https://github.com/org/api/pull/7",
-            Some(head_sha.as_str()),
-            false,
-            Some("dev"),
-            Vouched::App,
+            &SpawnPreviews {
+                provider_label: "github",
+                owner: "org",
+                repo: "api",
+                base_branch: "main",
+                came_from: Some("github.com"),
+                pr_number: 7,
+                pr_branch: "feat-x",
+                pr_title: "Feat",
+                pr_url: "https://github.com/org/api/pull/7",
+                head_sha: Some(head_sha.as_str()),
+                from_fork: false,
+                author: Some("dev"),
+                vouched: Vouched::App,
+            },
             &|_| true,
         )
         .await
@@ -1872,19 +1910,21 @@ mod tests {
         .unwrap();
         let cased = spawn_matching_previews_with_filter(
             &state,
-            "github",
-            "org",
-            "api",
-            "main",
-            Some("github.com"),
-            9,
-            "feat-x",
-            "Feat three",
-            "https://github.com/org/api/pull/9",
-            Some(head_sha.as_str()),
-            false,
-            Some("dev"),
-            Vouched::App,
+            &SpawnPreviews {
+                provider_label: "github",
+                owner: "org",
+                repo: "api",
+                base_branch: "main",
+                came_from: Some("github.com"),
+                pr_number: 9,
+                pr_branch: "feat-x",
+                pr_title: "Feat three",
+                pr_url: "https://github.com/org/api/pull/9",
+                head_sha: Some(head_sha.as_str()),
+                from_fork: false,
+                author: Some("dev"),
+                vouched: Vouched::App,
+            },
             &|_| true,
         )
         .await
@@ -1892,19 +1932,21 @@ mod tests {
         assert_eq!(cased.previews.len(), 2, "both git-source apps spawned: {:?}", cased.skipped);
         let skipped = spawn_matching_previews_with_filter(
             &state,
-            "github",
-            "org",
-            "api",
-            "main",
-            Some("github.com"),
-            8,
-            "feat-x",
-            "Feat two",
-            "https://github.com/org/api/pull/8",
-            Some(head_sha.as_str()),
-            false,
-            Some("dev"),
-            Vouched::App,
+            &SpawnPreviews {
+                provider_label: "github",
+                owner: "org",
+                repo: "api",
+                base_branch: "main",
+                came_from: Some("github.com"),
+                pr_number: 8,
+                pr_branch: "feat-x",
+                pr_title: "Feat two",
+                pr_url: "https://github.com/org/api/pull/8",
+                head_sha: Some(head_sha.as_str()),
+                from_fork: false,
+                author: Some("dev"),
+                vouched: Vouched::App,
+            },
             &|_| false,
         )
         .await

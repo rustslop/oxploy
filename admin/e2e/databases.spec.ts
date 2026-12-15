@@ -383,11 +383,11 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 
 	// A dump imported from the page: its statements load the extension, make a
 	// table and query it, which pg_stat_statements then lists.
-	// The tab bar first: the Databases tab's rows carry Import buttons too.
+	// The tab strip only: the wrapper also holds the sections, whose
+	// logical-database rows carry Import buttons of their own.
 	await page
-		.locator(".tabs-wrapper")
+		.locator(".tabs-wrapper > div.border-b")
 		.getByRole("button", { name: "Import", exact: true })
-		.first()
 		.click({ timeout: 30_000 });
 	const dump = [
 		"CREATE EXTENSION IF NOT EXISTS pg_stat_statements;",

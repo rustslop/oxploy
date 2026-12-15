@@ -15,8 +15,9 @@ use bollard::exec::{CreateExecOptions, StartExecResults};
 use bollard::models::{
     BuildInfo, ContainerCreateBody, ContainerSummaryStateEnum, EndpointSettings, HostConfig, Limit,
     NetworkCreateRequest, NetworkSettings, NetworkingConfig, PortBinding, ServiceSpec,
-    ServiceSpecMode, ServiceSpecModeReplicated, SwarmInitRequest, Task, TaskSpec,
-    TaskSpecContainerSpec, TaskState,
+    ServiceSpecMode, ServiceSpecModeReplicated, SwarmInitRequest, SwarmJoinRequest, Task, TaskSpec,
+    TaskSpecContainerSpec, TaskSpecContainerSpecConfigs, TaskSpecContainerSpecFile,
+    TaskSpecContainerSpecFile1, TaskSpecContainerSpecSecrets, TaskSpecPlacement, TaskState,
 };
 use bollard::query_parameters::{
     AttachContainerOptionsBuilder, BuildImageOptionsBuilder, CreateContainerOptionsBuilder,
@@ -1349,6 +1350,278 @@ pub async fn create_service(docker: &Docker, name: &str, image: &str) -> Result<
                 ..ServiceSpec::default()
             },
             None,
+        )
+        .await?;
+    Ok(())
+}
+
+/// What a harness-made stack service takes: a secret and a config by
+/// (id, name), the stack namespace label, a placement constraint such as
+/// `node.id == <id>`, and the container's arguments.
+#[derive(Debug, Clone, Default)]
+pub struct StackServiceSpec<'a> {
+    /// The secret the container takes, by id and name, where it takes one.
+    pub secret: Option<(&'a str, &'a str)>,
+    /// The config the container takes, by id and name, where it takes one.
+    pub config: Option<(&'a str, &'a str)>,
+    /// The stack namespace value, where the service belongs to a stack.
+    pub stack: Option<&'a str>,
+    /// A placement constraint pinning the task to one node, where given.
+    pub constraint: Option<String>,
+    /// The container's arguments (the image's entrypoint takes them).
+    pub args: &'a [&'a str],
+}
+
+/// `docker service create` of a one-task service (P11.S13): what
+/// `docker stack deploy` would leave, asked of the daemon directly.
+///
+/// # Errors
+///
+/// When the daemon cannot create the service.
+pub async fn create_stack_service(
+    docker: &Docker,
+    name: &str,
+    image: &str,
+    spec: &StackServiceSpec<'_>,
+) -> Result<(), E2eError> {
+    let StackServiceSpec { secret, config, stack, constraint, args } = spec;
+    let secrets = secret.map(|(id, name)| {
+        vec![TaskSpecContainerSpecSecrets {
+            file: Some(TaskSpecContainerSpecFile {
+                name: Some(name.to_owned()),
+                uid: Some("0".to_owned()),
+                gid: Some("0".to_owned()),
+                mode: Some(0o444),
+            }),
+            secret_id: Some(id.to_owned()),
+            secret_name: Some(name.to_owned()),
+        }]
+    });
+    let configs = config.map(|(id, name)| {
+        vec![TaskSpecContainerSpecConfigs {
+            file: Some(TaskSpecContainerSpecFile1 {
+                name: Some(name.to_owned()),
+                uid: Some("0".to_owned()),
+                gid: Some("0".to_owned()),
+                mode: Some(0o444),
+            }),
+            runtime: None,
+            config_id: Some(id.to_owned()),
+            config_name: Some(name.to_owned()),
+        }]
+    });
+    let labels = stack
+        .map(|stack| HashMap::from([("com.docker.stack.namespace".to_owned(), stack.to_owned())]));
+    docker
+        .create_service(
+            ServiceSpec {
+                name: Some(name.to_owned()),
+                labels,
+                task_template: Some(TaskSpec {
+                    container_spec: Some(TaskSpecContainerSpec {
+                        image: Some(image.to_owned()),
+                        args: Some(args.iter().map(|arg| (*arg).to_owned()).collect()),
+                        secrets,
+                        configs,
+                        ..TaskSpecContainerSpec::default()
+                    }),
+                    placement: constraint.as_ref().map(|one| TaskSpecPlacement {
+                        constraints: Some(vec![one.clone()]),
+                        ..TaskSpecPlacement::default()
+                    }),
+                    ..TaskSpec::default()
+                }),
+                mode: Some(ServiceSpecMode {
+                    replicated: Some(ServiceSpecModeReplicated { replicas: Some(1) }),
+                    ..ServiceSpecMode::default()
+                }),
+                ..ServiceSpec::default()
+            },
+            None,
+        )
+        .await?;
+    Ok(())
+}
+
+/// This node's id in its Swarm, as `docker node inspect self` answers.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked, or is in no Swarm.
+pub async fn swarm_node_id(docker: &Docker) -> Result<String, E2eError> {
+    docker
+        .info()
+        .await?
+        .swarm
+        .and_then(|swarm| swarm.node_id)
+        .ok_or_else(|| E2eError::Other("the node has no id".to_owned()))
+}
+
+/// How many nodes a Swarm holds, as `docker node ls` counts them.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn swarm_node_count(docker: &Docker) -> Result<usize, E2eError> {
+    Ok(docker.list_nodes(None::<bollard::query_parameters::ListNodesOptions>).await?.len())
+}
+
+/// The Swarm join token of a manager daemon: the worker's unless `manager`.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked, or answers no token.
+pub async fn swarm_join_token(docker: &Docker, manager: bool) -> Result<String, E2eError> {
+    let swarm = docker.inspect_swarm().await?;
+    let tokens = swarm
+        .join_tokens
+        .ok_or_else(|| E2eError::Other("the Swarm answers no join tokens".to_owned()))?;
+    let token = if manager { tokens.manager } else { tokens.worker };
+    token.ok_or_else(|| E2eError::Other("the Swarm answers no such join token".to_owned()))
+}
+
+/// Join `docker` to the Swarm whose manager answers at `manager`
+/// (`<address>:2377`), as `docker swarm join` does.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked, or refuses the join.
+pub async fn join_swarm(docker: &Docker, manager: &str, token: &str) -> Result<(), E2eError> {
+    docker
+        .join_swarm(SwarmJoinRequest {
+            listen_addr: Some(format!("0.0.0.0:{SWARM_PORT}")),
+            remote_addrs: Some(vec![manager.to_owned()]),
+            join_token: Some(token.to_owned()),
+            advertise_addr: None,
+            data_path_addr: None,
+        })
+        .await?;
+    Ok(())
+}
+
+/// Whether a daemon holds `image`, as `docker image inspect` answers.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked for any other reason.
+pub async fn image_present(docker: &Docker, image: &str) -> Result<bool, E2eError> {
+    match docker.inspect_image(image).await {
+        Ok(_) => Ok(true),
+        Err(error) if is_not_found(&error) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Tag `source` as `dest` (a `<registry>/<repo>:<tag>` reference) and push it
+/// with `username`/`password`, as `docker tag` and `docker push` do. The
+/// push stream's errors are the failure, said in the words Docker used.
+///
+/// # Errors
+///
+/// When the daemon cannot tag, or the push answers an error.
+pub async fn tag_and_push(
+    docker: &Docker,
+    source: &str,
+    dest: &str,
+    registry: &str,
+    username: &str,
+    password: &str,
+) -> Result<(), E2eError> {
+    let (repo, tag) = match dest.rsplit_once(':') {
+        Some((repo, tag)) if !tag.contains('/') => (repo.to_owned(), Some(tag.to_owned())),
+        _ => (dest.to_owned(), None),
+    };
+    docker
+        .tag_image(
+            source,
+            Some(bollard::query_parameters::TagImageOptions {
+                repo: Some(repo.clone()),
+                tag: tag.clone(),
+            }),
+        )
+        .await?;
+    let auth = Some(bollard::auth::DockerCredentials {
+        serveraddress: Some(registry.to_owned()),
+        username: Some(username.to_owned()),
+        password: Some(password.to_owned()),
+        ..Default::default()
+    });
+    let options = bollard::query_parameters::PushImageOptions { tag: tag.clone(), platform: None };
+    let mut stream = docker.push_image(&repo, Some(options), auth);
+    while let Some(event) = stream.next().await {
+        let info = event?;
+        if let Some(detail) = info.error_detail {
+            return Err(E2eError::Other(format!(
+                "pushing {dest} failed: {}",
+                detail.message.unwrap_or_else(|| "Docker gave no message".to_owned())
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Pull `image` with `username`/`password` against `registry`, as
+/// `docker pull` with a login does.
+///
+/// # Errors
+///
+/// When the pull cannot be finished, or Docker answers an error.
+pub async fn pull_with_auth(
+    docker: &Docker,
+    image: &str,
+    registry: &str,
+    username: &str,
+    password: &str,
+) -> Result<(), E2eError> {
+    let auth = Some(bollard::auth::DockerCredentials {
+        serveraddress: Some(registry.to_owned()),
+        username: Some(username.to_owned()),
+        password: Some(password.to_owned()),
+        ..Default::default()
+    });
+    let options = CreateImageOptionsBuilder::default().from_image(image).build();
+    let mut stream = docker.create_image(Some(options), None, auth);
+    while let Some(event) = stream.next().await {
+        let info = event?;
+        if let Some(detail) = info.error_detail {
+            return Err(E2eError::Other(format!(
+                "pulling {image} failed: {}",
+                detail.message.unwrap_or_else(|| "Docker gave no message".to_owned())
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Make a named volume on a daemon, as `docker volume create` does.
+///
+/// # Errors
+///
+/// When the daemon cannot make it.
+pub async fn create_volume(docker: &Docker, name: &str) -> Result<(), E2eError> {
+    docker
+        .create_volume(bollard::models::VolumeCreateRequest {
+            name: Some(name.to_owned()),
+            ..Default::default()
+        })
+        .await?;
+    Ok(())
+}
+
+/// Remove a named volume from a daemon, forcefully.
+///
+/// # Errors
+///
+/// When the daemon cannot remove it.
+pub async fn remove_volume(docker: &Docker, name: &str) -> Result<(), E2eError> {
+    docker
+        .remove_volume(
+            name,
+            Some(
+                bollard::query_parameters::RemoveVolumeOptionsBuilder::default()
+                    .force(true)
+                    .build(),
+            ),
         )
         .await?;
     Ok(())

@@ -528,17 +528,42 @@ fn blanks_of(table: &str) -> &'static [&'static str] {
 /// Make a row of the bundle a row of this instance: under `organization`, with
 /// the columns that named a row of the other instance empty, and every
 /// secret stored again with the key of this instance.
+/// `jumpServerId` as `jump_server_id`: the snake-case spelling of a
+/// camelCase column name, for tables created snake-case.
+fn snake_column(column: &str) -> String {
+    let mut snake = String::with_capacity(column.len() + 4);
+    for character in column.chars() {
+        if character.is_ascii_uppercase() {
+            snake.push('_');
+            snake.push(character.to_ascii_lowercase());
+        } else {
+            snake.push(character);
+        }
+    }
+    snake
+}
+
 fn prepare(table: &str, row: &mut Value, organization: &str) -> Result<(), TransferError> {
     let Value::Object(fields) = row else {
         return Ok(());
     };
-    if let Some(owner) = fields.get_mut("organizationId")
-        && owner.is_string()
-    {
-        *owner = Value::String(organization.to_owned());
+    // The organization column is `organizationId` on some tables and
+    // `organization_id` on others (the project and server tables were
+    // created snake-case): rewrite whichever spelling the row carries,
+    // or the source organization would be inserted as-is and fail its
+    // foreign key on the target.
+    for key in ["organizationId", "organization_id"] {
+        if let Some(owner) = fields.get_mut(key)
+            && owner.is_string()
+        {
+            *owner = Value::String(organization.to_owned());
+        }
     }
     for column in blanks_of(table) {
         fields.insert((*column).to_owned(), Value::Null);
+        // The snake-case spelling too, for the same reason: populate_record
+        // ignores keys the table does not have, so naming both is safe.
+        fields.insert(snake_column(column), Value::Null);
     }
     for value in fields.values_mut() {
         if let Value::String(text) = value
@@ -600,7 +625,12 @@ pub async fn export_bundle(db: &DatabaseConnection, id: &str) -> Result<Bundle, 
         let project = rows_of(&tables, "environment")
             .iter()
             .find(|row| text_of(row, "environmentId") == Some(environment.as_str()))
-            .and_then(|row| text_of(row, "projectId"));
+            // The environment table's project column is `project_id` (its
+            // migration named it through DeriveIden, snake-case), where
+            // the project table's own id is `projectId`: accept either, or
+            // no project is exported and the environment insert fails its
+            // foreign key on the target.
+            .and_then(|row| text_of(row, "projectId").or_else(|| text_of(row, "project_id")));
         if let Some(project) = project {
             projects.insert(project.to_owned());
         }
@@ -664,6 +694,14 @@ pub fn seal_envelope(
     Ok(envelope)
 }
 
+/// Whether `blob` is the base64 of a public key: alphanumerics plus the
+/// three standard-base64 marks. The `/` matters — most random keys carry
+/// one somewhere, and refusing them made the check fail most of the time.
+fn blob_is_base64(blob: &str) -> bool {
+    !blob.is_empty()
+        && blob.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+}
+
 async fn make_key_pair(dir: &Path) -> Result<(String, String), TransferError> {
     let path = dir.join("key");
     let output = tokio::process::Command::new("ssh-keygen")
@@ -692,9 +730,7 @@ async fn make_key_pair(dir: &Path) -> Result<(String, String), TransferError> {
     let mut fields = public.split_whitespace();
     let kind = fields.next().unwrap_or_default();
     let blob = fields.next().unwrap_or_default();
-    let valid = KEY_TYPES.contains(&kind)
-        && !blob.is_empty()
-        && blob.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '=');
+    let valid = KEY_TYPES.contains(&kind) && blob_is_base64(blob);
     if !valid {
         return Err(TransferError::Failed(
             "ssh-keygen wrote a key of a type this does not read".to_owned(),
@@ -1097,10 +1133,7 @@ pub async fn authorize_key(ctx: &ServerContext, public_key: &str) -> Result<(), 
     let mut fields = public_key.split_whitespace();
     let kind = fields.next().unwrap_or_default();
     let blob = fields.next().unwrap_or_default();
-    if !KEY_TYPES.contains(&kind)
-        || blob.is_empty()
-        || !blob.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '=')
-    {
+    if !KEY_TYPES.contains(&kind) || !blob_is_base64(blob) {
         return Err(TransferError::Refused(
             "the key the other instance made is not one this can let in".to_owned(),
         ));
@@ -1143,15 +1176,21 @@ umask 077
 mkdir -p "$HOME/.ssh"
 f="$HOME/.ssh/authorized_keys"
 touch "$f"
-key=__KEY__
-lock=0
-if command -v flock >/dev/null 2>&1; then
-    exec 9>"$f.oxploy.lock"
-    flock -w 30 9 || { echo "Another change of the keys is in progress, try again" >&2; exit 1; }
-    lock=1
-fi
+key="__KEY__"
+# A mkdir spinlock, not flock: busybox flock (what an Alpine server has)
+# takes no fd form and fails at once, which read as a lock held by another
+# change. mkdir is atomic on every shell Oxploy writes for.
+lockdir="$f.oxploy.lockdir"
+tried=0
+while ! mkdir "$lockdir" 2>/dev/null; do
+    tried=$((tried + 1))
+    [ "$tried" -lt 60 ] || { echo "Another change of the keys is in progress, try again" >&2; exit 1; }
+    sleep 0.5
+done
+trap 'rmdir "$lockdir" 2>/dev/null' EXIT INT TERM
 grep -qxF -- "$key" "$f" || printf '%s\n' "$key" >> "$f"
-[ "$lock" -eq 0 ] || exec 9>&-
+rmdir "$lockdir" 2>/dev/null
+trap - EXIT INT TERM
 "#;
 
 /// Take every line of `authorized_keys` that holds the key of a fingerprint
@@ -1161,10 +1200,15 @@ const DROP_KEY: &str = r#"
 set -e
 f="$HOME/.ssh/authorized_keys"
 target=__FINGERPRINT__
-if command -v flock >/dev/null 2>&1; then
-    exec 9>"$f.oxploy.lock"
-    flock -w 30 9 || { echo "Another key removal is in progress, try again" >&2; exit 1; }
-fi
+# The mkdir spinlock of AUTHORIZE_KEY: busybox flock takes no fd form.
+lockdir="$f.oxploy.lockdir"
+tried=0
+while ! mkdir "$lockdir" 2>/dev/null; do
+    tried=$((tried + 1))
+    [ "$tried" -lt 60 ] || { echo "Another key removal is in progress, try again" >&2; exit 1; }
+    sleep 0.5
+done
+trap 'rmdir "$lockdir" 2>/dev/null' EXIT INT TERM
 [ -f "$f" ] || { echo "Key not found" >&2; exit 1; }
 tmp=$(mktemp)
 removed=0
@@ -1414,6 +1458,46 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authorize_key_script_quotes_the_key_it_lets_in() {
+        // The key line holds spaces ("ssh-ed25519 AAAA... oxploy-import"):
+        // unquoted, the shell would run the blob as a command instead of
+        // assigning it.
+        assert!(AUTHORIZE_KEY.contains("key=\"__KEY__\""), "{AUTHORIZE_KEY}");
+        // The lock is a mkdir spinlock: busybox flock takes no fd form
+        // (`flock -w 30 9` fails at once on Alpine, reading as a lock held
+        // by another change), and fd-form flock is what these scripts had.
+        for script in [AUTHORIZE_KEY, DROP_KEY] {
+            assert!(script.contains("oxploy.lockdir"), "{script}");
+            assert!(!script.contains("flock -w"), "{script}");
+        }
+    }
+
+    #[test]
+    fn prepare_rewrites_either_organization_spelling_and_blanks_snake_columns() {
+        assert_eq!(snake_column("jumpServerId"), "jump_server_id");
+        assert_eq!(
+            snake_column("cloudflareTunnelDnsProviderId"),
+            "cloudflare_tunnel_dns_provider_id"
+        );
+        assert_eq!(snake_column("dockerId"), "docker_id");
+        let mut row =
+            serde_json::json!({"organization_id": "source-org", "jump_server_id": "jump-1"});
+        assert!(prepare("server", &mut row, "target-org").is_ok());
+        assert_eq!(row["organization_id"], serde_json::json!("target-org"));
+        assert_eq!(row["jump_server_id"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn key_blob_check_accepts_standard_base64_including_slashes() {
+        assert!(blob_is_base64(
+            "AAAAC3NzaC1lZDI1NTE5AAAAIIL65Rsh6l0ggErPCntQQF3gsJrqxkluZaa9j1n+Jxub"
+        ));
+        assert!(blob_is_base64("abc/DEF+123="));
+        assert!(!blob_is_base64(""));
+        assert!(!blob_is_base64("bad-blob!"));
+    }
 
     #[test]
     fn fingerprint_matches_ssh_keygen() {

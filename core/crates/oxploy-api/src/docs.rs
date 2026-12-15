@@ -1193,6 +1193,7 @@ use crate::state::AppState;
         crate::routers::database::get_database,
         crate::routers::database::delete,
         crate::routers::database::deploy,
+        crate::routers::database::major_upgrade,
         crate::routers::database::stop,
         crate::routers::database::start,
         crate::routers::database::rebuild,

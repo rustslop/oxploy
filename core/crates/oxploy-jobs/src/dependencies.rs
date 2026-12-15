@@ -405,6 +405,7 @@ async fn queue_database(
         server_id: server_id.clone(),
         data_dir: data_dir.to_owned(),
         log_path,
+        upgrade_to: None,
     };
     let new_job = NewJob::new(JobKind::DatabaseDeploy, &job, job.server_id.as_deref(), actor)
         .map_err(|e| queued_message(service, e))?

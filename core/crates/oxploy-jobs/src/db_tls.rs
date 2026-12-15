@@ -328,21 +328,45 @@ async fn write_key(
         ))
         .await?;
     if out.exit_code != 0 {
-        // A server process that is not root cannot give the file to the user the engine runs
-        // as (a single-server install run by hand, a development host): the key is then
-        // readable by every user of the server, as the container's user has to read it
-        // through the bind mount. Say so where it can be seen rather than failing the deploy
-        // of every TLS database on such a host.
-        warn!(
-            key = %file.display(),
-            uid = tls.files_uid,
-            exit_code = out.exit_code,
-            "the TLS key could not be made over to its server's user; it is left readable by \
-             every user of this server ({}): {}",
-            name,
-            out.stderr.trim()
-        );
-        server_ctx.set_file_mode(file, 0o644).await.map_err(failed)?;
+        // The panel process is not root (a single-server install run by hand, a development
+        // host, CI): it cannot give the file to the user the engine runs as. A helper
+        // container of the daemon runs as root whatever the panel's user is, with the files'
+        // directory bound at its own path, and makes the file over there; a bind keeps the
+        // user of the file on the server. Only where even that cannot run is the key left
+        // readable by every user of the server, which some servers (PostgreSQL) refuse
+        // outright, so the helper is tried before that fallback.
+        let made_over = match file.parent() {
+            Some(dir) => {
+                let argv = vec![
+                    "chown".to_owned(),
+                    format!("{}:{}", tls.files_uid, tls.files_uid),
+                    file.display().to_string(),
+                ];
+                server_ctx
+                    .docker()
+                    .run_container_to_exit(
+                        oxploy_infra::docker::volume_files::HELPER_IMAGE,
+                        None,
+                        &argv,
+                        vec![format!("{}:{}", dir.display(), dir.display())],
+                    )
+                    .await
+                    .is_ok_and(|result| result.exit_code == 0)
+            }
+            None => false,
+        };
+        if !made_over {
+            warn!(
+                key = %file.display(),
+                uid = tls.files_uid,
+                exit_code = out.exit_code,
+                "the TLS key could not be made over to its server's user; it is left readable by \
+                 every user of this server ({}): {}",
+                name,
+                out.stderr.trim()
+            );
+            server_ctx.set_file_mode(file, 0o644).await.map_err(failed)?;
+        }
     }
     Ok(())
 }

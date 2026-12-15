@@ -80,7 +80,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("A Swarm of node B and node C");
         crate::docker::init_swarm(&node_b, server.address).await?;
-        let node_b_id = crate::docker::swarm_node_id(&node_b).await?;
+        let manager_id = crate::docker::swarm_node_id(&node_b).await?;
         let token = crate::docker::swarm_join_token(&node_b, false).await?;
         crate::docker::join_swarm(&node_c, &format!("{}:2377", server.address), &token).await?;
         let joined = env
@@ -91,7 +91,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("node C joined as the second node", joined, || {
             String::from("node B never saw two nodes")
         });
-        let node_c_id = crate::docker::swarm_node_id(&node_c).await?;
+        let worker_id = crate::docker::swarm_node_id(&node_c).await?;
 
         env.section("The secret, and the service pinned to node B");
         let made = api
@@ -110,16 +110,16 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             &node_b,
             SERVICE,
             &image,
-            Some((&secret_id, SECRET)),
-            None,
-            None,
-            Some(format!("node.id == {node_b_id}")),
-            &[],
+            &crate::docker::StackServiceSpec {
+                secret: Some((&secret_id, SECRET)),
+                constraint: Some(format!("node.id == {manager_id}")),
+                ..Default::default()
+            },
         )
         .await?;
         let mut placed_on_b = false;
         for _ in 0..30 {
-            if running_task_node(&api, &server.id).await.as_deref() == Some(node_b_id.as_str()) {
+            if running_task_node(&api, &server.id).await.as_deref() == Some(manager_id.as_str()) {
                 placed_on_b = true;
                 break;
             }
@@ -130,6 +130,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         env.section("The credentials, attached to node B");
+        // A project first, so the organization it sits in can be named.
+        let _project = steps::project(env, &api, "swarm-auth").await?;
         let organization = steps::organization_of(&api).await?;
         let registry = api
             .post(
@@ -144,7 +146,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 }),
             )
             .await?;
-        env.eq("the registry is created", &registry.code(), &200);
+        env.is("the registry is created", registry.code() == 200, || {
+            format!("status {}: {}", registry.code(), registry.problem())
+        });
         let registry: Id = registry.decode()?;
         let attached = api
             .put(
@@ -173,7 +177,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let drained = api
             .post(
                 &format!("cluster/nodes?{q}"),
-                json!({"node_id": node_b_id, "availability": "drain"}),
+                json!({"node_id": manager_id, "availability": "drain"}),
             )
             .await?;
         env.eq("draining node B answers 200", &drained.code(), &200);
@@ -183,7 +187,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("The task runs on node C, which had to pull privately");
         let mut on_c_node = false;
         for _ in 0..45 {
-            if running_task_node(&api, &server.id).await.as_deref() == Some(node_c_id.as_str()) {
+            if running_task_node(&api, &server.id).await.as_deref() == Some(worker_id.as_str()) {
                 on_c_node = true;
                 break;
             }

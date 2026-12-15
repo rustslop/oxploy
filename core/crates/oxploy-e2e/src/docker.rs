@@ -1336,11 +1336,25 @@ pub async fn create_service(docker: &Docker, name: &str, image: &str) -> Result<
     Ok(())
 }
 
-/// `docker service create` of a one-task service that takes a Swarm secret
-/// and config and carries `stack` as its stack namespace label (P11.S13):
-/// what `docker stack deploy` would leave, asked of the daemon directly so a
-/// scenario can then work on it through the panel's routes. `constraint`
-/// pins the task to one node where given, as `node.id == <id>`.
+/// What a harness-made stack service takes: a secret and a config by
+/// (id, name), the stack namespace label, a placement constraint such as
+/// `node.id == <id>`, and the container's arguments.
+#[derive(Debug, Clone, Default)]
+pub struct StackServiceSpec<'a> {
+    /// The secret the container takes, by id and name, where it takes one.
+    pub secret: Option<(&'a str, &'a str)>,
+    /// The config the container takes, by id and name, where it takes one.
+    pub config: Option<(&'a str, &'a str)>,
+    /// The stack namespace value, where the service belongs to a stack.
+    pub stack: Option<&'a str>,
+    /// A placement constraint pinning the task to one node, where given.
+    pub constraint: Option<String>,
+    /// The container's arguments (the image's entrypoint takes them).
+    pub args: &'a [&'a str],
+}
+
+/// `docker service create` of a one-task service (P11.S13): what
+/// `docker stack deploy` would leave, asked of the daemon directly.
 ///
 /// # Errors
 ///
@@ -1349,12 +1363,9 @@ pub async fn create_stack_service(
     docker: &Docker,
     name: &str,
     image: &str,
-    secret: Option<(&str, &str)>,
-    config: Option<(&str, &str)>,
-    stack: Option<&str>,
-    constraint: Option<String>,
-    args: &[&str],
+    spec: &StackServiceSpec<'_>,
 ) -> Result<(), E2eError> {
+    let StackServiceSpec { secret, config, stack, constraint, args } = spec;
     let secrets = secret.map(|(id, name)| {
         vec![TaskSpecContainerSpecSecrets {
             file: None,
@@ -1385,8 +1396,8 @@ pub async fn create_stack_service(
                         configs,
                         ..TaskSpecContainerSpec::default()
                     }),
-                    placement: constraint.map(|one| TaskSpecPlacement {
-                        constraints: Some(vec![one]),
+                    placement: constraint.as_ref().map(|one| TaskSpecPlacement {
+                        constraints: Some(vec![one.clone()]),
                         ..TaskSpecPlacement::default()
                     }),
                     ..TaskSpec::default()
@@ -1409,11 +1420,12 @@ pub async fn create_stack_service(
 ///
 /// When the daemon cannot be asked, or is in no Swarm.
 pub async fn swarm_node_id(docker: &Docker) -> Result<String, E2eError> {
-    Ok(docker
-        .inspect_node("self")
+    docker
+        .info()
         .await?
-        .id
-        .ok_or_else(|| E2eError::Other("the node has no id".to_owned()))?)
+        .swarm
+        .and_then(|swarm| swarm.node_id)
+        .ok_or_else(|| E2eError::Other("the node has no id".to_owned()))
 }
 
 /// How many nodes a Swarm holds, as `docker node ls` counts them.

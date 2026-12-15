@@ -87,7 +87,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await?;
         env.is(
             "the tmpfs on node B is filled",
-            filled.succeeded() && filled.output().contains("9"),
+            filled.succeeded() && filled.output().contains('9'),
             || format!("the fill answered: {}", filled.output()),
         );
         let updated =
@@ -165,7 +165,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .host_exec(
                 &container_b,
                 &[],
-                &["sh", "-c", "killall sshd 2>/dev/null; sleep 1; pgrep sshd || echo sshd-stopped"],
+                &[
+                    "sh",
+                    "-c",
+                    "for p in $(pgrep sshd); do kill -9 $p 2>/dev/null; done; sleep 1; pgrep sshd || echo sshd-stopped",
+                ],
             )
             .await?;
         env.is("node B's sshd was stopped", stopped.output().contains("sshd-stopped"), || {

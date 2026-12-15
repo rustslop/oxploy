@@ -69,6 +69,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         env.section("The credentials, attached to node B");
+        // A project first, so the organization it sits in can be named:
+        // with no project yet there is no organization to name.
+        let project = steps::project(env, &api, "server-registries").await?;
         let organization = steps::organization_of(&api).await?;
         let registry = api
             .post(
@@ -83,7 +86,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 }),
             )
             .await?;
-        env.eq("the registry is created", &registry.code(), &200);
+        env.is("the registry is created", registry.code() == 200, || {
+            format!("status {}: {}", registry.code(), registry.problem())
+        });
         env.is(
             "the create answer carries no password",
             !registry.body.contains(REGISTRY_PASS),
@@ -112,7 +117,6 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         );
 
         env.section("An application on node B pulls the private image");
-        let project = steps::project(env, &api, "server-registries").await?;
         let app = steps::App {
             id: env.need_id(
                 "application id",

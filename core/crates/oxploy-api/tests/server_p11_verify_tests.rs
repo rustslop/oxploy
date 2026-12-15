@@ -3581,7 +3581,11 @@ async fn p11d_transfer_body() {
     let target_url = format!("http://{}", listener.local_addr().unwrap());
     let target_app = routers::build_api_v1(&target).with_state(target.clone());
     let server_task = tokio::spawn(async move {
-        let _ = axum::serve(listener, target_app).await;
+        let _ = axum::serve(
+            listener,
+            target_app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
 
     // The route queues the transfer; the job then runs it, as the queued
@@ -3608,7 +3612,7 @@ async fn p11d_transfer_body() {
         oxploy_jobs::server_transfer::run(&source.db, &job_id, &job),
     )
     .await
-    .expect("the transfer job timed out")
+    .unwrap_or_else(|_| panic!("the transfer job timed out"))
     .unwrap_or_else(|error| panic!("the transfer job failed: {error}"));
     assert!(outcome.own_key_removed, "the outcome says the source key was taken out");
 
@@ -3622,7 +3626,8 @@ async fn p11d_transfer_body() {
     assert_eq!(target_server.organization_id, target_org, "taken under the asking organization");
     assert_eq!(target_server.ip_address, "127.0.0.1");
     assert_eq!(i32::from(target_server.port), i32::from(machine.port));
-    let target_key_id = target_server.ssh_key_id.clone().expect("the target row names its key");
+    let target_key_id =
+        target_server.ssh_key_id.clone().unwrap_or_else(|| panic!("the target row names its key"));
     assert_ne!(target_key_id, source_key_id, "the target key is not the source key");
     let target_apps = oxploy_infra::db::entities::application::Entity::find()
         .filter(oxploy_infra::db::entities::application::Column::ServerId.eq("srv-transfer"))
@@ -3714,6 +3719,12 @@ async fn cloud_hetzner_provisioning_reaches_ready_on_an_ssh_machine() {
                 path: "/servers",
                 status: 200,
                 body: json!({"servers": [server_json.clone()]}),
+            },
+            FakeRoute {
+                method: "GET",
+                path: "/ssh_keys",
+                status: 200,
+                body: json!({"ssh_keys": [{"id": 7, "name": "oxploy", "public_key": "ssh-ed25519 AAAAC3test"}]}),
             },
             FakeRoute {
                 method: "POST",
@@ -3820,11 +3831,11 @@ async fn p11d_cloud_ready_body() {
         data_dir: data_dir.clone(),
     };
     let outcome = tokio::time::timeout(
-        std::time::Duration::from_secs(900),
+        std::time::Duration::from_mins(15),
         oxploy_jobs::cloud_provision::run(&state.db, &job_id, &job),
     )
     .await
-    .expect("the cloud provision job timed out")
+    .unwrap_or_else(|_| panic!("the cloud provision job timed out"))
     .unwrap_or_else(|error| panic!("the cloud provision job failed: {error}"));
     assert_eq!(outcome.cloud_server_id, "42");
     assert_eq!(outcome.ip_address, "127.0.0.1");

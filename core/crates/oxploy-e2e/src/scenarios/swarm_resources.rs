@@ -105,11 +105,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             &node_b,
             SERVICE,
             "busybox:stable",
-            Some((&secret_id, SECRET)),
-            Some((&config_id, CONFIG)),
-            Some(STACK),
-            None,
-            &["sleep", "300"],
+            &crate::docker::StackServiceSpec {
+                secret: Some((&secret_id, SECRET)),
+                config: Some((&config_id, CONFIG)),
+                stack: Some(STACK),
+                args: &["sleep", "300"],
+                ..Default::default()
+            },
         )
         .await?;
         let running = env

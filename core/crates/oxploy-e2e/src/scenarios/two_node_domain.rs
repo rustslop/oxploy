@@ -5,6 +5,7 @@
 //! The scenario then switches node B's proxy to Caddy (P09.S13, PRX-025):
 //! the container is replaced on B and the domain answers through it.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
@@ -108,18 +109,29 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("Through node B's proxy");
         // Node B's Traefik publishes port 80 on node B itself, reached at node
-        // B's address on the test network with the domain as the Host.
+        // B's address on the test network with the domain as the Host. Its
+        // file watcher may lag the deploy's answer, so ask until it routes.
         let http = env.http();
         let url = format!("http://{}/", server.address);
-        let answer =
-            http.get(&url).header("host", &host).timeout(Duration::from_secs(10)).send().await;
-        let (code, body) = match answer {
-            Ok(response) => {
-                let code = response.status().as_u16();
-                (code, response.text().await.unwrap_or_default())
+        let mut code = 0;
+        let mut body = String::new();
+        for _ in 0..30 {
+            match http.get(&url).header("host", &host).timeout(Duration::from_secs(10)).send().await
+            {
+                Ok(response) => {
+                    code = response.status().as_u16();
+                    body = response.text().await.unwrap_or_default();
+                }
+                Err(error) => {
+                    code = 0;
+                    body = error.to_string();
+                }
             }
-            Err(error) => (0, error.to_string()),
-        };
+            if code == 200 && body.contains(WHOAMI_ANSWERS) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
         env.is(
             "node B's proxy answers the domain",
             code == 200 && body.contains(WHOAMI_ANSWERS),
@@ -206,10 +218,36 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
+        // What node B itself says about its Caddy, for the failure message:
+        // whether the container stays up, what its logs end with, which
+        // ports Docker published for it, and whether it answers from inside.
+        let mut caddy_debug = String::new();
+        for probe in [
+            "docker inspect --format '{{.State.Status}} restarts={{.RestartCount}} error={{.State.Error}}' oxploy-caddy",
+            "docker port oxploy-caddy",
+            "docker logs oxploy-caddy --tail 30",
+            "docker exec oxploy-caddy wget -qO- http://127.0.0.1/ 2>&1 | head -c 200",
+        ] {
+            match env.host_exec(&b_container, &[], &["sh", "-c", probe]).await {
+                Ok(result) => {
+                    let _ = writeln!(caddy_debug, "[{probe}] {}", result.stdout.trim());
+                    let _ = writeln!(caddy_debug, " (stderr: {})", result.stderr.trim());
+                }
+                Err(error) => {
+                    let _ = writeln!(caddy_debug, "[{probe}] could not run: {error}");
+                }
+            }
+            caddy_debug.push('\n');
+        }
         env.is(
             "node B's Caddy answers the domain",
             code == 200 && body.contains(WHOAMI_ANSWERS),
-            || format!("status {code}, body {:?}", &body[..body.len().min(200)]),
+            || {
+                format!(
+                    "status {code}, body {:?}; on node B: {caddy_debug}",
+                    &body[..body.len().min(200)]
+                )
+            },
         );
         Ok(())
     })

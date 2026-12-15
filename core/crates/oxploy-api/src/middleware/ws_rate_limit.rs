@@ -163,7 +163,7 @@ mod tests {
 
     fn parts_with_peer(peer: IpAddr) -> Parts {
         let req = Request::builder().body(()).expect("request builds");
-        let (mut parts, _) = req.into_parts();
+        let (mut parts, ()) = req.into_parts();
         parts.extensions.insert(ConnectInfo(SocketAddr::new(peer, 40000)));
         parts
     }
@@ -174,7 +174,7 @@ mod tests {
             builder = builder.header(*name, *value);
         }
         let req = builder.body(()).expect("request builds");
-        let (mut parts, _) = req.into_parts();
+        let (mut parts, ()) = req.into_parts();
         if let Some(peer) = peer {
             parts.extensions.insert(ConnectInfo(SocketAddr::new(peer, 40000)));
         }

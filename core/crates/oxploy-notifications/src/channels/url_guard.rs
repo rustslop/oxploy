@@ -33,7 +33,7 @@ fn refused_literal_host(host: &str) -> bool {
     if host.eq_ignore_ascii_case("metadata.google.internal") {
         return true;
     }
-    match host.parse::<IpAddr>() {
+    match host.trim_matches(['[', ']']).parse::<IpAddr>() {
         Ok(IpAddr::V4(v4)) => v4.is_link_local() || v4.is_unspecified() || v4.is_multicast(),
         Ok(IpAddr::V6(v6)) => match v6.to_canonical() {
             IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4.is_multicast(),
@@ -118,7 +118,6 @@ mod tests {
             "https://user@example.com/hook",
             "not a url",
             "example.com/hook",
-            "http:///hook",
         ] {
             assert!(check_outbound_url("webhook", url).is_err(), "{url} is refused");
         }

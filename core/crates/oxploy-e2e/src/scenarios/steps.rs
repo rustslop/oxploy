@@ -1711,13 +1711,13 @@ pub async fn container_network_gateway(env: &Env, container: &str) -> Result<Str
         .inspect_container(container, None::<bollard::query_parameters::InspectContainerOptions>)
         .await
         .map_err(|e| Failure::new(format!("the host daemon could not read {container}: {e}")))?;
-    let networks = found
-        .network_settings
-        .and_then(|settings| settings.networks)
-        .unwrap_or_default();
+    let networks =
+        found.network_settings.and_then(|settings| settings.networks).unwrap_or_default();
     let mut ids: Vec<(String, String)> = networks
         .iter()
-        .filter_map(|(name, endpoint)| endpoint.network_id.as_ref().map(|id| (name.clone(), id.clone())))
+        .filter_map(|(name, endpoint)| {
+            endpoint.network_id.as_ref().map(|id| (name.clone(), id.clone()))
+        })
         .collect();
     ids.sort_by(|a, b| a.0.cmp(&b.0));
     let ordered = ids
@@ -1728,7 +1728,9 @@ pub async fn container_network_gateway(env: &Env, container: &str) -> Result<Str
         let inspected = docker
             .inspect_network(id, None::<bollard::query_parameters::InspectNetworkOptions>)
             .await
-            .map_err(|e| Failure::new(format!("a network of {container} could not be read: {e}")))?;
+            .map_err(|e| {
+                Failure::new(format!("a network of {container} could not be read: {e}"))
+            })?;
         if let Some(gateway) = inspected
             .ipam
             .and_then(|ipam| ipam.config)

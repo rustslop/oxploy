@@ -24,7 +24,7 @@ use oxploy_infra::docker::{ContainerResourceLimits, ContainerRunConfig, DockerCl
 use oxploy_infra::server::{FileApi as _, ServerContext};
 use sea_orm::DatabaseConnection;
 use tokio::time::sleep;
-use tracing::{debug, info, instrument, warn};
+use tracing::{debug, info, instrument};
 
 use crate::job::DatabaseDeployJob;
 use crate::{JobError, JobResult, secrets};
@@ -1543,7 +1543,7 @@ async fn start_container(
 
     // The listener speaks TLS for a port the server takes no certificate for (P07.S22): it gets
     // the certificate files, the network of the container, and the port the database publishes.
-    warn!(
+    debug!(
         engine = %engine.slug(),
         enable_ssl = item.enable_ssl,
         tls_present = tls.is_some(),

@@ -407,14 +407,10 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
             || found.join("; "),
         );
         let listener_logs = env.container_logs("tls-libsql-tls", 20).await;
-        env.is(
-            "the listener logs (diagnostic)",
-            listener_logs.as_ref().is_ok_and(|logs| logs.is_empty()),
-            || match &listener_logs {
-                Ok(logs) => logs.clone(),
-                Err(error) => error.message.clone(),
-            },
-        );
+        env.is("the listener logs (diagnostic)", listener_logs.is_ok(), || match &listener_logs {
+            Ok(logs) => logs.clone(),
+            Err(error) => error.message.clone(),
+        });
     }
     {
         let heard_now = heard.lock().map_or_default(|held| held.clone());

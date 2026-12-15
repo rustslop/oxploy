@@ -473,7 +473,7 @@ pub(crate) async fn start_listener(
         warn!(engine = %engine.slug(), "start_listener: engine has no TLS listener");
         return Ok(());
     };
-    warn!(engine = %engine.slug(), name = %tls_listener_name(app_name), "start_listener called");
+    info!(engine = %engine.slug(), name = %tls_listener_name(app_name), "start_listener called");
     let name = tls_listener_name(app_name);
     docker.pull_image_blocking(listener.image).await?;
     let cmd: Vec<String> =
@@ -536,7 +536,7 @@ pub(crate) async fn start_listener(
             .await
             .is_ok_and(|inspect| inspect.state.is_some_and(|state| state.running.unwrap_or(false)));
         if running {
-            warn!(container = %name, id = %created, attempt, "the TLS listener of the database was started");
+            info!(container = %name, id = %created, attempt, "the TLS listener of the database was started");
             return Ok(());
         }
         warn!(container = %name, id = %created, attempt, "the TLS listener was created but is not running");
@@ -560,7 +560,7 @@ pub(crate) async fn check_listener(docker: &DockerClient, name: &str) -> JobResu
         JobError::DeployFailed(format!("the TLS listener {name} reports no state"))
     })?;
     if state.running.unwrap_or(false) {
-        warn!(container = %name, "the TLS listener is running at the deploy check");
+        debug!(container = %name, "the TLS listener is running at the deploy check");
         return Ok(());
     }
     let log = docker

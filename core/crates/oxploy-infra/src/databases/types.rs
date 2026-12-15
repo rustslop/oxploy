@@ -1114,7 +1114,10 @@ impl Engine {
                         image: "caddy:2-alpine",
                         port: 8443,
                         dir: "/etc/oxploy-tls",
+                        // The image declares no entrypoint: its command is the whole argv, so
+                        // ours must name the program itself.
                         args: &[
+                            "caddy",
                             "run",
                             "--config",
                             // [`TLS_LISTENER_CONFIG_FILE`], which a `const fn` cannot spell by name.

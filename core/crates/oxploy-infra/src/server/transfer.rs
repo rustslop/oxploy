@@ -1144,14 +1144,20 @@ mkdir -p "$HOME/.ssh"
 f="$HOME/.ssh/authorized_keys"
 touch "$f"
 key="__KEY__"
-lock=0
-if command -v flock >/dev/null 2>&1; then
-    exec 9>"$f.oxploy.lock"
-    flock -w 30 9 || { echo "Another change of the keys is in progress, try again" >&2; exit 1; }
-    lock=1
-fi
+# A mkdir spinlock, not flock: busybox flock (what an Alpine server has)
+# takes no fd form and fails at once, which read as a lock held by another
+# change. mkdir is atomic on every shell Oxploy writes for.
+lockdir="$f.oxploy.lockdir"
+tried=0
+while ! mkdir "$lockdir" 2>/dev/null; do
+    tried=$((tried + 1))
+    [ "$tried" -lt 60 ] || { echo "Another change of the keys is in progress, try again" >&2; exit 1; }
+    sleep 0.5
+done
+trap 'rmdir "$lockdir" 2>/dev/null' EXIT INT TERM
 grep -qxF -- "$key" "$f" || printf '%s\n' "$key" >> "$f"
-[ "$lock" -eq 0 ] || exec 9>&-
+rmdir "$lockdir" 2>/dev/null
+trap - EXIT INT TERM
 "#;
 
 /// Take every line of `authorized_keys` that holds the key of a fingerprint
@@ -1161,10 +1167,15 @@ const DROP_KEY: &str = r#"
 set -e
 f="$HOME/.ssh/authorized_keys"
 target=__FINGERPRINT__
-if command -v flock >/dev/null 2>&1; then
-    exec 9>"$f.oxploy.lock"
-    flock -w 30 9 || { echo "Another key removal is in progress, try again" >&2; exit 1; }
-fi
+# The mkdir spinlock of AUTHORIZE_KEY: busybox flock takes no fd form.
+lockdir="$f.oxploy.lockdir"
+tried=0
+while ! mkdir "$lockdir" 2>/dev/null; do
+    tried=$((tried + 1))
+    [ "$tried" -lt 60 ] || { echo "Another key removal is in progress, try again" >&2; exit 1; }
+    sleep 0.5
+done
+trap 'rmdir "$lockdir" 2>/dev/null' EXIT INT TERM
 [ -f "$f" ] || { echo "Key not found" >&2; exit 1; }
 tmp=$(mktemp)
 removed=0
@@ -1421,6 +1432,13 @@ mod tests {
         // unquoted, the shell would run the blob as a command instead of
         // assigning it.
         assert!(AUTHORIZE_KEY.contains("key=\"__KEY__\""), "{AUTHORIZE_KEY}");
+        // The lock is a mkdir spinlock: busybox flock takes no fd form
+        // (`flock -w 30 9` fails at once on Alpine, reading as a lock held
+        // by another change), and fd-form flock is what these scripts had.
+        for script in [AUTHORIZE_KEY, DROP_KEY] {
+            assert!(script.contains("oxploy.lockdir"), "{script}");
+            assert!(!script.contains("flock -w"), "{script}");
+        }
     }
 
     #[test]

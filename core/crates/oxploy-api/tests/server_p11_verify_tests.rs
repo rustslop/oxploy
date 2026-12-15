@@ -3847,6 +3847,7 @@ async fn p11d_cloud_ready_body() {
         .unwrap();
     }
     let token_id = store_cloud_token(&state, &org, "hetzner", "p11d-ready").await;
+    oxploy_test_support::containers::say("p11d-cloud: token stored");
     let (status, body) = call_json(
         &state,
         "POST",
@@ -3874,6 +3875,7 @@ async fn p11d_cloud_ready_body() {
         server_id: server_id.clone(),
         data_dir: data_dir.clone(),
     };
+    oxploy_test_support::containers::say("p11d-cloud: running the provision job");
     let outcome = tokio::time::timeout(
         std::time::Duration::from_mins(15),
         oxploy_jobs::cloud_provision::run(&state.db, &job_id, &job),

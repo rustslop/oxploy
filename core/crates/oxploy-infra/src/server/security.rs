@@ -1365,11 +1365,16 @@ pub async fn remove_authorized_key(
 set -e
 f="$HOME/.ssh/authorized_keys"
 target=__FINGERPRINT__
-# Without the lock, two removals at once both rewrite the original file and one of the keys comes back
-if command -v flock >/dev/null 2>&1; then
-    exec 9>"$f.oxploy.lock"
-    flock -w 30 9 || { echo "Another key removal is in progress, try again" >&2; exit 1; }
-fi
+# Without the lock, two removals at once both rewrite the original file and one of the keys comes back.
+# A mkdir spinlock, not flock: busybox flock (an Alpine server's) takes no fd form and fails at once.
+lockdir="$f.oxploy.lockdir"
+tried=0
+while ! mkdir "$lockdir" 2>/dev/null; do
+    tried=$((tried + 1))
+    [ "$tried" -lt 60 ] || { echo "Another key removal is in progress, try again" >&2; exit 1; }
+    sleep 0.5
+done
+trap 'rmdir "$lockdir" 2>/dev/null' EXIT INT TERM
 tmp=$(mktemp)
 removed=0
 while IFS= read -r line || [ -n "$line" ]; do

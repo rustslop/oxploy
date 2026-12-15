@@ -408,6 +408,39 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             path_requests(&seen, "/must-not-count") == 0,
             || "a line stamped in a closed hour was counted with the analytics off".to_owned(),
         );
+
+        env.section("The switch off on a Caddy host (P12.S21)");
+        switch_to(env, &app.host(), "caddy").await?;
+        let toggled = api.post("settings/requests/toggle", json!({ "enabled": false })).await?;
+        let toggled: Value = toggled.decode()?;
+        env.is("the switch turns off on the Caddy host", toggled["enabled"] == false, || {
+            format!("the answer is {toggled}")
+        });
+        env.is(
+            "traefik.yml holds no accessLog block after the switch off there",
+            !read_data(env, "traefik/traefik.yml").contains("accessLog:"),
+            || "an accessLog block is still in traefik.yml".to_owned(),
+        );
+        let traffic = api.get("servers/local/traffic").await?;
+        let traffic: Value = traffic.decode()?;
+        env.is(
+            "the saved flag says no block of Oxploy's is in traefik.yml",
+            traffic["access_log_added_by_oxploy"] == false,
+            || format!("the traffic settings are {traffic}"),
+        );
+        switch_to(env, &app.host(), "traefik").await?;
+        let toggled = api.post("settings/requests/toggle", json!({ "enabled": true })).await?;
+        let toggled: Value = toggled.decode()?;
+        env.is(
+            "back on Traefik the toggle adds the log again",
+            toggled["change"] == "added",
+            || format!("the answer is {toggled}"),
+        );
+        let toggled = api.post("settings/requests/toggle", json!({ "enabled": false })).await?;
+        let toggled: Value = toggled.decode()?;
+        env.is("and takes it out again", toggled["change"] == "removed", || {
+            format!("the answer is {toggled}")
+        });
         Ok(())
     })
 }

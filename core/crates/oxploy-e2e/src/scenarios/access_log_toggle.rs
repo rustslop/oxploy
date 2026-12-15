@@ -88,6 +88,7 @@ async fn caddy_diag(env: &Env) -> String {
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
+        let caddy = env.proxy() == "caddy";
         let project = project(env, &api, "accesslog").await?;
         let app = image_app(env, &api, &project, "logapp", WHOAMI).await?;
         let status = deploy(env, &api, &app).await?;
@@ -138,6 +139,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             &fetch_path(env, &app.host(), "/logged-marker-2").await,
             &200,
         );
+        if caddy {
+            let traffic = api.get("servers/local/traffic").await?;
+            let traffic: Value = traffic.decode()?;
+            env.is(
+                "on a host on Caddy from the start the traefik flag was never set",
+                traffic["access_log_added_by_oxploy"] == false,
+                || format!("the traffic settings are {traffic}"),
+            );
+        }
         sleep(Duration::from_secs(5)).await;
         let seen = logged(env, &api, "/logged-marker-2").await;
         env.is("the next request is not logged", !seen, || {

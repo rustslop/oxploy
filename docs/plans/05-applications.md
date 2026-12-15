@@ -141,7 +141,7 @@
 - **Size:** M
 
 ### P05.S03 — Coolify build options
-- **Features:** SRC-005, BLD-011, BLD-013, BLD-014, BLD-015, BLD-016, BLD-017
+- **Features:** BLD-011
 - **Depends on:** P05.S01
 - **Refs:** `ref/coolify/app/Jobs/ApplicationDeploymentJob.php`, `ref/coolify/app/Enums/StaticImageTypes.php`
 - **Do:** Add a forward migration and API fields for each option. Inline Dockerfile writes content to a temp dir and builds with no Git. Command overrides map to Nixpacks and Railpack env. Validate custom nginx config with `nginx -t` in a build step, and fail the deploy with the parser output. Verified in part, 2026-12-15: `just e2e app_build_options` passes 24 checks on fork CI run 49437415721 (inline Dockerfile, broken-nginx failure with the old version serving, Caddy static choice, source commit, debug output).
@@ -195,7 +195,7 @@
 - **Size:** S
 
 ### P05.S09 — Clone and move between servers
-- **Features:** APP-005, APP-006, DBS-024
+- **Features:** DBS-024
 - **Depends on:** P03.S02, P03.S09
 - **Refs:** `ref/coolify/app/Actions/Shared/MigrateResourceToDestination.php`, `ref/coolify/app/Jobs/FinalizeResourceMigrationJob.php`, `ref/dokploy/apps/dokploy/server/api/routers/transfer.ts`
 - **Do:** Clone copies config, env, mounts and, by option, volume data; domains are cleared to avoid conflicts. Move stops the source, copies volumes with `tar` over SSH, starts the target, verifies, then removes the source. The move is resumable, and a failure before the verify step leaves the source intact. Applies to applications, compose and databases. Verified in part, 2026-12-15: `just e2e two_node_resource_move` passes 41/41 on fork CI run 49450567246 (move to node B with data intact, cancelled move leaves the source working, move home completes, clone with volume data).

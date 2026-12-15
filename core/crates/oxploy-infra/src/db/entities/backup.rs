@@ -54,6 +54,11 @@ pub struct Model {
     pub wal_archiving: bool,
     /// Optional second S3 destination that receives a copy after the primary upload (BAK-013).
     pub replica_destination_id: Option<String>,
+    /// CPU percentage the dump compression may use (BAK-017): `1` to `99`
+    /// bounds the dump program with cpulimit where the image has it, else
+    /// nice; `None` leaves it unbounded.
+    #[sea_orm(column_name = "compressionCpuPercentage")]
+    pub compression_cpu_percentage: Option<i32>,
     /// When the backup configuration was created (baseline for BAK-014 before any run succeeds).
     pub created_at: TimeDateTimeWithTimeZone,
     /// When the backup last completed successfully (BAK-014).

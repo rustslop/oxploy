@@ -27,8 +27,10 @@ use crate::fake_github::FakeGitHub;
 use crate::git::{GitRepo, GitServer};
 use crate::nodes::{Node, Placement, RemoteNode, RemoteServer, Topology};
 use crate::nodes::{REMOTE_ROLE, SSH_PORT, SSH_USER, SSHD_LOG};
+use crate::releases::Releases;
 use crate::report::Out;
 use crate::sink::Sink;
+use crate::telegram::Telegram;
 use crate::{E2eError, Failure};
 
 /// The port the daemon inside `docker:dind` listens on, without TLS.
@@ -39,6 +41,14 @@ const WEB_PORT: u16 = 80;
 
 /// The port the proxy answers TLS on inside the throwaway Docker host.
 const WEBSECURE_PORT: u16 = 443;
+
+/// The alternate host ports a proxy may be rebound onto inside the
+/// throwaway host (P09.S17: the saved Traefik ports pair).
+const ALT_WEB_PORT: u16 = 18080;
+const ALT_WEBSECURE_PORT: u16 = 18443;
+
+/// The throwaway-host port the fake OIDC provider publishes on (P09.S04).
+const OIDC_PORT: u16 = 18081;
 
 /// The port Postgres listens on.
 const POSTGRES_PORT: u16 = 5432;
@@ -337,13 +347,23 @@ pub struct Env {
     /// The network of the run, the test network, when there is a node B.
     network: Option<String>,
     remote: Option<Remote>,
+    /// Node C, when the scenario asked for three nodes (P03.S07).
+    remote_c: Option<Remote>,
     traefik: Option<SocketAddr>,
+    traefik_secure: Option<SocketAddr>,
+    traefik_alt: Option<SocketAddr>,
+    traefik_alt_secure: Option<SocketAddr>,
+    oidc_port: Option<SocketAddr>,
     s3: Option<SocketAddr>,
     api_port: u16,
     postgres_port: Option<u16>,
     sink: Option<Sink>,
     git: Option<GitServer>,
+    releases: Option<Releases>,
+
     github_fake: Option<FakeGitHub>,
+
+    telegram: Option<Telegram>,
     repos: HashMap<String, Arc<GitRepo>>,
     server: Option<Child>,
     admin: Option<ApiClient>,
@@ -391,14 +411,22 @@ impl Env {
             dind: None,
             network: None,
             remote: None,
+            remote_c: None,
             traefik: None,
+            traefik_secure: None,
+            traefik_alt: None,
+            traefik_alt_secure: None,
+            oidc_port: None,
             s3: None,
             // The port is the bind's when there is one: the server cannot be reached at another.
             api_port: options.bind.map_or_else(free_port, |addr| Ok(addr.port()))?,
             postgres_port: None,
             sink: None,
             git: None,
+            releases: None,
+
             github_fake: None,
+            telegram: None,
             repos: HashMap::new(),
             server: None,
             admin: None,
@@ -470,6 +498,11 @@ impl Env {
                 .as_ref()
                 .map(|remote| &remote.docker)
                 .ok_or_else(|| Failure::new(NOT_TWO_NODES)),
+            Node::C => self.remote_c.as_ref().map(|remote| &remote.docker).ok_or_else(|| {
+                Failure::new(
+                    "node C was not started; register the scenario with Scenario::three_nodes",
+                )
+            }),
         }
     }
 
@@ -595,6 +628,29 @@ impl Env {
         format!("{}/api/v1/", self.url())
     }
 
+    /// The releases URL the panel is given: the stand-in's, or the fork's
+    /// own releases before the stand-in has started.
+    #[must_use]
+    pub fn releases_url(&self) -> String {
+        self.releases.as_ref().map_or_else(
+            || "https://api.github.com/repos/hmziqagent/oxploy/releases".to_owned(),
+            Releases::url,
+        )
+    }
+
+    /// The Telegram Bot API base the panel is given: the stand-in's, or the
+    /// real API before the stand-in has started.
+    #[must_use]
+    pub fn telegram_url(&self) -> String {
+        self.telegram.as_ref().map_or_else(|| "https://api.telegram.org".to_owned(), Telegram::url)
+    }
+
+    /// The Telegram stand-in, where the stack publishes it for a spec.
+    #[must_use]
+    pub fn telegram_stand_in_url(&self) -> Option<String> {
+        self.telegram.as_ref().map(|stand_in| stand_in.url())
+    }
+
     /// Where the server under test reaches the webhook sink.
     #[must_use]
     pub fn sink_url(&self) -> String {
@@ -678,6 +734,32 @@ impl Env {
     #[must_use]
     pub fn traefik(&self) -> Option<SocketAddr> {
         self.traefik
+    }
+
+    /// The proxy's TLS address: send a request here with SNI/Host `host`.
+    #[must_use]
+    pub fn traefik_secure(&self) -> Option<SocketAddr> {
+        self.traefik_secure
+    }
+
+    /// The proxy's alternate HTTP address (host port 8080 inside the
+    /// throwaway host), when a saved ports pair rebinds it there.
+    #[must_use]
+    pub fn traefik_alt(&self) -> Option<SocketAddr> {
+        self.traefik_alt
+    }
+
+    /// Where the runner reaches a container that published the OIDC
+    /// port inside the throwaway host on that same number.
+    #[must_use]
+    pub fn oidc_port(&self) -> Option<SocketAddr> {
+        self.oidc_port
+    }
+
+    /// The S3 stand-in's address, where a destination under test points.
+    #[must_use]
+    pub fn s3(&self) -> Option<SocketAddr> {
+        self.s3
     }
 
     /// An HTTP client for requests of the scenario's own, such as the proxy.
@@ -822,6 +904,15 @@ impl Env {
         Ok(crate::docker::inventory(self.dd()?).await?.named(needle))
     }
 
+    /// The names of every named volume on the host.
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway Docker host cannot be asked.
+    pub async fn volume_names(&self) -> Result<Vec<String>, Failure> {
+        Ok(crate::docker::inventory(self.dd()?).await?.volumes)
+    }
+
     /// Ask [`Env::objects_named`] until nothing carries `needle`, or `rounds`
     /// times, two seconds apart. Returns what is left in the end: Swarm
     /// removes a service's containers a moment after the service.
@@ -910,6 +1001,26 @@ impl Env {
             .await?
             .ok_or_else(|| Failure::new(format!("no running container named {name}")))?;
         Ok(crate::docker::kill_container(self.dd()?, &id).await?)
+    }
+
+    /// Stop (``docker stop``) the first container whose name contains the
+    /// name asked for, on node A: its restart policy does not bring a
+    /// manually stopped container back, so only the product's watchdog
+    /// can.
+    ///
+    /// # Errors
+    ///
+    /// When there is no container by that name, or a daemon cannot be
+    /// asked.
+    pub async fn stop_container_named(&self, name: &str) -> Result<(), Failure> {
+        let id = crate::docker::container_id(self.dd()?, name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no container named {name}")))?;
+        self.dd()?
+            .stop_container(&id, None::<bollard::query_parameters::StopContainerOptions>)
+            .await
+            .map_err(|e| Failure::new(e.to_string()))?;
+        Ok(())
     }
 
     /// Kill the first running container whose name contains the name asked
@@ -1031,10 +1142,75 @@ impl Env {
         Ok(crate::docker::exec(self.host()?, container, env, cmd).await?)
     }
 
+    /// Start a plain-HTTP registry container on the test network and attach
+    /// node A's daemon container to that network, returning the registry's
+    /// `address:5000` as both daemons see it, so a build on A can push what
+    /// a deploy on B then pulls.
+    ///
+    /// # Errors
+    ///
+    /// When there is no node B, the registry cannot be started, or node A
+    /// cannot join its network.
+    pub async fn start_registry_on_network(&self) -> Result<String, Failure> {
+        let network = self.network.clone().ok_or_else(|| Failure::new(NOT_TWO_NODES))?;
+        let host = self.host()?.clone();
+        let started = crate::docker::start(
+            &host,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "registry",
+                image: "registry:2",
+                env: Vec::new(),
+                cmd: Vec::new(),
+                privileged: false,
+                binds: Vec::new(),
+                ports: Vec::new(),
+                network: Some(&network),
+                static_ip: None,
+                fixed_ports: false,
+            },
+        )
+        .await?;
+        self.note_started(&started);
+        let address = started.address.ok_or_else(|| {
+            Failure::new(format!("{} reported no address on {network}", started.name))
+        })?;
+        // Node A's daemon lives in this container: put it on the test network
+        // too, or it could never reach the registry it is asked to push to
+        // (cross-bridge forwarding to the registry's subnet times out). The
+        // test network's pinned subnet (172.30.0.0/16) never collides with
+        // the default bridge's, so joining it cannot route-conflict.
+        let dind = format!("oxploy-e2e-{}-dind", self.run_id);
+        let request = bollard::models::NetworkConnectRequest {
+            container: dind.clone(),
+            endpoint_config: None,
+        };
+        match host.connect_network(&network, request).await {
+            Ok(()) => {}
+            Err(error) => {
+                if !error.to_string().contains("already exists") {
+                    return Err(Failure::new(format!("node A could not join {network}: {error}")));
+                }
+            }
+        }
+        Ok(format!("{address}:5000"))
+    }
     /// Node B's container name (`oxploy-e2e-<run id>-remote`), `None` on one node.
     #[must_use]
     pub fn remote_container(&self) -> Option<String> {
         self.remote.as_ref().map(|remote| remote.node.name.clone())
+    }
+
+    /// Node C as the runner reaches it, `None` on fewer than three nodes.
+    #[must_use]
+    pub fn third_node(&self) -> Option<crate::nodes::RemoteNode> {
+        self.remote_c.as_ref().map(|remote| remote.node.clone())
+    }
+
+    /// Node C's container name (`oxploy-e2e-<run id>-remote-c`), `None` on fewer than three nodes.
+    #[must_use]
+    pub fn third_container(&self) -> Option<String> {
+        self.remote_c.as_ref().map(|remote| remote.node.name.clone())
     }
 
     /// `docker run --rm --network NETWORK IMAGE CMD...`: what the container wrote.
@@ -1056,6 +1232,13 @@ impl Env {
         self.inner
             .as_ref()
             .ok_or_else(|| Failure::new("the throwaway Docker daemon never answered"))
+    }
+
+    /// The host daemon (not the throwaway one): what a scenario that must
+    /// start real containers beside the product needs, such as the panel
+    /// image proving its own update (P18.S07).
+    pub fn host_docker(&self) -> Result<&Docker, Failure> {
+        self.host()
     }
 
     fn host(&self) -> Result<&Docker, Failure> {
@@ -1158,9 +1341,13 @@ impl Env {
         let docker = crate::docker::connect(&self.options.docker_host).await?;
         self.host = Some(docker.clone());
         self.start_containers(&docker).await?;
-        let two_nodes = topology == Topology::TwoNodes;
+        let three_nodes = topology == Topology::ThreeNodes;
+        let two_nodes = three_nodes || topology == Topology::TwoNodes;
         if two_nodes {
             self.start_node_b(&docker).await?;
+        }
+        if three_nodes {
+            self.start_node_c(&docker).await?;
         }
         self.wait_for_daemons().await?;
         self.start_local_servers().await?;
@@ -1169,6 +1356,9 @@ impl Env {
         if two_nodes {
             self.check_node_b().await?;
             self.register_remote_server().await?;
+        }
+        if three_nodes {
+            self.check_node_c().await?;
         }
         Ok(())
     }
@@ -1186,23 +1376,41 @@ impl Env {
                 image: &self.options.image_dind,
                 // An empty value switches TLS off: the daemon answers on 2375, on loopback only.
                 env: vec!["DOCKER_TLS_CERTDIR=".to_owned()],
+                // Private bridge registries (the build-server scenario's local
+                // registry on a bridge network) and loopback registries are plain
+                // HTTP: a daemon that refuses them could never pull from a local
+                // registry at all.
                 cmd: vec![
-                    // A loopback/private registry is how the scenarios reach one:
-                    // the daemon in DinD pushes to the gateway address of the
-                    // registry the runner started on the host daemon.
+                    "/usr/local/bin/dockerd-entrypoint.sh".to_owned(),
+                    "--tls=false".to_owned(),
                     "--insecure-registry=127.0.0.0/8".to_owned(),
                     "--insecure-registry=172.16.0.0/12".to_owned(),
+                    "--insecure-registry=10.0.0.0/8".to_owned(),
+                    "--insecure-registry=192.168.0.0/16".to_owned(),
                 ],
                 privileged: true,
                 binds: vec![format!("{data}:{data}")],
-                ports: vec![DIND_PORT, WEB_PORT, WEBSECURE_PORT],
+                ports: vec![
+                    DIND_PORT,
+                    WEB_PORT,
+                    WEBSECURE_PORT,
+                    ALT_WEB_PORT,
+                    ALT_WEBSECURE_PORT,
+                    OIDC_PORT,
+                ],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
         self.note_started(&dind);
         self.dind = Some(required_port(&dind, DIND_PORT)?);
         self.traefik = dind.ports.get(&WEB_PORT).copied();
+        self.traefik_secure = dind.ports.get(&WEBSECURE_PORT).copied();
+        self.traefik_alt = dind.ports.get(&ALT_WEB_PORT).copied();
+        self.traefik_alt_secure = dind.ports.get(&ALT_WEBSECURE_PORT).copied();
+        self.oidc_port = dind.ports.get(&OIDC_PORT).copied();
 
         let postgres = crate::docker::start(
             docker,
@@ -1220,6 +1428,8 @@ impl Env {
                 binds: Vec::new(),
                 ports: vec![POSTGRES_PORT],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -1238,12 +1448,71 @@ impl Env {
                 binds: Vec::new(),
                 ports: vec![S3_PORT],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
         self.note_started(&s3);
         self.s3 = Some(required_port(&s3, S3_PORT)?);
         Ok(())
+    }
+
+    /// Start a Keycloak container on the host daemon (P14.S06), for the
+    /// `saml_keycloak` scenario: same published-port pattern as the
+    /// postgres and s3 containers, torn down with the run by label.
+    /// Returns the base URL the runner reaches it at (`http://127.0.0.1:<port>`).
+    ///
+    /// # Errors
+    ///
+    /// When the image cannot be pulled or the container cannot be started.
+    pub(crate) async fn start_keycloak(&self) -> Result<String, Failure> {
+        let docker = self.host()?.clone();
+        let image = env_or("OXPLOY_E2E_IMAGE_KEYCLOAK", "quay.io/keycloak/keycloak:26.3.2");
+        let container = crate::docker::start(
+            &docker,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "keycloak",
+                image: &image,
+                env: vec![
+                    "KC_BOOTSTRAP_ADMIN_USERNAME=admin".to_owned(),
+                    "KC_BOOTSTRAP_ADMIN_PASSWORD=keycloak-admin-p14".to_owned(),
+                    "KC_HOSTNAME_STRICT=false".to_owned(),
+                    "KC_HTTP_ENABLED=true".to_owned(),
+                    "KC_HEALTH_ENABLED=true".to_owned(),
+                ],
+                cmd: vec!["start-dev".to_owned()],
+                privileged: false,
+                binds: Vec::new(),
+                ports: vec![8080],
+                network: None,
+                static_ip: None,
+                fixed_ports: false,
+            },
+        )
+        .await?;
+        self.note_started(&container);
+        let addr = required_port(&container, 8080)?;
+        let base = format!("http://{addr}");
+        // Wait until the realm endpoint answers (the health endpoints are
+        // not enabled by default); on timeout the container's own log tail
+        // is the failure message, which is how the 2026-12-14 CI run failed
+        // opaquely when Keycloak never came up.
+        for _ in 0..150 {
+            if let Ok(reply) = self.http.get(format!("{base}/realms/master")).send().await
+                && reply.status().is_success()
+            {
+                return Ok(base);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        let tail = crate::docker::logs(&docker, &container.name, 40)
+            .await
+            .unwrap_or_else(|e| format!("(no container log: {e})"));
+        Err(Failure::new(format!(
+            "keycloak never answered {base}/realms/master; last log lines:\n{tail}"
+        )))
     }
 
     /// Bring node B up on the test network: a second Docker-in-Docker host
@@ -1280,6 +1549,62 @@ impl Env {
         Ok(())
     }
 
+    /// Bring node C up on the test network: a third Docker-in-Docker host
+    /// with `sshd`, like node B but behind it for jump-host scenarios.
+    ///
+    /// # Errors
+    ///
+    /// When the container cannot be started or reports no address.
+    async fn start_node_c(&mut self, docker: &Docker) -> Result<(), Failure> {
+        let network = self.network.clone().ok_or_else(|| Failure::new(NOT_TWO_NODES))?;
+        let image = crate::docker::ensure_sshd_image(docker, &self.options.image_dind).await?;
+        let mut spec = crate::nodes::node_b_spec(&self.run_id, &network, &image.name);
+        spec.role = "remote-c";
+        let remote = crate::docker::start(docker, &spec).await?;
+        self.note_started(&remote);
+        let address = remote.address.ok_or_else(|| {
+            Failure::new(format!("{} reported no address on {network}", remote.name))
+        })?;
+        let daemon = crate::docker::connect_inner(SocketAddr::new(address, DIND_PORT))?;
+        self.remote_c = Some(Remote {
+            node: RemoteNode { name: remote.name, address },
+            docker: daemon,
+            server_id: None,
+        });
+        Ok(())
+    }
+
+    /// Record what has to hold of node C: it answers, and only on the test network.
+    ///
+    /// # Errors
+    ///
+    /// When node C or its container cannot be asked.
+    async fn check_node_c(&mut self) -> Result<(), Failure> {
+        self.checks.section("Node C");
+        let remote = self.remote_c.as_ref().ok_or_else(|| {
+            Failure::new("node C was not started; register the scenario with Scenario::three_nodes")
+        })?;
+        let (name, address, ssh) =
+            (remote.node.name.clone(), remote.node.address, remote.node.ssh());
+        let daemon = answers(remote.docker.ping()).await;
+        self.checks.is("node C's Docker daemon answers on the test network", daemon, || {
+            format!("no answer at {address}:{DIND_PORT}")
+        });
+        let takes = answers(tokio::net::TcpStream::connect(ssh)).await;
+        self.checks.is("node C's sshd takes connections on the test network", takes, || {
+            format!("no connection at {ssh}")
+        });
+        let network = self.network.clone().ok_or_else(|| Failure::new(NOT_TWO_NODES))?;
+        let settings = crate::docker::network_settings(self.host()?, &name).await?;
+        let (published, networks) = crate::docker::reachable_at(&settings);
+        self.is("node C publishes no port", published.is_empty(), || {
+            format!("published on the host: {}", published.join(", "))
+        });
+        self.is("node C is on the test network alone", networks == [network], || {
+            networks.join(", ")
+        });
+        Ok(())
+    }
     fn note_started(&self, container: &Throwaway) {
         let mut ports: Vec<(u16, String)> =
             container.ports.iter().map(|(port, addr)| (*port, addr.to_string())).collect();
@@ -1345,6 +1670,20 @@ impl Env {
         }
         if !answers(tokio::net::TcpStream::connect(remote.node.ssh())).await {
             missing.push(format!("its sshd does not take connections at {}", remote.node.ssh()));
+        }
+        if let Some(remote_c) = &self.remote_c {
+            if !answers(remote_c.docker.ping()).await {
+                missing.push(format!(
+                    "node C's Docker daemon does not answer at {}:{}",
+                    remote_c.node.address, DIND_PORT
+                ));
+            }
+            if !answers(tokio::net::TcpStream::connect(remote_c.node.ssh())).await {
+                missing.push(format!(
+                    "node C's sshd does not take connections at {}",
+                    remote_c.node.ssh()
+                ));
+            }
         }
         if missing.is_empty() { Ok(true) } else { Err(missing.join(" and ")) }
     }
@@ -1460,6 +1799,7 @@ impl Env {
                     username: SSH_USER.to_owned(),
                     ssh_key_id: Some(key.id),
                     organization_id: organization,
+                    jump_server_id: None,
                 },
             ),
         )
@@ -1670,6 +2010,8 @@ impl Env {
         self.git = Some(GitServer::start(&repos).await?);
         self.github_fake = Some(FakeGitHub::start().await?);
         self.sink = Some(Sink::start().await?);
+        self.releases = Some(Releases::start().await?);
+        self.telegram = Some(Telegram::start().await?);
         Ok(())
     }
 
@@ -1684,6 +2026,25 @@ impl Env {
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
             ("OXPLOY_PROXY".to_owned(), self.options.proxy.clone()),
+            // The connector image a tunnel scenario builds on the
+            // target daemon (see `ensure_cloudflared_fake`).
+            (
+                "OXPLOY_CLOUDFLARED_IMAGE".to_owned(),
+                "oxploy-e2e-fake-cloudflared:latest".to_owned(),
+            ),
+            // The releases the panel checks against: the stack's stand-in,
+            // reached through the same OXPLOY_RELEASES_URL override a fork
+            // deployment uses for its own releases, so a run never waits on
+            // the real host's rate limits. Before the stand-in starts, the
+            // fork's releases are the fallback.
+            ("OXPLOY_RELEASES_URL".to_owned(), self.releases_url()),
+            // The Telegram stand-in: a channel test proves its message lands in
+            // the thread of its event without a real bot (UI-041).
+            ("OXPLOY_TELEGRAM_API_BASE".to_owned(), self.telegram_url()),
+            ("OXPLOY_UPDATE_IMAGE_REPOSITORY".to_owned(), "ghcr.io/hmziqagent/oxploy".to_owned()),
+            // A browser spec fake SMTP speaks plain (no STARTTLS): the panel is
+            // opted in for the harness, as a deployment with a private relay would.
+            ("OXPLOY_SMTP_ALLOW_PLAIN".to_owned(), "1".to_owned()),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));
@@ -1704,6 +2065,22 @@ impl Env {
             .envs(self.product_env())
             .output()
             .await?)
+    }
+
+    /// A command running the `oxploy` binary under test, with the environment's variables plus `envs`. A scenario that drives the CLI against the panel it brought up (`cli_everyday`) uses this; `envs` carries its `HOME`, so a saved login lands in the scenario's work dir.
+    pub(crate) fn product_command(&self, args: &[&str], envs: &[(&str, &str)]) -> Command {
+        let mut command = Command::new(&self.options.oxploy_bin);
+        command.args(args).envs(self.product_env()).envs(envs.iter().copied());
+        command
+    }
+
+    /// Run the `oxploy` binary under test to completion and collect its output.
+    pub(crate) async fn product_output(
+        &self,
+        args: &[&str],
+        envs: &[(&str, &str)],
+    ) -> Result<std::process::Output, Failure> {
+        Ok(self.product_command(args, envs).output().await?)
     }
 
     /// `text` with the database's password out of it: a command's error may
@@ -1806,7 +2183,12 @@ impl Env {
             "--data-dir".to_owned(),
             self.data_dir.display().to_string(),
             "--admin-url".to_owned(),
-            self.url(),
+            // The panel's public URL by name, not number: links it builds
+            // (invites, resets) and the WebAuthn RP origin (passkeys,
+            // P14.S08) must match the origin browsers sign in at, and an
+            // IP-literal RP ID is rejected (register/start 500). The server
+            // binds loopback on this port either way.
+            format!("http://localhost:{}", self.api_port),
         ];
         if let Some(admin_dir) = &self.options.admin_dir {
             args.extend(["--admin-dir".to_owned(), admin_dir.display().to_string()]);
@@ -1877,6 +2259,17 @@ impl Env {
         String::from_utf8_lossy(&output.stdout).contains(needle)
     }
 
+    /// The first line of `ps -eo args` on this host carrying `needle`, with
+    /// the needle itself masked: where a secret leaked, without repeating it.
+    #[must_use]
+    pub fn host_ps_line(&self, needle: &str) -> Option<String> {
+        let output = std::process::Command::new("ps").args(["-eo", "args"]).output().ok()?;
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find(|line| line.contains(needle))
+            .map(|line| line.replace(needle, "***").chars().take(300).collect())
+    }
+
     /// A path under the temp directory of this host, where the server under
     /// test (a child of the runner) leaves what a deploy made.
     #[must_use]
@@ -1884,17 +2277,22 @@ impl Env {
         std::env::temp_dir().join(format!("{prefix}{deployment_id}"))
     }
 
-    /// Start a plain Docker registry on the host daemon, publishing a fixed
-    /// loopback port in the forwarded block, and return that port: where
-    /// the host reaches it, and so where the server under test logs into it
-    /// from this host.
+    /// Start a plain Docker registry inside the throwaway daemon, publishing
+    /// a fixed loopback port there, and return that port. It lives inside
+    /// because `docker login` asks the daemon to ping the registry, and the
+    /// daemon's loopback is the throwaway host's: a registry on the runner
+    /// host is connection-refused from there.
     ///
     /// # Errors
     ///
-    /// When no port in the block could be bound, or the daemon cannot be
-    /// asked. The container is labelled with the run, so teardown removes it.
+    /// When no port could be bound, the registry never comes up, or the
+    /// throwaway daemon cannot be asked. The container is labelled with the
+    /// run, so teardown removes it.
     pub async fn start_registry(&mut self) -> Result<u16, Failure> {
-        let host = self.host()?.clone();
+        let inner = self
+            .inner()
+            .ok_or_else(|| Failure::new("the throwaway Docker daemon never answered"))?
+            .clone();
         // A port from the run id, so two runs rarely want the same one; a
         // taken port (a crashed run's registry) is passed over.
         let seed = self
@@ -1903,19 +2301,42 @@ impl Env {
             .fold(0_usize, |acc, byte| acc.wrapping_mul(31).wrapping_add(usize::from(byte)));
         for offset in 0..16_usize {
             let port = 20_000_u16 + u16::try_from((seed + offset) % 128).unwrap_or(0);
-            if crate::docker::start_fixed_port(
-                &host,
+            let started = crate::docker::start_fixed_port(
+                &inner,
                 &self.run_id,
                 "registry",
                 "registry:2",
                 port,
                 5000,
             )
-            .await
-            .is_ok()
-            {
+            .await;
+            let Ok(started) = started else { continue };
+            // A started container is not yet a listening one: wait until it
+            // reports running, then a moment more for its HTTP server.
+            let mut up = false;
+            for _ in 0..60 {
+                let running = inner
+                    .inspect_container(
+                        &started.name,
+                        None::<bollard::query_parameters::InspectContainerOptions>,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|inspect| inspect.state)
+                    .and_then(|state| state.running)
+                    .unwrap_or(false);
+                if running {
+                    up = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            if up {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                self.out.line(format!("registry {} answers on {port}", started.name));
                 return Ok(port);
             }
+            self.out.line(format!("registry {} on {port} never came up", started.name));
         }
         Err(Failure::new("no port in the forwarded block could be bound for a registry"))
     }
@@ -2063,6 +2484,12 @@ impl Env {
         }
         if let Some(sink) = self.sink.take() {
             sink.stop().await;
+        }
+        if let Some(releases) = self.releases.take() {
+            releases.stop().await;
+        }
+        if let Some(telegram) = self.telegram.take() {
+            telegram.stop().await;
         }
         match &self.host {
             None => self.out.line("== Teardown removed 0 container(s): no daemon was ever reached"),

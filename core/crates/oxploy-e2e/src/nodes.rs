@@ -21,6 +21,10 @@ pub enum Topology {
     /// Node A and node B. Node B is up, and registered as a remote server
     /// through the API, before the scenario starts.
     TwoNodes,
+    /// Node A, node B and node C. Node C is up on the test network too but
+    /// is not registered by the runner: a jump-host scenario registers it
+    /// itself, behind node B as its jump server (P03.S07).
+    ThreeNodes,
 }
 
 /// A node of the topology.
@@ -30,6 +34,8 @@ pub enum Node {
     A,
     /// The second Docker-in-Docker host, with `sshd`: a remote server.
     B,
+    /// The third Docker-in-Docker host, with `sshd`: behind node B.
+    C,
 }
 
 impl Node {
@@ -39,6 +45,7 @@ impl Node {
         match self {
             Self::A => "node A",
             Self::B => "node B",
+            Self::C => "node C",
         }
     }
 
@@ -46,7 +53,8 @@ impl Node {
     #[must_use]
     pub const fn other(self) -> Self {
         match self {
-            Self::A => Self::B,
+            // Placement pairs are A/B; node C is asked about directly.
+            Self::A | Self::C => Self::B,
             Self::B => Self::A,
         }
     }
@@ -71,7 +79,7 @@ pub const NODE_B_COMMAND: &str = "set -eu
 ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 mkdir -p /root/.ssh && chmod 700 /root/.ssh
 /usr/sbin/sshd -E /var/log/sshd.log -o PermitRootLogin=prohibit-password -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowStreamLocalForwarding=yes -o AllowTcpForwarding=yes
-exec /usr/local/bin/dockerd-entrypoint.sh --tls=false";
+exec /usr/local/bin/dockerd-entrypoint.sh --tls=false --insecure-registry=172.16.0.0/12 --insecure-registry=10.0.0.0/8 --insecure-registry=192.168.0.0/16";
 
 /// Where node B writes what its `sshd` says.
 pub const SSHD_LOG: &str = "/var/log/sshd.log";
@@ -96,6 +104,8 @@ pub fn node_b_spec<'a>(run_id: &str, network: &'a str, image: &'a str) -> Spec<'
         binds: Vec::new(),
         ports: Vec::new(),
         network: Some(network),
+        static_ip: None,
+        fixed_ports: false,
     }
 }
 
@@ -109,7 +119,13 @@ pub fn sshd_image(dind: &str) -> String {
         Some((_, after)) => after.strip_prefix("sha256:").unwrap_or(after),
         None => "latest",
     };
-    format!("oxploy-e2e/dind-sshd:{tag}")
+    // The -fwd2 suffix: node B's sshd must allow the streamlocal forwarding
+    // Oxploy's Docker tunnel uses, which stock sshd_config denies
+    // ("Received request to connect to path /var/run/docker.sock, but the
+    // request was denied"; appending at the end is not enough because
+    // Alpine's config sets AllowTcpForwarding no first and sshd uses the
+    // first value), so an image built without it is not reused.
+    format!("oxploy-e2e/dind-sshd:{tag}-fwd2")
 }
 
 /// A Docker build context with one file in it, the `Dockerfile` of
@@ -119,7 +135,12 @@ pub fn sshd_image(dind: &str) -> String {
 ///
 /// When the archive cannot be written, which needs memory to run out.
 pub fn build_context(dind: &str) -> Result<Vec<u8>, std::io::Error> {
-    let dockerfile = format!("FROM {dind}\nRUN apk add --no-cache openssh-server\n");
+    // AllowStreamLocalForwarding: Oxploy reaches node B's Docker daemon
+    // through an SSH streamlocal channel to /var/run/docker.sock (P04.S07,
+    // via ServerContext's tunnel); stock sshd denies it.
+    let dockerfile = format!(
+        "FROM {dind}\nRUN apk add --no-cache openssh-server && {{ printf 'AllowStreamLocalForwarding yes\\nAllowTcpForwarding yes\\n'; cat /etc/ssh/sshd_config; }} > /tmp/sshd_config.new && mv /tmp/sshd_config.new /etc/ssh/sshd_config\n"
+    );
     let mut archive = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();
     header.set_path("Dockerfile")?;
@@ -180,6 +201,8 @@ impl Placement {
         match node {
             Node::A => &self.a,
             Node::B => &self.b,
+            // Placement pairs are A/B; node C is asked about directly.
+            Node::C => &[],
         }
     }
 
@@ -297,7 +320,8 @@ mod tests {
 
     #[test]
     fn node_b_is_on_the_test_network_alone_and_publishes_no_port() {
-        let spec = node_b_spec("run1", "oxploy-e2e-run1", "oxploy-e2e/dind-sshd:29-dind");
+        let image = sshd_image("docker:29-dind");
+        let spec = node_b_spec("run1", "oxploy-e2e-run1", &image);
         assert_eq!(spec.role, "remote");
         assert_eq!(spec.network, Some("oxploy-e2e-run1"));
         assert!(
@@ -307,7 +331,7 @@ mod tests {
         assert!(spec.privileged, "it runs a Docker daemon, as node A does");
         assert_eq!(spec.binds, Vec::<String>::new());
         assert_eq!(spec.env, ["DOCKER_TLS_CERTDIR="]);
-        assert_eq!(spec.image, "oxploy-e2e/dind-sshd:29-dind");
+        assert_eq!(spec.image, sshd_image("docker:29-dind"));
         assert_eq!(spec.run_id, "run1");
         assert_eq!(spec.cmd, ["sh".to_owned(), "-c".to_owned(), NODE_B_COMMAND.to_owned()]);
     }
@@ -336,7 +360,8 @@ mod tests {
         assert!(sshd.contains("-o AllowTcpForwarding=yes"), "{sshd}");
         assert!(!sshd.contains(" -D"), "it goes to the background: {sshd}");
         assert_eq!(
-            steps[4], "exec /usr/local/bin/dockerd-entrypoint.sh --tls=false",
+            steps[4],
+            "exec /usr/local/bin/dockerd-entrypoint.sh --tls=false --insecure-registry=172.16.0.0/12 --insecure-registry=10.0.0.0/8 --insecure-registry=192.168.0.0/16",
             "the daemon is what the container is in the end, told on purpose that it has no TLS"
         );
         assert!(
@@ -352,15 +377,18 @@ mod tests {
 
     #[test]
     fn the_sshd_image_is_the_docker_in_docker_image_under_a_name_of_its_own() {
-        assert_eq!(sshd_image("docker:29-dind"), "oxploy-e2e/dind-sshd:29-dind");
+        assert_eq!(sshd_image("docker:29-dind"), "oxploy-e2e/dind-sshd:29-dind-fwd2");
         assert_eq!(
             sshd_image("registry.example:5000/docker:28-dind"),
-            "oxploy-e2e/dind-sshd:28-dind"
+            "oxploy-e2e/dind-sshd:28-dind-fwd2"
         );
         // Pinned by digest: the digest names the image then.
-        assert_eq!(sshd_image("docker:29-dind@sha256:0123abcd"), "oxploy-e2e/dind-sshd:0123abcd");
-        assert_eq!(sshd_image("registry.example:5000/docker"), "oxploy-e2e/dind-sshd:latest");
-        assert_eq!(sshd_image("docker"), "oxploy-e2e/dind-sshd:latest", "no tag means latest");
+        assert_eq!(
+            sshd_image("docker:29-dind@sha256:0123abcd"),
+            "oxploy-e2e/dind-sshd:0123abcd-fwd2"
+        );
+        assert_eq!(sshd_image("registry.example:5000/docker"), "oxploy-e2e/dind-sshd:latest-fwd2");
+        assert_eq!(sshd_image("docker"), "oxploy-e2e/dind-sshd:latest-fwd2", "no tag means latest");
     }
 
     #[test]
@@ -372,7 +400,11 @@ mod tests {
         assert_eq!(entry.path().unwrap().to_str(), Some("Dockerfile"));
         let mut dockerfile = String::new();
         entry.read_to_string(&mut dockerfile).unwrap();
-        assert_eq!(dockerfile, "FROM docker:29-dind\nRUN apk add --no-cache openssh-server\n");
+        assert!(dockerfile.contains("AllowStreamLocalForwarding yes"), "{dockerfile}");
+        assert!(
+            dockerfile.starts_with("FROM docker:29-dind\nRUN apk add --no-cache openssh-server"),
+            "{dockerfile}"
+        );
         assert!(entries.next().is_none());
     }
 }

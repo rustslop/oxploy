@@ -382,6 +382,8 @@ export interface components {
 		};
 		"BackupResponse": {
 			"app_name": string;
+			/** CPU percentage the dump compression may use (BAK-017); `None` is unbounded. */
+			"compression_cpu_percentage"?: number | null;
 			"database": string;
 			"database_type": string;
 			"destination_id": string;
@@ -645,6 +647,7 @@ export interface components {
 			"compose_files": string[];
 			"compose_source_type": string;
 			"compose_status": string;
+			"compose_type": string;
 			"created_at": string;
 			"description"?: string | null;
 			"environment_id": string;
@@ -796,12 +799,16 @@ export interface components {
 			"compose_files"?: string[] | null;
 			"compose_path"?: string | null;
 			"compose_source_type"?: string | null;
+			/** `docker-compose` (the default) or `stack` for a Swarm stack (CMP-004). */
+			"compose_type"?: string | null;
 			"custom_git_branch"?: string | null;
 			"custom_git_url"?: string | null;
 			"description"?: string | null;
 			"enable_submodules"?: boolean | null;
 			/** Explicit environment to parent the compose to. When absent the project's default (or first) environment is used — the project id is never stored as the environment id (run-2 finding 8). */
 			"environment_id"?: string | null;
+			/** The GitHub account (for its App) a `github` compose clones with (CMP-028, CMP-036). */
+			"github_id"?: string | null;
 			"name": string;
 			"network_id"?: string | null;
 			/** Start nothing on a deploy where no service changed since the last one, and only the services that did (CMP-018). */
@@ -1079,11 +1086,11 @@ export interface components {
 		"CreateTaskTemplateRequest": {
 			/** An optional note. */
 			"description"?: string | null;
-			/** What a run puts on the queue: `deploy`, `compose_deploy` or `database_deploy`. */
+			/** What a run puts on the queue: `deploy`, `compose_deploy`, `database_deploy`, `backup` or `restore`. */
 			"kind": string;
 			/** What the user calls it. Not empty. */
 			"name": string;
-			/** The application, compose or database record the run deploys. */
+			/** The application, compose or database record the run deploys, or the backup a `backup` or `restore` template names. */
 			"target_id": string;
 		};
 		"CreateTokenRequest": {
@@ -2533,7 +2540,7 @@ export interface components {
 		};
 		"PaginatedResponse_BackupResponse": {
 			/** The items on this page. */
-			"data": ({ "app_name": string; "database": string; "database_type": string; "destination_id": string; "enabled": boolean; "id": string; "keep_latest_count"?: number | null; "last_success_at"?: string | null; "prefix": string; "replica_destination_id"?: string | null; "schedule": string; "service_type": string; "wal_archiving": boolean })[];
+			"data": ({ "app_name": string; "compression_cpu_percentage"?: number | null; "database": string; "database_type": string; "destination_id": string; "enabled": boolean; "id": string; "keep_latest_count"?: number | null; "last_success_at"?: string | null; "prefix": string; "replica_destination_id"?: string | null; "schedule": string; "service_type": string; "wal_archiving": boolean })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -2557,7 +2564,7 @@ export interface components {
 		};
 		"PaginatedResponse_ComposeResponse": {
 			/** The items on this page. */
-			"data": ({ "app_name": string; "branch"?: string | null; "build_command": string; "compose_content"?: string | null; "compose_files": string[]; "compose_source_type": string; "compose_status": string; "created_at": string; "description"?: string | null; "environment_id": string; "id": string; "name": string; "network_id"?: string | null; "only_if_changed": boolean; "raw_mode": boolean; "repo_url"?: string | null; "server_id"?: string | null; "updated_at": string })[];
+			"data": ({ "app_name": string; "branch"?: string | null; "build_command": string; "compose_content"?: string | null; "compose_files": string[]; "compose_source_type": string; "compose_status": string; "compose_type": string; "created_at": string; "description"?: string | null; "environment_id": string; "id": string; "name": string; "network_id"?: string | null; "only_if_changed": boolean; "raw_mode": boolean; "repo_url"?: string | null; "server_id"?: string | null; "updated_at": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5170,6 +5177,11 @@ export const operations: Record<string, Operation> = {
 	"get /gitlab/{id}/branches": { request: null, response: null },
 	"get /gitlab/{id}/file": { request: null, response: null },
 	"get /health": { request: null, response: null },
+	"post /imports": { request: null, response: null },
+	"post /imports/preview": { request: null, response: null },
+	"get /invitations/{token}": { request: null, response: null },
+	"post /invitations/{token}/accept": { request: null, response: null },
+	"post /invitations/{token}/decline": { request: null, response: null },
 	"get /keydb": { request: null, response: "PaginatedResponse_DatabaseResponse" },
 	"post /keydb": { request: null, response: "DatabaseResponse" },
 	"get /keydb/search": { request: null, response: null },

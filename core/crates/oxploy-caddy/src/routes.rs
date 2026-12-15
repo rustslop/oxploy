@@ -58,7 +58,13 @@ pub const CONTAINER_CADDYFILE: &str = "/etc/caddy/Caddyfile";
 /// The command that makes the running Caddy read its files again. It goes
 /// through the admin API, which the main Caddyfile keeps on the container's
 /// own loopback.
-pub const RELOAD_COMMAND: &str = "caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile";
+///
+/// `--force`: a plain reload with an unchanged configuration keeps
+/// the certificates already loaded, so a replaced uploaded
+/// certificate (same paths, new contents) would keep being served
+/// (live on `certificate_update`).
+pub const RELOAD_COMMAND: &str =
+    "caddy reload --force --config /etc/caddy/Caddyfile --adapter caddyfile";
 
 /// The name of the file a site writes its access log to (OBS-025), in the
 /// directory the container mounts at [`CONTAINER_CONFIG_DIR`]: on the host it
@@ -440,7 +446,11 @@ fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, P
         );
     }
     let upstream = route.service.clone().unwrap_or_else(|| routes.upstream.clone());
-    let _ = writeln!(out, "\t\t\treverse_proxy {}:{}", token(&upstream)?, route.port);
+    // One token for host and port together: quoting the host alone
+    // (`host`:4180) makes Caddy read two upstreams, the second with
+    // an empty host, so any port other than the upstream's own 80
+    // was never dialled (live on `proxy_switch_routes`).
+    let _ = writeln!(out, "\t\t\treverse_proxy {}", token(&format!("{upstream}:{}", route.port))?);
     out.push_str("\t\t}\n");
     out.push_str("\t}\n");
     Ok(out)
@@ -468,11 +478,14 @@ fn render_forward_auth(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
     let _ = writeln!(out, "\t\t\tforward_auth {} {{", token(upstream)?);
     let _ = writeln!(out, "\t\t\t\turi {}", token(&format!("/{path}"))?);
     let _ = writeln!(out, "\t\t\t\tcopy_headers {headers}");
-    out.push_str("\t\t\t\thandle_response {\n");
-    out.push_str("\t\t\t\t\t@oxploy_unauthorized status 401\n");
-    out.push_str("\t\t\t\t\thandle_response @oxploy_unauthorized {\n");
-    let _ = writeln!(out, "\t\t\t\t\t\tredir * {} 302", token(&redirect)?);
-    out.push_str("\t\t\t\t\t}\n");
+    // The denied-response matcher is defined inside the forward_auth
+    // block and its handler is a sibling: wrapping both in an outer
+    // handle_response made Caddy reject the whole file ("getting
+    // matcher module 'status'"), so no site of the app loaded at all
+    // (live on `forward_auth` with Caddy).
+    out.push_str("\t\t\t\t@oxploy_unauthorized status 401\n");
+    out.push_str("\t\t\t\thandle_response @oxploy_unauthorized {\n");
+    let _ = writeln!(out, "\t\t\t\t\tredir * {} 302", token(&redirect)?);
     out.push_str("\t\t\t\t}\n");
     out.push_str("\t\t\t}\n");
     Ok(out)
@@ -598,5 +611,8 @@ mod tests {
         assert!(text.contains("path_regexp"), "{text}");
         assert!(!text.contains(" regexp "), "{text}");
         assert!(text.contains("{re.oxploy_redirect_0.1}/new"), "{text}");
+        // Host and port are one quoted token: `host`:4180 reads as two
+        // upstreams in Caddy, the second with an empty host.
+        assert!(text.contains("reverse_proxy `oxploy-app:80`"), "{text}");
     }
 }

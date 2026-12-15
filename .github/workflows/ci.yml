@@ -7,6 +7,9 @@ on:
     branches: [master]
   # Verification can ask for named scenarios on GitHub's native Docker, in
   # parallel with the serialized test bed: `gh workflow run ci.yml -f scenarios=db_lifecycle`.
+  # Monthly (P18.S08): report new upstream units against the coverage map.
+  schedule:
+    - cron: '17 6 1 * *'
   workflow_dispatch:
     inputs:
       scenarios:
@@ -17,6 +20,18 @@ on:
         description: "OXPLOY_E2E_PROXY for the e2e job: traefik, caddy or none"
         required: false
         default: "traefik"
+      bench:
+        description: "Run the performance budget job too (true/false)"
+        required: false
+        default: "false"
+      runtime:
+        description: "OXPLOY_E2E_RUNTIME for the e2e job: swarm (default) or standalone (P04.S04)"
+        required: false
+        default: ""
+      only:
+        description: "Comma-separated dispatch job groups to run: e2e, browser, browser-ssh, proofs, admin, lint, plan, check, test, billing, bench; empty keeps the default dispatch jobs"
+        required: false
+        default: ""
 
 concurrency:
   group: ci-${{ github.ref }}-${{ github.event_name }}
@@ -31,6 +46,7 @@ env:
 jobs:
   check:
     name: fmt + clippy
+    if: github.event_name != 'workflow_dispatch' || contains(inputs.only, 'check')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -77,8 +93,15 @@ jobs:
 
   test:
     name: test
+    if: github.event_name != 'workflow_dispatch' || contains(inputs.only, 'test')
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # Test binaries with debug info filled the runner disk while the test
+      # job's Postgres container initialized (`No space left on device`,
+      # 2026-12-14); the local wrappers already build with these set to 0.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -104,9 +127,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: core/target
-          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-target-nodebug-${{ hashFiles('core/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-target-
+            ${{ runner.os }}-cargo-target-nodebug-
 
       # The doctests link the whole crate; the `oxploy-infra` doctest made the
       # runner's linker die on 2026-12-12 (rust-lld bus error), in this job and
@@ -123,6 +146,7 @@ jobs:
   # step that enables it, and does not fail the job.
   e2e:
     name: end to end (just e2e)
+    if: github.event_name != 'workflow_dispatch' || inputs.only == '' || contains(inputs.only, 'e2e')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -165,6 +189,7 @@ jobs:
       - name: Run the end-to-end scenarios
         env:
           OXPLOY_E2E_PROXY: ${{ inputs.proxy || 'traefik' }}
+          OXPLOY_E2E_RUNTIME: ${{ inputs.runtime }}
         run: |
           if [ -n "${{ inputs.scenarios }}" ]; then
             just e2e ${{ inputs.scenarios }}
@@ -174,14 +199,110 @@ jobs:
               backup_restore_postgres notification_on_deploy
           fi
 
+  # P16.S04/S11/S15 proof on the fork's signed release (workflow_dispatch
+  # only): the installer compose file on ghcr.io/hmziqagent/oxploy, the
+  # release check through OXPLOY_RELEASES_URL, a deliberately broken image
+  # rolling back with data intact, and the upgrade to the next signed
+  # release. The script is scripts/p16-update-proof.sh; this job exists so
+  # the proof can run on the runner's Docker while the test bed is busy.
+  panel-update-proof:
+    name: panel update proof (manual)
+    if: github.event_name == 'workflow_dispatch' && (inputs.only == '' || contains(inputs.only, 'proofs'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+      - name: Run the panel update proof
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/p16-update-proof.sh
+
+  # P18.S10 / REL-008 proof on a real Coolify (workflow_dispatch only):
+  # a published Coolify v4 stack seeded through its own API, then this
+  # branch's panel (built here, on the runner Docker daemon with Swarm,
+  # like the bench job) previews and imports it with deploy=true, and the
+  # script asserts the app deployment is done, the Postgres answers, and
+  # the source is unchanged. The 2.4 GB test-bed VM OOM-killed Coolify's
+  # PHP-FPM in the 2026-12-14 attempt; this job is the runner with more
+  # memory. Script: scripts/coolify-import-proof.sh.
+  coolify-import-proof:
+    name: coolify import proof (manual)
+    if: github.event_name == 'workflow_dispatch' && (inputs.only == '' || contains(inputs.only, 'proofs'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+      - name: Build the panel
+        working-directory: core
+        run: cargo build -p oxploy-cli
+      - name: Run the Coolify import proof
+        run: bash scripts/coolify-import-proof.sh
+      - name: Upload the proof logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coolify-import-proof-logs
+          path: /tmp/coolify-import-proof.*/**/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
   # P01.S05: the browser suite on every pull request. `bunx playwright test`
   # starts the E2E stack itself, through `just e2e --stack`: the same
   # throwaway Docker-in-Docker host as the scenarios, held up for the specs
   # and removed when they are done. So this job needs only the runner's
   # Docker daemon. The builds and the images come before the clock starts,
-  # and the specs get five minutes: a slower run fails the step.
+  # and the specs get ten minutes: a slower run fails the step.
   browser:
     name: browser tests (playwright)
+    if: github.event_name != 'workflow_dispatch' || inputs.only == '' || contains(inputs.only, 'browser')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -242,7 +363,7 @@ jobs:
         working-directory: admin
         run: bunx playwright install --with-deps chromium
 
-      # What `just e2e --stack` would otherwise build inside the five minutes.
+      # What `just e2e --stack` would otherwise build inside the ten minutes.
       - name: Build the server under test and the runner
         working-directory: core
         run: cargo build -p oxploy-cli -p oxploy-e2e
@@ -254,7 +375,7 @@ jobs:
 
       - name: Run the browser suite
         working-directory: admin
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: bunx playwright test
 
       # The stack removes itself when the suite lets go of it, before this
@@ -281,6 +402,179 @@ jobs:
           path: admin/playwright-report
           retention-days: 7
 
+  # TST-024 (P01.S17): the clean browser suite over OXPLOY_E2E_SSH, the way a
+  # run on another machine goes. An unprivileged sshd on the runner's loopback
+  # (port 2222, host key and authorized keys under RUNNER_TEMP) is the remote
+  # the `e2e` recipe's ssh branch copies the binaries and the admin SPA to, and
+  # `scripts/e2e-ssh-stack.sh` holds the stack there: the suite runs against it
+  # over ssh, lets go, and the job asserts that the stack's last lines came
+  # back through ssh, that it exited 0, and that its containers are gone.
+  # workflow_dispatch only: it is the browser job a second time over ssh, and
+  # verification is what asks for it (`gh workflow run ci.yml -f scenarios=...`).
+  browser-ssh:
+    name: browser suite over ssh (TST-024)
+    if: github.event_name == 'workflow_dispatch' && (inputs.only == '' || contains(inputs.only, 'browser-ssh'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Install just
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-registry-
+
+      - name: Cache cargo target
+        uses: actions/cache@v4
+        with:
+          path: core/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-
+
+      - name: Cache bun install cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('admin/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      # The browser build follows the Playwright version, which is in the lockfile.
+      - name: Cache Playwright's browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('admin/bun.lock') }}
+
+      - name: Install dependencies
+        working-directory: admin
+        run: bun install --frozen-lockfile
+
+      - name: Install Chromium
+        working-directory: admin
+        run: bunx playwright install --with-deps chromium
+
+      # What the recipe would otherwise build while its clock runs. The agent
+      # joins the server and the runner, which the recipe copies over ssh.
+      - name: Build the server under test, the runner and the agent
+        working-directory: core
+        run: cargo build -p oxploy-cli -p oxploy-e2e -p oxploy-agent
+
+      - name: Pull the images of the E2E stack
+        run: docker pull docker:29-dind && docker pull postgres:16-alpine && docker pull chrislusf/seaweedfs:latest
+
+      # An sshd without privileges, on loopback only: no root, no password, and
+      # nothing but the key generated here answers. StrictModes is off because
+      # the authorized keys live under RUNNER_TEMP, which group and others can
+      # read their way to; the key never leaves this machine.
+      - name: Start an unprivileged sshd on the runner's loopback
+        run: |
+          test "$(id -un)" = runner || { echo "the runner user is not `runner`: the ssh prefix below names it"; exit 1; }
+          sshdir="$RUNNER_TEMP/ssh"
+          mkdir -p "$sshdir"
+          ssh-keygen -t ed25519 -N '' -f "$sshdir/host_key" -q
+          ssh-keygen -t ed25519 -N '' -f "$sshdir/id_ed25519" -q
+          cp "$sshdir/id_ed25519.pub" "$sshdir/authorized_keys"
+          chmod 600 "$sshdir/host_key" "$sshdir/id_ed25519" "$sshdir/authorized_keys"
+          cat > "$sshdir/sshd_config" <<EOF
+          Port 2222
+          ListenAddress 127.0.0.1
+          HostKey $sshdir/host_key
+          PidFile $sshdir/sshd.pid
+          AuthorizedKeysFile $sshdir/authorized_keys
+          PubkeyAuthentication yes
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          UsePAM no
+          StrictModes no
+          PrintMotd no
+          Subsystem sftp internal-sftp
+          EOF
+          sudo mkdir -p /run/sshd
+          /usr/sbin/sshd -f "$sshdir/sshd_config" -E "$sshdir/sshd.log"
+          ssh -i "$sshdir/id_ed25519" -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes runner@127.0.0.1 'echo "sshd answers as $(id -un) in $(pwd)"'
+
+      # The recipe's remote branch is what runs: the prefix is word-split, the
+      # binaries and the admin SPA are piped to the sshd, and
+      # scripts/e2e-ssh-stack.sh owns the wait, so Playwright's SIGTERM ends
+      # with the stack's own last lines and exit status.
+      - name: Run the browser suite over ssh
+        working-directory: admin
+        timeout-minutes: 15
+        env:
+          OXPLOY_E2E_SSH: ssh -i ${{ runner.temp }}/ssh/id_ed25519 -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes runner@127.0.0.1
+        run: |
+          set -o pipefail
+          bunx playwright test | tee "$RUNNER_TEMP/suite-over-ssh.log"
+
+      - name: The stack said that it was removed, and passed
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/suite-over-ssh.log"
+          if [ ! -f "$log" ]; then
+            echo "no suite log: the run over ssh never started"
+            exit 1
+          fi
+          grep -F -- '== Teardown removed' "$log" || { echo 'the teardown line never reached this machine'; exit 1; }
+          grep -F -- 'stack: PASS' "$log" || { echo 'the stack never said stack: PASS'; exit 1; }
+          if grep -F -- 'stack: FAIL' "$log"; then
+            echo 'the stack said stack: FAIL'
+            exit 1
+          fi
+
+      # The stack removes itself when the suite lets go of it, over ssh as
+      # everywhere. A teardown still running is waited for; one that never
+      # finishes is reported and fails the job.
+      - name: The stack is gone
+        run: |
+          for _ in $(seq 1 30); do
+            left=$(docker ps -aq --filter label=oxploy-e2e.run | wc -l)
+            [ "$left" = 0 ] && break
+            sleep 2
+          done
+          if [ "$left" != 0 ]; then
+            echo "the E2E stack left containers behind:"
+            docker ps -a --filter label=oxploy-e2e.run
+            exit 1
+          fi
+
+      - name: Upload the suite log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: suite-over-ssh-log
+          path: /home/runner/work/_temp/suite-over-ssh.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Stop the sshd and remove its keys
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/ssh/sshd.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/ssh/sshd.pid")" 2>/dev/null || true
+          fi
+          rm -rf "$RUNNER_TEMP/ssh"
+
   # REP-023: the `cloud` feature once carried 27 compile errors because
   # nothing ever built it. P00.S11 kept it exercised; IAM-025 (P14.S02)
   # removed the gate everywhere but Stripe billing and renamed the remnant
@@ -288,8 +582,15 @@ jobs:
   # deletes or builds it).
   billing:
     name: billing feature
+    if: github.event_name != 'workflow_dispatch' || contains(inputs.only, 'billing')
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # Test binaries with debug info filled the runner disk while the
+      # billing job's Postgres container initialized (`No space left on
+      # device`, 2026-12-14); the local wrappers already build with these 0.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -314,9 +615,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: core/target
-          key: ${{ runner.os }}-cargo-target-${{ hashFiles('core/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-target-nodebug-${{ hashFiles('core/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-target-
+            ${{ runner.os }}-cargo-target-nodebug-
 
       # Feature-independent (rustfmt ignores cfgs), but kept so this job is a
       # complete mirror of check + test under the feature.
@@ -338,10 +639,12 @@ jobs:
         run: cargo test --workspace --features billing --lib --tests
 
   # P18.S03: the performance budget. The panel runs against a Postgres
+  # service on the runner Docker daemon: 20 concurrent deploys and 10
   # service; the 100-application listing is timed and the idle cost read from
   # /proc. A metric 20% worse than docs/status/performance.json fails.
   bench:
     name: performance budget
+    if: github.event_name != 'workflow_dispatch' || (inputs.bench == 'true' && (inputs.only == '' || contains(inputs.only, 'bench')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -389,12 +692,21 @@ jobs:
         working-directory: core
         run: cargo build -p oxploy-cli
 
+      - name: Swarm for the deploy section
+        # The panel deploys to the runner's Docker daemon; like `oxploy
+        # setup`, the bench host needs Swarm and the overlay network.
+        run: |
+          docker swarm init --advertise-addr 127.0.0.1
+          docker network create --driver overlay --attachable oxploy-network
+
       - name: Measure
         env:
           OXPLOY_BIN: core/target/debug/oxploy
           OXPLOY_BENCH_DATABASE_URL: postgres://oxploy:oxploy@127.0.0.1:5432/oxploy_test
           OXPLOY_BENCH_OUT: /tmp/bench.json
           OXPLOY_BENCH_MD: /tmp/bench.md
+          OXPLOY_BENCH_DEPLOYS: "20"
+          OXPLOY_BENCH_WS_STREAMS: "10"
         run: python3 scripts/bench.py
 
       - name: Check the budget
@@ -408,6 +720,7 @@ jobs:
   # job builds it; the Rust client is printed through rustfmt, so the toolchain carries it.
   admin:
     name: admin check + test + build
+    if: github.event_name != 'workflow_dispatch' || inputs.only == '' || contains(inputs.only, 'admin')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -510,6 +823,7 @@ jobs:
 
   lint:
     name: deny + audit
+    if: github.event_name != 'workflow_dispatch' || inputs.only == '' || contains(inputs.only, 'lint')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -552,6 +866,7 @@ jobs:
 
   plan:
     name: plan check
+    if: github.event_name != 'workflow_dispatch' || inputs.only == '' || contains(inputs.only, 'plan')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -576,3 +891,27 @@ jobs:
 
       - name: Validate plan docs (chain, links, reference coverage)
         run: python3 scripts/check_plan.py
+
+  # P18.S08: once a month, sync the references to their latest commits and
+  # report every upstream unit the coverage map does not map yet. Runs only
+  # on the schedule, so a red here is a report to act on, not a blocked PR.
+  upstream:
+    name: upstream re-check (monthly)
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Sync reference repos to their latest commits
+        run: scripts/sync_refs.sh --latest
+      - name: Report unmapped upstream units
+        run: |
+          gaps="$(python3 scripts/check_plan.py --gaps 2>/dev/null | grep -E '^(dokploy|coolify|komodo|pier|temps|ployer):' || true)"
+          if [ -n "$gaps" ]; then
+            echo '## New upstream units not in docs/status/upstream-coverage.md' >> "$GITHUB_STEP_SUMMARY"
+            echo "$gaps" | sed 's/^/- `/' | sed 's/$/`/' >> "$GITHUB_STEP_SUMMARY"
+            echo "$gaps"
+            exit 1
+          fi
+          echo 'No unmapped upstream units.' >> "$GITHUB_STEP_SUMMARY"

@@ -154,9 +154,69 @@ async fn container_of(client: &Client, target: &str) -> Result<Option<String>> {
         Some(resource) if resource.resource_type == "compose" => {
             bail!("a compose holds several containers: name the container itself")
         }
-        Some(resource) => Some(resource.container_name),
+        Some(resource) => Some(resolve_container(client, &resource).await),
         None => None,
     })
+}
+
+/// The id of a running container in `containers`, as the panel answers them: the Docker
+/// `Id` of the first whose state is running.
+fn running_container_id(containers: &[Value]) -> Option<String> {
+    let pick = |container: &Value| {
+        container
+            .get("Id")
+            .and_then(Value::as_str)
+            .or_else(|| container.get("id").and_then(Value::as_str))
+            .map(str::to_owned)
+    };
+    containers
+        .iter()
+        .find(|container| container.get("State").and_then(Value::as_str) == Some("running"))
+        .and_then(pick)
+}
+
+/// The container a resource actually runs in, by its id.
+///
+/// The `container_name` of a resource is its app name, which is the name of its Swarm service
+/// (`oxploy-<app_name>`), not of any container: a task container is named
+/// `oxploy-<app_name>.1.<task>`. `POST /terminals/execute` and the container terminal stream
+/// take a container, so the name alone answers Docker 404 (found by `cli_everyday`). Ask the
+/// panel for the containers of the application, then for containers whose names hold the app
+/// name, and fall back to the app name itself where neither answers (a container the user
+/// named directly).
+async fn resolve_container(client: &Client, resource: &schemas::ResourceItem) -> String {
+    let by_service = client
+        .call(
+            ops::GetDockerContainersServiceByAppName,
+            ops::GetDockerContainersServiceByAppNameParams {
+                app_name: resource.container_name.clone(),
+            },
+            ops::GetDockerContainersServiceByAppNameQuery { server_id: resource.server_id.clone() },
+            (),
+        )
+        .await;
+    if let Ok(containers) = by_service
+        && let Some(id) = running_container_id(&containers)
+    {
+        return id;
+    }
+    let by_name = client
+        .call(
+            ops::GetDockerContainersByAppName,
+            (),
+            ops::GetDockerContainersByAppNameQuery {
+                server_id: resource.server_id.clone(),
+                app_name: resource.container_name.clone(),
+            },
+            (),
+        )
+        .await;
+    if let Ok(containers) = by_name
+        && let Some(id) = running_container_id(&containers)
+    {
+        return id;
+    }
+    resource.container_name.clone()
 }
 
 /// `word` as one word for a shell: quoted where it holds anything a shell reads.
@@ -527,7 +587,9 @@ async fn follow(
             client
                 .open(
                     ops::GetWsDockerContainerLogsById,
-                    ops::GetWsDockerContainerLogsByIdParams { id: resource.container_name },
+                    ops::GetWsDockerContainerLogsByIdParams {
+                        id: resolve_container(client, &resource).await,
+                    },
                     ops::GetWsDockerContainerLogsByIdQuery { tail, ..Default::default() },
                 )
                 .await?

@@ -30,6 +30,7 @@ pub struct ComposeResponse {
     pub server_id: Option<String>,
     pub network_id: Option<String>,
     pub compose_source_type: String,
+    pub compose_type: String,
     pub compose_status: String,
     pub repo_url: Option<String>,
     pub branch: Option<String>,
@@ -99,6 +100,7 @@ impl ComposeResponse {
             server_id: m.server_id,
             network_id: m.network_id,
             compose_source_type: format!("{:?}", m.source_type).to_lowercase(),
+            compose_type: compose_type_name(m.compose_type).to_owned(),
             compose_status: format!("{:?}", m.compose_status).to_lowercase(),
             repo_url,
             branch,
@@ -299,6 +301,13 @@ pub struct CreateComposeRequest {
     /// and only the services that did (CMP-018).
     #[garde(skip)]
     pub only_if_changed: Option<bool>,
+    /// `docker-compose` (the default) or `stack` for a Swarm stack (CMP-004).
+    #[garde(skip)]
+    pub compose_type: Option<String>,
+    /// The GitHub account (for its App) a `github` compose clones with
+    /// (CMP-028, CMP-036).
+    #[garde(skip)]
+    pub github_id: Option<String>,
 }
 
 /// The most compose files a compose lists after its own.
@@ -493,6 +502,7 @@ pub async fn create_compose(
 
     let source_type = created_source_type(body.compose_source_type.as_deref())?;
     let trigger_type = created_trigger_type(body.trigger_type.as_deref())?;
+    let compose_type = created_compose_type(body.compose_type.as_deref())?;
     let compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         body.name.clone(),
@@ -556,6 +566,12 @@ pub async fn create_compose(
     }
     if let Some(command) = build_command {
         active.build_command = Set(command);
+    }
+    if let Some(kind) = compose_type {
+        active.compose_type = Set(kind);
+    }
+    if let Some(github_id) = body.github_id {
+        active.github_id = Set(Some(github_id));
     }
     active.raw_mode = Set(raw_mode);
     active.only_if_changed = Set(only_if_changed);
@@ -671,6 +687,13 @@ pub struct UpdateComposeRequest {
     /// and only the services that did (CMP-018).
     #[garde(skip)]
     pub only_if_changed: Option<bool>,
+    /// `docker-compose` (the default) or `stack` for a Swarm stack (CMP-004).
+    #[garde(skip)]
+    pub compose_type: Option<String>,
+    /// The GitHub account (for its App) a `github` compose clones with
+    /// (CMP-028, CMP-036).
+    #[garde(skip)]
+    pub github_id: Option<String>,
 }
 
 /// Parse a `sourceType` string into the compose source enum.
@@ -718,6 +741,37 @@ fn unknown_trigger_type(value: &str) -> ApiError {
     ApiError::BadRequest(format!(
         "unknown trigger type {value:?}: trigger_type must be one of push, tag"
     ))
+}
+
+/// Parse a `compose_type` string into the compose type enum (CMP-004):
+/// `docker-compose` for a standalone project, `stack` for a Swarm stack.
+fn parse_compose_type(
+    value: &str,
+) -> Result<oxploy_infra::db::entities::enums::ComposeType, ApiError> {
+    use oxploy_infra::db::entities::enums::ComposeType;
+    match value {
+        "docker-compose" => Ok(ComposeType::DockerCompose),
+        "stack" => Ok(ComposeType::Stack),
+        _ => Err(ApiError::BadRequest(format!(
+            "unknown compose type {value:?}: compose_type must be one of docker-compose, stack"
+        ))),
+    }
+}
+
+/// The compose type a request names, when it names one.
+fn created_compose_type(
+    named: Option<&str>,
+) -> Result<Option<oxploy_infra::db::entities::enums::ComposeType>, ApiError> {
+    named.map(parse_compose_type).transpose()
+}
+
+/// How a compose type is written in answers.
+fn compose_type_name(kind: oxploy_infra::db::entities::enums::ComposeType) -> &'static str {
+    use oxploy_infra::db::entities::enums::ComposeType;
+    match kind {
+        ComposeType::DockerCompose => "docker-compose",
+        ComposeType::Stack => "stack",
+    }
 }
 
 fn created_trigger_type(
@@ -961,6 +1015,12 @@ pub async fn update_compose(
     }
     if let Some(files) = compose_files {
         active.compose_files = Set(Some(serde_json::json!(files)));
+    }
+    if let Some(named) = body.compose_type.as_deref() {
+        active.compose_type = Set(parse_compose_type(named)?);
+    }
+    if let Some(github_id) = body.github_id {
+        active.github_id = Set(Some(github_id));
     }
     if let Some(only_if_changed) = body.only_if_changed {
         // The first deploy under the option is a full one: what a deploy
@@ -4224,10 +4284,11 @@ fn registry_unreachable(remote: &RemoteSource) -> ApiError {
 /// disk), then the local `{data_dir}/templates/*.json` catalog, then the
 /// templates bundled with the binary. `search`, `category`, `tag` and
 /// `format` narrow the list. A registry that cannot be reached is an
-/// upstream error when there is no local catalog to fall back to — an
-/// empty success would pretend the marketplace is merely empty while
-/// every fetch fails (TPL-012); with a local catalog present, the local
-/// list is served and `remote` says what became of the rest.
+/// upstream error only when the merged listing holds nothing to serve —
+/// an empty success would pretend the marketplace is merely empty while
+/// every fetch fails (TPL-012); the bundled catalog is always something
+/// to serve, so with it present the list answers and `remote` says what
+/// became of the rest (TPL-011).
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -4250,8 +4311,8 @@ pub async fn templates(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
-    let (entries, remote, has_local) = catalog_listing(&state, false).await;
-    if remote.status == RemoteStatus::Unavailable && !has_local {
+    let (entries, remote, _has_local) = catalog_listing(&state, false).await;
+    if remote.status == RemoteStatus::Unavailable && entries.is_empty() {
         return Err(registry_unreachable(&remote));
     }
     let templates = oxploy_templates::catalog::filter(&entries, &query);

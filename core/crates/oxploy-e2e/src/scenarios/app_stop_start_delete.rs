@@ -22,10 +22,21 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         let response = api.application(&app.id, ApplicationAction::Stop).await?;
         env.eq("stop is accepted", &response.code(), &200);
-        // A task takes a while to shut down, and shows as 1/0 until it has.
-        let _ = env.wait_service(&app.service(), "0/0", 15).await?;
-        let replicas = env.service_replicas(&app.service()).await?;
-        env.eq("stop scales the service to zero", replicas.as_str(), "0/0");
+        if env.is_standalone() {
+            let stopped = env
+                .wait_for(15, std::time::Duration::from_secs(2), || async {
+                    env.container_details(&app.service()).await.ok().flatten().is_none()
+                })
+                .await;
+            env.is("stop stops the container", stopped, || {
+                String::from("a container for the application is still running")
+            });
+        } else {
+            // A task takes a while to shut down, and shows as 1/0 until it has.
+            let _ = env.wait_service(&app.service(), "0/0", 15).await?;
+            let replicas = env.service_replicas(&app.service()).await?;
+            env.eq("stop scales the service to zero", replicas.as_str(), "0/0");
+        }
         let status = env.route(&app.host()).await;
         env.is("a stopped application no longer answers", status != 200, || {
             format!("the proxy still answered {status}")

@@ -17,7 +17,7 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use oxploy_infra::db::entities::backup;
 use oxploy_infra::docker::DockerClient;
-use oxploy_infra::s3::S3Service;
+use oxploy_infra::s3::{ObjectStore, S3Service};
 use oxploy_infra::server::ServerContext;
 use sea_orm::DatabaseConnection;
 use serde::Serialize;
@@ -265,26 +265,26 @@ impl RestorePlan {
                 Verdict::Ok,
                 format!("the backup was made on {of_backup} and the target runs {of_target}"),
             ),
-            VersionMatch::OlderTarget => self.note(
-                "version",
-                Verdict::Error,
-                format!(
+            VersionMatch::OlderTarget => {
+                let line = format!(
                     "the backup was made on {of_backup} and the target runs {of_target}: a backup \
                      of a newer major version is not restored into an older one. Restore it into \
                      a database of major version {} or newer",
                     self.version.backup_major.unwrap_or_default()
-                ),
-            ),
-            VersionMatch::NewerTarget if physical => self.note(
-                "version",
-                Verdict::Error,
-                format!(
+                );
+                self.note("version", Verdict::Error, &line);
+                self.refuse(line);
+            }
+            VersionMatch::NewerTarget if physical => {
+                let line = format!(
                     "the backup was made on {of_backup} and the target runs {of_target}: the data \
                      directory of one major version does not start on another. Restore it into a \
                      database of major version {}",
                     self.version.backup_major.unwrap_or_default()
-                ),
-            ),
+                );
+                self.note("version", Verdict::Error, &line);
+                self.refuse(line);
+            }
             VersionMatch::NewerTarget => self.note(
                 "version",
                 Verdict::Warning,
@@ -328,52 +328,49 @@ fn major_of(version: &str) -> Option<u32> {
 /// What a `pg_dump` wrote at the start of a dump in its custom format: the
 /// version of the server it dumped and its own.
 ///
-/// The start is not compressed: the magic `PGDMP`, the sizes the file uses,
-/// eight numbers, and three strings, each its length and its bytes. The
-/// second string is the version of the server.
+/// The start is not compressed: the magic `PGDMP`, three version bytes, the
+/// sizes the file uses, a run of numbers, and three strings: the database
+/// name, the version of the server and pg_dump's own. Each string is a
+/// little-endian length without its terminator, its bytes, and a NUL, as a
+/// real dump begins (verified against pg_dump 16.16 output). The numbers
+/// before the strings are not read: the three strings back to back are
+/// unique enough to find, and their count does not depend on them.
 #[must_use]
 pub fn pg_dump_header(bytes: &[u8]) -> Option<(String, String)> {
-    struct Cursor<'a> {
-        bytes: &'a [u8],
-        at: usize,
-        int_size: usize,
-    }
-    impl Cursor<'_> {
-        fn int(&mut self) -> Option<u64> {
-            let end = self.at.checked_add(self.int_size)?;
-            let value = self
-                .bytes
-                .get(self.at..end)?
-                .iter()
-                .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte));
-            self.at = end;
-            Some(value)
+    fn read_string(bytes: &[u8], at: usize) -> Option<(String, usize)> {
+        let length_bytes = bytes.get(at..at.checked_add(4)?)?;
+        let length = u32::from_le_bytes(length_bytes.try_into().ok()?) as usize;
+        if length == 0 || length > 256 {
+            return None;
         }
-        fn text(&mut self) -> Option<String> {
-            let length = usize::try_from(self.int()?).ok()?;
-            let bytes = self.bytes.get(self.at..self.at.checked_add(length)?)?;
-            self.at += length;
-            let text = String::from_utf8_lossy(&bytes[..bytes.len().checked_sub(1)?]).into_owned();
-            Some(text)
+        let start = at.checked_add(4)?;
+        let text = bytes.get(start..start.checked_add(length)?)?;
+        if bytes.get(start.checked_add(length)?) != Some(&0) {
+            return None;
         }
+        if !text.iter().all(|byte| (0x20..0x7f).contains(byte)) {
+            return None;
+        }
+        Some((
+            String::from_utf8_lossy(text).into_owned(),
+            start.checked_add(length)?.checked_add(1)?,
+        ))
     }
 
     if bytes.len() < 18 || &bytes[..5] != b"PGDMP" {
         return None;
     }
-    let int_size = match bytes[8] {
-        4 => 4,
-        8 => 8,
-        _ => return None,
-    };
-    let mut cursor = Cursor { bytes, at: 11, int_size };
-    for _ in 0..8 {
-        cursor.int()?;
+    let mut at: usize = 11;
+    while at.checked_add(4).is_some_and(|end| end <= bytes.len()) {
+        if let Some((_database, next)) = read_string(bytes, at)
+            && let Some((server, next)) = read_string(bytes, next)
+            && let Some((dump, _)) = read_string(bytes, next)
+        {
+            return Some((server, dump));
+        }
+        at += 1;
     }
-    let _database = cursor.text()?;
-    let server = cursor.text()?;
-    let dump = cursor.text()?;
-    Some((server, dump))
+    None
 }
 
 /// Where an engine keeps its data in its container, as its image does.
@@ -440,9 +437,9 @@ async fn postgres_facts(
         "SELECT count(*)::bigint, 0::bigint, coalesce(sum(pg_database_size(datname)), \
          0)::bigint, string_agg(datname, ', ') FROM pg_database WHERE NOT datistemplate"
     } else {
-        "SELECT count(*)::bigint, coalesce(sum(c.reltuples), 0)::bigint, \
+        "SELECT count(*)::bigint, coalesce(sum(greatest(c.reltuples, 0)), 0)::bigint, \
          pg_database_size(current_database()), '' FROM pg_class c JOIN pg_namespace n ON n.oid \
-         = c.relnamespace WHERE c.relkind = 'r' AND c.reltuples > 0 AND n.nspname NOT IN \
+         = c.relnamespace WHERE c.relkind = 'r' AND n.nspname NOT IN \
          ('pg_catalog', 'information_schema')"
     };
     let sql = format!(
@@ -645,7 +642,7 @@ async fn clickhouse_facts(
             "--multiquery",
             "--query",
             &format!(
-                "SELECT version(); SELECT count(), sum(total_rows), sum(bytes_on_disk) FROM \
+                "SELECT version(); SELECT count(), sum(total_rows), sum(total_bytes) FROM \
                  system.tables WHERE database = '{}'",
                 target.database
             ),
@@ -766,7 +763,10 @@ async fn choose_moment(
             base.tar_key
         ));
     }
-    Ok((Moment { base, restore_to: time.format("%Y-%m-%d %H:%M:%S%:z").to_string(), wal }, time))
+    // The fractional seconds stay: truncating the moment to whole seconds
+    // puts the recovery target before a row committed inside that second.
+    let restore_to = time.format("%Y-%m-%d %H:%M:%S%.f%:z").to_string();
+    Ok((Moment { base, restore_to, wal }, time))
 }
 
 /// Find out what the restore of `request` into the database of `backup` would
@@ -779,7 +779,7 @@ async fn choose_moment(
 /// is in the plan: [`RestorePlan::errors`] says why the restore is refused.
 pub async fn plan_restore(
     db: &DatabaseConnection,
-    s3: &S3Service,
+    s3: &ObjectStore,
     backup: &backup::Model,
     target: &RestoreTarget,
     request: &RestoreRequest,
@@ -845,6 +845,12 @@ pub async fn plan_restore(
         ));
         return Ok(plan);
     }
+    if pitr && s3.is_local() {
+        plan.refuse(
+            "a local backup keeps no continuous archive in a destination to replay: restore its dump instead",
+        );
+        return Ok(plan);
+    }
     if pitr && !backup.wal_archiving {
         plan.refuse(format!(
             "WAL archiving is off for the backup {}: turn it on, and run the backup once, before \
@@ -875,7 +881,13 @@ pub async fn plan_restore(
     }
 
     let moment = if pitr {
-        match choose_moment(s3, backup, request.restore_to.as_deref().unwrap_or_default()).await {
+        let ObjectStore::S3(s3_service) = s3 else {
+            plan.refuse("a local backup keeps no continuous archive in a destination to replay");
+            return Ok(plan);
+        };
+        match choose_moment(s3_service, backup, request.restore_to.as_deref().unwrap_or_default())
+            .await
+        {
             Ok((moment, time)) => {
                 plan.backup.base_backup = Some(moment.base.tar_key.clone());
                 plan.backup.size_bytes = Some(moment.base.manifest.size_bytes);
@@ -1251,7 +1263,7 @@ pub async fn plan_restore(
                 "makes every table of the archive in the database",
             ),
             DatabaseRestoreType::Sqlite => (
-                "sqlite3 -bail",
+                "sqlite3 -bail, waiting out a locked file for up to 30 s",
                 "runs the dump's statements into the file, and stops at its first error",
             ),
         };
@@ -1296,5 +1308,26 @@ impl RestorePlan {
         lines.extend(self.warnings.iter().map(|line| format!("  Look at this first: {line}")));
         lines.extend(self.errors.iter().map(|line| format!("  Refused: {line}")));
         lines
+    }
+}
+
+#[cfg(test)]
+mod pg_dump_header_tests {
+    use super::pg_dump_header;
+
+    /// The first 80 bytes of a real pg_dump 16.16 custom-format dump of a
+    /// database named `app`, read with `od -An -tx1` on the test bed.
+    const REAL_HEADER_HEX: &str = "\
+        50 47 44 4d 50 01 0f 00 04 08 01 01 00 01 00 00         00 00 1b 00 00 00 00 10 00 00 00 00 0e 00 00 00         00 0b 00 00 00 00 7e 00 00 00 00 00 00 00 00 00         03 00 00 00 61 70 70 00 05 00 00 00 31 36 2e 31         36 00 05 00 00 00 31 36 2e 31 36 00 04 00 00 00";
+
+    #[test]
+    fn a_real_pg_dump_header_gives_the_server_version() {
+        let bytes: Vec<u8> = REAL_HEADER_HEX
+            .split_whitespace()
+            .map(|pair| u8::from_str_radix(pair, 16).unwrap_or(0))
+            .collect();
+        assert_eq!(pg_dump_header(&bytes), Some(("16.16".to_owned(), "16.16".to_owned())));
+        assert_eq!(pg_dump_header(&bytes[..20]), None);
+        assert_eq!(pg_dump_header(b"not a dump at all, really"), None);
     }
 }

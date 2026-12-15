@@ -21,7 +21,7 @@ use oxploy_infra::db::services::infra::{
     find_mongo_by_id, find_mysql_by_id, find_postgres_by_id, find_redis_by_id,
 };
 use oxploy_infra::docker::DockerClient;
-use oxploy_infra::s3::S3Service;
+use oxploy_infra::s3::{LocalStore, ObjectStore, S3Service};
 use sea_orm::DatabaseConnection;
 use tracing::{error, info, warn};
 
@@ -171,8 +171,14 @@ impl QueueDispatcher {
             JobKind::Backup => {
                 let mut payload: BackupJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid backup payload: {e}")))?;
-                let s3 = match build_s3_for_destination(db, &payload.destination_id).await {
-                    Ok(s3) => s3,
+                let s3 = match build_store_for_destination(
+                    db,
+                    &payload.destination_id,
+                    payload.data_dir.as_deref(),
+                )
+                .await
+                {
+                    Ok(store) => store,
                     Err(JobError::S3(e)) => {
                         crate::backup_safety::mark_destination_unusable(
                             db,
@@ -206,7 +212,12 @@ impl QueueDispatcher {
             JobKind::Restore => {
                 let mut payload: RestoreJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid restore payload: {e}")))?;
-                let s3 = build_s3_for_destination(db, &payload.destination_id).await?;
+                let s3 = build_store_for_destination(
+                    db,
+                    &payload.destination_id,
+                    payload.data_dir.as_deref(),
+                )
+                .await?;
                 if payload.database_password.is_empty() || payload.server_id.is_none() {
                     let (password, server_id) =
                         resolve_restore_target(db, &payload.backup_id, &payload.database_type)
@@ -223,7 +234,12 @@ impl QueueDispatcher {
             JobKind::VolumeRestore => {
                 let mut payload: VolumeRestoreJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| JobError::Other(format!("invalid volume_restore payload: {e}")))?;
-                let s3 = build_s3_for_destination(db, &payload.destination_id).await?;
+                let s3 = build_store_for_destination(
+                    db,
+                    &payload.destination_id,
+                    payload.data_dir.as_deref(),
+                )
+                .await?;
                 if payload.server_id.is_none()
                     && let Some(resolved) = resolve_backup_target(db, &payload.backup_id).await?
                 {
@@ -236,7 +252,12 @@ impl QueueDispatcher {
                     .map_err(|e| {
                         JobError::Other(format!("invalid web_server_restore payload: {e}"))
                     })?;
-                let s3 = build_s3_for_destination(db, &payload.destination_id).await?;
+                let s3 = build_store_for_destination(
+                    db,
+                    &payload.destination_id,
+                    Some(payload.data_dir.as_str()),
+                )
+                .await?;
                 Ok(output(restore::run_webserver_restore(db, &s3, payload).await?)?)
             }
             JobKind::Cleanup => {
@@ -338,6 +359,23 @@ impl QueueDispatcher {
 fn output<T: serde::Serialize>(produced: T) -> JobResult<JobOutput> {
     serde_json::to_value(produced)
         .map_err(|e| JobError::Other(format!("the job's result could not be encoded: {e}")))
+}
+
+/// The store a backup or restore reads and writes: the S3 destination it
+/// names, or the local disk under the data directory when it names none
+/// (a local-only backup, P08.S03, BAK-016).
+pub(crate) async fn build_store_for_destination(
+    db: &DatabaseConnection,
+    destination_id: &str,
+    data_dir: Option<&str>,
+) -> JobResult<ObjectStore> {
+    if destination_id.is_empty() {
+        let root = data_dir.unwrap_or("/var/lib/oxploy");
+        return Ok(ObjectStore::Local(LocalStore::new(
+            std::path::PathBuf::from(root).join("local-backups"),
+        )));
+    }
+    Ok(ObjectStore::S3(build_s3_for_destination(db, destination_id).await?))
 }
 
 pub(crate) async fn build_s3_for_destination(

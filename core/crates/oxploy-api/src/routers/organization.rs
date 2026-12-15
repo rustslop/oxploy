@@ -607,6 +607,133 @@ pub async fn accept_invitation(
     })))
 }
 
+/// The invitation a token names, or the uniform refusal every token route
+/// answers for a missing, spent or expired one (UI-043): no oracle for
+/// which tokens exist.
+async fn invitation_by_token(
+    state: &AppState,
+    token: &str,
+) -> Result<oxploy_infra::db::entities::invitation::Model, ApiError> {
+    use oxploy_infra::db::entities::invitation;
+    let found = invitation::Entity::find_by_id(oxploy_auth::hash_token(token.trim()))
+        .one(&state.db)
+        .await?;
+    match found {
+        Some(invitation)
+            if invitation.status == "pending"
+                && invitation.expires_at >= chrono::Utc::now().naive_utc() =>
+        {
+            Ok(invitation)
+        }
+        _ => Err(ApiError::BadRequest("invalid or expired invitation".to_owned())),
+    }
+}
+
+/// The invitation one token names, as the Accept Invitation page reads it.
+///
+/// The page reads it before it offers Accept (UI-043). The token itself is
+/// the credential: whoever holds the emailed link may read who it invites,
+/// by whom and until when.
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/invitations/{token}",
+    operation_id = "organization_get_invitation_by_token",
+    tag = "organization",
+    params(("token" = String, Path)),
+    responses((status = OK, body = Object)),
+)]
+pub async fn get_invitation_by_token(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let invitation = invitation_by_token(&state, &token).await?;
+    let invited_by = oxploy_infra::db::entities::user::Entity::find_by_id(&invitation.inviter_id)
+        .one(&state.db)
+        .await?
+        .map_or_else(|| invitation.inviter_id.clone(), |inviter| inviter.email);
+    Ok(Json(serde_json::json!({
+        "token": token,
+        "email": invitation.email,
+        "invited_by": invited_by,
+        "created_at": invitation.created_at.and_utc().to_rfc3339(),
+        "expires_at": invitation.expires_at.and_utc().to_rfc3339(),
+        "status": invitation.status,
+    })))
+}
+
+/// Accept the invitation one token names, for the account that already exists.
+///
+/// The account is the one under the invited email (UI-043). An email with no
+/// account is refused: the page that calls this offers no password to create
+/// one with; registration with the token stays the way in for it.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/invitations/{token}/accept",
+    operation_id = "organization_accept_invitation_by_token",
+    tag = "organization",
+    params(("token" = String, Path)),
+    responses((status = OK, body = Object)),
+)]
+pub async fn accept_invitation_by_token(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use oxploy_infra::db::entities::member;
+    let invitation = invitation_by_token(&state, &token).await?;
+    let user =
+        oxploy_infra::db::services::auth::find_user_by_email(&state.db, &invitation.email)
+            .await?
+            .ok_or_else(|| {
+                ApiError::BadRequest(
+                    "no account exists for the invited email — register first, then open this link again"
+                        .to_owned(),
+                )
+            })?;
+    let organization_id = invitation.organization_id.clone();
+    let role = invitation.role.clone().unwrap_or_else(|| "member".to_owned());
+    let txn = state.db.begin().await?;
+    let existing = member::Entity::find()
+        .filter(member::Column::OrganizationId.eq(&invitation.organization_id))
+        .filter(member::Column::UserId.eq(&user.id))
+        .one(&txn)
+        .await?;
+    if existing.is_none() {
+        create_member_row_in_txn(&txn, &invitation.organization_id, &user.id, &role).await?;
+    }
+    let mut used: oxploy_infra::db::entities::invitation::ActiveModel = invitation.into();
+    used.status = Set("accepted".to_owned());
+    used.update(&txn).await?;
+    txn.commit().await?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "organization_id": organization_id,
+        "user_id": user.id,
+    })))
+}
+
+/// Decline the invitation one token names (UI-043).
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/invitations/{token}/decline",
+    operation_id = "organization_decline_invitation_by_token",
+    tag = "organization",
+    params(("token" = String, Path)),
+    responses((status = OK, body = Object)),
+)]
+pub async fn decline_invitation_by_token(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    use oxploy_infra::db::entities::invitation;
+    let invitation = invitation_by_token(&state, &token).await?;
+    let mut declined: invitation::ActiveModel = invitation.into();
+    declined.status = Set("declined".to_owned());
+    declined.update(&state.db).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
 /// Request body for changing a member's role.
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]

@@ -21,12 +21,14 @@ pub mod env;
 pub mod fake_github;
 pub mod git;
 pub mod nodes;
+pub mod releases;
 pub mod report;
 pub mod runner;
 pub mod scenarios;
 pub mod signal;
 pub mod sink;
 pub mod stack;
+pub mod telegram;
 
 /// Something the harness itself could not do.
 #[derive(Debug, thiserror::Error)]

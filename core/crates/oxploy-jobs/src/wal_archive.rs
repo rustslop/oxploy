@@ -266,18 +266,19 @@ pub async fn data_mount(docker: &DockerClient, container: &str) -> JobResult<Dat
         if mount.destination.as_deref() != Some(data.as_str()) {
             continue;
         }
-        let source = match mount.typ {
-            Some(MountPointTypeEnum::VOLUME) => mount.name.as_deref(),
-            Some(MountPointTypeEnum::BIND) => mount.source.as_deref(),
-            _ => None,
-        }
-        .filter(|source| !source.is_empty())
-        .ok_or_else(|| {
-            JobError::Other(format!(
-                "the data directory of {container} is mounted in a way no helper container can reach"
-            ))
-        })?;
-        if !is_plain_path(source) {
+        let (source, plain_path) = match mount.typ {
+            Some(MountPointTypeEnum::VOLUME) => (mount.name.as_deref(), false),
+            Some(MountPointTypeEnum::BIND) => (mount.source.as_deref(), true),
+            _ => (None, false),
+        };
+        let source = source
+            .filter(|source| !source.is_empty())
+            .ok_or_else(|| {
+                JobError::Other(format!(
+                    "the data directory of {container} is mounted in a way no helper container can reach"
+                ))
+            })?;
+        if plain_path && !is_plain_path(source) {
             return Err(JobError::Other(format!(
                 "the data directory of {container} is mounted from '{source}', which is not a \
                  plain absolute path"
@@ -441,15 +442,20 @@ pub(crate) async fn enable_archiving(
     let restart = archive_mode != "on" || wal_level == "minimal";
 
     let command = archive_command(data);
-    let mut sql = format!(
-        "ALTER SYSTEM SET archive_command = '{command}'; ALTER SYSTEM SET archive_timeout = \
-         '{ARCHIVE_TIMEOUT}'; ALTER SYSTEM SET archive_mode = 'on';"
-    );
+    // One statement per psql call: several statements in a single `-c` run
+    // in one transaction, and ALTER SYSTEM refuses to run inside one.
+    let mut statements = vec![
+        format!("ALTER SYSTEM SET archive_command = '{command}'"),
+        format!("ALTER SYSTEM SET archive_timeout = '{ARCHIVE_TIMEOUT}'"),
+        "ALTER SYSTEM SET archive_mode = 'on'".to_owned(),
+    ];
     if wal_level == "minimal" {
-        sql.push_str(" ALTER SYSTEM SET wal_level = 'replica';");
+        statements.push("ALTER SYSTEM SET wal_level = 'replica'".to_owned());
     }
-    sql.push_str(" SELECT pg_reload_conf();");
-    psql(docker, container, user, password, database, &sql).await?;
+    for statement in &statements {
+        psql(docker, container, user, password, database, statement).await?;
+    }
+    psql(docker, container, user, password, database, "SELECT pg_reload_conf()").await?;
     log.say(format!(
         "WAL archiving is on for {container}: a segment is archived within {ARCHIVE_TIMEOUT}"
     ))
@@ -500,7 +506,8 @@ pub(crate) async fn take_base_backup(
         psql(docker, container, user, password, database, sql).await
     };
     let started_at = Utc::now();
-    let wal_from = ask("SELECT lsn FROM pg_control_checkpoint()").await.unwrap_or_default();
+    let wal_from =
+        ask("SELECT checkpoint_lsn FROM pg_control_checkpoint()").await.unwrap_or_default();
     let server_version = ask("SHOW server_version").await?;
     let version_num = ask("SHOW server_version_num").await?;
     let system_identifier =
@@ -510,6 +517,9 @@ pub(crate) async fn take_base_backup(
     let database = if database.is_empty() { "postgres" } else { database };
 
     log.say(format!("Taking a base backup of {container} with pg_basebackup")).await;
+    // pg_basebackup's -d is a connection string, not a database name: a
+    // bare name is read as a keyword without '=' and refused.
+    let conninfo = format!("dbname={database}");
     let exec = docker
         .start_exec_output_as(
             container,
@@ -519,7 +529,7 @@ pub(crate) async fn take_base_backup(
                 "-U",
                 user,
                 "-d",
-                database,
+                &conninfo,
                 "-D",
                 "-",
                 "-F",
@@ -534,7 +544,7 @@ pub(crate) async fn take_base_backup(
         .await?;
     let size_bytes = crate::backup::stream_exec_to_s3(
         exec,
-        s3,
+        &oxploy_infra::s3::ObjectStore::S3(s3.clone()),
         tar_key,
         &format!("pg_basebackup of {container}"),
         log,
@@ -607,7 +617,7 @@ pub async fn ship_spool(
         let exec = docker.start_exec_output(container, &["cat", &path], &[]).await?;
         crate::backup::stream_exec_to_s3(
             exec,
-            s3,
+            &oxploy_infra::s3::ObjectStore::S3(s3.clone()),
             &format!("{prefix}{name}"),
             &format!("the WAL segment {name} of {container}"),
             &nothing,
@@ -738,10 +748,19 @@ pub async fn wal_from(
     prefix: &str,
     wal_from: &str,
 ) -> JobResult<Vec<WalObject>> {
-    let folder = wal_prefix(app_name, prefix);
+    wal_in_folder(s3, &wal_prefix(app_name, prefix), wal_from).await
+}
+
+/// Every archived WAL segment under `folder` from the segment of `wal_from`
+/// on, with every timeline history file, oldest first.
+pub(crate) async fn wal_in_folder(
+    s3: &S3Service,
+    folder: &str,
+    wal_from: &str,
+) -> JobResult<Vec<WalObject>> {
     let first = segment_of_lsn(wal_from);
     Ok(s3
-        .list_every_object_with_sizes(&folder)
+        .list_every_object_with_sizes(folder)
         .await?
         .into_iter()
         .filter_map(|object| {
@@ -831,9 +850,9 @@ fn tar_header(name: &str, size: u64, directory: bool) -> [u8; 512] {
     let mut block = [0u8; 512];
     let name = name.as_bytes();
     block[..name.len()].copy_from_slice(name);
-    block[100..107].copy_from_slice(if directory { b"0000700\0" } else { b"0000600\0" });
-    block[108..115].copy_from_slice(b"0000000\0");
-    block[116..123].copy_from_slice(b"0000000\0");
+    block[100..108].copy_from_slice(if directory { b"0000700\0" } else { b"0000600\0" });
+    block[108..116].copy_from_slice(b"0000000\0");
+    block[116..124].copy_from_slice(b"0000000\0");
     block[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
     block[136..148].copy_from_slice(b"00000000000\0");
     block[156] = u8::from(directory).saturating_mul(b'5' - b'0') + b'0';
@@ -1005,30 +1024,42 @@ async fn replace_cluster(
 /// Wait until the server of `container` has replayed the archive and left
 /// recovery, and say in `log` how long it takes. A server that is not running
 /// is given [`START_GRACE`] to come up; after that its last lines are the error.
+/// Where the server is a Swarm service its task is looked up again each pass,
+/// and the id of the task that left recovery is answered for the caller.
 async fn wait_out_of_recovery(
     docker: &DockerClient,
     container: &str,
+    service: Option<&str>,
     user: &str,
     password: &str,
     database: &str,
     log: &Log<'_>,
-) -> JobResult<()> {
+) -> JobResult<String> {
     let started = Instant::now();
     let mut said = Instant::now();
     loop {
+        let current = match service {
+            Some(service) => docker
+                .find_swarm_container(service)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| container.to_owned()),
+            None => container.to_owned(),
+        };
         if started.elapsed() >= RECOVERY_LIMIT {
-            let tail = docker.container_log_tail(container, 40).await.unwrap_or_default();
+            let tail = docker.container_log_tail(&current, 40).await.unwrap_or_default();
             return Err(JobError::RestoreFailed(format!(
                 "the server of {container} was still recovering after {} minutes. Its last lines:\n{tail}",
                 RECOVERY_LIMIT.as_secs() / 60
             )));
         }
-        let info = docker.inspect_container(container).await?;
+        let info = docker.inspect_container(&current).await?;
         let running = info.state.as_ref().and_then(|state| state.running).unwrap_or(false);
         if running {
             let asked = docker
                 .exec_output(
-                    container,
+                    &current,
                     &[
                         "psql",
                         "-U",
@@ -1051,10 +1082,10 @@ async fn wait_out_of_recovery(
                     started.elapsed().as_secs()
                 ))
                 .await;
-                return Ok(());
+                return Ok(current);
             }
         } else if started.elapsed() >= START_GRACE {
-            let tail = docker.container_log_tail(container, 60).await.unwrap_or_default();
+            let tail = docker.container_log_tail(&current, 60).await.unwrap_or_default();
             return Err(JobError::RestoreFailed(format!(
                 "the server of {container} is not running: the replay of the archive failed. Its \
                  last lines:\n{tail}"
@@ -1104,6 +1135,16 @@ async fn clean_up_after_recovery(
     }
 }
 
+/// The Swarm service of `container`, where it is a task of one: stopping
+/// such a container only has Swarm replace it, so a restore scales the
+/// service to zero instead of stopping its task.
+async fn swarm_service_of(docker: &DockerClient, container: &str) -> Option<String> {
+    let info = docker.inspect_container(container).await.ok()?;
+    info.config
+        .and_then(|config| config.labels)
+        .and_then(|labels| labels.get("com.docker.swarm.service.name").cloned())
+}
+
 /// Restore the database in `container` to `moment`: the server is stopped,
 /// its data directory is replaced with the base backup and the archived WAL,
 /// and when it is started again PostgreSQL replays the archive up to the
@@ -1132,20 +1173,60 @@ pub(crate) async fn restore_to_moment(
 ) -> JobResult<u64> {
     log.say("Switching to a new WAL segment and shipping what the server archived, so the archive reaches this moment")
         .await;
+    // The segment the server is writing now: switching archives it, and the
+    // moment may lie in it, so the restore waits until the archive holds it.
+    let current = psql(docker, container, user, password, database, "SELECT pg_current_wal_lsn()")
+        .await
+        .ok()
+        .and_then(|lsn| segment_of_lsn(&lsn));
     if let Err(e) =
         psql(docker, container, user, password, database, "SELECT pg_switch_wal()").await
     {
         log.say(format!("The server could not be switched to a new WAL segment: {e}")).await;
     }
     let data = data_dir(docker, container).await?;
-    let shipped = ship_spool(docker, container, s3, &data, wal_folder).await?;
-    log.say(format!("{shipped} WAL segment(s) shipped before the stop")).await;
+    // Ship what the spool holds, then read the archive again: the moment was
+    // planned before this switch, so the segment switched away from may not
+    // stand in its list yet. The archiver works after the switch, so the
+    // shipping is retried until the archive holds that segment.
+    let mut owned = moment.clone();
+    let mut shipped_total = 0usize;
+    for _ in 0..15 {
+        shipped_total += ship_spool(docker, container, s3, &data, wal_folder).await?;
+        let listed = wal_in_folder(s3, wal_folder, &moment.base.manifest.wal_from).await?;
+        if !listed.is_empty() {
+            owned.wal = listed;
+        }
+        let reached = current.is_none_or(|segment| {
+            owned.wal.iter().any(|entry| segment_number(&entry.name) == Some(segment))
+        });
+        if reached {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    log.say(format!("{shipped_total} WAL segment(s) shipped before the stop")).await;
 
     let mount = data_mount(docker, container).await?;
-    log.say(format!("Stopping {container}")).await;
-    docker.stop_container(container, Some(STOP_TIMEOUT_SECS)).await?;
+    // Stop the server for the replace: a Swarm service is scaled to zero
+    // (a stopped task is replaced at once, and the replacement would start
+    // on the half-replaced data directory), a plain container is stopped.
+    let service = swarm_service_of(docker, container).await;
+    let replicas = if let Some(service) = &service {
+        let replicas = crate::backup::service_replicas(docker, service).await?;
+        log.say(format!("Scaling the Swarm service {service} from {replicas} to 0 replicas")).await;
+        docker.scale_service(service, 0).await.map_err(|e| {
+            JobError::Other(format!("failed to scale the Swarm service {service} to 0: {e}"))
+        })?;
+        crate::backup::wait_for_service_stopped(docker, service).await?;
+        replicas
+    } else {
+        log.say(format!("Stopping {container}")).await;
+        docker.stop_container(container, Some(STOP_TIMEOUT_SECS)).await?;
+        1
+    };
 
-    let outcome = replace_cluster(docker, s3, &mount, moment, log).await;
+    let outcome = replace_cluster(docker, s3, &mount, &owned, log).await;
     if let Err(e) = &outcome {
         log.say(format!(
             "The restore did not finish: {e}. The server is started again with what the data \
@@ -1159,14 +1240,52 @@ pub(crate) async fn restore_to_moment(
         moment.restore_to
     ))
     .await;
-    if let Err(e) = docker.start_container_by_name(container).await {
-        return Err(JobError::RestoreFailed(format!(
-            "{container} could not be started again after the restore: {e}"
-        )));
+    match &service {
+        Some(service) => {
+            docker.scale_service(service, replicas).await.map_err(|e| {
+                JobError::RestoreFailed(format!(
+                    "the Swarm service {service} could not be started again after the restore: {e}"
+                ))
+            })?;
+        }
+        None => {
+            if let Err(e) = docker.start_container_by_name(container).await {
+                return Err(JobError::RestoreFailed(format!(
+                    "{container} could not be started again after the restore: {e}"
+                )));
+            }
+        }
     }
     let bytes = outcome?;
 
-    wait_out_of_recovery(docker, container, user, password, database, log).await?;
-    clean_up_after_recovery(docker, container, &mount.data, user, password, database, log).await;
+    let started =
+        wait_out_of_recovery(docker, container, service.as_deref(), user, password, database, log)
+            .await?;
+    clean_up_after_recovery(docker, &started, &mount.data, user, password, database, log).await;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tar_header_tests {
+    use super::tar_header;
+
+    /// The header fields land in their tar offsets and the checksum over
+    /// the block (with the checksum field as spaces) matches what is
+    /// stored, as `tar` verifies it.
+    #[test]
+    fn a_tar_header_carries_its_fields_and_checksum() {
+        let block = tar_header("oxploy_wal/00000001000000000000000A", 16 * 1024 * 1024, false);
+        assert_eq!(&block[100..108], b"0000600\0");
+        assert_eq!(&block[124..136], b"00100000000\0");
+        assert_eq!(block[156], b'0');
+        assert_eq!(&block[257..263], b"ustar\0");
+        let stored = std::str::from_utf8(&block[148..154]).unwrap_or_default();
+        let sum: u32 = block.iter().enumerate().fold(0, |acc, (at, byte)| {
+            acc + if (148..156).contains(&at) { u32::from(b' ') } else { u32::from(*byte) }
+        });
+        assert_eq!(format!("{sum:06o}"), stored);
+        let dir = tar_header("oxploy_wal/", 0, true);
+        assert_eq!(&dir[100..108], b"0000700\0");
+        assert_eq!(dir[156], b'5');
+    }
 }

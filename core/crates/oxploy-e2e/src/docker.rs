@@ -134,6 +134,15 @@ pub struct Spec<'a> {
     /// ports are reached on that network alone. `None` is the daemon's
     /// default network.
     pub network: Option<&'a str>,
+    /// A fixed IPv4 address on that network, when the address itself
+    /// must be known before the container starts (an issuer URL
+    /// baked into its environment, say).
+    pub static_ip: Option<&'a str>,
+    /// Publish each of `ports` on the same host port number instead
+    /// of a free one: for a container inside the throwaway host that
+    /// the runner must reach through the host's own published port
+    /// for that number.
+    pub fixed_ports: bool,
 }
 
 /// A started throwaway container.
@@ -243,6 +252,26 @@ pub fn published_port(settings: &NetworkSettings, container_port: u16) -> Option
 /// When the image cannot be pulled, or the daemon cannot create or start the
 /// container, or it does not report its ports.
 pub async fn start(docker: &Docker, spec: &Spec<'_>) -> Result<Throwaway, E2eError> {
+    start_inner(docker, spec, None).await
+}
+
+/// Like [`start`], with the container's entrypoint replaced: for running
+/// the image's own binary directly (its entrypoint boots the panel, which
+/// is not what an updater container is for, P18.S07).
+pub async fn start_with_entrypoint(
+    docker: &Docker,
+    spec: &Spec<'_>,
+    entrypoint: &[&str],
+) -> Result<Throwaway, E2eError> {
+    start_inner(docker, spec, Some(entrypoint.iter().map(|part| (*part).to_owned()).collect()))
+        .await
+}
+
+async fn start_inner(
+    docker: &Docker,
+    spec: &Spec<'_>,
+    entrypoint: Option<Vec<String>>,
+) -> Result<Throwaway, E2eError> {
     ensure_image(docker, spec.image).await?;
     let name = format!("oxploy-e2e-{}-{}", spec.run_id, spec.role);
     // An empty host port lets the daemon pick a free one, so two runs never fight over a port.
@@ -254,15 +283,29 @@ pub async fn start(docker: &Docker, spec: &Spec<'_>) -> Result<Throwaway, E2eErr
                 format!("{port}/tcp"),
                 Some(vec![PortBinding {
                     host_ip: Some("127.0.0.1".to_owned()),
-                    host_port: Some(String::new()),
+                    host_port: Some(if spec.fixed_ports {
+                        port.to_string()
+                    } else {
+                        String::new()
+                    }),
                 }]),
             )
         })
         .collect();
     let networking_config = spec.network.map(|network| NetworkingConfig {
-        endpoints_config: Some(HashMap::from([(network.to_owned(), EndpointSettings::default())])),
+        endpoints_config: Some(HashMap::from([(
+            network.to_owned(),
+            EndpointSettings {
+                ipam_config: spec.static_ip.map(|ip| bollard::models::EndpointIpamConfig {
+                    ipv4_address: Some(ip.to_owned()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )])),
     });
     let config = ContainerCreateBody {
+        entrypoint,
         image: Some(spec.image.to_owned()),
         env: (!spec.env.is_empty()).then(|| spec.env.clone()),
         cmd: (!spec.cmd.is_empty()).then(|| spec.cmd.clone()),
@@ -1145,12 +1188,42 @@ pub async fn leftover_networks(docker: &Docker, run_id: &str) -> Result<Vec<Stri
         .collect())
 }
 
+/// The test network's pinned subnet.
+///
+/// The host daemon's own default bridge commonly owns 172.18.0.0/16 — the
+/// address it would otherwise hand this network — and a container on that
+/// bridge then routes this subnet's addresses into the wrong bridge (node
+/// A's daemon could not reach a registry on the test network at all).
+/// 172.30.0.0/16 is outside every default allocation, so both daemons reach
+/// the network by IP directly.
+pub const TEST_NETWORK_SUBNET: &str = "172.30.0.0/16";
+
 /// Create the test network of a run, labelled like its containers.
 ///
 /// # Errors
 ///
 /// When the daemon cannot create the network.
 pub async fn create_network(docker: &Docker, name: &str, run_id: &str) -> Result<(), E2eError> {
+    let pinned = NetworkCreateRequest {
+        name: name.to_owned(),
+        driver: Some("bridge".to_owned()),
+        labels: Some(HashMap::from([(RUN_LABEL.to_owned(), run_id.to_owned())])),
+        ipam: Some(bollard::models::Ipam {
+            config: Some(vec![bollard::models::IpamConfig {
+                subnet: Some(TEST_NETWORK_SUBNET.to_owned()),
+                gateway: Some("172.30.0.1".to_owned()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }),
+        ..NetworkCreateRequest::default()
+    };
+    if docker.create_network(pinned).await.is_ok() {
+        return Ok(());
+    }
+    // The pinned subnet is taken (a crashed run's network the teardown has
+    // not reached): fall back to a daemon-allocated subnet rather than fail
+    // every two-node scenario over one leftover.
     docker
         .create_network(NetworkCreateRequest {
             name: name.to_owned(),

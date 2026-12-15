@@ -167,8 +167,22 @@ async fn switch_to(env: &mut Env, host: &str, to: &str) -> Result<(), Failure> {
         || format!("the answer is {switched}"),
     );
     let status = env.wait_route(host, 200, 45).await;
+    let detail = if status == 200 {
+        String::new()
+    } else {
+        let proxy_logs = match env.node(crate::nodes::Node::A) {
+            Ok(inner) => crate::docker::logs(inner, "oxploy-traefik", 60).await.unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+        let config = read_data(env, "traefik/traefik.yml");
+        format!(
+            "traefik logs: {}; traefik.yml: {}",
+            proxy_logs.chars().take(1500).collect::<String>(),
+            config.chars().take(1500).collect::<String>()
+        )
+    };
     env.eq(&format!("the application answers through {to}"), &status, &200);
-    Ok(())
+    env.is(&format!("the {to} container logs are clean"), status == 200, || detail);
 }
 
 /// Switch the local server's proxy to `to` without asking it a request

@@ -2103,6 +2103,10 @@ export interface components {
 		"LoginStartRequest": {
 			"email": string;
 		};
+		"MajorUpgradeRequest": {
+			/** The PostgreSQL major to upgrade the data directory to, as its number: `16`. */
+			"target_major": string;
+		};
 		"ManagedDnsOverview": {
 			"records": components["schemas"]["StoredRecord"][];
 			"zones": components["schemas"]["StoredZone"][];
@@ -5546,6 +5550,7 @@ export const operations: Record<string, Operation> = {
 	"post /postgres/{id}/flush": { request: "FlushRequest", response: null },
 	"post /postgres/{id}/import": { request: null, response: null },
 	"get /postgres/{id}/logs": { request: null, response: null },
+	"post /postgres/{id}/major-upgrade": { request: "MajorUpgradeRequest", response: null },
 	"post /postgres/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /postgres/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /postgres/{id}/query-stats": { request: null, response: "QueryStats" },

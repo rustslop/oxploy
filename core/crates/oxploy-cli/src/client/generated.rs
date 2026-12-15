@@ -3218,6 +3218,13 @@ pub mod schemas {
         pub email: String,
     }
 
+    #[doc = "The body of `POST /{engine}/{id}/major-upgrade`."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct MajorUpgradeRequest {
+        #[doc = "The PostgreSQL major to upgrade the data directory to, as its number: `16`."]
+        pub target_major: String,
+    }
+
     #[doc = "The stored zones and tracked records of a provider."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ManagedDnsOverview {
@@ -29629,6 +29636,32 @@ pub mod operations {
         const METHOD: Method = Method::Get;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/postgres/{id}/logs";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPostgresByIdMajorUpgrade`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPostgresByIdMajorUpgradeParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /postgres/{id}/major-upgrade` `POST /{engine}/{id}/major-upgrade`: queue a major version upgrade with a forced backup first (DBS-031)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPostgresByIdMajorUpgrade;
+    impl Operation for PostPostgresByIdMajorUpgrade {
+        type Params = PostPostgresByIdMajorUpgradeParams;
+        type Query = ();
+        type Body = schemas::MajorUpgradeRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/major-upgrade";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);

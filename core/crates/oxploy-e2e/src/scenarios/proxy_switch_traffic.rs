@@ -183,6 +183,7 @@ async fn switch_to(env: &mut Env, host: &str, to: &str) -> Result<(), Failure> {
     };
     env.eq(&format!("the application answers through {to}"), &status, &200);
     env.is(&format!("the {to} container logs are clean"), status == 200, || detail);
+    Ok(())
 }
 
 /// Switch the local server's proxy to `to` without asking it a request

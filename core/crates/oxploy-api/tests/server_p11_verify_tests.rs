@@ -3422,7 +3422,31 @@ impl P11dSshMachine {
         // sshd answers when the key lets in: ask with the ssh CLI until it
         // does, through the same door the product will use.
         machine.wait_for_ssh(public_key);
+        if with_dockerd {
+            machine.wait_for_docker();
+        }
         machine
+    }
+
+    /// Wait until the DinD machine's own dockerd answers, not only sshd.
+    ///
+    /// Provisioning used to race this: sshd is up at once, dockerd (started
+    /// by the image entrypoint after sshd) takes seconds, and a provision
+    /// that found the docker CLI but no answering daemon started a second
+    /// dockerd by hand to fight the entrypoint's for the socket and data
+    /// directory -- which read as "Docker installation failed", or left a
+    /// node whose swarm init hung (CLD-002). Health-checking the daemon
+    /// here is what makes the machine the deterministic stand-in for a
+    /// cloud VM whose dockerd is already running when ssh answers.
+    fn wait_for_docker(&self) {
+        for _ in 0..180 {
+            let (ok, _) = docker_cli(&["exec", &self.name, "docker", "info"]);
+            if ok {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        panic!("dockerd never answered in {}", self.name);
     }
 
     fn wait_for_ssh(&self, _public_key: &str) {
@@ -3497,7 +3521,6 @@ fn p11d_point_at(state: &mut AppState, dir: &str) {
 }
 
 #[tokio::test]
-#[ignore = "harness blocker: target import fails on CI at the project organization column (organizationId does not exist on the snake-case project table); see SRV-022 in docs/plans/11-servers.md"]
 async fn server_transfer_between_two_instances_moves_the_bundle() {
     if skip_without_database().await {
         return;
@@ -3773,7 +3796,6 @@ async fn p11d_transfer_body() {
 }
 
 #[tokio::test]
-#[ignore = "harness blocker: DinD provisioning is not reproducible (Docker installation failed on docker:28-dind; hangs at Swarm init on latest); see CLD-002 in docs/plans/11-servers.md"]
 async fn cloud_hetzner_provisioning_reaches_ready_on_an_ssh_machine() {
     if skip_without_database().await {
         return;

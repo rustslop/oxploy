@@ -206,10 +206,13 @@ fn docker_install_script(distro: &DistroProfile) -> String {
 /// Docker installed through snap is looked for first, whatever the distro,
 /// since the installer of Docker would else see a `docker` command and do
 /// nothing: it is removed, and where it stays the script stops, as that
-/// Docker cannot run Swarm. The daemon is started by the init system that is
-/// running, or by hand where none is, as in a container, and the script waits
-/// until it answers. Run again on a server whose Docker answers, it changes
-/// nothing.
+/// Docker cannot run Swarm. A daemon that is not answering yet is given a
+/// minute to come up on its own (an entrypoint or init may have started it
+/// just before this script ran) before one is started by hand, which would
+/// fight it for the socket and data directory; the daemon is then started
+/// by the init system that is running, or by hand where none is, as in a
+/// container, and the script waits until it answers. Run again on a server
+/// whose Docker answers, it changes nothing.
 fn docker_script(distro: &DistroProfile) -> String {
     format!(
         r#"{ROOT_HEAD}
@@ -233,6 +236,23 @@ else
         echo "Docker could not be installed: install it as https://docs.docker.com/engine/install/ says and provision again" >&2
         exit 1
     fi
+fi
+if $SUDO_CMD docker info >/dev/null 2>&1; then
+    echo "Docker daemon is answering"
+else
+    # A daemon may already be coming up on its own -- a container
+    # entrypoint or init started it just before this script ran: give it
+    # a minute before starting one by hand, which would fight it for the
+    # socket and the data directory and can wedge the node (a swarm init
+    # that then hangs is how this was found on a Docker-in-Docker cloud
+    # stand-in, CLD-002).
+    echo "Waiting for the Docker daemon to answer..."
+    waited=0
+    while [ "$waited" -lt 60 ]; do
+        $SUDO_CMD docker info >/dev/null 2>&1 && break
+        waited=$((waited + 1))
+        sleep 1
+    done
 fi
 if $SUDO_CMD docker info >/dev/null 2>&1; then
     echo "Docker daemon is answering"
@@ -1097,6 +1117,10 @@ mod tests {
             assert!(script.contains("snap remove docker"), "{id}: snap Docker is removed");
             assert!(script.contains("Docker already installed"), "{id}: looks first");
             assert!(script.contains("is answering"), "{id}: waits for the daemon");
+            assert!(
+                script.contains("Waiting for the Docker daemon to answer"),
+                "{id}: gives a daemon already starting a minute before starting one by hand"
+            );
         }
     }
 

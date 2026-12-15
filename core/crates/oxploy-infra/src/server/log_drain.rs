@@ -882,30 +882,41 @@ fn axiom_output(axiom: &Axiom, env: &mut HashMap<String, String>) -> String {
 
 fn newrelic_output(newrelic: &NewRelic, env: &mut HashMap<String, String>) -> String {
     env.insert("LICENSE_KEY".to_owned(), newrelic.license_key.clone());
-    env.insert(
-        "BASE_URI".to_owned(),
-        newrelic
-            .base_uri
-            .clone()
-            .unwrap_or_else(|| "https://log-api.newrelic.com/log/v1".to_owned()),
-    );
-    "[OUTPUT]
+    let base_uri = newrelic
+        .base_uri
+        .clone()
+        .unwrap_or_else(|| "https://log-api.newrelic.com/log/v1".to_owned());
+    env.insert("BASE_URI".to_owned(), base_uri.clone());
+    // The nrlogs plugin starts TLS even to an http:// base_uri ("wrong
+    // version number" against a plain sink): where the address is
+    // plain HTTP, say so in the config the plugin reads.
+    let tls_off = if base_uri.starts_with("http://") { "    tls         Off\n" } else { "" };
+    format!(
+        "[OUTPUT]
     Name        nrlogs
     Match       *
-    license_key ${LICENSE_KEY}
-    base_uri    ${BASE_URI}
-"
-    .to_owned()
+    license_key ${{LICENSE_KEY}}
+    base_uri    ${{BASE_URI}}
+{tls_off}"
+    )
 }
 
 fn cloudwatch_output(cloudwatch: &Cloudwatch, env: &mut HashMap<String, String>) -> String {
     env.insert("AWS_ACCESS_KEY_ID".to_owned(), cloudwatch.access_key_id.clone());
     env.insert("AWS_SECRET_ACCESS_KEY".to_owned(), cloudwatch.secret_access_key.clone());
     env.insert("AWS_REGION".to_owned(), cloudwatch.region.clone());
-    let endpoint = cloudwatch
-        .endpoint
-        .as_deref()
-        .map_or_default(|endpoint| format!("    endpoint          {endpoint}\n"));
+    // The cloudwatch plugin takes an endpoint host (with port), not a
+    // URL: a scheme in it makes it dial a host named after the scheme
+    // and no request ever leaves. Strip it; the plugin's own TLS
+    // handling then decides from what is left.
+    let endpoint = cloudwatch.endpoint.as_deref().map_or_default(|endpoint| {
+        let bare = endpoint
+            .strip_prefix("https://")
+            .or_else(|| endpoint.strip_prefix("http://"))
+            .unwrap_or(endpoint)
+            .trim_end_matches('/');
+        format!("    endpoint          {bare}\n")
+    });
     format!(
         "[OUTPUT]
     Name               cloudwatch_logs
@@ -1140,6 +1151,22 @@ mod tests {
         assert_eq!(port, "443");
         assert!(tls);
         assert_eq!(prefix, "");
+    }
+
+    #[test]
+    fn new_relic_an_http_base_uri_turns_tls_off() {
+        let drain = LogDrain {
+            kind: Kind::NewRelic,
+            axiom: None,
+            newrelic: Some(NewRelic {
+                license_key: "test-key".to_owned(),
+                base_uri: Some("http://127.0.0.1:9999/log/v1".to_owned()),
+            }),
+            cloudwatch: None,
+            custom: None,
+        };
+        let generated = generate(&drain, "srv").expect("a generated config");
+        assert!(generated.config.contains("tls         Off"), "{}", generated.config);
     }
 
     #[test]

@@ -258,6 +258,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             })
             .await;
         let seen_now = summary(&api, &app.id).await;
+        let panel_traffic: String = std::fs::read_to_string(env.work_dir().join("server.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains("traffic"))
+            .take(20)
+            .collect::<Vec<_>>()
+            .join(" | ");
         let settings_now = api
             .get("servers/local/traffic")
             .await
@@ -265,7 +272,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let log_head: String =
             data_lines(env, log_file).iter().take(3).cloned().collect::<Vec<_>>().join(" | ");
         env.is("the forwarded client is the visitor that is counted", counted, || {
-            format!("the summary is {seen_now}; the traffic settings are {settings_now}; the access log starts: {}", log_head.chars().take(900).collect::<String>())
+            format!("the summary is {seen_now}; the traffic settings are {settings_now}; the access log starts: {}; panel traffic lines: {}", log_head.chars().take(900).collect::<String>(), panel_traffic)
         });
         if !caddy {
             let untrusted = env

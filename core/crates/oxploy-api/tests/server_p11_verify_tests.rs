@@ -1791,9 +1791,17 @@ async fn cloud_api_fake_hetzner_body(base: &str) {
     // `user_data`, and the row keeping the provider's id and address. SSH
     // to a stand-in cannot answer, so the run is stopped there by timeout;
     // the remaining provisioning of a real machine is not claimed.
+    // The job writes its log and known_hosts under its data directory; the
+    // test state's points at /var/lib/oxploy, which this machine may not
+    // write, so the run gets a temporary one of its own.
+    let data_dir = std::env::temp_dir()
+        .join(format!("p11b-cloud-{}-{}", std::process::id(), unique_docker_name("dir")))
+        .to_string_lossy()
+        .into_owned();
+    std::fs::create_dir_all(&data_dir).unwrap();
     let job = oxploy_jobs::cloud_provision::CloudProvisionJob {
         server_id: server_id.clone(),
-        data_dir: state.config.data_dir.clone(),
+        data_dir: data_dir.clone(),
     };
     let stopped = tokio::time::timeout(
         std::time::Duration::from_secs(45),
@@ -1837,12 +1845,17 @@ async fn cloud_api_fake_hetzner_body(base: &str) {
             "the cloud-init script is sent as the user_data of the server"
         );
     }
-    // No log holds the script.
-    let (status, body) =
-        call(&state, "GET", &format!("/servers/{server_id}/cloud/jobs/{job_id}/logs")).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(!body.to_string().contains("SECRET-MARKER-p11b"), "no log holds the script: {body}");
-    assert!(body.to_string().contains("Creating the server"), "the log tells the create: {body}");
+    // No log holds the script: the log file the run wrote tells the create
+    // and never the script. (The logs route reads the same file from the
+    // configured data directory, which is /var/lib/oxploy in a test state.)
+    let log_path = oxploy_jobs::server_patching::JobLog::new(&data_dir, Some(&server_id), &job_id)
+        .unwrap()
+        .path()
+        .to_owned();
+    let logs = std::fs::read_to_string(&log_path).unwrap();
+    assert!(!logs.contains("SECRET-MARKER-p11b"), "no log holds the script: {logs}");
+    assert!(logs.contains("Creating the server"), "the log tells the create: {logs}");
+    let _ = std::fs::remove_dir_all(&data_dir);
 
     // CLD-007 status sync: when the stand-in starts saying the server is
     // off, the two-minute pass keeps that on the row, and GET answers it.

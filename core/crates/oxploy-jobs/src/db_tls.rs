@@ -470,10 +470,11 @@ pub(crate) async fn start_listener(
     host_port: Option<u16>,
 ) -> JobResult<()> {
     let Some(listener) = engine.tls_listener() else {
+        warn!(engine = %engine.slug(), "start_listener: engine has no TLS listener");
         return Ok(());
     };
+    warn!(engine = %engine.slug(), name = %tls_listener_name(app_name), "start_listener called");
     let name = tls_listener_name(app_name);
-    let _ = docker.remove_container(&name, true).await;
     docker.pull_image_blocking(listener.image).await?;
     let cmd: Vec<String> =
         listener.args.iter().map(|part| part.replace("$dir", listener.dir)).collect();
@@ -503,21 +504,47 @@ pub(crate) async fn start_listener(
         mounts: Some(scratch.to_vec()),
         ..Default::default()
     };
-    let created = docker
-        .create_and_start_container_body(
-            &name,
-            ContainerCreateBody {
-                image: Some(listener.image.to_owned()),
-                labels: Some(listener_labels(engine, app_name)),
-                exposed_ports: host_port.map(|_| vec![port]),
-                host_config: Some(host_config),
-                cmd: Some(cmd),
-                ..Default::default()
-            },
-        )
-        .await?;
-    warn!(container = %name, id = %created, "the TLS listener of the database was started");
-    Ok(())
+    // A listener that does not come up is retried once: a start the daemon refuses (or a
+    // container that dies in its first instant) must not silently leave the database
+    // without its listener while the deploy reports done.
+    let mut last_error = String::new();
+    for attempt in 1..=2 {
+        let _ = docker.remove_container(&name, true).await;
+        let created = match docker
+            .create_and_start_container_body(
+                &name,
+                ContainerCreateBody {
+                    image: Some(listener.image.to_owned()),
+                    labels: Some(listener_labels(engine, app_name)),
+                    exposed_ports: host_port.map(|_| vec![port.clone()]),
+                    host_config: Some(host_config.clone()),
+                    cmd: Some(cmd.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            Ok(created) => created,
+            Err(error) => {
+                warn!(container = %name, attempt, error = %error, "the TLS listener could not be started");
+                last_error = error.to_string();
+                continue;
+            }
+        };
+        let running = docker
+            .inspect_container(&name)
+            .await
+            .is_ok_and(|inspect| inspect.state.is_some_and(|state| state.running.unwrap_or(false)));
+        if running {
+            warn!(container = %name, id = %created, attempt, "the TLS listener of the database was started");
+            return Ok(());
+        }
+        warn!(container = %name, id = %created, attempt, "the TLS listener was created but is not running");
+        "created but not running".clone_into(&mut last_error);
+    }
+    Err(JobError::Infra(oxploy_infra::error::InfraError::OperationFailed(format!(
+        "the TLS listener {name} could not be started: {last_error}"
+    ))))
 }
 
 /// Whether the listener `name` is still running, or why it has stopped, with its last log lines

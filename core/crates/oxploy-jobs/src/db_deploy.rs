@@ -1506,7 +1506,7 @@ async fn start_container(
     // image must read its own configuration: an argument naming a file that is
     // not there stops the first start (Postgres says "could not access the
     // server configuration file").
-    let mut after = config_args(engine, config_bind.is_some());
+    let mut after = config_args(engine, !config_binds.is_empty());
     after.extend(engine.default_args().iter().map(|part| part.to_string()));
     if let Some(tls) = &tls {
         after.extend(tls.args.iter().cloned());

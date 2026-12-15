@@ -461,7 +461,8 @@ async fn sql_query(
     if engine == Engine::Mysql {
         argv.extend(["-h", "127.0.0.1"]);
     }
-    argv.extend(["-N", "-B", "-e", query, &format!("--database={database}")]);
+    let database_arg = format!("--database={database}");
+    argv.extend(["-N", "-B", "-e", query, &database_arg]);
     let output = docker
         .exec_output(container, &argv, &env)
         .await

@@ -1716,7 +1716,9 @@ async fn cloud_api_fake_hetzner_body(base: &str) {
     // CLD-006: the script is stored encrypted; its text is read back over
     // the API by the owner alone (the existing test) and here only its at
     // rest form is checked.
-    let script_text = "#!/bin/sh\necho SECRET-MARKER-p11b\n";
+    // No trailing newline: the stored script is kept trimmed, and the
+    // user_data assertion below compares it byte for byte.
+    let script_text = "#!/bin/sh\necho SECRET-MARKER-p11b";
     let (status, body) = call_json(
         &state,
         "POST",

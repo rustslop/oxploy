@@ -414,22 +414,28 @@ test("a running database takes a config, TLS, logical databases, users, an impor
 	// first, and only then for the statements it made to stand in
 	// pg_stat_statements, which is what keeps the statistics read honest.
 	await expect(page.getByText(/Import completed/).first()).toBeVisible({ timeout: 240_000 });
-	await expect
-		.poll(async () => {
-			const answer = await page.request
-				.get(`${stack.url}/api/v1/postgres/${dbId}/query-stats?order=calls&limit=200`, {
-					timeout: 10_000,
-				})
-				.catch(() => null);
-			const body = (await answer?.json().catch(() => null)) as
-					| { enabled?: boolean; items?: { query?: string }[] }
-					| null;
-			return (
-				body?.enabled === true &&
-				(body?.items ?? []).some((item) => (item.query ?? "").includes("e2e_items"))
-			);
-		}, { timeout: 180_000 })
-		.toBe(true);
+	// Polled by hand so a failure names what the statistics read actually
+	// answered (enabled, and the queries it listed), not just that the
+	// import's statements never stood in it.
+	let lastStats = "no read yet";
+	let statsSeen = false;
+	const statsDeadline = Date.now() + 180_000;
+	while (Date.now() < statsDeadline && !statsSeen) {
+		const answer = await page.request
+			.get(`${stack.url}/api/v1/postgres/${dbId}/query-stats?order=calls&limit=200`, {
+				timeout: 10_000,
+			})
+			.catch(() => null);
+		const body = (await answer?.json().catch(() => null)) as
+			| { enabled?: boolean; items?: { query?: string }[] }
+			| null;
+		lastStats = JSON.stringify(body)?.slice(0, 600) ?? "no body";
+		statsSeen =
+			body?.enabled === true &&
+			(body?.items ?? []).some((item) => (item.query ?? "").includes("e2e_items"));
+		if (!statsSeen) await page.waitForTimeout(5_000);
+	}
+	expect(statsSeen, `query-stats after the import: ${lastStats}`).toBe(true);
 	await page.getByRole("button", { name: "Databases", exact: true }).click({ timeout: 30_000 });
 	await page.locator("#db-query-order").selectOption("calls", { timeout: 30_000 });
 	// The import's statements ran once each, under the default top-20 cut.

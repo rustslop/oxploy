@@ -313,8 +313,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     })
                 })
                 .await;
+            let xff_lines: String = data_lines(env, log_file)
+                .iter()
+                .filter(|line| line.contains("xff-real"))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" | ");
             env.is("Caddy resolves the client behind the trusted proxy", resolved, || {
-                "no access log line has the client as its client_ip".to_owned()
+                format!("no access log line has the client as its client_ip; the xff-real lines are: {}", xff_lines.chars().rev().take(1200).collect::<String>().chars().rev().collect::<String>())
             });
         }
         let landed = data_lines(env, log_file).iter().any(|line| line.contains("/xff-counted"));
@@ -349,8 +355,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let remote_traefik_dir = env.data_dir().join("traefik").to_string_lossy().into_owned();
         let made = on_node_b(env, &["mkdir", "-p", &remote_traefik_dir]).await?;
         env.is("node B holds the config dir", made.succeeded(), || made.output());
+        // Seed both candidate locations: the panel's data dir on the
+        // runner and the canonical /etc/oxploy on the server itself.
         let seed_cmd = format!(
-            "printf '%s\n' 'entryPoints:' '  web:' '    address: \":80\"' > {remote_traefik_dir}/traefik.yml"
+            "mkdir -p /etc/oxploy/traefik && printf '%s\n' 'entryPoints:' '  web:' '    address: \":80\"' > {remote_traefik_dir}/traefik.yml && cp {remote_traefik_dir}/traefik.yml /etc/oxploy/traefik/traefik.yml"
         );
         let seeded = on_node_b(env, &["sh", "-c", &seed_cmd]).await?;
         env.is("node B holds a traefik.yml to name proxies in", seeded.succeeded(), || {
@@ -414,10 +422,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             || format!("the answer is {resent}"),
         );
         let config = on_node_b(env, &["cat", &format!("{remote_traefik_dir}/traefik.yml")]).await?;
+        let config_canonical = on_node_b(env, &["cat", "/etc/oxploy/traefik/traefik.yml"]).await?;
         env.is(
             "the configuration names no trusted proxies",
-            !config.stdout.contains(REMOTE_PROXY),
-            || format!("the config is: {}", config.stdout),
+            !config.stdout.contains(REMOTE_PROXY)
+                && !config_canonical.stdout.contains(REMOTE_PROXY),
+            || format!("the configs are: {} // {}", config.stdout, config_canonical.stdout),
         );
         let third = api
             .put(&format!("servers/{}/traffic", server.id), json!({ "trusted_proxies": [] }))

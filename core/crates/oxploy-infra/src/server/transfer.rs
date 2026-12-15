@@ -694,6 +694,14 @@ pub fn seal_envelope(
     Ok(envelope)
 }
 
+/// Whether `blob` is the base64 of a public key: alphanumerics plus the
+/// three standard-base64 marks. The `/` matters — most random keys carry
+/// one somewhere, and refusing them made the check fail most of the time.
+fn blob_is_base64(blob: &str) -> bool {
+    !blob.is_empty()
+        && blob.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+}
+
 async fn make_key_pair(dir: &Path) -> Result<(String, String), TransferError> {
     let path = dir.join("key");
     let output = tokio::process::Command::new("ssh-keygen")
@@ -722,9 +730,7 @@ async fn make_key_pair(dir: &Path) -> Result<(String, String), TransferError> {
     let mut fields = public.split_whitespace();
     let kind = fields.next().unwrap_or_default();
     let blob = fields.next().unwrap_or_default();
-    let valid = KEY_TYPES.contains(&kind)
-        && !blob.is_empty()
-        && blob.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '=');
+    let valid = KEY_TYPES.contains(&kind) && blob_is_base64(blob);
     if !valid {
         return Err(TransferError::Failed(
             "ssh-keygen wrote a key of a type this does not read".to_owned(),
@@ -1127,10 +1133,7 @@ pub async fn authorize_key(ctx: &ServerContext, public_key: &str) -> Result<(), 
     let mut fields = public_key.split_whitespace();
     let kind = fields.next().unwrap_or_default();
     let blob = fields.next().unwrap_or_default();
-    if !KEY_TYPES.contains(&kind)
-        || blob.is_empty()
-        || !blob.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '=')
-    {
+    if !KEY_TYPES.contains(&kind) || !blob_is_base64(blob) {
         return Err(TransferError::Refused(
             "the key the other instance made is not one this can let in".to_owned(),
         ));
@@ -1484,6 +1487,16 @@ mod tests {
         assert!(prepare("server", &mut row, "target-org").is_ok());
         assert_eq!(row["organization_id"], serde_json::json!("target-org"));
         assert_eq!(row["jump_server_id"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn key_blob_check_accepts_standard_base64_including_slashes() {
+        assert!(blob_is_base64(
+            "AAAAC3NzaC1lZDI1NTE5AAAAIIL65Rsh6l0ggErPCntQQF3gsJrqxkluZaa9j1n+Jxub"
+        ));
+        assert!(blob_is_base64("abc/DEF+123="));
+        assert!(!blob_is_base64(""));
+        assert!(!blob_is_base64("bad-blob!"));
     }
 
     #[test]

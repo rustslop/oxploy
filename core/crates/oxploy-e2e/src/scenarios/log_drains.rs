@@ -64,6 +64,7 @@ class H(BaseHTTPRequestHandler):
         self._take()
     def log_message(self, *args):
         pass
+HTTPServer(('0.0.0.0', 8080), H).serve_forever()
 "#;
 
 /// What the sink on node B has logged so far.
@@ -183,7 +184,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let response = api.deploy_compose(&stack).await?;
         accepted("compose deploy", &response)?;
         let status = env.wait_deploy(DeploymentKind::Compose, &stack, 40).await?;
-        env.eq("the compose deploys to node B", status.as_str(), "done");
+        if status != "done" {
+            let logs = api.get(&format!("compose/{stack}/logs")).await?;
+            let tail: String =
+                logs.body.chars().skip(logs.body.len().saturating_sub(2000)).collect();
+            return Err(
+                env.abort(format!("the compose deploy ended as {status}; its log tail: {tail}"))
+            );
+        }
+        env.pass("the compose deploys to node B");
         let reached = wait_sink(env, &[MARKER, "/v1/ingest/drainsink"]).await;
         let sink_seen = sink_log(env).await;
         env.is("the opted-in service's logs reach the Axiom sink", reached, || {

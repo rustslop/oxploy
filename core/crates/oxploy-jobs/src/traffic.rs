@@ -358,7 +358,12 @@ pub fn with_trusted_ips(
                 trusted.iter().map(|proxy| serde_yaml::Value::String(proxy.to_string())).collect(),
             );
         }
-        let headers = point.entry(headers_key).or_insert_with(serde_yaml::Value::default);
+        // A fresh entry point has no `forwardedHeaders` yet: the default
+        // inserted must be a mapping, or the insert below silently does
+        // nothing and no trusted IP is ever written.
+        let headers = point
+            .entry(headers_key)
+            .or_insert_with(|| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
         if let serde_yaml::Value::Mapping(headers) = headers {
             headers.insert(trusted_key, written.clone());
             changed = true;

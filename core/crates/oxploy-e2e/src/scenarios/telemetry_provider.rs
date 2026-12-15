@@ -43,6 +43,7 @@ class H(BaseHTTPRequestHandler):
         self._take()
     def log_message(self, *args):
         pass
+HTTPServer(('0.0.0.0', 8080), H).serve_forever()
 "#;
 
 /// What the sink on node B has logged so far.
@@ -189,8 +190,17 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             })
             .await;
         let sink_holds = sink_log(env).await;
+        let collector_log = if arrived {
+            String::new()
+        } else {
+            crate::docker::logs(&node_b, "oxploy-telemetry", 100).await.unwrap_or_default()
+        };
         env.is("the collector forwards metrics to the fake OTLP endpoint", arrived, || {
-            format!("the sink log holds: {}", sink_holds.chars().take(600).collect::<String>())
+            format!(
+                "the sink log holds: {}; the collector logged: {}",
+                sink_holds.chars().take(300).collect::<String>(),
+                collector_log.chars().take(1200).collect::<String>()
+            )
         });
 
         env.section("No key in the panel's log");

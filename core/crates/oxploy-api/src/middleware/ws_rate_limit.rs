@@ -68,17 +68,23 @@ impl WsConnectionTracker {
         Self { inner: Arc::new(Mutex::new(HashMap::new())), max_per_ip }
     }
 
-    /// Take a slot for `ip`, or fail when `ip` is at the limit.
+    /// Take a slot for `ip`, or `None` when `ip` is already at the limit.
     ///
-    /// The guard releases the slot on drop, synchronously.
-    pub fn acquire(&self, ip: &str) -> Result<ConnectionGuard, ()> {
-        let mut map = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let current = *map.get(ip).unwrap_or(&0);
-        if current >= self.max_per_ip {
-            return Err(());
-        }
-        map.insert(ip.to_owned(), current + 1);
-        Ok(ConnectionGuard { tracker: Arc::clone(&self.inner), ip: ip.to_owned() })
+    /// The guard releases the slot on drop, synchronously. The lock is
+    /// released before the guard is built, so no count lock outlives
+    /// the check.
+    pub fn acquire(&self, ip: &str) -> Option<ConnectionGuard> {
+        let taken = {
+            let mut map = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let current = *map.get(ip).unwrap_or(&0);
+            if current >= self.max_per_ip {
+                false
+            } else {
+                map.insert(ip.to_owned(), current + 1);
+                true
+            }
+        };
+        taken.then(|| ConnectionGuard { tracker: Arc::clone(&self.inner), ip: ip.to_owned() })
     }
 
     /// Live connections counted for `ip` (diagnostics and tests).
@@ -136,15 +142,12 @@ impl FromRequestParts<AppState> for WsConnectionGuard {
         let ip = extract_client_ip(parts);
         let tracker = state.ws_tracker.clone();
         async move {
-            match tracker.acquire(&ip) {
-                Ok(guard) => {
-                    tracing::debug!(ip = %ip, max = tracker.max_per_ip(), "WebSocket connection allowed");
-                    Ok(Self(guard))
-                }
-                Err(()) => {
-                    tracing::warn!(ip = %ip, max = tracker.max_per_ip(), "WebSocket connection rejected: IP at its concurrent connection limit");
-                    Err(StatusCode::TOO_MANY_REQUESTS)
-                }
+            if let Some(guard) = tracker.acquire(&ip) {
+                tracing::debug!(ip = %ip, max = tracker.max_per_ip(), "WebSocket connection allowed");
+                Ok(Self(guard))
+            } else {
+                tracing::warn!(ip = %ip, max = tracker.max_per_ip(), "WebSocket connection rejected: IP at its concurrent connection limit");
+                Err(StatusCode::TOO_MANY_REQUESTS)
             }
         }
     }
@@ -190,7 +193,7 @@ mod tests {
         let g1 = tracker.acquire("1.2.3.4").expect("first slot");
         let g2 = tracker.acquire("1.2.3.4").expect("second slot");
         assert_eq!(tracker.count_for_ip("1.2.3.4"), 2);
-        assert!(tracker.acquire("1.2.3.4").is_err(), "third connection is refused");
+        assert!(tracker.acquire("1.2.3.4").is_none(), "third connection is refused");
         assert!(tracker.acquire("5.6.7.8").is_ok(), "another IP has its own slots");
         drop(g1);
         assert_eq!(tracker.count_for_ip("1.2.3.4"), 1, "drop releases synchronously");
@@ -206,7 +209,7 @@ mod tests {
         let _g2 = tracker.acquire("2.2.2.2").expect("slot");
         let _g3 = tracker.acquire("3.3.3.3").expect("slot");
         for ip in ["1.1.1.1", "2.2.2.2", "3.3.3.3"] {
-            assert!(tracker.acquire(ip).is_err(), "{ip} is at its limit");
+            assert!(tracker.acquire(ip).is_none(), "{ip} is at its limit");
         }
     }
 
@@ -245,7 +248,7 @@ mod tests {
             .filter_map(|r| r.ok().flatten())
             .collect();
         assert_eq!(guards.len(), 5, "only five of ten concurrent acquires succeed");
-        assert!(tracker.acquire("10.0.0.1").is_err());
+        assert!(tracker.acquire("10.0.0.1").is_none());
         drop(guards);
         assert!(tracker.acquire("10.0.0.1").is_ok(), "all slots free after drop");
     }
@@ -297,6 +300,6 @@ mod tests {
         let first = parts_with(&[("x-forwarded-for", "1.1.1.1")], Some(peer_sock));
         let second = parts_with(&[("x-forwarded-for", "2.2.2.2")], Some(peer_sock));
         let _g = tracker.acquire(&extract_client_ip(&first)).expect("first slot");
-        assert!(tracker.acquire(&extract_client_ip(&second)).is_err());
+        assert!(tracker.acquire(&extract_client_ip(&second)).is_none());
     }
 }

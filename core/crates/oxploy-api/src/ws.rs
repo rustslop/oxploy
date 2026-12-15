@@ -705,7 +705,7 @@ pub(crate) async fn resolve_container_server(
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn terminal_ws(
-    _ws_guard: WsConnectionGuard,
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -729,8 +729,8 @@ pub async fn terminal_ws(
     check_before_upgrade(&state, &session).await?;
     let connection = TerminalConnection { reauth, session };
     Ok(ws.on_upgrade(move |socket| async move {
-        let _ws_guard = _ws_guard;
-        handle_terminal(socket, state, query, connection).await
+        let _held_conn_guard = ws_guard;
+        handle_terminal(socket, state, query, connection).await;
     }))
 }
 
@@ -1117,7 +1117,7 @@ async fn handle_docker_exec_terminal(
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn container_logs_ws(
-    _ws_guard: WsConnectionGuard,
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1129,8 +1129,8 @@ pub async fn container_logs_ws(
     require_container_capability(&state.db, &auth, &container_id, Capability::Logs).await?;
     let reauth = WsCredential::from_headers(&headers);
     Ok(ws.on_upgrade(move |socket| async move {
-        let _ws_guard = _ws_guard;
-        stream_container_logs(socket, state, container_id, query, reauth).await
+        let _held_conn_guard = ws_guard;
+        stream_container_logs(socket, state, container_id, query, reauth).await;
     }))
 }
 
@@ -1283,7 +1283,7 @@ async fn pump_logs(
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn compose_service_logs_ws(
-    _ws_guard: WsConnectionGuard,
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1297,8 +1297,8 @@ pub async fn compose_service_logs_ws(
         crate::routers::compose::service_log_source(&state, &compose_id, &query.service).await?;
     let reauth = WsCredential::from_headers(&headers);
     Ok(ws.on_upgrade(move |socket| async move {
-        let _ws_guard = _ws_guard;
-        pump_logs(socket, state, ctx, source, query.tail, query.since, reauth).await
+        let _held_conn_guard = ws_guard;
+        pump_logs(socket, state, ctx, source, query.tail, query.since, reauth).await;
     }))
 }
 
@@ -1325,8 +1325,9 @@ pub async fn compose_service_logs_ws(
     responses((status = SWITCHING_PROTOCOLS, description = "The connection upgrades to the Oxploy WebSocket protocol.")),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
+#[allow(clippy::too_many_arguments)] // an extractor per concern: guard, auth, socket, state, headers, peer, path, query
 pub async fn container_terminal_ws(
-    _ws_guard: WsConnectionGuard,
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1350,8 +1351,8 @@ pub async fn container_terminal_ws(
     check_before_upgrade(&state, &session).await?;
     let connection = TerminalConnection { reauth, session };
     Ok(ws.on_upgrade(move |socket| async move {
-        let _ws_guard = _ws_guard;
-        handle_container_terminal(socket, state, container_id, query, connection).await
+        let _held_conn_guard = ws_guard;
+        handle_container_terminal(socket, state, container_id, query, connection).await;
     }))
 }
 
@@ -1535,7 +1536,7 @@ async fn replay(socket: &mut WebSocket, lead: &[u8], scrollback: &[u8]) -> bool 
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn terminal_session_ws(
-    _ws_guard: WsConnectionGuard,
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1560,8 +1561,8 @@ pub async fn terminal_session_ws(
     let reauth = WsCredential::from_headers(&headers);
     let connection = TerminalConnection { reauth, session: audit };
     Ok(ws.on_upgrade(move |socket| async move {
-        let _ws_guard = _ws_guard;
-        relay_session(socket, state, session, connection).await
+        let _held_conn_guard = ws_guard;
+        relay_session(socket, state, session, connection).await;
     }))
 }
 
@@ -1693,7 +1694,7 @@ async fn relay_session(
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn deployment_logs_ws(
-    _ws_guard: WsConnectionGuard,
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1704,8 +1705,8 @@ pub async fn deployment_logs_ws(
     auth.require_capability(CapabilityResource::Deployment, Capability::Logs)?;
     let reauth = WsCredential::from_headers(&headers);
     Ok(ws.on_upgrade(move |socket| async move {
-        let _ws_guard = _ws_guard;
-        stream_deployment_logs(socket, state, deployment_id, reauth).await
+        let _held_conn_guard = ws_guard;
+        stream_deployment_logs(socket, state, deployment_id, reauth).await;
     }))
 }
 
@@ -1820,7 +1821,7 @@ async fn stream_deployment_logs(
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn container_stats_ws(
-    _ws_guard: WsConnectionGuard,
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1831,8 +1832,8 @@ pub async fn container_stats_ws(
     auth.require_permission(Action::Read, ResourceType::Docker)?;
     let reauth = WsCredential::from_headers(&headers);
     Ok(ws.on_upgrade(move |socket| async move {
-        let _ws_guard = _ws_guard;
-        stream_container_stats(socket, state, container_id, query, reauth).await
+        let _held_conn_guard = ws_guard;
+        stream_container_stats(socket, state, container_id, query, reauth).await;
     }))
 }
 
@@ -1934,7 +1935,7 @@ async fn stream_container_stats(
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn drawer_logs_ws(
-    _ws_guard: WsConnectionGuard,
+    ws_guard: WsConnectionGuard,
     auth: AuthUser,
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
@@ -1945,8 +1946,8 @@ pub async fn drawer_logs_ws(
     auth.require_capability(CapabilityResource::Deployment, Capability::Logs)?;
     let reauth = WsCredential::from_headers(&headers);
     Ok(ws.on_upgrade(move |socket| async move {
-        let _ws_guard = _ws_guard;
-        stream_drawer_logs(socket, state, query.path, reauth).await
+        let _held_conn_guard = ws_guard;
+        stream_drawer_logs(socket, state, query.path, reauth).await;
     }))
 }
 

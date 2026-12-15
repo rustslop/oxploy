@@ -21,6 +21,7 @@ use oxploy_infra::databases::{
 use oxploy_infra::db::entities::enums::{ApplicationStatus, MountType, ServiceType, SqldNode};
 use oxploy_infra::db::services::infra::find_mounts_by_service;
 use oxploy_infra::docker::{ContainerResourceLimits, ContainerRunConfig, DockerClient};
+use oxploy_infra::process::ProcessExecutor as _;
 use oxploy_infra::server::{FileApi as _, ServerContext};
 use sea_orm::DatabaseConnection;
 use tokio::time::sleep;
@@ -269,6 +270,55 @@ const CONFIG_CHECK_CHARS: usize = 600;
 ///
 /// The config file is mounted read-only at the engine's path. The init scripts are written into
 /// one directory, emptied first so that a script the database dropped does not linger, which is
+/// Make `file` owned by the user the engine's image runs its server as: on the server
+/// where the panel can (a root panel, a remote server over SSH), and by way of a root
+/// helper container where it cannot. Cassandra's entrypoint rewrites its config file
+/// in place as that user on every start, so a file owned by the panel's user refuses
+/// the rewrite and the container restarts forever (DBS-028).
+async fn make_writable_by_server_user(
+    server_ctx: &ServerContext,
+    engine: Engine,
+    image: &str,
+    file: &Path,
+) -> JobResult<()> {
+    let uid = crate::db_tls::server_uid(server_ctx, engine, image, 999).await;
+    let failed = |detail: String| {
+        JobError::DeployFailed(format!(
+            "could not make {} writable by its server's user ({uid}): {detail}",
+            file.display()
+        ))
+    };
+    let quoted = format!("'{}'", file.display().to_string().replace('\'', "'\\''"));
+    let out = server_ctx
+        .executor()
+        .exec(&format!("chown {uid}:{uid} {quoted}"))
+        .await
+        .map_err(|e| failed(e.to_string()))?;
+    if out.exit_code == 0 {
+        return Ok(());
+    }
+    let Some(dir) = file.parent() else {
+        return Err(failed("the file has no parent directory".to_owned()));
+    };
+    let argv = vec!["chown".to_owned(), format!("{uid}:{uid}"), file.display().to_string()];
+    match server_ctx
+        .docker()
+        .run_container_to_exit(
+            oxploy_infra::docker::volume_files::HELPER_IMAGE,
+            None,
+            &argv,
+            vec![format!("{}:{}", dir.display(), dir.display())],
+        )
+        .await
+    {
+        Ok(result) if result.exit_code == 0 => Ok(()),
+        Ok(result) => {
+            Err(failed(format!("helper exited {}: {}", result.exit_code, result.stderr.trim())))
+        }
+        Err(error) => Err(failed(error.to_string())),
+    }
+}
+
 /// mounted read-only at the engine's init directory. Then come the mounts the database stored.
 async fn write_database_files(
     db: &DatabaseConnection,
@@ -298,6 +348,7 @@ async fn write_database_files(
         // Cassandra's entrypoint rewrites fields of its config file in place on every start,
         // which a read-only mount refuses: its file is the one bind that stays writable.
         if engine == Engine::Cassandra {
+            make_writable_by_server_user(server_ctx, engine, &item.docker_image, &file).await?;
             binds.push(format!("{}:{}", file.display(), where_to.path));
         } else {
             binds.push(format!("{}:{}:ro", file.display(), where_to.path));
@@ -325,6 +376,7 @@ async fn write_database_files(
         };
         server_ctx.write_file_atomic(&file, generated.as_bytes()).await.map_err(failed)?;
         server_ctx.set_file_mode(&file, 0o644).await.map_err(failed)?;
+        make_writable_by_server_user(server_ctx, engine, &item.docker_image, &file).await?;
         binds.push(format!("{}:{}", file.display(), where_to.path));
     }
 

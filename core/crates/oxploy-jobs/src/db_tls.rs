@@ -207,7 +207,12 @@ async fn ca_certificate(db: &DatabaseConnection, server_id: &str) -> JobResult<S
 /// `id`, or one that cannot be read here. The uid is the image's business (PostgreSQL's
 /// Alpine build runs as 70, its Debian build as 999), and a key made over to the wrong one
 /// is refused by the server before it starts.
-async fn server_uid(server_ctx: &ServerContext, engine: Engine, image: &str, fallback: u32) -> u32 {
+pub(crate) async fn server_uid(
+    server_ctx: &ServerContext,
+    engine: Engine,
+    image: &str,
+    fallback: u32,
+) -> u32 {
     let Some(user) = engine.server_user() else {
         return fallback;
     };

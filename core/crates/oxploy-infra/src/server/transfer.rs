@@ -118,6 +118,9 @@ const APPLICATION: Carried = Carried {
         "registryId",
         "rollbackRegistryId",
         "buildId",
+        // The application's own custom-git key (custom_git_ssh_key_id in
+        // the table) is a row of the source instance, as a compose's is.
+        "customGitSshKeyId",
     ],
 };
 const COMPOSE: Carried = Carried {
@@ -543,6 +546,17 @@ fn snake_column(column: &str) -> String {
     snake
 }
 
+/// Name the key the server row is reached with, in both spellings of its
+/// column: the server table was created snake-case, so its column is
+/// ssh_key_id and a bundle row carries that key (with the source key id
+/// in it). Naming only sshKeyId left the source id in place on the
+/// target -- jsonb_populate_record ignores a key the table does not
+/// have -- and the target then proved SSH with a key it has no row for.
+fn set_server_key(fields: &mut serde_json::Map<String, Value>, key_id: &str) {
+    fields.insert("sshKeyId".to_owned(), Value::String(key_id.to_owned()));
+    fields.insert("ssh_key_id".to_owned(), Value::String(key_id.to_owned()));
+}
+
 fn prepare(table: &str, row: &mut Value, organization: &str) -> Result<(), TransferError> {
     let Value::Object(fields) = row else {
         return Ok(());
@@ -877,9 +891,14 @@ async fn write_rows(
             let id_column = id_column_of(table).unwrap_or_default();
             let id = text_of(&row, id_column).unwrap_or_default().to_owned();
             let shared = *table == "project" || *table == "environment";
+            // The project table was created snake-case: its organization
+            // column is organization_id (the entity field carries no
+            // column_name override), where network's is organizationId.
+            // Asking for organizationId here failed the whole import with
+            // a column that does not exist.
             if *table == "project"
                 && let Some(owner) =
-                    column_text(tx, "project", "projectId", &id, "organizationId").await?
+                    column_text(tx, "project", "projectId", &id, "organization_id").await?
                 && owner != organization
             {
                 return Err(TransferError::Refused(format!(
@@ -892,7 +911,7 @@ async fn write_rows(
                         "the bundle's server is not a row".to_owned(),
                     ));
                 };
-                fields.insert("sshKeyId".to_owned(), Value::String(written.key_id.clone()));
+                set_server_key(fields, &written.key_id);
             }
             if insert_row(tx, table, &row, shared).await? == 0 {
                 continue;
@@ -1188,6 +1207,13 @@ while ! mkdir "$lockdir" 2>/dev/null; do
     sleep 0.5
 done
 trap 'rmdir "$lockdir" 2>/dev/null' EXIT INT TERM
+# A file whose last line has no trailing newline would merge the new
+# key into that line (sshd then reads one key, not two, and the new key
+# is never let in -- found by the two-instance transfer proving SSH with
+# the target key on a machine whose authorized_keys ended unterminated).
+if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then
+    printf '\n' >> "$f"
+fi
 grep -qxF -- "$key" "$f" || printf '%s\n' "$key" >> "$f"
 rmdir "$lockdir" 2>/dev/null
 trap - EXIT INT TERM
@@ -1465,6 +1491,9 @@ mod tests {
         // unquoted, the shell would run the blob as a command instead of
         // assigning it.
         assert!(AUTHORIZE_KEY.contains("key=\"__KEY__\""), "{AUTHORIZE_KEY}");
+        // A file with no trailing newline gets one before the append, or
+        // the new key merges into the last line and sshd never sees it.
+        assert!(AUTHORIZE_KEY.contains("tail -c 1"), "{AUTHORIZE_KEY}");
         // The lock is a mkdir spinlock: busybox flock takes no fd form
         // (`flock -w 30 9` fails at once on Alpine, reading as a lock held
         // by another change), and fd-form flock is what these scripts had.
@@ -1487,6 +1516,24 @@ mod tests {
         assert!(prepare("server", &mut row, "target-org").is_ok());
         assert_eq!(row["organization_id"], serde_json::json!("target-org"));
         assert_eq!(row["jump_server_id"], serde_json::Value::Null);
+        // An application's custom-git key is a row of the source instance
+        // (custom_git_ssh_key_id, snake-case in the table), as a compose's is.
+        let mut app =
+            serde_json::json!({"custom_git_ssh_key_id": "source-key", "githubId": "gh-1"});
+        assert!(prepare("application", &mut app, "target-org").is_ok());
+        assert_eq!(app["custom_git_ssh_key_id"], serde_json::Value::Null);
+        assert_eq!(app["githubId"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn set_server_key_names_both_spellings_of_the_column() {
+        // The server table's column is ssh_key_id (snake-case creation);
+        // the bundle row carries the source key under that spelling, so
+        // setting only sshKeyId would leave the source id in place.
+        let mut row = serde_json::json!({"ssh_key_id": "source-key"});
+        set_server_key(row.as_object_mut().unwrap(), "target-key");
+        assert_eq!(row["ssh_key_id"], serde_json::json!("target-key"));
+        assert_eq!(row["sshKeyId"], serde_json::json!("target-key"));
     }
 
     #[test]

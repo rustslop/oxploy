@@ -82,6 +82,19 @@ fn append_lines(env: &Env, relative: &str, lines: &[String]) {
     }
 }
 
+/// Write `lines` as the whole of a data-dir file (truncating it in
+/// place): generated lines stamped in a closed hour must stand ahead
+/// of any real line of the still-open hour, or the collector stops at
+/// the real line and never reaches them this pass.
+fn write_lines(env: &Env, relative: &str, lines: &[String]) {
+    let path = env.data_dir().join(relative);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let text = lines.join("\n") + "\n";
+    let _ = std::fs::write(&path, text);
+}
+
 /// The traffic summary of an application, as the API answers it now.
 async fn summary(api: &ApiClient, app_id: &str) -> Value {
     let Ok(answer) =
@@ -160,7 +173,47 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("The peer is trusted");
         let analytics = api.put("servers/local/traffic", json!({ "enabled": true })).await?;
         env.eq("the analytics turn on", &analytics.code(), &200);
-        let peer = env.need("the gateway the proxy sees as peer", gateway_of(env).await)?;
+        let peer = match gateway_of(env).await {
+            Some(peer) => peer,
+            None => {
+                env.eq(
+                    "a probe request answers",
+                    &fetch_with_xff(env, &app.host(), "/peer-probe", None).await,
+                    &200,
+                );
+                let found = env
+                    .wait_for(15, Duration::from_secs(2), || async {
+                        data_lines(env, log_file).iter().rev().any(|line| {
+                            serde_json::from_str::<Value>(line).is_ok_and(|value| {
+                                let peer = if caddy {
+                                    value["request"]["remote_ip"].as_str()
+                                } else {
+                                    value["ClientHost"].as_str()
+                                };
+                                peer.is_some_and(|peer| !peer.is_empty())
+                            })
+                        })
+                    })
+                    .await;
+                env.is("the peer the proxy logged is found", found, || {
+                    "no access log line named a peer".to_owned()
+                });
+                data_lines(env, log_file)
+                    .iter()
+                    .rev()
+                    .find_map(|line| {
+                        let value: Value = serde_json::from_str(line).ok()?;
+                        let peer = if caddy {
+                            value["request"]["remote_ip"].as_str()
+                        } else {
+                            value["ClientHost"].as_str()
+                        };
+                        peer.filter(|peer| !peer.is_empty()).map(str::to_owned)
+                    })
+                    .unwrap_or_default()
+            }
+        };
+        let peer = env.need("the peer the proxy sees", (!peer.is_empty()).then_some(peer))?;
         let named = api
             .put("servers/local/traffic", json!({ "ip_mode": "full", "trusted_proxies": [peer] }))
             .await?;
@@ -176,7 +229,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 config.contains("trusted_proxies") && config.contains(&peer),
                 || "the servers block does not name it".to_owned(),
             );
-            append_lines(
+            write_lines(
                 env,
                 log_file,
                 &[json!({
@@ -196,7 +249,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 .to_string()],
             );
         } else {
-            append_lines(
+            write_lines(
                 env,
                 log_file,
                 &[

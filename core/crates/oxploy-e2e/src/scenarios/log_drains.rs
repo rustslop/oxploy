@@ -186,8 +186,18 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let status = env.wait_deploy(DeploymentKind::Compose, &stack, 40).await?;
         if status != "done" {
             let logs = api.get(&format!("compose/{stack}/logs")).await?;
-            let tail: String =
-                logs.body.chars().skip(logs.body.len().saturating_sub(2000)).collect();
+            let mut detail = logs.body.clone();
+            let root = env.data_dir().join("deployments");
+            if let Ok(entries) = std::fs::read_dir(&root) {
+                for entry in entries.flatten() {
+                    let text =
+                        std::fs::read_to_string(entry.path().join("log")).unwrap_or_default();
+                    if !text.is_empty() {
+                        detail.push_str(&text);
+                    }
+                }
+            }
+            let tail: String = detail.chars().skip(detail.len().saturating_sub(3000)).collect();
             return Err(
                 env.abort(format!("the compose deploy ended as {status}; its log tail: {tail}"))
             );

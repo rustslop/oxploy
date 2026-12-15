@@ -1629,7 +1629,10 @@ impl Env {
             ("OXPLOY_DATA_KEY".to_owned(), self.data_key.clone()),
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
-            ("OXPLOY_PROXY".to_owned(), self.options.proxy.clone()),
+            // No OXPLOY_PROXY pin: setup persists the chosen proxy in
+            // the settings row, and a switch through the API stores it
+            // there too. Pinning it here would make every later switch
+            // read back as unchanged.
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));

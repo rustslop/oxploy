@@ -841,11 +841,11 @@ async fn clickhouse_user_refused(
     // password length the container was given, beside the explicit form the lifecycle asks
     // with. Together they say whether it is the credentials or the server that differs.
     let env_form = env
-        .exec_in("lifecycle-clickhouse", &[], &["sh", "-c", "clickhouse-client --user \"$CLICKHOUSE_USER\" --password \"$CLICKHOUSE_PASSWORD\" --query 'SELECT 1'"])
+        .exec_in("lifecycle-clickhouse", &[], &["sh", "-c", "clickhouse-client --user \"$CLICKHOUSE_USER\" --password \"$(cat /var/run/oxploy-password)\" --query 'SELECT 1'"])
         .await
         .unwrap_or_default();
     env.is(
-        "clickhouse: the env-form login (the probe's form) answers",
+        "clickhouse: the probe-form login (the password file's password) answers",
         env_form.succeeded(),
         || env_form.output(),
     );
@@ -876,6 +876,25 @@ async fn mongo_change_diagnostic(env: &mut Env, engine: &Engine) {
         "mongosh --quiet -u 'app' -p '{}' --authenticationDatabase admin \
          --eval 'db.getSiblingDB(\"admin\").changeUserPassword(\"app\", \"N3wPassw0rd1\")'",
         engine.initial_password()
+    );
+    // With the container's own environment replicated first (what the product's exec
+    // inherits), then clean: together they say whether an inherited variable is what the
+    // change-password exec chokes on.
+    let with_env = env
+        .exec_in(
+            engine.name,
+            &[
+                "MONGO_INITDB_ROOT_USERNAME=app".to_owned(),
+                format!("MONGO_INITDB_ROOT_PASSWORD={}", engine.initial_password()),
+            ],
+            &["sh", "-c", line.as_str()],
+        )
+        .await
+        .unwrap_or_default();
+    env.is(
+        "mongo: the same change with the container env (diagnostic)",
+        with_env.succeeded(),
+        || with_env.output(),
     );
     let result =
         env.exec_in(engine.name, &[], &["sh", "-c", line.as_str()]).await.unwrap_or_default();

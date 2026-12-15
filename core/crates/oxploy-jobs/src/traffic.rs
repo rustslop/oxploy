@@ -2226,11 +2226,7 @@ mod tests {
     fn at(text: &str) -> DateTime<Utc> {
         let parsed = DateTime::parse_from_rfc3339(text);
         assert!(parsed.is_ok(), "unparsable test time {text}: {parsed:?}");
-        if let Ok(parsed) = parsed {
-            parsed.with_timezone(&Utc)
-        } else {
-            DateTime::<Utc>::UNIX_EPOCH
-        }
+        parsed.map_or(DateTime::<Utc>::UNIX_EPOCH, |parsed| parsed.with_timezone(&Utc))
     }
 
     fn total_row(bucket: DateTime<Utc>, requests: i64) -> RollupRow {
@@ -2247,7 +2243,7 @@ mod tests {
     ) -> Vec<oxploy_infra::db::entities::traffic_rollup::Model> {
         let found = traffic_rollup::Entity::find().all(db).await;
         assert!(found.is_ok(), "the rollup rows: {found:?}");
-        if let Ok(rows) = found { rows } else { Vec::new() }
+        found.unwrap_or_default()
     }
 
     #[tokio::test]

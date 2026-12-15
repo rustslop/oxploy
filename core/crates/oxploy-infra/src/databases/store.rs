@@ -630,6 +630,9 @@ macro_rules! shared_store {
                     Self::SLUG,
                     new.name,
                     new.app_name,
+                    new.database_name,
+                    new.database_user,
+                    new.password,
                     new.docker_image,
                     new.environment_id,
                 )

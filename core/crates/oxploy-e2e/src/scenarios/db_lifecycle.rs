@@ -559,7 +559,7 @@ async fn wait_done(
                 )
             },
             "P07.S02",
-            Bug::Inconclusive("the container log ends at `Thread 0 alive`".to_owned()),
+            Bug::Present,
             "the keydb deploy ends done",
         );
     } else {

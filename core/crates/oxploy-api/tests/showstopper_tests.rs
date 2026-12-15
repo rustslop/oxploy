@@ -1032,6 +1032,33 @@ async fn cassandra_and_scylla_rows_take_a_password_only() {
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{slug}: {body}");
     }
+    // The row keeps the password it was given, sealed: a deploy reads it back to give the
+    // container (the shared-table engines once dropped it here, leaving every such
+    // database with no credentials at all).
+    let (status, body) = call(
+        &state,
+        "POST",
+        "/clickhouse",
+        Some(json!({
+            "name": "ch-creds", "app_name": "ch-creds", "database_password": "S3cretPw1",
+            "environment_id": environment, "database_name": "app", "database_user": "app",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = body["id"].as_str().unwrap().to_owned();
+    let row = oxploy_infra::db::entities::engine_database::Entity::find_by_id(id)
+        .one(&state.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.database_user.as_deref(), Some("app"), "{row:?}");
+    assert_eq!(row.database_name.as_deref(), Some("app"), "{row:?}");
+    assert!(!row.database_password.is_empty(), "{row:?}");
+    let opened =
+        oxploy_api::crypto::decrypt_value(state.encryption_key.as_deref(), &row.database_password)
+            .unwrap();
+    assert_eq!(opened, "S3cretPw1");
 }
 
 /// DBS-031: the major-upgrade route is PostgreSQL's, takes a sane major, and queues a job.

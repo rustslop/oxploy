@@ -23,11 +23,14 @@ use crate::api::{
 };
 use crate::checks::{Bug, Checks};
 use crate::docker::{ContainerExit, ExecResult, ServiceDetails, Throwaway};
+use crate::fake_github::FakeGitHub;
 use crate::git::{GitRepo, GitServer};
 use crate::nodes::{Node, Placement, RemoteNode, RemoteServer, Topology};
 use crate::nodes::{REMOTE_ROLE, SSH_PORT, SSH_USER, SSHD_LOG};
+use crate::releases::Releases;
 use crate::report::Out;
 use crate::sink::Sink;
+use crate::telegram::Telegram;
 use crate::{E2eError, Failure};
 
 /// The port the daemon inside `docker:dind` listens on, without TLS.
@@ -38,6 +41,14 @@ const WEB_PORT: u16 = 80;
 
 /// The port the proxy answers TLS on inside the throwaway Docker host.
 const WEBSECURE_PORT: u16 = 443;
+
+/// The alternate host ports a proxy may be rebound onto inside the
+/// throwaway host (P09.S17: the saved Traefik ports pair).
+const ALT_WEB_PORT: u16 = 18080;
+const ALT_WEBSECURE_PORT: u16 = 18443;
+
+/// The throwaway-host port the fake OIDC provider publishes on (P09.S04).
+const OIDC_PORT: u16 = 18081;
 
 /// The port Postgres listens on.
 const POSTGRES_PORT: u16 = 5432;
@@ -339,11 +350,20 @@ pub struct Env {
     /// Node C, when the scenario asked for three nodes (P03.S07).
     remote_c: Option<Remote>,
     traefik: Option<SocketAddr>,
+    traefik_secure: Option<SocketAddr>,
+    traefik_alt: Option<SocketAddr>,
+    traefik_alt_secure: Option<SocketAddr>,
+    oidc_port: Option<SocketAddr>,
     s3: Option<SocketAddr>,
     api_port: u16,
     postgres_port: Option<u16>,
     sink: Option<Sink>,
     git: Option<GitServer>,
+    releases: Option<Releases>,
+
+    github_fake: Option<FakeGitHub>,
+
+    telegram: Option<Telegram>,
     repos: HashMap<String, Arc<GitRepo>>,
     server: Option<Child>,
     admin: Option<ApiClient>,
@@ -358,6 +378,15 @@ pub struct Env {
     admin_password: String,
     data_key: String,
     secret: String,
+}
+
+/// Where a run's throwaway registry is reached from, per side.
+#[derive(Debug, Clone)]
+pub struct RegistryRef {
+    /// `127.0.0.1:{port}` for a process on this host.
+    pub loopback: String,
+    /// `{bridge gateway}:{port}` for the daemon in DinD.
+    pub gateway: String,
 }
 
 impl Env {
@@ -384,12 +413,20 @@ impl Env {
             remote: None,
             remote_c: None,
             traefik: None,
+            traefik_secure: None,
+            traefik_alt: None,
+            traefik_alt_secure: None,
+            oidc_port: None,
             s3: None,
             // The port is the bind's when there is one: the server cannot be reached at another.
             api_port: options.bind.map_or_else(free_port, |addr| Ok(addr.port()))?,
             postgres_port: None,
             sink: None,
             git: None,
+            releases: None,
+
+            github_fake: None,
+            telegram: None,
             repos: HashMap::new(),
             server: None,
             admin: None,
@@ -591,6 +628,29 @@ impl Env {
         format!("{}/api/v1/", self.url())
     }
 
+    /// The releases URL the panel is given: the stand-in's, or the fork's
+    /// own releases before the stand-in has started.
+    #[must_use]
+    pub fn releases_url(&self) -> String {
+        self.releases.as_ref().map_or_else(
+            || "https://api.github.com/repos/hmziqagent/oxploy/releases".to_owned(),
+            Releases::url,
+        )
+    }
+
+    /// The Telegram Bot API base the panel is given: the stand-in's, or the
+    /// real API before the stand-in has started.
+    #[must_use]
+    pub fn telegram_url(&self) -> String {
+        self.telegram.as_ref().map_or_else(|| "https://api.telegram.org".to_owned(), Telegram::url)
+    }
+
+    /// The Telegram stand-in, where the stack publishes it for a spec.
+    #[must_use]
+    pub fn telegram_stand_in_url(&self) -> Option<String> {
+        self.telegram.as_ref().map(|stand_in| stand_in.url())
+    }
+
     /// Where the server under test reaches the webhook sink.
     #[must_use]
     pub fn sink_url(&self) -> String {
@@ -604,8 +664,33 @@ impl Env {
         self.git_url_of(crate::git::DOCKERFILE_REPO)
     }
 
+    /// Start a throwaway registry on the host daemon and say where it is
+    /// reached from: `loopback` by a process on this host (the server under
+    /// test, for digest reads), `gateway` by the daemon in DinD (for pushes
+    /// and pulls, which the daemon does itself).
+    pub async fn start_registry_gateway(&self) -> Result<RegistryRef, Failure> {
+        let (port, gateway_ip) = crate::docker::start_registry(self.host()?, &self.run_id)
+            .await
+            .map_err(Failure::from)?;
+        Ok(RegistryRef {
+            loopback: format!("127.0.0.1:{port}"),
+            gateway: format!("{gateway_ip}:{port}"),
+        })
+    }
+
     /// Where the server under test clones the repository `name` from.
     #[must_use]
+    /// The fake GitHub of this run, when it started.
+    pub fn fake_github(&self) -> Option<&FakeGitHub> {
+        self.github_fake.as_ref()
+    }
+
+    /// Where an App account names the fake GitHub as its API.
+    #[must_use]
+    pub fn fake_github_url(&self) -> String {
+        self.github_fake.as_ref().map_or_else(String::new, FakeGitHub::url)
+    }
+
     /// Where the server under test clones the repository `name` from.
     pub fn git_url_of(&self, name: &str) -> String {
         self.git.as_ref().map_or_else(String::new, |git| git.url(name))
@@ -649,6 +734,32 @@ impl Env {
     #[must_use]
     pub fn traefik(&self) -> Option<SocketAddr> {
         self.traefik
+    }
+
+    /// The proxy's TLS address: send a request here with SNI/Host `host`.
+    #[must_use]
+    pub fn traefik_secure(&self) -> Option<SocketAddr> {
+        self.traefik_secure
+    }
+
+    /// The proxy's alternate HTTP address (host port 8080 inside the
+    /// throwaway host), when a saved ports pair rebinds it there.
+    #[must_use]
+    pub fn traefik_alt(&self) -> Option<SocketAddr> {
+        self.traefik_alt
+    }
+
+    /// Where the runner reaches a container that published the OIDC
+    /// port inside the throwaway host on that same number.
+    #[must_use]
+    pub fn oidc_port(&self) -> Option<SocketAddr> {
+        self.oidc_port
+    }
+
+    /// The S3 stand-in's address, where a destination under test points.
+    #[must_use]
+    pub fn s3(&self) -> Option<SocketAddr> {
+        self.s3
     }
 
     /// An HTTP client for requests of the scenario's own, such as the proxy.
@@ -793,6 +904,15 @@ impl Env {
         Ok(crate::docker::inventory(self.dd()?).await?.named(needle))
     }
 
+    /// The names of every named volume on the host.
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway Docker host cannot be asked.
+    pub async fn volume_names(&self) -> Result<Vec<String>, Failure> {
+        Ok(crate::docker::inventory(self.dd()?).await?.volumes)
+    }
+
     /// Ask [`Env::objects_named`] until nothing carries `needle`, or `rounds`
     /// times, two seconds apart. Returns what is left in the end: Swarm
     /// removes a service's containers a moment after the service.
@@ -881,6 +1001,26 @@ impl Env {
             .await?
             .ok_or_else(|| Failure::new(format!("no running container named {name}")))?;
         Ok(crate::docker::kill_container(self.dd()?, &id).await?)
+    }
+
+    /// Stop (``docker stop``) the first container whose name contains the
+    /// name asked for, on node A: its restart policy does not bring a
+    /// manually stopped container back, so only the product's watchdog
+    /// can.
+    ///
+    /// # Errors
+    ///
+    /// When there is no container by that name, or a daemon cannot be
+    /// asked.
+    pub async fn stop_container_named(&self, name: &str) -> Result<(), Failure> {
+        let id = crate::docker::container_id(self.dd()?, name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no container named {name}")))?;
+        self.dd()?
+            .stop_container(&id, None::<bollard::query_parameters::StopContainerOptions>)
+            .await
+            .map_err(|e| Failure::new(e.to_string()))?;
+        Ok(())
     }
 
     /// Kill the first running container whose name contains the name asked
@@ -1026,6 +1166,8 @@ impl Env {
                 binds: Vec::new(),
                 ports: Vec::new(),
                 network: Some(&network),
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -1044,7 +1186,7 @@ impl Env {
             endpoint_config: None,
         };
         match host.connect_network(&network, request).await {
-            Ok(_) => {}
+            Ok(()) => {}
             Err(error) => {
                 if !error.to_string().contains("already exists") {
                     return Err(Failure::new(format!("node A could not join {network}: {error}")));
@@ -1235,25 +1377,40 @@ impl Env {
                 // An empty value switches TLS off: the daemon answers on 2375, on loopback only.
                 env: vec!["DOCKER_TLS_CERTDIR=".to_owned()],
                 // Private bridge registries (the build-server scenario's local
-                // registry on a bridge network) are plain HTTP: a daemon that
-                // refuses them could never pull from a local registry at all.
+                // registry on a bridge network) and loopback registries are plain
+                // HTTP: a daemon that refuses them could never pull from a local
+                // registry at all.
                 cmd: vec![
                     "/usr/local/bin/dockerd-entrypoint.sh".to_owned(),
                     "--tls=false".to_owned(),
+                    "--insecure-registry=127.0.0.0/8".to_owned(),
                     "--insecure-registry=172.16.0.0/12".to_owned(),
                     "--insecure-registry=10.0.0.0/8".to_owned(),
                     "--insecure-registry=192.168.0.0/16".to_owned(),
                 ],
                 privileged: true,
                 binds: vec![format!("{data}:{data}")],
-                ports: vec![DIND_PORT, WEB_PORT, WEBSECURE_PORT],
+                ports: vec![
+                    DIND_PORT,
+                    WEB_PORT,
+                    WEBSECURE_PORT,
+                    ALT_WEB_PORT,
+                    ALT_WEBSECURE_PORT,
+                    OIDC_PORT,
+                ],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
         self.note_started(&dind);
         self.dind = Some(required_port(&dind, DIND_PORT)?);
         self.traefik = dind.ports.get(&WEB_PORT).copied();
+        self.traefik_secure = dind.ports.get(&WEBSECURE_PORT).copied();
+        self.traefik_alt = dind.ports.get(&ALT_WEB_PORT).copied();
+        self.traefik_alt_secure = dind.ports.get(&ALT_WEBSECURE_PORT).copied();
+        self.oidc_port = dind.ports.get(&OIDC_PORT).copied();
 
         let postgres = crate::docker::start(
             docker,
@@ -1271,6 +1428,8 @@ impl Env {
                 binds: Vec::new(),
                 ports: vec![POSTGRES_PORT],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -1289,12 +1448,71 @@ impl Env {
                 binds: Vec::new(),
                 ports: vec![S3_PORT],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
         self.note_started(&s3);
         self.s3 = Some(required_port(&s3, S3_PORT)?);
         Ok(())
+    }
+
+    /// Start a Keycloak container on the host daemon (P14.S06), for the
+    /// `saml_keycloak` scenario: same published-port pattern as the
+    /// postgres and s3 containers, torn down with the run by label.
+    /// Returns the base URL the runner reaches it at (`http://127.0.0.1:<port>`).
+    ///
+    /// # Errors
+    ///
+    /// When the image cannot be pulled or the container cannot be started.
+    pub(crate) async fn start_keycloak(&self) -> Result<String, Failure> {
+        let docker = self.host()?.clone();
+        let image = env_or("OXPLOY_E2E_IMAGE_KEYCLOAK", "quay.io/keycloak/keycloak:26.3.2");
+        let container = crate::docker::start(
+            &docker,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "keycloak",
+                image: &image,
+                env: vec![
+                    "KC_BOOTSTRAP_ADMIN_USERNAME=admin".to_owned(),
+                    "KC_BOOTSTRAP_ADMIN_PASSWORD=keycloak-admin-p14".to_owned(),
+                    "KC_HOSTNAME_STRICT=false".to_owned(),
+                    "KC_HTTP_ENABLED=true".to_owned(),
+                    "KC_HEALTH_ENABLED=true".to_owned(),
+                ],
+                cmd: vec!["start-dev".to_owned()],
+                privileged: false,
+                binds: Vec::new(),
+                ports: vec![8080],
+                network: None,
+                static_ip: None,
+                fixed_ports: false,
+            },
+        )
+        .await?;
+        self.note_started(&container);
+        let addr = required_port(&container, 8080)?;
+        let base = format!("http://{addr}");
+        // Wait until the realm endpoint answers (the health endpoints are
+        // not enabled by default); on timeout the container's own log tail
+        // is the failure message, which is how the 2026-12-14 CI run failed
+        // opaquely when Keycloak never came up.
+        for _ in 0..150 {
+            if let Ok(reply) = self.http.get(format!("{base}/realms/master")).send().await
+                && reply.status().is_success()
+            {
+                return Ok(base);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        let tail = crate::docker::logs(&docker, &container.name, 40)
+            .await
+            .unwrap_or_else(|e| format!("(no container log: {e})"));
+        Err(Failure::new(format!(
+            "keycloak never answered {base}/realms/master; last log lines:\n{tail}"
+        )))
     }
 
     /// Bring node B up on the test network: a second Docker-in-Docker host
@@ -1751,6 +1969,16 @@ impl Env {
                 )?),
             ),
             (
+                crate::git::COMMIT_REPO,
+                Arc::new(GitRepo::write(
+                    &self.work_dir.join(crate::git::COMMIT_REPO),
+                    &[
+                        (crate::git::PAGE, crate::git::FIRST_PAGE),
+                        ("Dockerfile", crate::git::COMMIT_DOCKERFILE),
+                    ],
+                )?),
+            ),
+            (
                 crate::git::ENVFLAGS_REPO,
                 Arc::new(GitRepo::write(
                     &self.work_dir.join(crate::git::ENVFLAGS_REPO),
@@ -1780,7 +2008,10 @@ impl Env {
         let repos = self.sample_repos()?;
         self.repos = repos.iter().map(|(name, repo)| ((*name).to_owned(), repo.clone())).collect();
         self.git = Some(GitServer::start(&repos).await?);
+        self.github_fake = Some(FakeGitHub::start().await?);
         self.sink = Some(Sink::start().await?);
+        self.releases = Some(Releases::start().await?);
+        self.telegram = Some(Telegram::start().await?);
         Ok(())
     }
 
@@ -1795,6 +2026,25 @@ impl Env {
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
             ("OXPLOY_PROXY".to_owned(), self.options.proxy.clone()),
+            // The connector image a tunnel scenario builds on the
+            // target daemon (see `ensure_cloudflared_fake`).
+            (
+                "OXPLOY_CLOUDFLARED_IMAGE".to_owned(),
+                "oxploy-e2e-fake-cloudflared:latest".to_owned(),
+            ),
+            // The releases the panel checks against: the stack's stand-in,
+            // reached through the same OXPLOY_RELEASES_URL override a fork
+            // deployment uses for its own releases, so a run never waits on
+            // the real host's rate limits. Before the stand-in starts, the
+            // fork's releases are the fallback.
+            ("OXPLOY_RELEASES_URL".to_owned(), self.releases_url()),
+            // The Telegram stand-in: a channel test proves its message lands in
+            // the thread of its event without a real bot (UI-041).
+            ("OXPLOY_TELEGRAM_API_BASE".to_owned(), self.telegram_url()),
+            ("OXPLOY_UPDATE_IMAGE_REPOSITORY".to_owned(), "ghcr.io/hmziqagent/oxploy".to_owned()),
+            // A browser spec fake SMTP speaks plain (no STARTTLS): the panel is
+            // opted in for the harness, as a deployment with a private relay would.
+            ("OXPLOY_SMTP_ALLOW_PLAIN".to_owned(), "1".to_owned()),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));
@@ -1815,6 +2065,22 @@ impl Env {
             .envs(self.product_env())
             .output()
             .await?)
+    }
+
+    /// A command running the `oxploy` binary under test, with the environment's variables plus `envs`. A scenario that drives the CLI against the panel it brought up (`cli_everyday`) uses this; `envs` carries its `HOME`, so a saved login lands in the scenario's work dir.
+    pub(crate) fn product_command(&self, args: &[&str], envs: &[(&str, &str)]) -> Command {
+        let mut command = Command::new(&self.options.oxploy_bin);
+        command.args(args).envs(self.product_env()).envs(envs.iter().copied());
+        command
+    }
+
+    /// Run the `oxploy` binary under test to completion and collect its output.
+    pub(crate) async fn product_output(
+        &self,
+        args: &[&str],
+        envs: &[(&str, &str)],
+    ) -> Result<std::process::Output, Failure> {
+        Ok(self.product_command(args, envs).output().await?)
     }
 
     /// `text` with the database's password out of it: a command's error may
@@ -1917,7 +2183,12 @@ impl Env {
             "--data-dir".to_owned(),
             self.data_dir.display().to_string(),
             "--admin-url".to_owned(),
-            self.url(),
+            // The panel's public URL by name, not number: links it builds
+            // (invites, resets) and the WebAuthn RP origin (passkeys,
+            // P14.S08) must match the origin browsers sign in at, and an
+            // IP-literal RP ID is rejected (register/start 500). The server
+            // binds loopback on this port either way.
+            format!("http://localhost:{}", self.api_port),
         ];
         if let Some(admin_dir) = &self.options.admin_dir {
             args.extend(["--admin-dir".to_owned(), admin_dir.display().to_string()]);
@@ -2208,8 +2479,17 @@ impl Env {
         if let Some(git) = self.git.take() {
             git.stop().await;
         }
+        if let Some(fake) = self.github_fake.take() {
+            fake.stop().await;
+        }
         if let Some(sink) = self.sink.take() {
             sink.stop().await;
+        }
+        if let Some(releases) = self.releases.take() {
+            releases.stop().await;
+        }
+        if let Some(telegram) = self.telegram.take() {
+            telegram.stop().await;
         }
         match &self.host {
             None => self.out.line("== Teardown removed 0 container(s): no daemon was ever reached"),

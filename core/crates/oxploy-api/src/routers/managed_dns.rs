@@ -1642,18 +1642,41 @@ pub struct DomainConnectResponse {
     pub message: Option<String>,
 }
 
-/// The settings of Domain Connect, from the process environment.
-struct DomainConnectSettings {
+/// The settings of Domain Connect, from the process environment or from
+/// [`crate::state::AppState::set_domain_connect`] in tests.
+#[derive(Clone)]
+pub(crate) struct DomainConnectSettings {
     provider_id: String,
     service_id: String,
     key_id: String,
     private_key: String,
 }
 
+impl std::fmt::Debug for DomainConnectSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DomainConnectSettings")
+            .field("provider_id", &self.provider_id)
+            .field("service_id", &self.service_id)
+            .field("key_id", &self.key_id)
+            .field("private_key", &"<redacted>")
+            .finish()
+    }
+}
+
 impl DomainConnectSettings {
+    /// Settings with the default service and key ids.
+    pub(crate) fn new(provider_id: String, private_key: String) -> Self {
+        Self {
+            provider_id,
+            service_id: DEFAULT_DOMAIN_CONNECT_SERVICE.to_owned(),
+            key_id: DEFAULT_DOMAIN_CONNECT_KEY_ID.to_owned(),
+            private_key,
+        }
+    }
+
     /// `None` when Domain Connect is not configured, and the reason when it
     /// is set up wrong.
-    fn from_env() -> Option<Result<Self, String>> {
+    pub(crate) fn from_env() -> Option<Result<Self, String>> {
         let read = |name: &str| {
             std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
         };
@@ -1743,7 +1766,7 @@ pub async fn domain_connect_url(
         address: None,
         message: Some(message),
     };
-    let settings = match DomainConnectSettings::from_env() {
+    let settings = match state.domain_connect() {
         None => {
             return Ok(Json(unavailable(
                 "Domain Connect is not configured: set OXPLOY_DOMAIN_CONNECT_PROVIDER_ID and OXPLOY_DOMAIN_CONNECT_PRIVATE_KEY".to_owned(),

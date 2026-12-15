@@ -26,6 +26,20 @@ pub struct TelegramSender {
 /// Default Telegram Bot API base URL.
 const TELEGRAM_API_BASE: &str = "https://api.telegram.org";
 
+/// The environment variable a self-hosted Telegram Bot API server (or a
+/// stand-in for one in tests) is named through, as the cloud providers name
+/// theirs: where it is set and not empty, bots are reached under it instead
+/// of the Telegram host.
+pub const TELEGRAM_API_BASE_ENV: &str = "OXPLOY_TELEGRAM_API_BASE";
+
+/// The base URL a sender is made with: the environment's where it names one.
+fn base_from_env(raw: Option<&str>) -> String {
+    match raw.map(str::trim) {
+        Some(base) if !base.is_empty() => base.trim_end_matches('/').to_owned(),
+        _ => TELEGRAM_API_BASE.to_owned(),
+    }
+}
+
 /// Trim an optional thread ID and discard empty/whitespace-only values.
 fn normalize_thread_id(raw: impl Into<String>) -> Option<String> {
     let value = raw.into();
@@ -50,7 +64,8 @@ impl TelegramSender {
         chat_id: impl Into<String>,
         message_thread_id: Option<impl Into<String>>,
     ) -> Result<Self, NotificationError> {
-        Self::with_base_url(client, TELEGRAM_API_BASE, bot_token, chat_id, message_thread_id)
+        let base = base_from_env(std::env::var(TELEGRAM_API_BASE_ENV).ok().as_deref());
+        Self::with_base_url(client, base, bot_token, chat_id, message_thread_id)
     }
 
     /// Create a new Telegram sender with a custom base URL (useful for testing).
@@ -250,5 +265,19 @@ impl NotificationSender for TelegramSender {
 
     async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
         self.send_for_event(None, message).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::base_from_env;
+
+    #[test]
+    fn base_url_falls_back_to_telegram_without_the_env() {
+        assert_eq!(base_from_env(None), "https://api.telegram.org");
+        assert_eq!(base_from_env(Some("")), "https://api.telegram.org");
+        assert_eq!(base_from_env(Some("  ")), "https://api.telegram.org");
+        assert_eq!(base_from_env(Some("http://127.0.0.1:8443/")), "http://127.0.0.1:8443");
+        assert_eq!(base_from_env(Some(" http://bot.local:8080 ")), "http://bot.local:8080");
     }
 }

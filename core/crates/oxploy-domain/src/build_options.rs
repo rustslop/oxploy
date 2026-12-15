@@ -365,3 +365,111 @@ fn detect_heredoc_opener(line: &str) -> Option<(String, bool)> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    fn ok<T>(result: Result<T, BuildOptionValidationError>) -> T {
+        match result {
+            Ok(value) => value,
+            Err(error) => {
+                assert!(error.message.is_empty(), "{error}");
+                unreachable!()
+            }
+        }
+    }
+
+    use super::*;
+
+    #[test]
+    fn build_options_static_image_validation_and_classification() {
+        assert_eq!(ok(validate_static_image("  ")), None);
+        assert_eq!(ok(validate_static_image("nginx:alpine")), Some("nginx:alpine".to_owned()));
+        assert_eq!(classify_static_image("nginx:1.27-alpine"), StaticServerKind::Nginx);
+        assert_eq!(classify_static_image("caddy:2-alpine"), StaticServerKind::Caddy);
+        assert_eq!(classify_static_image("docker.io/library/httpd:2.4"), StaticServerKind::Httpd);
+        assert_eq!(classify_static_image("ghcr.io/acme/my-nginx-fork:1"), StaticServerKind::Nginx);
+        assert!(
+            validate_static_image("nginx:alpine; rm -rf /").is_err(),
+            "shell metacharacters are refused"
+        );
+        assert!(validate_static_image("UPPER:tag with space").is_err());
+    }
+
+    #[test]
+    fn build_options_custom_nginx_needs_an_nginx_image() {
+        let config = "server { listen 80; }";
+        assert!(validate_static_config_compatibility(Some("nginx:alpine"), Some(config)).is_ok());
+        assert!(
+            validate_static_config_compatibility(None, Some(config)).is_ok(),
+            "the default image is nginx"
+        );
+        let refused = validate_static_config_compatibility(Some("caddy:2"), Some(config));
+        assert!(refused.is_err(), "caddy refuses nginx config");
+        let error = match refused {
+            Err(error) => error,
+            Ok(()) => BuildOptionValidationError::new(
+                "custom_nginx_configuration",
+                "caddy refuses nginx config",
+            ),
+        };
+        assert_eq!(error.field, "custom_nginx_configuration");
+        assert!(validate_static_config_compatibility(Some("caddy:2"), None).is_ok());
+    }
+
+    #[test]
+    fn build_options_command_overrides_and_contents_are_validated() {
+        assert_eq!(
+            ok(validate_build_command_override("build_command", "  make all ")),
+            Some("make all".to_owned())
+        );
+        assert_eq!(ok(validate_build_command_override("build_command", "  ")), None);
+        assert!(validate_build_command_override("build_command", "bad\0cmd").is_err());
+        assert_eq!(
+            ok(validate_dockerfile_content("FROM busybox\n")),
+            Some("FROM busybox\n".to_owned())
+        );
+        assert_eq!(ok(validate_dockerfile_content("   ")), None);
+        assert!(validate_dockerfile_content("bad\0content").is_err());
+        assert_eq!(ok(validate_custom_nginx_configuration("  \n")), None);
+    }
+
+    #[test]
+    fn build_options_inject_build_args_after_every_from() {
+        let dockerfile = "FROM busybox:1.37 AS base\nRUN echo hi\nFROM alpine\nCMD [\"/bin/sh\"]\n";
+        let injected = inject_build_args_into_dockerfile(
+            dockerfile,
+            &["TOKEN".to_owned(), "MODE".to_owned(), "TOKEN".to_owned()],
+        );
+        assert_eq!(
+            injected.matches("ARG MODE\nARG TOKEN").count(),
+            2,
+            "both stages declare both args, sorted once: {injected}"
+        );
+        let plain = inject_build_args_into_dockerfile(dockerfile, &[]);
+        assert_eq!(plain, dockerfile, "no keys, no change");
+    }
+
+    #[test]
+    fn build_options_inject_skips_invalid_names_and_heredocs() {
+        let dockerfile = "FROM busybox\nRUN <<EOF\nFROM not-a-stage\nEOF\n";
+        let injected = inject_build_args_into_dockerfile(
+            dockerfile,
+            &["GOOD_KEY".to_owned(), "bad-key".to_owned(), "9BAD".to_owned()],
+        );
+        assert!(injected.contains("ARG GOOD_KEY"), "{injected}");
+        assert!(!injected.contains("bad-key"));
+        assert!(!injected.contains("9BAD"));
+        assert_eq!(
+            injected.matches("ARG GOOD_KEY").count(),
+            1,
+            "the heredoc FROM is not a stage: {injected}"
+        );
+    }
+
+    #[test]
+    fn build_options_inject_after_multiline_from() {
+        let dockerfile = "FROM --platform=linux/amd64 busybox \\\n  AS base\nRUN echo hi\n";
+        let injected = inject_build_args_into_dockerfile(dockerfile, &["TOKEN".to_owned()]);
+        assert!(injected.contains("AS base\nARG TOKEN"), "{injected}");
+    }
+}

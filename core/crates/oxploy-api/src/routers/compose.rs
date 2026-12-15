@@ -100,7 +100,7 @@ impl ComposeResponse {
             server_id: m.server_id,
             network_id: m.network_id,
             compose_source_type: format!("{:?}", m.source_type).to_lowercase(),
-            compose_type: compose_type_name(&m.compose_type).to_owned(),
+            compose_type: compose_type_name(m.compose_type).to_owned(),
             compose_status: format!("{:?}", m.compose_status).to_lowercase(),
             repo_url,
             branch,
@@ -766,7 +766,7 @@ fn created_compose_type(
 }
 
 /// How a compose type is written in answers.
-fn compose_type_name(kind: &oxploy_infra::db::entities::enums::ComposeType) -> &'static str {
+fn compose_type_name(kind: oxploy_infra::db::entities::enums::ComposeType) -> &'static str {
     use oxploy_infra::db::entities::enums::ComposeType;
     match kind {
         ComposeType::DockerCompose => "docker-compose",

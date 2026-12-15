@@ -98,7 +98,7 @@ deploys.
 | `notification_on_deploy` | A deploy reaches the webhook sink | Passes |
 | `crash_recovery` | Killing the server mid-deploy leaves no stuck state and the queue resumes | Waits for P02.S06 |
 | `rbac_denied` | A restricted member gets 403 on another project | Waits for P14.S01 |
-| `two_node_smoke` | The two-node topology: a remote node on the test network, registered over the API, and which node holds a service | Passes, with 4 known bugs. 25 checks in 138 to 151 seconds on the Docker test bed (software-emulated VM). |
+| `two_node_smoke` | The two-node topology: a remote node on the test network, registered over the API, and which node holds a service | Passes. |
 | `compose_options` | Raw mode deploys byte-identical, fresh volumes need a confirm, build command runs | Passes |
 | `compose_service_ops` | Restart, stop and start one service; per-service logs; on Swarm too | Passes |
 | `template_coolify_uptime_kuma` | Coolify uptime-kuma template deploys with its domain, redeploy keeps values | Passes |
@@ -255,8 +255,8 @@ also runs `sshd`, and the product reaches it over SSH as a remote server.
   makes the one the first project would make. Each step is a check, under
   `Node B` and `Remote server`.
 - The last of those steps asks the server to reach node B over SSH
-  (`GET /servers/{id}/prerequisites`). The product cannot do that today, so
-  it is a known bug of P03.S01 and does not fail the run.
+  (`GET /servers/{id}/prerequisites`) and records whether it could: a
+  refusal fails the run, as P03.S01 requires.
 
 Besides what every scenario has:
 
@@ -282,11 +282,14 @@ each node. One is deployed locally by the product: the helper finds it on
 node A alone, and refuses it for node B. The other the harness starts on
 node B itself, through node B's own daemon: Swarm first, then the service
 `oxploy-seed`, which the helper finds on node B alone, its task container
-included. What the product cannot do with a remote server today are its four
-known bugs: it cannot log in to node B with the key it generated (P03.S01),
-`validate` does not vouch for a healthy remote server (P03.S01), a key
-stored by its public half cannot log in either (P03.S01), and an application
-assigned to a remote server deploys to the local host (P03.S02).
+included. The rest of the scenario is real checks, each of which was a
+known bug until P03 verified it: the server logs in to node B with the key
+it generated, `validate` vouches for the healthy remote (P03.S01), a key
+stored by its public half alone is refused while one stored with its
+private half logs in (P03.S01), and an application assigned to the remote
+server deploys there and not on the local host (P03.S02). The P03 scenarios
+alongside it prove the same for compose, databases, backups, streams,
+domains, build servers, SSH pooling, jump hosts and volume copies.
 
 When a run fails, the diagnostics also print what node B's daemon, `sshd`
 and container said.
@@ -312,7 +315,7 @@ serves, on a clean install with Swarm and the proxy up.
 4. One line says that the stack is ready, and what a browser needs to know:
 
    ```
-   OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com password=… project=browser application=browser-app compose=browser-compose database=browser-db proxy=http://127.0.0.1:8080
+   OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com password=… project=browser application=browser-app compose=browser-compose database=browser-db proxy=http://127.0.0.1:8080 s3=http://127.0.0.1:8333
    ```
 
    The proxy field is the Docker host's published web port, where a request
@@ -326,9 +329,14 @@ serves, on a clean install with Swarm and the proxy up.
 5. The stack stays up until the suite lets go of it, and is then removed as
    after a scenario. The exit code is 0 when nothing was left behind.
    Playwright that is done sends SIGTERM to the stack's process group, which
-   ends the stack on the machine it runs on. Over `OXPLOY_E2E_SSH` the same
-   signal ends the ssh session, and what reaches the stack is the end of its
-   standard input: that ends it too. By hand, Ctrl-C does.
+   ends the stack on the machine it runs on. Over `OXPLOY_E2E_SSH` the
+   recipe owns that wait instead (`scripts/e2e-ssh-stack.sh`): ssh runs in
+   its own process group, out of the group's reach, fed by a feeder copying
+   the recipe's standard input, and a signal to the recipe stops the feeder
+   and closes ssh's stdin, so the remote stack sees the end of its standard
+   input, prints its last lines through ssh, and the recipe exits with the
+   remote stack's own status. By hand, Ctrl-C does the same, and closing the
+   standard input does too.
 
 The server under test listens on a free loopback port, and the stack's line
 says so. When the browser is on another machine from the stack, as it is
@@ -453,7 +461,7 @@ A work root under `/tmp` is not used: the run moves to `~/.cache/oxploy-e2e`.
 cd core && cargo test -p oxploy-e2e
 ```
 
-121 tests need no Docker: the check log, the runner's selection, outcome
+125 tests need no Docker: the check log, the runner's selection, outcome
 handling and topologies, the scenario registry against the plan, the smoke
 script the runner replaced staying deleted, with no file of the repository
 citing it as a file or a command again (P01.S07 and TST-026: a test finds
@@ -461,34 +469,36 @@ each line where a Markdown file shows the script or the test of its helpers
 as code or as an address, which is a code span, a code block, the
 destination of a link or HTML, and each line of any other file that names
 either; tests of the reader hold each of those, the prose that stays prose,
-and the walk that reads a directory whatever its name begins with),
-the documents that sent people to that script sending them to the runner, the
+and the walk that reads a directory whatever its name begins with), the
+documents that sent people to that script sending them to the runner, the
 placement helper (a service on node B and not on node A, and the three ways
 that is not so), what node B runs when it starts, the image it runs and the
 build context that makes it, a container's reachability from what the daemon
 reports, a daemon that is in no Swarm, the API client against a stand-in
 server on loopback (including the backup file list in the shape the server
 answers it, a remote server registered with a key the server generated, and
-an organization listed or made), the Git server against a real libgit2 client (two
-repositories by name, a commit that moves the branch, the history in every
-pack), the sink, the request loop, how a redeploy under one is judged (one
-the server refused, never answered, or that did not end `done` fails the
-check, and so do too few requests and a failed one), how each probe for a
-known bug of `smoke` is judged (the bug there, gone, or not judged: a deploy
-the server refused or that never ended, an application the admin cannot read,
-an answer that is neither the application nor a refusal, a service or a
-document that is not there fail the check and never print `FIXED`), how the
-smoke's stop and start are judged (a stop the server refused or never
-answered fails its check with that answer, and so does a start after a stop
-that did not scale the service), what a
-request through
+an organization listed or made), the Git server against a real libgit2
+client (two repositories by name, a commit that moves the branch, the
+history in every pack), the sink, the request loop, how a redeploy under one
+is judged (one the server refused, never answered, or that did not end
+`done` fails the check, and so do too few requests and a failed one), how
+each probe for a known bug of `smoke` is judged (the bug there, gone, or not
+judged: a deploy the server refused or that never ended, an application the
+admin cannot read, an answer that is neither the application nor a refusal,
+a service or a document that is not there fail the check and never print
+`FIXED`), how the smoke's stop and start are judged (a stop the server
+refused or never answered fails its check with that answer, and so does a
+start after a stop that did not scale the service), what a request through
 the proxy brings back, what a failed `oxploy` command repeats of its error,
 the units of the resource limits, the admin's password (made up for each
 run, and within what the product takes of one), and the stack for the
 browser suite: its ready line, with the run's password whole in it, the
 address the server under test is started with, the SPA's page told from the
-product's notice that there is none, and a stack that cannot come up. The
-runner's command line has its own two.
+product's notice that there is none, a stack that cannot come up, and a
+remote stack over ssh ending with its last lines and exit 0 when its group
+is sent SIGTERM, when the recipe alone is sent SIGTERM, and when the
+recipe's stdin closes (stand-ins for ssh and the remote runner, so no
+Docker). The runner's command line has its own two.
 
 One test needs a Docker daemon and pulls three images, so it is ignored by
 default. It is the acceptance line "containers are removed afterwards, even

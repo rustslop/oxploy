@@ -217,6 +217,284 @@ pub async fn stack_domain(
     accepted(&format!("domain {host}"), &response)
 }
 
+/// A self-signed certificate made with `openssl` on the runner machine:
+/// `(chain PEM, key PEM, SHA-256 fingerprint without colons, lowercase)`.
+pub fn self_signed_cert(
+    env: &Env,
+    name: &str,
+    cn: &str,
+) -> Result<(String, String, String), Failure> {
+    let dir = env.work_dir().join("certs").join(name);
+    std::fs::create_dir_all(&dir)?;
+    let chain_path = dir.join("chain.crt");
+    let key_path = dir.join("privkey.key");
+    let san = format!("subjectAltName=DNS:{cn}");
+    let output = std::process::Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "2",
+            "-subj",
+            &format!("/CN={cn}"),
+            "-addext",
+            &san,
+            "-out",
+        ])
+        .arg(&chain_path)
+        .arg("-keyout")
+        .arg(&key_path)
+        .output()?;
+    if !output.status.success() {
+        return Err(Failure::new(format!(
+            "openssl req failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    let chain = std::fs::read_to_string(&chain_path)?;
+    let key = std::fs::read_to_string(&key_path)?;
+    let fingerprint = cert_fingerprint(&chain_path)?;
+    Ok((chain, key, fingerprint))
+}
+
+/// The SHA-256 fingerprint of a PEM certificate file, without colons.
+pub fn cert_fingerprint(chain_path: &std::path::Path) -> Result<String, Failure> {
+    let output = std::process::Command::new("openssl")
+        .args(["x509", "-in"])
+        .arg(chain_path)
+        .args(["-noout", "-fingerprint", "-sha256"])
+        .output()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let hex = text.split('=').nth(1).unwrap_or_default().trim().replace(':', "").to_lowercase();
+    if hex.len() != 64 {
+        return Err(Failure::new(format!("openssl fingerprint unparsed: {text}")));
+    }
+    Ok(hex)
+}
+
+/// The fingerprint of the certificate `host` is served with on the proxy's
+/// TLS port, asked with `openssl s_client` by SNI.
+pub fn served_fingerprint(env: &Env, host: &str) -> Option<String> {
+    let addr = env.traefik_secure()?;
+    let child = std::process::Command::new("openssl")
+        .args([
+            "s_client",
+            "-connect",
+            &addr.to_string(),
+            "-servername",
+            host,
+            "-showcerts",
+            "-prexit",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let output = child.wait_with_output().ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let debug_dir = env.work_dir().join("certs").join("served");
+    let _ = std::fs::create_dir_all(&debug_dir);
+    let _ = std::fs::write(debug_dir.join("s_client.txt"), text.as_bytes());
+    // Include the PEM fence dashes: slicing from the bare words gave
+    // openssl a file it cannot parse, so every fingerprint read empty.
+    let start = text.find("-----BEGIN CERTIFICATE-----")?;
+    let end = text.find("-----END CERTIFICATE-----")? + "-----END CERTIFICATE-----".len();
+    let dir = env.work_dir().join("certs").join("served");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{host}.crt"));
+    std::fs::write(&path, &text[start..end]).ok()?;
+    cert_fingerprint(&path).ok()
+}
+
+/// The tail of the last `openssl s_client` probe, for a failure line.
+pub fn served_debug(env: &Env) -> String {
+    let path = env.work_dir().join("certs").join("served").join("s_client.txt");
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let tail: String = text.chars().rev().take(600).collect::<String>().chars().rev().collect();
+    format!("{} chars: {tail}", text.len())
+}
+/// What one request through the proxy answered.
+#[derive(Debug, Default, Clone)]
+pub struct ProxyAnswer {
+    /// HTTP status, or 0 when nothing answered.
+    pub status: u16,
+    /// `Location` header, when one came back.
+    pub location: String,
+    /// `Content-Encoding` header, when one came back.
+    pub encoding: String,
+    /// Body (already decoded by the HTTP client, so a gzipped answer
+    /// reads as its plain text; the encoding header is what a gzip check
+    /// looks at).
+    pub body: String,
+}
+
+fn plain_client() -> Option<reqwest::Client> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(true)
+        .build()
+        .ok()
+}
+
+/// `GET http://<proxy><path>` with `Host: host`, redirects not followed.
+pub async fn http_get(env: &Env, host: &str, path: &str) -> ProxyAnswer {
+    let Some(proxy) = env.traefik() else { return ProxyAnswer::default() };
+    let Some(client) = plain_client() else { return ProxyAnswer::default() };
+    let Ok(response) = client
+        .get(format!("http://{proxy}{path}"))
+        .header(reqwest::header::HOST, host)
+        .send()
+        .await
+    else {
+        return ProxyAnswer::default();
+    };
+    answer_of(response).await
+}
+
+/// `GET https://<host><path>` resolved to the proxy's TLS port, redirects
+/// not followed and certificates not verified (the scenarios serve
+/// self-signed ones of their own making).
+pub async fn https_get(env: &Env, host: &str, path: &str, gzip: bool) -> ProxyAnswer {
+    let Some(addr) = env.traefik_secure() else { return ProxyAnswer::default() };
+    let Some(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(true)
+        .resolve(host, addr)
+        .build()
+        .ok()
+    else {
+        return ProxyAnswer::default();
+    };
+    let mut request = client.get(format!("https://{host}{path}"));
+    if gzip {
+        request = request.header(reqwest::header::ACCEPT_ENCODING, "gzip");
+    }
+    let Ok(response) = request.send().await else { return ProxyAnswer::default() };
+    answer_of(response).await
+}
+
+/// `GET https://<host>/` with `Accept-Encoding: gzip` and a padding
+/// header, for a gzip check on an echoes-headers app (whoami): the
+/// padded request makes its answer body large.
+pub async fn https_get_padded(env: &Env, host: &str) -> ProxyAnswer {
+    let Some(addr) = env.traefik_secure() else { return ProxyAnswer::default() };
+    let Some(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(true)
+        .resolve(host, addr)
+        .build()
+        .ok()
+    else {
+        return ProxyAnswer::default();
+    };
+    let pad = "x".repeat(3000);
+    let Ok(response) = client
+        .get(format!("https://{host}/"))
+        .header(reqwest::header::ACCEPT_ENCODING, "gzip")
+        .header("x-pad", pad)
+        .send()
+        .await
+    else {
+        return ProxyAnswer::default();
+    };
+    answer_of(response).await
+}
+async fn answer_of(response: reqwest::Response) -> ProxyAnswer {
+    let status = response.status().as_u16();
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let encoding = response
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let body = response.text().await.unwrap_or_default();
+    ProxyAnswer { status, location, encoding, body }
+}
+
+/// Wait until `path` over HTTPS on `host` answers `expected`.
+pub async fn wait_https(env: &Env, host: &str, path: &str, expected: u16, rounds: usize) -> u16 {
+    let mut status = https_get(env, host, path, false).await.status;
+    for _ in 0..rounds {
+        if status == expected {
+            break;
+        }
+        sleep(Duration::from_secs(2)).await;
+        status = https_get(env, host, path, false).await.status;
+    }
+    status
+}
+
+/// Wait until the certificate `host` is served with has `expected`
+/// fingerprint, or the rounds run out. Returns the last seen fingerprint.
+pub async fn wait_fingerprint(env: &Env, host: &str, expected: &str, rounds: usize) -> String {
+    let mut seen = served_fingerprint(env, host).unwrap_or_default();
+    for _ in 0..rounds {
+        if seen == expected {
+            break;
+        }
+        sleep(Duration::from_secs(2)).await;
+        seen = served_fingerprint(env, host).unwrap_or_default();
+    }
+    seen
+}
+
+/// Upload a custom certificate; returns its row id.
+pub async fn upload_cert(
+    api: &ApiClient,
+    organization_id: &str,
+    name: &str,
+    chain: &str,
+    key: &str,
+) -> Result<String, Failure> {
+    let response = api
+        .post(
+            "certificates",
+            serde_json::json!({
+                "name": name,
+                "certificate_chain": chain,
+                "private_key": key,
+                "organization_id": organization_id,
+            }),
+        )
+        .await?;
+    accepted("upload certificate", &response)?;
+    let value: serde_json::Value = response.decode()?;
+    value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| Failure::new("certificate upload answered without an id"))
+}
+
+/// Create a domain with the full option set a scenario names; returns the
+/// raw response so refusals (422) can be checked.
+pub async fn create_domain_raw(
+    api: &ApiClient,
+    body: serde_json::Value,
+) -> Result<crate::api::Response, Failure> {
+    Ok(api.post("domains", body).await?)
+}
+
+/// The id a domain-create answer carries.
+pub fn domain_id_of(response: &crate::api::Response) -> Result<String, Failure> {
+    let value: serde_json::Value = response.decode()?;
+    value
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| Failure::new("domain create answered without an id"))
+}
+
 /// Create a compose stack from a raw JSON body: the fields a scenario sets
 /// vary too much for one typed request.
 pub async fn compose_json(
@@ -987,14 +1265,954 @@ pub async fn authorize_key_on_b(env: &Env, public: &str) -> Result<(), Failure> 
 #[must_use]
 pub fn log_tail(env: &Env, key: &str) -> String {
     let log = env.deployment_log(key);
-    let tail: Vec<&str> = log.lines().rev().take(6).collect();
-    let mut text = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
+    let mut tail: Vec<&str> = log.lines().rev().take(6).collect();
+    tail.reverse();
+    let mut text = tail.join(" | ");
     text.truncate(400);
     if text.is_empty() { String::from("<no deployment log>") } else { text }
 }
 /// Whether the S3 server answers yet.
 pub async fn s3_answers(http: &reqwest::Client, s3: &str) -> bool {
     http.get(format!("{s3}/")).timeout(Duration::from_secs(2)).send().await.is_ok()
+}
+
+/// The fake OIDC provider's server program: discovery, JWKS, an
+/// authorize endpoint that approves at once.
+///
+/// A token endpoint signing a real RS256 id_token, and userinfo.
+/// Stdlib plus `cryptography` for the RSA signing oauth2-proxy
+/// verifies against the JWKS. The issuer string comes from
+/// `OIDC_ISSUER` so it can name the container.
+pub const FAKE_OIDC_PY: &str = r#"
+///
+import base64, json, os, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding
+
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+ISSUER = os.environ["OIDC_ISSUER"]
+STATE = {"nonce": "", "client_id": ""}
+
+def b64u(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+def jwt(payload):
+    head = b64u(json.dumps({"alg": "RS256", "kid": "fake-key", "typ": "JWT"}).encode())
+    body = b64u(json.dumps(payload).encode())
+    msg = f"{head}.{body}".encode()
+    sig = KEY.sign(msg, padding.PKCS1v15(), hashes.SHA256())
+    return f"{head}.{body}.{b64u(sig)}"
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+    def send_json(self, obj, code=200):
+        data = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def do_GET(self):
+        u = urlparse(self.path)
+        if u.path == "/.well-known/openid-configuration":
+            self.send_json({
+                "issuer": ISSUER,
+                "authorization_endpoint": ISSUER + "/authorize",
+                "token_endpoint": ISSUER + "/token",
+                "userinfo_endpoint": ISSUER + "/userinfo",
+                "jwks_uri": ISSUER + "/jwks",
+                "id_token_signing_alg_values_supported": ["RS256"],
+                "response_types_supported": ["code"],
+                "subject_types_supported": ["public"],
+                "scopes_supported": ["openid", "email", "profile"],
+            })
+        elif u.path == "/jwks":
+            n = KEY.public_key().public_numbers()
+            def enc(v):
+                return b64u(v.to_bytes((v.bit_length() + 7) // 8, "big"))
+            self.send_json({"keys": [{
+                "kty": "RSA", "kid": "fake-key", "use": "sig", "alg": "RS256",
+                "n": enc(n.n), "e": enc(n.e),
+            }]})
+        elif u.path == "/authorize":
+            q = parse_qs(u.query)
+            STATE["nonce"] = q.get("nonce", [""])[0]
+            STATE["client_id"] = q.get("client_id", [""])[0]
+            redirect = q.get("redirect_uri", [""])[0]
+            state = q.get("state", [""])[0]
+            self.send_response(302)
+            self.send_header("Location", f"{redirect}?code=fake-code&state={state}")
+            self.end_headers()
+        elif u.path == "/userinfo":
+            self.send_json({"sub": "user-1", "email": "e2e@example.com", "name": "E2E User"})
+        else:
+            self.send_json({"error": "not found"}, 404)
+    def do_POST(self):
+        u = urlparse(self.path)
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length).decode()
+        form = parse_qs(raw)
+        if u.path == "/token":
+            now = int(time.time())
+            payload = {
+                "iss": ISSUER, "sub": "user-1",
+                "aud": form.get("client_id", [STATE["client_id"]])[0],
+                "exp": now + 3600, "iat": now, "nonce": STATE["nonce"],
+                "email": "e2e@example.com", "name": "E2E User",
+                "email_verified": True,
+            }
+            self.send_json({
+                "access_token": "fake-access", "id_token": jwt(payload),
+                "token_type": "Bearer", "expires_in": 3600, "scope": "openid email profile",
+            })
+        else:
+            self.send_json({"error": "not found"}, 404)
+
+ThreadingHTTPServer(("0.0.0.0", 18081), H).serve_forever()
+"#;
+
+/// Build (once per daemon) and start the fake OIDC provider on
+/// `oxploy-network`.
+///
+/// Returns `(issuer URL, published address)`: the issuer names the
+/// container for the auth service beside it, the published address
+/// is where this runner reaches its authorize endpoint from the host.
+pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr), Failure> {
+    let docker = env.inner().ok_or_else(|| Failure::new("no inner daemon"))?;
+    let image = "oxploy-e2e-fake-oidc:latest";
+    if docker.inspect_image(image).await.is_err() {
+        let dockerfile = "FROM python:3-alpine\nRUN pip install --no-cache-dir cryptography\nCOPY oidc.py /oidc.py\nCMD [\"python3\", \"/oidc.py\"]\n";
+        let mut archive = tar::Builder::new(Vec::new());
+        for (path, bytes) in
+            [("Dockerfile", dockerfile.as_bytes()), ("oidc.py", FAKE_OIDC_PY.as_bytes())]
+        {
+            let mut header = tar::Header::new_gnu();
+            header.set_path(path)?;
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            archive.append(&header, std::io::Cursor::new(bytes))?;
+        }
+        let context = archive.into_inner()?;
+        let options = bollard::query_parameters::BuildImageOptionsBuilder::default()
+            .dockerfile("Dockerfile")
+            .t(image)
+            .rm(true)
+            .build();
+        let body = bollard::body_full(axum::body::Bytes::from(context));
+        let mut stream = docker.build_image(options, None, Some(body));
+        while let Some(Ok(_event)) = futures_util::StreamExt::next(&mut stream).await {}
+        // A build that failed is caught by the inspect below.
+        if docker.inspect_image(image).await.is_err() {
+            return Err(Failure::new("building the fake OIDC image failed"));
+        }
+    }
+    // The issuer is a fixed address on the shared network, chosen
+    // from the subnet a first start reports: Docker's IPAM does not
+    // hand the same address back on a restart, and oauth2-proxy's
+    // discovery by container name hung where wget answered (its Go
+    // resolver and this network's IPv6 answer).
+    let first = crate::docker::start(
+        docker,
+        &crate::docker::Spec {
+            run_id: env.run_id().to_owned(),
+            role: "oidcfake",
+            image,
+            env: vec!["OIDC_ISSUER=http://127.0.0.1:18081".to_owned()],
+            cmd: Vec::new(),
+            privileged: false,
+            binds: Vec::new(),
+            ports: vec![18081],
+            network: Some("oxploy-network"),
+            static_ip: None,
+            fixed_ports: true,
+        },
+    )
+    .await?;
+    let probed =
+        first.address.ok_or_else(|| Failure::new("the fake OIDC reported no network address"))?;
+    let _ = docker
+        .remove_container(
+            &first.name,
+            Some(
+                bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                    .force(true)
+                    .build(),
+            ),
+        )
+        .await;
+    let std::net::IpAddr::V4(probed) = probed else {
+        return Err(Failure::new("the fake OIDC reported no IPv4 network address"));
+    };
+    let mut octets = probed.octets();
+    octets[3] = 50;
+    let static_ip = std::net::Ipv4Addr::from(octets).to_string();
+    let issuer = format!("http://{static_ip}:18081");
+    let _started = crate::docker::start(
+        docker,
+        &crate::docker::Spec {
+            run_id: env.run_id().to_owned(),
+            role: "oidcfake",
+            image,
+            env: vec![format!("OIDC_ISSUER={issuer}")],
+            cmd: Vec::new(),
+            privileged: false,
+            binds: Vec::new(),
+            ports: vec![18081],
+            network: Some("oxploy-network"),
+            static_ip: Some(&static_ip),
+            fixed_ports: true,
+        },
+    )
+    .await?;
+    let published =
+        env.oidc_port().ok_or_else(|| Failure::new("the throwaway host published no OIDC port"))?;
+    Ok((issuer, published))
+}
+/// The fake `cloudflared` program: `tunnel run` starts a metrics
+/// listener on `TUNNEL_METRICS`, `tunnel ready` answers from it.
+pub const FAKE_CLOUDFLARED_SH: &str = r##"#!/bin/sh
+///
+METRICS="${TUNNEL_METRICS:-127.0.0.1:60123}"
+for a in "$@"; do
+  case "$a" in *:*.*) METRICS="$a" ;; esac
+done
+case " $* " in
+  *" ready "*|*" ready")
+    wget -q -O /dev/null "http://$METRICS/" 2>/dev/null
+    exit $?
+    ;;
+esac
+PORT="${METRICS##*:}"
+python3 -m http.server "$PORT" >/dev/null 2>&1 &
+exec sleep 1000000
+"##;
+
+/// Build (once per daemon) the fake cloudflared image on `docker`.
+pub async fn ensure_cloudflared_fake(docker: &bollard::Docker) -> Result<(), Failure> {
+    let image = "oxploy-e2e-fake-cloudflared:latest";
+    if docker.inspect_image(image).await.is_ok() {
+        return Ok(());
+    }
+    let dockerfile = "FROM python:3-alpine\nCOPY cloudflared /usr/local/bin/cloudflared\nRUN chmod +x /usr/local/bin/cloudflared\nENTRYPOINT [\"/usr/local/bin/cloudflared\"]\n";
+    let mut archive = tar::Builder::new(Vec::new());
+    for (path, bytes) in
+        [("Dockerfile", dockerfile.as_bytes()), ("cloudflared", FAKE_CLOUDFLARED_SH.as_bytes())]
+    {
+        let mut header = tar::Header::new_gnu();
+        header.set_path(path)?;
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        archive.append(&header, std::io::Cursor::new(bytes))?;
+    }
+    let context = archive.into_inner()?;
+    let options = bollard::query_parameters::BuildImageOptionsBuilder::default()
+        .dockerfile("Dockerfile")
+        .t(image)
+        .rm(true)
+        .build();
+    let body = bollard::body_full(axum::body::Bytes::from(context));
+    let mut stream = docker.build_image(options, None, Some(body));
+    while let Some(Ok(_event)) = futures_util::StreamExt::next(&mut stream).await {}
+    // A build that failed is caught by the inspect below.
+    if docker.inspect_image(image).await.is_err() {
+        return Err(Failure::new("building the fake cloudflared image failed"));
+    }
+    Ok(())
+}
+
+// ---- Steps the backup scenarios share (P08) ----
+
+/// The organization of the first project, whose id destinations carry.
+pub async fn organization_of(api: &ApiClient) -> Result<String, Failure> {
+    Ok(api
+        .list_projects()
+        .await?
+        .data
+        .into_iter()
+        .next()
+        .map_or_default(|project| project.organization_id))
+}
+
+/// Whether `text` ends with `suffix`, ignoring case: S3 keys are file
+/// names, and an extension comparison is not a case-sensitive one.
+#[must_use]
+pub fn has_suffix_ignore_case(text: &str, suffix: &str) -> bool {
+    text.len() >= suffix.len() && text[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
+/// The identifier of the project's first environment.
+pub async fn environment_of(api: &ApiClient, project: &str) -> Result<String, Failure> {
+    Ok(api.environments(project).await?.data.into_iter().next().map_or_default(|e| e.id))
+}
+
+/// Make a bucket on the S3 server, waiting for the server to answer first.
+///
+/// # Errors
+///
+/// When the S3 server never answers.
+pub async fn make_bucket(env: &Env, bucket: &str) -> Result<(), Failure> {
+    let http = env.http();
+    let s3 = env.s3_url();
+    let up = env.wait_for(20, Duration::from_secs(2), || s3_answers(&http, &s3)).await;
+    if !up {
+        return Err(Failure::new(format!("nothing answered on {s3} within 40 seconds")));
+    }
+    let _ = http.put(format!("{s3}/{bucket}")).timeout(Duration::from_secs(5)).send().await;
+    Ok(())
+}
+
+/// Create a destination on the harness S3 server, in a bucket made for it.
+///
+/// # Errors
+///
+/// When the bucket or the destination could not be made.
+pub async fn s3_destination(
+    env: &Env,
+    api: &ApiClient,
+    name: &str,
+    bucket: &str,
+    provider: Option<&str>,
+) -> Result<String, Failure> {
+    make_bucket(env, bucket).await?;
+    let organization = organization_of(api).await?;
+    env.need_id(
+        "destination id",
+        api.create_destination(&crate::api::CreateDestination {
+            name: name.to_owned(),
+            provider: provider.map(ToOwned::to_owned),
+            access_key: "any".to_owned(),
+            secret_access_key: "any".to_owned(),
+            bucket: bucket.to_owned(),
+            region: "us-east-1".to_owned(),
+            endpoint: env.s3_url(),
+            organization_id: organization,
+        })
+        .await
+        .map(|answer| answer.id),
+    )
+}
+
+/// Deploy a managed Postgres named `name` (user and database `app`), with
+/// the image `image` where one is given, and wait until it answers queries.
+///
+/// # Errors
+///
+/// When the database could not be created, deployed or reached.
+pub async fn deploy_postgres(
+    env: &mut Env,
+    api: &ApiClient,
+    environment: &str,
+    name: &str,
+    image: Option<&str>,
+) -> Result<String, Failure> {
+    let id = match image {
+        None => env.need_id(
+            "postgres id",
+            api.create_database(
+                DatabaseKind::Postgres,
+                &CreateDatabase {
+                    name: name.to_owned(),
+                    app_name: name.to_owned(),
+                    database_name: Some("app".to_owned()),
+                    database_user: Some("app".to_owned()),
+                    database_password: DB_PASSWORD.to_owned(),
+                    environment_id: environment.to_owned(),
+                    ..CreateDatabase::default()
+                },
+            )
+            .await
+            .map(|answer| answer.id),
+        )?,
+        Some(image) => {
+            let response = api
+                .post(
+                    "postgres",
+                    serde_json::json!({
+                        "name": name,
+                        "app_name": name,
+                        "database_name": "app",
+                        "database_user": "app",
+                        "database_password": DB_PASSWORD,
+                        "environment_id": environment,
+                        "docker_image": image,
+                    }),
+                )
+                .await?;
+            env.need_id("postgres id", response.decode::<crate::api::Id>().map(|answer| answer.id))?
+        }
+    };
+    let response = api.deploy_database(DatabaseKind::Postgres, &id, DATABASE_DEPLOY).await?;
+    env.is("managed Postgres deploys", matches!(response.code(), 200 | 202), || response.problem());
+    let ready = env.wait_for(120, Duration::from_secs(3), || pg_ready(env, name)).await;
+    env.is("the database takes a connection and answers a query", ready, || {
+        String::from("psql did not answer 'select 1' within 6 minutes")
+    });
+    Ok(id)
+}
+
+/// Create a database of an engine the typed client does not name
+/// (`clickhouse`, `sqlite`, `postgis`, `timescaledb`), deploy it, and answer
+/// its id. The caller waits for the engine itself to answer.
+///
+/// # Errors
+///
+/// When the database could not be created or its deploy was not accepted.
+pub async fn deploy_engine(
+    api: &ApiClient,
+    slug: &str,
+    body: serde_json::Value,
+) -> Result<String, Failure> {
+    let response = api.post(slug, body).await?;
+    let id =
+        response.decode::<crate::api::Id>().map_err(|e| Failure::new(format!("{slug}: {e}")))?.id;
+    let response = api
+        .post(&format!("{slug}/{id}/deploy"), serde_json::json!({}))
+        .await
+        .map_err(|e| Failure::new(format!("deploy {slug} {id}: {e}")))?;
+    if !matches!(response.code(), 200 | 202 | 204) {
+        return Err(Failure::new(format!("deploy of {slug}: {}", response.problem())));
+    }
+    Ok(id)
+}
+
+/// The status of one deployment, `running` while its job runs.
+///
+/// # Errors
+///
+/// When the deployment cannot be read.
+pub async fn deployment_status(api: &ApiClient, deployment_id: &str) -> Result<String, Failure> {
+    let value =
+        api.get(&format!("deployments/{deployment_id}")).await?.decode::<serde_json::Value>()?;
+    Ok(value["status"].as_str().unwrap_or_default().to_owned())
+}
+
+/// Wait until a deployment is no longer running; `timeout` when it never got
+/// there. Four minutes, three seconds apart.
+pub async fn wait_deployment(api: &ApiClient, deployment_id: &str) -> String {
+    for _ in 0..80 {
+        match deployment_status(api, deployment_id).await {
+            Ok(status) if !status.is_empty() && status != "running" => return status,
+            _ => sleep(Duration::from_secs(3)).await,
+        }
+    }
+    "timeout".to_owned()
+}
+
+/// The log of one deployment, as `GET /deployments/{id}/logs` reads it.
+///
+/// # Errors
+///
+/// When the deployment log cannot be read.
+pub async fn deployment_logs(api: &ApiClient, deployment_id: &str) -> Result<String, Failure> {
+    let value = api
+        .get(&format!("deployments/{deployment_id}/logs"))
+        .await?
+        .decode::<serde_json::Value>()?;
+    Ok(value["logs"].as_str().unwrap_or_default().to_owned())
+}
+
+/// The execution history of one backup, newest first, as JSON rows.
+///
+/// # Errors
+///
+/// When the history cannot be read.
+pub async fn backup_executions(
+    api: &ApiClient,
+    backup_id: &str,
+) -> Result<Vec<serde_json::Value>, Failure> {
+    let page = api
+        .get(&format!("backups/{backup_id}/executions"))
+        .await?
+        .decode::<crate::api::Page<serde_json::Value>>()?;
+    Ok(page.data)
+}
+
+/// Wait until the newest execution of a backup is no longer queued or running,
+/// and answer that row. `None` when it never got there.
+pub async fn wait_execution(api: &ApiClient, backup_id: &str) -> Option<serde_json::Value> {
+    for _ in 0..60 {
+        if let Ok(rows) = backup_executions(api, backup_id).await
+            && let Some(newest) = rows.first()
+        {
+            let status = newest["status"].as_str().unwrap_or_default();
+            if !matches!(status, "queued" | "running" | "cancel_requested") {
+                return Some(newest.clone());
+            }
+        }
+        sleep(Duration::from_secs(3)).await;
+    }
+    None
+}
+
+/// Every key under `prefix` in `bucket`, every page of the listing: the
+/// harness S3 server needs no signing for a list, as the bucket creation
+/// shows. Keys are the plain ASCII the scenarios write.
+pub async fn s3_keys(http: &reqwest::Client, s3: &str, bucket: &str, prefix: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut marker = String::new();
+    for _ in 0..20 {
+        let query = if marker.is_empty() {
+            format!("prefix={prefix}")
+        } else {
+            format!("prefix={prefix}&marker={marker}")
+        };
+        let Ok(response) = http.get(format!("{s3}/{bucket}?{query}")).send().await else {
+            break;
+        };
+        let Ok(xml) = response.text().await else { break };
+        let mut page: Vec<String> = Vec::new();
+        let mut rest = xml.as_str();
+        while let Some(start) = rest.find("<Key>") {
+            let after = &rest[start + 5..];
+            let Some(end) = after.find("</Key>") else { break };
+            page.push(after[..end].to_owned());
+            rest = &after[end..];
+        }
+        if page.is_empty() {
+            break;
+        }
+        if let Some(last) = page.last() {
+            marker.clone_from(last);
+        }
+        let fresh: Vec<String> = page.iter().filter(|key| !keys.contains(*key)).cloned().collect();
+        keys.extend(fresh);
+        if !xml.contains("<IsTruncated>true</IsTruncated>") {
+            break;
+        }
+    }
+    keys.sort();
+    keys
+}
+
+/// Put one small object in a bucket, unsigned, as the bucket itself was made.
+///
+/// # Errors
+///
+/// When the S3 server does not take the object.
+pub async fn put_object(
+    http: &reqwest::Client,
+    s3: &str,
+    bucket: &str,
+    key: &str,
+    body: &[u8],
+) -> Result<(), Failure> {
+    let response = http
+        .put(format!("{s3}/{bucket}/{key}"))
+        .body(body.to_vec())
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| Failure::new(format!("put {key}: {e}")))?;
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err(Failure::new(format!("put {key} answered {}", response.status())))
+    }
+}
+
+/// The docker volume whose name ends with `suffix`, once it exists.
+pub async fn find_volume(env: &Env, suffix: &str) -> Option<String> {
+    for _ in 0..20 {
+        if let Ok(volumes) = env.volume_names().await
+            && let Some(volume) = volumes.iter().find(|volume| volume.ends_with(suffix))
+        {
+            return Some(volume.clone());
+        }
+        sleep(Duration::from_secs(3)).await;
+    }
+    None
+}
+
+/// A raw compose stack named `name` with one `alpine` service `web` holding
+/// the named volume `data` at `/data`, deployed. Answers the compose id, the
+/// docker volume name, and writes `42` to `/data/keeps.txt`.
+///
+/// # Errors
+///
+/// When the stack could not be made, deployed, or written to.
+pub async fn compose_with_volume(
+    env: &mut Env,
+    api: &ApiClient,
+    project: &str,
+    name: &str,
+) -> Result<(String, String), Failure> {
+    let stack = env.need_id(
+        "compose id",
+        api.create_compose(&crate::api::CreateCompose {
+            name: name.to_owned(),
+            project_id: project.to_owned(),
+            compose_source_type: Some("raw".to_owned()),
+
+            server_id: None,
+        })
+        .await
+        .map(|answer| answer.id),
+    )?;
+    let text = "services:\n  web:\n    image: alpine:latest\n    command: [\"sleep\", \"infinity\"]\n    volumes:\n      - data:/data\nvolumes:\n  data:\n";
+    let response = api
+        .update_compose(&stack, &crate::api::UpdateCompose { compose_content: text.to_owned() })
+        .await?;
+    accepted("compose text", &response)?;
+    let response = api.deploy_compose(&stack).await?;
+    accepted("compose deploy", &response)?;
+    let status = env.wait_deploy(DeploymentKind::Compose, &stack, 40).await?;
+    env.eq("the stack deploys", status.as_str(), "done");
+    let volume = env.need("volume", find_volume(env, "_data").await)?;
+    let written = env
+        .wait_for(10, Duration::from_secs(3), || async {
+            env.exec_in(
+                name,
+                &[],
+                &["sh", "-c", "printf '42\\n' > /data/keeps.txt && sha256sum /data/keeps.txt"],
+            )
+            .await
+            .is_ok_and(|result| result.succeeded())
+        })
+        .await;
+    env.is("a file is written into the volume", written, || String::from("exec wrote nothing"));
+    Ok((stack, volume))
+}
+
+/// The sha256 of `/data/keeps.txt` in the stack named `name`, as the file
+/// holds it now.
+///
+/// # Errors
+///
+/// When the file cannot be read in the container.
+pub async fn volume_file_sha(env: &Env, name: &str) -> Result<String, Failure> {
+    let result = env.exec_in(name, &[], &["sh", "-c", "sha256sum /data/keeps.txt"]).await?;
+    Ok(result.stdout.split_whitespace().next().unwrap_or_default().to_owned())
+}
+
+/// The webhook secret every fake-GitHub account of the scenarios is made with.
+pub const GITHUB_WEBHOOK_SECRET: &str = "fake-github-webhook-secret";
+
+/// Make a GitHub App account on the fake GitHub and return its `github_id`.
+///
+/// A git provider row, then its account naming the fake as the App's
+/// GitHub, with a fresh RSA key the runner generated (the server signs
+/// installation-token requests with it; the fake accepts any JWT and
+/// mints by installation id).
+pub async fn github_account(
+    env: &Env,
+    api: &ApiClient,
+    name: &str,
+    installation: &str,
+) -> Result<String, Failure> {
+    let organizations = api.organizations().await.map_err(Failure::from)?;
+    let organization = organizations.data.first().map_or_else(String::new, |org| org.id.clone());
+    let members = api.members(&organization).await.map_err(Failure::from)?;
+    let user_id = members.first().map_or_else(String::new, |member| member.user_id.clone());
+    let provider = api
+        .post(
+            "git-providers",
+            serde_json::json!({ "name": name, "provider_type": "github", "organization_id": organization, "user_id": user_id }),
+        )
+        .await.map_err(Failure::from)?;
+    accepted("create the git provider", &provider)?;
+    let provider: serde_json::Value = provider.decode().map_err(Failure::from)?;
+    let provider_id =
+        provider.get("id").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+    let key_path = std::env::temp_dir().join(format!(
+        "oxploy-fake-gh-{}-{}",
+        std::process::id(),
+        ulid::Ulid::new()
+    ));
+    let generated = std::process::Command::new("ssh-keygen")
+        .args(["-t", "rsa", "-b", "2048", "-m", "PEM", "-f"])
+        .arg(&key_path)
+        .args(["-N", "", "-q"])
+        .status();
+    let pem = std::fs::read_to_string(&key_path).map_err(Failure::from);
+    let _ = std::fs::remove_file(&key_path);
+    let _ = std::fs::remove_file(key_path.with_extension("pub"));
+    let _ = generated;
+    let pem = pem?;
+    let account = api
+        .post(
+            &format!("github/{provider_id}/account"),
+            serde_json::json!({
+                "github_app_id": 424242,
+                "github_installation_id": installation,
+                "github_url": env.fake_github_url(),
+                "github_private_key": pem,
+                "github_webhook_secret": GITHUB_WEBHOOK_SECRET,
+            }),
+        )
+        .await
+        .map_err(Failure::from)?;
+    accepted("create the GitHub account", &account)?;
+    let account: serde_json::Value = account.decode().map_err(Failure::from)?;
+    account
+        .get("github_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Failure::new(format!("the account answer names no github_id: {account}")))
+}
+
+/// The parts of a `pull_request` webhook payload one builder assembles.
+#[derive(Debug, Clone, Copy)]
+pub struct PullEvent<'a> {
+    /// The base URL the repository stands on.
+    pub repo_base: &'a str,
+    /// The action: `opened`, `synchronize`, `closed`.
+    pub action: &'a str,
+    /// The pull request number.
+    pub number: u64,
+    /// Its title.
+    pub title: &'a str,
+    /// The branch of its head.
+    pub head_ref: &'a str,
+    /// The commit of its head.
+    pub head_sha: &'a str,
+    /// The repository its head is in.
+    pub head_full_name: &'a str,
+    /// The branch it is opened against.
+    pub base_ref: &'a str,
+    /// Who opened it, as a login.
+    pub author: &'a str,
+    /// The base repository's owner.
+    pub owner: &'a str,
+    /// The base repository's name.
+    pub repo: &'a str,
+}
+
+/// A `pull_request` webhook payload for `owner/repo`, as GitHub writes it.
+#[must_use]
+pub fn pull_request_event(event: PullEvent<'_>) -> serde_json::Value {
+    let PullEvent {
+        repo_base,
+        action,
+        number,
+        title,
+        head_ref,
+        head_sha,
+        head_full_name,
+        base_ref,
+        author,
+        owner,
+        repo,
+    } = event;
+    let full_name = format!("{owner}/{repo}");
+    let from_fork = !head_full_name.eq_ignore_ascii_case(&full_name);
+    serde_json::json!({
+        "action": action,
+        "number": number,
+        "repository": { "full_name": full_name, "id": 111, "html_url": format!("{repo_base}/{full_name}"), "owner": { "login": owner } },
+        "pull_request": {
+            "number": number,
+            "title": title,
+            "html_url": format!("http://127.0.0.1/{full_name}/pull/{number}"),
+            "head": { "ref": head_ref, "sha": head_sha, "repo": { "full_name": head_full_name, "id": if from_fork { 222 } else { 111 }, "fork": from_fork } },
+            "base": { "ref": base_ref, "repo": { "full_name": full_name, "id": 111, "fork": false } },
+            "user": { "login": author },
+        },
+    })
+}
+
+/// Sign and deliver a GitHub webhook to the server under test, as the App would.
+pub async fn github_webhook(
+    env: &Env,
+    event: &str,
+    payload: &serde_json::Value,
+) -> Result<(u16, String), Failure> {
+    github_webhook_signed(env, GITHUB_WEBHOOK_SECRET, event, payload).await
+}
+
+/// Sign and deliver a GitHub webhook with an explicit secret (an application's
+/// manual webhook secret, for the manual-secret path).
+pub async fn github_webhook_signed(
+    env: &Env,
+    secret: &str,
+    event: &str,
+    payload: &serde_json::Value,
+) -> Result<(u16, String), Failure> {
+    use hmac::{Hmac, Mac as _};
+    use sha2::Sha256;
+    let body = payload.to_string();
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
+        .map_err(|e| Failure::new(format!("the webhook signature cannot be made: {e}")))?;
+    mac.update(body.as_bytes());
+    let signature = hex::encode(mac.finalize().into_bytes());
+    let response = env
+        .http()
+        .post(format!("{}github/webhook", env.api_base()))
+        .header("X-GitHub-Event", event)
+        .header("X-Hub-Signature-256", format!("sha256={signature}"))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| Failure::from(E2eError::Http(e)))?;
+    let status = response.status().as_u16();
+    let text = response.text().await.map_err(|e| Failure::from(E2eError::Http(e)))?;
+    Ok((status, text))
+}
+
+/// Create a GitHub-source application naming `github_id` (when it names
+/// one) for `owner/repo` on the given builder, from the fake GitHub.
+pub async fn github_app(
+    api: &ApiClient,
+    project: &str,
+    name: &str,
+    build_type: &str,
+    owner: &str,
+    repo: &str,
+    github_id: Option<&str>,
+) -> Result<App, Failure> {
+    let created = api
+        .post(
+            "applications",
+            serde_json::json!({ "name": name, "project_id": project, "build_type": build_type, "source_type": "github" }),
+        )
+        .await.map_err(Failure::from)?;
+    accepted("create GitHub application", &created)?;
+    let created: serde_json::Value = created.decode().map_err(Failure::from)?;
+    let id = created.get("id").and_then(serde_json::Value::as_str).map(str::to_owned);
+    let Some(id) = id else {
+        return Err(Failure::new(format!("create application answered without an id: {created}")));
+    };
+    let app = App { id, name: name.to_owned() };
+    let mut body = serde_json::json!({ "owner": owner, "repository": repo, "branch": "main", "build_path": "/" });
+    if let Some(github_id) = github_id {
+        body["github_id"] = serde_json::Value::String(github_id.to_owned());
+    }
+    let saved = api
+        .post(&format!("applications/{}/save-github-provider", app.id), body)
+        .await
+        .map_err(Failure::from)?;
+    accepted("save the GitHub source", &saved)?;
+    Ok(app)
+}
+
+/// Turn preview deployments on for an application.
+pub async fn enable_previews(api: &ApiClient, app_id: &str) -> Result<(), Failure> {
+    let patched = api
+        .patch(
+            &format!("applications/{app_id}"),
+            serde_json::json!({ "is_preview_deployments_active": true }),
+        )
+        .await
+        .map_err(Failure::from)?;
+    accepted("enable previews", &patched)
+}
+
+/// The preview deployments of an application, as the API lists them.
+pub async fn previews_of(api: &ApiClient, app_id: &str) -> Vec<serde_json::Value> {
+    let Ok(response) = api.get("preview-deployments?page=1&limit=100").await else {
+        return Vec::new();
+    };
+    let Ok(body) = response.decode::<serde_json::Value>() else { return Vec::new() };
+    body.get("data").and_then(serde_json::Value::as_array).map_or_else(Vec::new, |rows| {
+        rows.iter()
+            .filter(|row| {
+                row.get("application_id").and_then(serde_json::Value::as_str) == Some(app_id)
+            })
+            .cloned()
+            .collect()
+    })
+}
+
+/// The pull request number a preview row names, as a number. The API
+/// writes it as a string (the column is text), so a row may carry
+/// either shape.
+#[must_use]
+pub fn pull_request_number_of(row: &serde_json::Value) -> Option<u64> {
+    row.get("pull_request_number").and_then(|value| {
+        value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse::<u64>().ok()))
+    })
+}
+
+/// Wait until a preview of `app_id` for pull request `number` stands, and
+/// return its row, or an empty object when the rounds ran out.
+pub async fn wait_preview(
+    env: &Env,
+    api: &ApiClient,
+    app_id: &str,
+    number: u64,
+) -> serde_json::Value {
+    for _ in 0..100 {
+        if let Some(row) = previews_of(api, app_id)
+            .await
+            .into_iter()
+            .find(|row| pull_request_number_of(row) == Some(number))
+        {
+            return row;
+        }
+        sleep(std::time::Duration::from_secs(3)).await;
+    }
+    let _ = env;
+    serde_json::Value::Null
+}
+
+/// The host a preview of pull request `number` answers on, over the
+/// application's domain (the default `{{pr_id}}.{{domain}}` template).
+#[must_use]
+pub fn preview_host(domain: &str, number: u64) -> String {
+    format!("{number}.{domain}")
+}
+
+/// Create a registry row naming `gateway` (`host:port`) as its URL and
+/// return its id. The throwaway registry needs no real credentials.
+pub async fn create_registry(
+    api: &ApiClient,
+    name: &str,
+    gateway: &str,
+) -> Result<String, Failure> {
+    let organizations = api.organizations().await.map_err(Failure::from)?;
+    let organization_id = organizations.data.first().map_or_else(String::new, |org| org.id.clone());
+    let created = api
+        .post(
+            "registry",
+            serde_json::json!({
+                "registry_name": name,
+                "username": "e2e",
+                "password": "e2e-pass-1",
+                "registry_url": format!("http://{gateway}"),
+                "registry_type": "self-hosted",
+                "organization_id": organization_id,
+            }),
+        )
+        .await
+        .map_err(Failure::from)?;
+    accepted("create the registry", &created)?;
+    let created: serde_json::Value = created.decode().map_err(Failure::from)?;
+    created
+        .get("id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Failure::new(format!("create registry answered without an id: {created}")))
+}
+
+/// Build `dockerfile` into `tag` with the host's docker CLI and push it.
+pub fn docker_build_push(dir: &std::path::Path, tag: &str) -> Result<(), Failure> {
+    let run = |mut command: std::process::Command| -> Result<(), Failure> {
+        let output = command.output().map_err(Failure::from)?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr);
+            let tail: String =
+                detail.chars().rev().take(600).collect::<String>().chars().rev().collect();
+            return Err(Failure::new(format!("docker for {tag} failed: {tail}")));
+        }
+        Ok(())
+    };
+    {
+        let mut command = std::process::Command::new("docker");
+        command.args(["build", "-t", tag]).arg(dir);
+        run(command)?;
+    }
+    {
+        let mut command = std::process::Command::new("docker");
+        command.args(["push", tag]);
+        run(command)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

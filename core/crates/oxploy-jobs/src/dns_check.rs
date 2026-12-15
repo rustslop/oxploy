@@ -245,3 +245,74 @@ pub async fn log_application_domains(
     let inputs: Vec<CertificateDomain<'_>> = domains.iter().map(CertificateDomain::from).collect();
     log_to_deploy(db, server_id, log_path, &inputs).await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn domain(
+        https: bool,
+        certificate_type: CertificateType,
+        resolver: Option<&'static str>,
+        enabled: bool,
+    ) -> CertificateDomain<'static> {
+        CertificateDomain {
+            host: "app.example.com",
+            https,
+            certificate_type,
+            custom_cert_resolver: resolver,
+            enabled,
+        }
+    }
+
+    #[test]
+    fn dns_check_requests_certificate_matrix() {
+        // Traefik asks only for Let's Encrypt (or the named letsencrypt resolver).
+        assert!(requests_certificate(
+            ProxyType::Traefik,
+            domain(true, CertificateType::Letsencrypt, None, true)
+        ));
+        assert!(!requests_certificate(
+            ProxyType::Traefik,
+            domain(true, CertificateType::None, None, true)
+        ));
+        assert!(!requests_certificate(
+            ProxyType::Traefik,
+            domain(true, CertificateType::Custom, None, true)
+        ));
+        assert!(requests_certificate(
+            ProxyType::Traefik,
+            domain(true, CertificateType::Custom, Some("letsencrypt"), true)
+        ));
+        // Caddy asks for every HTTPS site; none asks for nothing.
+        assert!(requests_certificate(
+            ProxyType::Caddy,
+            domain(true, CertificateType::None, None, true)
+        ));
+        assert!(!requests_certificate(
+            ProxyType::Caddy,
+            domain(false, CertificateType::Letsencrypt, None, true)
+        ));
+        assert!(!requests_certificate(
+            ProxyType::None,
+            domain(true, CertificateType::Letsencrypt, None, true)
+        ));
+        // A disabled domain is never checked.
+        assert!(!requests_certificate(
+            ProxyType::Caddy,
+            domain(true, CertificateType::Letsencrypt, None, false)
+        ));
+    }
+
+    #[tokio::test]
+    async fn dns_check_unresolvable_name_reads_as_lookup_failed() {
+        // A name that cannot resolve comes back from lookup_host as an
+        // error (or, where a resolver answers NXDOMAIN as an empty
+        // answer, as no addresses): either way it is a warning verdict,
+        // never a silent pass.
+        match resolve_host("no-such-host.invalid").await {
+            Lookup::Failed(_) => {}
+            Lookup::Found(addresses) => assert!(addresses.is_empty(), "{addresses:?}"),
+        }
+    }
+}

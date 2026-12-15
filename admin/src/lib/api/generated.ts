@@ -382,6 +382,8 @@ export interface components {
 		};
 		"BackupResponse": {
 			"app_name": string;
+			/** CPU percentage the dump compression may use (BAK-017); `None` is unbounded. */
+			"compression_cpu_percentage"?: number | null;
 			"database": string;
 			"database_type": string;
 			"destination_id": string;
@@ -2538,7 +2540,7 @@ export interface components {
 		};
 		"PaginatedResponse_BackupResponse": {
 			/** The items on this page. */
-			"data": ({ "app_name": string; "database": string; "database_type": string; "destination_id": string; "enabled": boolean; "id": string; "keep_latest_count"?: number | null; "last_success_at"?: string | null; "prefix": string; "replica_destination_id"?: string | null; "schedule": string; "service_type": string; "wal_archiving": boolean })[];
+			"data": ({ "app_name": string; "compression_cpu_percentage"?: number | null; "database": string; "database_type": string; "destination_id": string; "enabled": boolean; "id": string; "keep_latest_count"?: number | null; "last_success_at"?: string | null; "prefix": string; "replica_destination_id"?: string | null; "schedule": string; "service_type": string; "wal_archiving": boolean })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5175,6 +5177,8 @@ export const operations: Record<string, Operation> = {
 	"get /gitlab/{id}/branches": { request: null, response: null },
 	"get /gitlab/{id}/file": { request: null, response: null },
 	"get /health": { request: null, response: null },
+	"post /imports": { request: null, response: null },
+	"post /imports/preview": { request: null, response: null },
 	"get /invitations/{token}": { request: null, response: null },
 	"post /invitations/{token}/accept": { request: null, response: null },
 	"post /invitations/{token}/decline": { request: null, response: null },

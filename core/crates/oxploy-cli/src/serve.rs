@@ -94,6 +94,12 @@ fn is_loopback_bind(bind: &str) -> bool {
 /// Start the HTTP server with graceful shutdown.
 // Complexity is inherent: startup sequence wires every subsystem in order.
 pub async fn run(args: ServeArgs) -> Result<()> {
+    // Both rustls crypto providers end up feature-unified into this binary
+    // (aws-lc-rs through the SQLx runtime, ring through the mail/WebSocket
+    // stacks), and rustls then refuses to pick one itself: the first HTTPS
+    // client any handler builds panics the worker thread. Name aws-lc-rs
+    // the process default before anything can build a client.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Oxploy starting");
 
     // J-2: refuse (or loudly warn about) the known default session secret

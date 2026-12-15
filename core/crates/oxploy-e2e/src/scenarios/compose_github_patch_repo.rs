@@ -56,7 +56,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             format!("seen: {seen:?}")
         });
         let listing: Value =
-            api.get(&format!("compose/{stack}/patches/repo-directories?path=/")).await?.decode()?;
+            api.get(&format!("compose/{stack}/patches/repo-directories")).await?.decode()?;
         let names: Vec<String> =
             listing.get("entries").and_then(Value::as_array).map_or_default(|rows| {
                 rows.iter()

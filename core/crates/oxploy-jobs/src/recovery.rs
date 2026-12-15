@@ -570,12 +570,44 @@ pub async fn remove_unheld_clones(db: &DatabaseConnection) -> Result<(), QueueEr
             tx.commit().await?;
             continue;
         }
+        if inline_deploy_held(&tx, &deployment_id).await {
+            tx.commit().await?;
+            continue;
+        }
         for (kind, path) in &left {
             kind.remove(path).await;
         }
         tx.commit().await?;
     }
     Ok(())
+}
+
+/// Whether a deploy that no job of its own names is running inline in a
+/// job that started before it: a transfer starts its target workload by
+/// running the deploy itself (`start_target_workload`, P05.S09), so the
+/// deployment row exists and reads `running` while its clone dirs are
+/// in use, but no job payload names it. The outer job still held, and
+/// started before the deployment was created, is what holds those dirs
+/// until it lets go. A crashed worker's deployment has no such job: its
+/// own job ended, and jobs claimed after it was created do not count.
+async fn inline_deploy_held(tx: &sea_orm::DatabaseTransaction, deployment_id: &str) -> bool {
+    let Ok(Some(deployment)) =
+        deployment::Entity::find_by_id(deployment_id.to_owned()).one(tx).await
+    else {
+        return false;
+    };
+    if deployment.status != Some(DeploymentStatus::Running) {
+        return false;
+    }
+    let Ok(created_at) = chrono::DateTime::parse_from_rfc3339(&deployment.created_at) else {
+        return false;
+    };
+    let held = job::Entity::find()
+        .filter(job::Column::Status.is_in([JobStatus::Running, JobStatus::CancelRequested]))
+        .filter(job::Column::StartedAt.lte(created_at))
+        .one(tx)
+        .await;
+    matches!(held, Ok(Some(_)))
 }
 
 /// Remove the staged dumps that will never be read (DBS-037, DBS-040).
@@ -1124,8 +1156,7 @@ mod tests {
             "oxploy-registry-dep-gone",
             "oxploy-git-key-dep-gone",
         ] {
-            let path =
-                if name.starts_with("oxploy-git-key") { temp.join(name) } else { temp.join(name) };
+            let path = temp.join(name);
             if name.starts_with("oxploy-git-key") {
                 std::fs::write(&path, "key").unwrap();
             } else {

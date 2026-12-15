@@ -1,7 +1,8 @@
-//! A 1 GB database volume copies from node A to node B by streaming tar
-//! over SSH with matching tree checksums, and an interrupted copy leaves
-//! the source untouched (P03.S09). The copy is the product's transfer
-//! clone with volume data, which streams source-to-target and verifies.
+//! A 1 GB volume copies across nodes with matching checksums (P03.S09).
+//!
+//! The copy is the product's transfer clone with volume data: it streams tar
+//! over SSH from node A to node B and verifies a tree checksum afterwards.
+//! An interrupted copy leaves the source untouched.
 
 use std::time::Duration;
 
@@ -17,14 +18,67 @@ use crate::nodes::Node;
 /// The source database's name on node A.
 const NAME: &str = "pgcopy";
 
-/// The tree-checksum script over the database data directory, as the copy
-/// primitive hashes a volume tree.
-const TREE_SCRIPT: &str = "cd /var/lib/postgresql/data && find . -type f | LC_ALL=C sort | while IFS= read -r f; do sha256sum \"$f\"; done | sha256sum | awk '{print $1}'";
+/// The tree-checksum script over a mounted volume tree, as the copy
+/// primitive hashes it.
+const TREE_SCRIPT: &str = "cd /data && find . -type f | LC_ALL=C sort | while IFS= read -r f; do sha256sum \"$f\"; done | sha256sum | awk '{print $1}'";
 
-/// The tree checksum of the source volume, read inside its container.
+/// The tree checksum of the source volume, read from a throwaway container
+/// mounting it read-only - the database container itself is stopped by the
+/// time this runs, so it cannot exec the question.
 async fn source_checksum(env: &Env) -> Option<String> {
-    let result = env.exec_in(NAME, &[], &["sh", "-c", TREE_SCRIPT]).await.ok()?;
-    result.succeeded().then(|| result.stdout.trim().to_owned())
+    use futures_util::StreamExt as _;
+
+    let docker = env.inner()?;
+    let info = docker
+        .inspect_container(NAME, None::<bollard::query_parameters::InspectContainerOptions>)
+        .await
+        .ok()?;
+    let volume = info
+        .mounts?
+        .into_iter()
+        .find(|mount| mount.destination.as_deref() == Some("/var/lib/postgresql/data"))?
+        .name?;
+    crate::docker::ensure_image(docker, "alpine:latest").await.ok()?;
+    let config = bollard::models::ContainerCreateBody {
+        image: Some("alpine:latest".to_owned()),
+        cmd: Some(vec!["sh".to_owned(), "-c".to_owned(), TREE_SCRIPT.to_owned()]),
+        host_config: Some(bollard::models::HostConfig {
+            binds: Some(vec![format!("{volume}:/data:ro")]),
+            auto_remove: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let created = docker
+        .create_container(None::<bollard::query_parameters::CreateContainerOptions>, config)
+        .await
+        .ok()?;
+    docker
+        .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
+        .await
+        .ok()?;
+    let mut logs = docker.logs(
+        &created.id,
+        Some(
+            bollard::query_parameters::LogsOptionsBuilder::default()
+                .stdout(true)
+                .stderr(true)
+                .follow(true)
+                .build(),
+        ),
+    );
+    let mut text = String::new();
+    while let Some(Ok(log)) = logs.next().await {
+        match log {
+            bollard::container::LogOutput::StdOut { message }
+            | bollard::container::LogOutput::StdErr { message } => {
+                text.push_str(&String::from_utf8_lossy(&message));
+            }
+            _ => {}
+        }
+    }
+    let digest = text.trim().to_owned();
+    (digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit())).then_some(digest)
 }
 
 /// Poll a transfer until its status leaves queued/running, or time runs out.
@@ -92,14 +146,22 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             String::from("psql did not answer within 2 minutes")
         });
         steps::write_row(env, NAME).await?;
-        let filled = env.wait_for(40, Duration::from_secs(3), || async {
-            steps::psql(env, NAME, "create table if not exists bigdata(data bytea); insert into bigdata select repeat('x', 10000000)::bytea from generate_series(1, 100)")
-                .await
-                .is_ok_and(|result| result.succeeded())
-        }).await;
-        env.is("1 GB of data is written into the volume", filled, || {
-            String::from("the insert never succeeded")
-        });
+        // Fill the volume itself with incompressible bytes: a gigabyte file
+        // beside the database's own, written from /dev/urandom inside the
+        // container. (A SQL-level fill would be TOAST-compressed or need an
+        // extension; the copy primitive moves volume bytes either way.)
+        let filled = env
+            .exec_in(NAME, &[], &["sh", "-c", "dd if=/dev/urandom of=/var/lib/postgresql/data/bigfile bs=1048576 count=1024 status=none"])
+            .await;
+        env.is(
+            "1 GB of data is written into the volume",
+            filled.as_ref().is_ok_and(|result| result.succeeded()),
+            || match &filled {
+                Err(error) => format!("dd could not run: {error}"),
+                Ok(result) => format!("exit {:?}: {}", result.exit_code, result.output()),
+            },
+        );
+
         let size = env
             .exec_in(NAME, &[], &["sh", "-c", "du -sb /var/lib/postgresql/data | cut -f1"])
             .await;
@@ -109,6 +171,21 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             size.is_some_and(|size| size >= 1_000_000_000),
             || format!("du answered {size:?}"),
         );
+        // Stop the source first: a running Postgres rewrites its WAL and
+        // control files on its own, so no checksum of it ever stands still.
+        // The copy copies a stopped volume, as the transfer itself stops it.
+        let stopped = api.post(&format!("postgres/{postgres}/stop"), json!({})).await?;
+        env.is(
+            "stopping the source database is accepted",
+            matches!(stopped.code(), 200 | 202),
+            || stopped.problem(),
+        );
+        let down = env
+            .wait_for(20, Duration::from_secs(2), || async { !steps::pg_ready(env, NAME).await })
+            .await;
+        env.is("the source database stops answering", down, || {
+            String::from("it still answered psql after the stop")
+        });
         let before = source_checksum(env).await;
         env.is("the source tree checksum is read", before.is_some(), || {
             String::from("no checksum")
@@ -164,8 +241,24 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let done = wait_transfer(&api, &transfer_id).await;
         let status =
             done.as_ref().and_then(|value| value["status"].as_str()).unwrap_or_default().to_owned();
+        let transfer_log = api
+            .get(&format!("transfers/{transfer_id}/logs"))
+            .await
+            .map_or_default(|response| response.body);
+        let transfer_tail: String = transfer_log
+            .lines()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ")
+            .chars()
+            .take(600)
+            .collect();
         env.is("the copy transfer completes", status == "completed", || {
-            format!("the transfer settled as {status:?}: {done:?}")
+            format!("the transfer settled as {status:?}: {transfer_tail}")
         });
         let copied = done
             .as_ref()
@@ -199,17 +292,23 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the clone on node B takes a connection", ready, || {
             String::from("psql on node B did not answer within 2 minutes")
         });
-        let total =
-            steps::psql_on(env, Node::B, &clone_app, "select sum(length(data)) from bigdata").await;
-        env.eq(
+        let total = crate::docker::exec(
+            &node_b,
+            &clone_app,
+            &[],
+            &["sh", "-c", "du -sb /var/lib/postgresql/data | cut -f1"],
+        )
+        .await;
+        let total = total.ok().and_then(|result| result.stdout.trim().parse::<u64>().ok());
+        env.is(
             "node B holds the full 1 GB",
-            total.map(|result| result.stdout.trim().to_owned()).unwrap_or_default().as_str(),
-            "1000000000",
+            total.is_some_and(|size| size >= 1_000_000_000),
+            || format!("du on node B answered {total:?}"),
         );
         let kept = steps::psql_on(env, Node::B, &clone_app, READ_ROW).await;
         env.eq(
             "node B holds the row written before the copy",
-            kept.map(|result| result.stdout.trim().to_owned()).unwrap_or_default().as_str(),
+            kept.map_or_default(|result| result.stdout.trim().to_owned()).as_str(),
             "42",
         );
         env.assert_only_on(&clone_app, Node::B).await?;

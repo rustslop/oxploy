@@ -243,7 +243,7 @@ async fn unreachable_registry_without_local_catalog_serves_the_bundled_catalog()
     let (state, _dir) = state_with_registry(UNROUTABLE_REGISTRY).await;
     let (status, body) = send(&state, "GET", "/compose/templates", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let templates = body["templates"].as_array().expect("templates array");
+    let templates = body["templates"].as_array().unwrap();
     assert_eq!(templates.len(), 353, "the bundled catalog lists with no network");
     assert!(templates.iter().any(|t| t["id"] == json!("uptime-kuma")));
     assert_eq!(body["remote"]["status"], json!("unavailable"), "{body}");
@@ -252,7 +252,7 @@ async fn unreachable_registry_without_local_catalog_serves_the_bundled_catalog()
     // Search narrows the bundled list (TPL-010).
     let (status, body) = send(&state, "GET", "/compose/templates?search=uptime%20kuma", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let found = body["templates"].as_array().expect("templates array");
+    let found = body["templates"].as_array().unwrap();
     assert!(found.iter().any(|t| t["id"] == json!("uptime-kuma")), "{body}");
     assert!(found.len() < 353, "search must narrow the list: {body}");
 }
@@ -301,7 +301,7 @@ async fn unreachable_registry_still_serves_a_present_local_catalog() {
 
     let (status, body) = send(&state, "GET", "/compose/templates", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let templates = body["templates"].as_array().expect("templates array");
+    let templates = body["templates"].as_array().unwrap();
     assert!(templates.iter().any(|t| t["id"] == json!("starter")), "{body}");
     assert_eq!(templates.len(), 354, "the local entry joins the 353 bundled ones: {body}");
     assert_eq!(body["remote"]["status"], json!("unavailable"), "{body}");
@@ -320,7 +320,7 @@ async fn list_tags_and_preview_use_the_configured_registry() {
 
     let (status, body) = send(&state, "GET", "/compose/templates", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let templates = body["templates"].as_array().expect("templates array");
+    let templates = body["templates"].as_array().unwrap();
     assert!(templates.iter().any(|t| t["id"] == json!("wordpress")), "{body}");
     assert_eq!(templates.len(), 354, "the registry entry joins the 353 bundled ones: {body}");
 
@@ -365,14 +365,14 @@ async fn refresh_caches_the_remote_list_and_a_dead_refresh_writes_nothing() {
     let (status, body) = send(&state, "POST", "/compose/templates/refresh", Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let cache_path = dir.path().join("templates/.registry/meta.json");
-    let cached = std::fs::read_to_string(&cache_path).expect("refresh writes the cache");
+    let cached = std::fs::read_to_string(&cache_path).unwrap();
     assert!(cached.contains("wordpress"), "{cached}");
 
     fake.stop();
     let (status, body) = send(&state, "GET", "/compose/templates", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["remote"]["status"], json!("cached"), "{body}");
-    let templates = body["templates"].as_array().expect("templates array");
+    let templates = body["templates"].as_array().unwrap();
     assert!(templates.iter().any(|t| t["id"] == json!("wordpress")), "{body}");
 
     let (dead_state, dead_dir) = state_with_registry(UNROUTABLE_REGISTRY).await;

@@ -1,6 +1,6 @@
 [package]
 name = "oxploy-cli"
-version = "0.1.3"
+version = "0.1.4"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -37,6 +37,7 @@ rand = { workspace = true }
 hex = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
+rustls = { workspace = true }
 # The client of the everyday commands (P16.S07): the streams of the panel are WebSockets, a
 # shell on them puts the terminal in raw mode, and a query string is written with the same
 # serializer reqwest reads. Each is already in the tree.

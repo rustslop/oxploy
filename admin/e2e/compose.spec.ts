@@ -78,20 +78,54 @@ test("a template deploys into a chosen environment with its edited value", async
 	const secondEnvId = secondBody.id ?? secondBody.data?.id;
 	expect(secondEnvId, "the second environment is made").toBeTruthy();
 
-	const deployed = await page.request.post(`${stack.url}/api/v1/compose/templates/deploy`, {
-		data: {
-			name: "e2e-template",
-			project_id: project!.id,
-			template_id: "meilisearch",
-			format: "magic-compose",
-			environment_id: secondEnvId,
-			variables: { SERVICE_PASSWORD_MEILISEARCH: "e2e-edited-pass" },
-		},
+	// Deployed through the catalog deploy form itself (UI-033): the form chooses
+	// the second environment and this host as the server, the payload it sends
+	// says so, and the compose it makes lands in that environment.
+	let deployPayload: { server_id?: string; environment_id?: string } = {};
+	let deployment: { composeId: string; deploymentId: string } | null = null;
+	page.on("request", (request) => {
+		if (request.method() === "POST" && request.url().includes("/compose/templates/deploy")) {
+			deployPayload = JSON.parse(request.postData() ?? "{}") as typeof deployPayload;
+		}
 	});
-	expect(deployed.ok(), await deployed.text()).toBe(true);
-	const deployment = (await deployed.json()) as { composeId: string; deploymentId: string };
+	page.on("response", async (response) => {
+		if (response.request().method() === "POST" && response.url().includes("/compose/templates/deploy")) {
+			const body = (await response.json().catch(() => null)) as typeof deployment;
+			if (body?.composeId) deployment = body;
+		}
+	});
 
-	const composeAnswer = await page.request.get(`${stack.url}/api/v1/compose/${deployment.composeId}`);
+	// The catalog page read its environments when it opened, before the second
+	// one was made above: reload it so the form offers the new environment (a
+	// same-hash goto would not remount the SPA).
+	await page.reload();
+	await expect(page.getByRole("heading", { name: "Templates", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+	await page.getByLabel("Search templates").fill("meili");
+	await expect(page.getByText(/2 of 354 templates/)).toBeVisible({ timeout: 60_000 });
+	// The bundled Meilisearch (the other match is the local catalog's blueprint
+	// of it): its row is the one whose Source reads Bundled.
+	await page
+		.locator("tr", { hasText: /meilisearch/i })
+		.filter({ hasText: "Bundled" })
+		.getByRole("button", { name: /Deploy meilisearch/i })
+		.click({ timeout: 30_000 });
+	const deployForm = page.locator("form", { hasText: "Deploy Meilisearch" });
+	await expect(deployForm).toBeVisible({ timeout: 30_000 });
+	await deployForm.getByLabel("Name of the compose").fill("e2e-template");
+	await deployForm.getByLabel("Environment").selectOption(secondEnvId!, { timeout: 30_000 });
+	await deployForm.getByLabel("Server").selectOption("local", { timeout: 30_000 });
+	await deployForm.getByLabel("Variables").fill("SERVICE_PASSWORD_MEILISEARCH=e2e-edited-pass");
+	await deployForm.getByRole("button", { name: "Deploy", exact: true }).click();
+	await expect(page.getByText(/e2e-template is made and its deploy is queued/)).toBeVisible({
+		timeout: 60_000,
+	});
+	await expect.poll(() => deployment?.composeId ?? "", { timeout: 30_000 }).not.toBe("");
+	expect(deployPayload.server_id, "the form chose this host as the server").toBe("local");
+	expect(deployPayload.environment_id, "the form chose the second environment").toBe(secondEnvId);
+
+	const composeAnswer = await page.request.get(`${stack.url}/api/v1/compose/${deployment!.composeId}`);
 	const composeBody = (await composeAnswer.json()) as {
 		environment_id?: string;
 		data?: { environment_id?: string };
@@ -102,7 +136,7 @@ test("a template deploys into a chosen environment with its edited value", async
 		.poll(
 			async () => {
 				const answer = await page.request.get(
-					`${stack.url}/api/v1/compose/${deployment.composeId}/environment`,
+					`${stack.url}/api/v1/compose/${deployment!.composeId}/environment`,
 				);
 				return JSON.stringify(await answer.json().catch(() => null)).includes("e2e-edited-pass");
 			},
@@ -113,7 +147,7 @@ test("a template deploys into a chosen environment with its edited value", async
 	let lastStatus = "";
 	const deadline = Date.now() + 180_000;
 	while (Date.now() < deadline) {
-		const answer = await page.request.get(`${stack.url}/api/v1/deployments/${deployment.deploymentId}`);
+		const answer = await page.request.get(`${stack.url}/api/v1/deployments/${deployment!.deploymentId}`);
 		const body = (await answer.json().catch(() => null)) as
 			| { status?: string; data?: { status?: string } }
 			| null;
@@ -123,6 +157,110 @@ test("a template deploys into a chosen environment with its edited value", async
 	}
 	expect(lastStatus, `the template deployment finished (last status ${lastStatus})`).toBe("done");
 
-	const removed = await page.request.delete(`${stack.url}/api/v1/compose/${deployment.composeId}`);
+	const removed = await page.request.delete(`${stack.url}/api/v1/compose/${deployment!.composeId}`);
 	expect(removed.ok(), await removed.text()).toBe(true);
+});
+
+// P17.S18: the Compose page lists this compose's backups alone: a backup made for
+// the stack's application does not appear among them, and its own does.
+test("the Compose page lists its own backups alone", async ({ page }) => {
+	test.setTimeout(180_000);
+	expect(stack.s3, "the stack publishes its S3 stand-in").toBeTruthy();
+
+	const projects = await page.request.get(`${stack.url}/api/v1/projects`, { timeout: 30_000 });
+	const projectBody = (await projects.json()) as
+		| { data?: { id: string; name: string; organization_id?: string }[] }
+		| { id: string; name: string; organization_id?: string }[];
+	const projectRows = Array.isArray(projectBody) ? projectBody : (projectBody.data ?? []);
+	const project = projectRows.find((entry) => entry.name === stack.project);
+	expect(project, "the stack's project is listed").toBeTruthy();
+
+	const bucketAnswer = await page.request.put(`${stack.s3}/e2e-backup`, { timeout: 30_000 });
+	expect([200, 201, 204, 409]).toContain(bucketAnswer.status());
+
+	const destinations = await page.request.get(`${stack.url}/api/v1/destinations`, {
+		timeout: 30_000,
+	});
+	const destBody = (await destinations.json().catch(() => null)) as
+		| { data?: { id: string; bucket?: string }[] }
+		| { id: string; bucket?: string }[]
+		| null;
+	const destRows = Array.isArray(destBody) ? destBody : (destBody?.data ?? []);
+	let destinationId = destRows.find((row) => row.bucket === "e2e-backup")?.id;
+	if (!destinationId) {
+		const created = await page.request.post(`${stack.url}/api/v1/destinations`, {
+			data: {
+				name: "e2e-s3",
+				access_key: "any",
+				secret_access_key: "any",
+				bucket: "e2e-backup",
+				region: "us-east-1",
+				endpoint: stack.s3,
+				organization_id: project!.organization_id ?? "",
+			},
+			timeout: 30_000,
+		});
+		const createdBody = (await created.json().catch(() => null)) as
+			| { id?: string }
+			| { data?: { id: string } }
+			| null;
+		destinationId =
+			"id" in (createdBody ?? {}) ? createdBody!.id : createdBody?.data?.id;
+		expect(created.ok(), await created.text()).toBe(true);
+	}
+	expect(destinationId, "the destination is made").toBeTruthy();
+
+	const composes = await page.request.get(`${stack.url}/api/v1/compose`, { timeout: 30_000 });
+	const composeBody = (await composes.json()) as
+		| { data?: { id: string; name: string; app_name?: string }[] }
+		| { id: string; name: string; app_name?: string }[];
+	const composeRows = Array.isArray(composeBody) ? composeBody : (composeBody.data ?? []);
+	const compose = composeRows.find((row) => row.name === stack.compose);
+	expect(compose?.app_name, "the compose has an app_name").toBeTruthy();
+
+	const applications = await page.request.get(`${stack.url}/api/v1/applications`, {
+		timeout: 30_000,
+	});
+	const appList = (await applications.json()) as { data?: { id: string; name: string }[] };
+	const application = (appList.data ?? []).find((entry) => entry.name === stack.application);
+	expect(application, "the stack's application is listed").toBeTruthy();
+
+	const makeBackup = async (serviceType: string, serviceId: string, schedule: string) => {
+		const answer = await page.request.post(`${stack.url}/api/v1/backups`, {
+			data: { service_type: serviceType, service_id: serviceId, schedule, destination_id: destinationId },
+			timeout: 30_000,
+		});
+		const body = (await answer.json().catch(() => null)) as
+			| { id?: string }
+			| { data?: { id: string } }
+			| null;
+		const id = "id" in (body ?? {}) ? body!.id : body?.data?.id;
+		expect(answer.ok(), await answer.text()).toBe(true);
+		return id;
+	};
+	const composeBackupId = await makeBackup("compose", compose!.id, "0 3 * * *");
+	const databases = await page.request.get(`${stack.url}/api/v1/postgres`, { timeout: 30_000 });
+	const dbBody = (await databases.json()) as { data?: { id: string; name: string }[] };
+	const database = (dbBody.data ?? []).find((entry) => entry.name === stack.database);
+	expect(database, "the stack's database is listed").toBeTruthy();
+	const applicationBackupId = await makeBackup("postgres", database!.id, "0 4 * * *");
+
+	const listed = await page.request.get(
+		`${stack.url}/api/v1/backups?app_name=${encodeURIComponent(compose!.app_name!)}`,
+		{ timeout: 30_000 },
+	);
+	const listedBody = (await listed.json().catch(() => null)) as
+		| { data?: { id: string }[] }
+		| { id: string }[]
+		| null;
+	const listedIds = (Array.isArray(listedBody) ? listedBody : (listedBody?.data ?? [])).map(
+		(row) => row.id,
+	);
+	expect(listedIds).toContain(composeBackupId);
+	expect(listedIds).not.toContain(applicationBackupId);
+
+	await openService(page, stack.compose);
+	await page.getByRole("tab", { name: "Backups", exact: true }).click();
+	await expect(page.getByText("0 3 * * *", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText("0 4 * * *", { exact: true }).first()).toBeHidden();
 });

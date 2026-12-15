@@ -98,6 +98,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 binds: Vec::new(),
                 ports: Vec::new(),
                 network: Some(&network),
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -131,6 +133,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 ],
                 ports: vec![3000],
                 network: Some(&network),
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -212,7 +216,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // The updater runs in its own container of the new image, as the
         // panel's update endpoint starts it: an exec inside the panel
         // would be killed (137) when the swap stops that container.
-        let updater = crate::docker::start_with_entrypoint(
+        let update_box = crate::docker::start_with_entrypoint(
             &docker,
             &crate::docker::Spec {
                 run_id: run_id.clone(),
@@ -222,7 +226,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     format!("DATABASE_URL={database_url}"),
                     format!("OXPLOY_SECRET={SECRET}"),
                     format!("OXPLOY_DATA_KEY={DATA_KEY}"),
-                    format!("OXPLOY_DATA_DIR=/data"),
+                    "OXPLOY_DATA_DIR=/data".to_string(),
                 ],
                 cmd: vec![
                     "update".to_string(),
@@ -240,6 +244,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 ],
                 ports: Vec::new(),
                 network: Some(&network),
+                static_ip: None,
+                fixed_ports: false,
             },
             &["/usr/local/bin/oxploy"],
         )
@@ -248,7 +254,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .wait_for(120, Duration::from_secs(5), || async {
                 match docker
                     .inspect_container(
-                        &updater.name,
+                        &update_box.name,
                         None::<bollard::query_parameters::InspectContainerOptions>,
                     )
                     .await
@@ -258,10 +264,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 }
             })
             .await;
-        let updater_log = crate::docker::logs(&docker, &updater.name, 40).await.unwrap_or_default();
+        let updater_log =
+            crate::docker::logs(&docker, &update_box.name, 40).await.unwrap_or_default();
         let updater_state = docker
             .inspect_container(
-                &updater.name,
+                &update_box.name,
                 None::<bollard::query_parameters::InspectContainerOptions>,
             )
             .await;
@@ -277,7 +284,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
         let _ = docker
             .remove_container(
-                &updater.name,
+                &update_box.name,
                 Some(
                     bollard::query_parameters::RemoveContainerOptionsBuilder::default()
                         .force(true)

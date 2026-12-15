@@ -114,6 +114,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 region: "us-east-1".to_owned(),
                 endpoint: s3,
                 organization_id: organization,
+
+                provider: None,
             })
             .await
             .map(|answer| answer.id),

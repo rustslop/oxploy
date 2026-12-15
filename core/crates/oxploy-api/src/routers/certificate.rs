@@ -395,7 +395,44 @@ pub async fn update_certificate(
         }
     };
 
+    // A replaced certificate is served at once: Traefik watches its
+    // dynamic file, but Caddy reads the files only when its
+    // configuration is made to reload, so ask it to (live on Caddy:
+    // the old certificate kept being served after a PATCH).
+    if replaced.is_some() {
+        reload_certificate_proxy(&state, existing.server_id.as_deref()).await;
+    }
+
     Ok(Json(CertificateResponse::from(updated)))
+}
+
+/// Ask the proxy of `server_id` to read its configuration again after a
+/// certificate was replaced. Traefik watches its files and has no
+/// reload command; Caddy reloads through its admin API. A failure is
+/// logged, not answered: the files on the server are the new ones,
+/// and the next reload or reconcile serves them.
+async fn reload_certificate_proxy(state: &AppState, server_id: Option<&str>) {
+    let proxy_type = match proxy_sync::server_proxy_type(&state.db, server_id).await {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!(error = ?e, "the proxy type could not be read after a certificate update");
+            return;
+        }
+    };
+    let proxy = oxploy_jobs::proxy_routes::proxy_of(proxy_type);
+    let Some(command) = proxy.reload_command() else { return };
+    let ctx = match state.resolve_server(server_id).await {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            tracing::warn!(error = ?e, "the server could not be reached to reload its proxy after a certificate update");
+            return;
+        }
+    };
+    if let Err(e) = oxploy_jobs::proxy_routes::reload(&ctx, proxy.container_name(), &command).await
+    {
+        tracing::warn!(error = ?e, "the proxy was not asked to read the replaced certificate again");
+    }
+    ctx.close().await;
 }
 
 /// Put the previous certificate files back after its row could not be

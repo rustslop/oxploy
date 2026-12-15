@@ -53,10 +53,9 @@ impl Node {
     #[must_use]
     pub const fn other(self) -> Self {
         match self {
-            Self::A => Self::B,
-            Self::B => Self::A,
             // Placement pairs are A/B; node C is asked about directly.
-            Self::C => Self::B,
+            Self::A | Self::C => Self::B,
+            Self::B => Self::A,
         }
     }
 }
@@ -105,6 +104,8 @@ pub fn node_b_spec<'a>(run_id: &str, network: &'a str, image: &'a str) -> Spec<'
         binds: Vec::new(),
         ports: Vec::new(),
         network: Some(network),
+        static_ip: None,
+        fixed_ports: false,
     }
 }
 

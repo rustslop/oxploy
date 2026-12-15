@@ -213,14 +213,13 @@ async fn serve_bare(root: &std::path::Path) -> String {
             let mut content_type = "application/octet-stream".to_owned();
             for line in head.lines() {
                 if let Some(v) = line.strip_prefix("Status:") {
-                    if let Ok(code) =
-                        v.trim().split_whitespace().next().unwrap_or_default().parse::<u16>()
+                    if let Ok(code) = v.split_whitespace().next().unwrap_or_default().parse::<u16>()
                     {
                         status =
                             StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
                     }
                 } else if let Some(v) = line.to_lowercase().strip_prefix("content-type:") {
-                    content_type = v.trim().to_owned();
+                    v.trim().clone_into(&mut content_type);
                 }
             }
             Response::builder()

@@ -6,6 +6,7 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
+pub mod acme_management;
 pub mod adopt_container;
 pub mod ai_suggest_bundled;
 pub mod app_bad_healthcheck_keeps_old;
@@ -25,8 +26,18 @@ pub mod app_rollback;
 pub mod app_stop_start_delete;
 pub mod app_zip_upload;
 pub mod backup_engines;
+pub mod backup_history;
+pub mod backup_options;
+pub mod backup_restore_engines;
+pub mod backup_restore_newest;
+pub mod backup_restore_postgis;
 pub mod backup_restore_postgres;
+pub mod backup_rotation;
+pub mod backup_safety_net;
+pub mod certificate_update;
+pub mod cli_everyday;
 pub mod cli_login;
+pub mod cloudflared_lifecycle;
 pub mod compose_adopt;
 pub mod compose_cascade_magic;
 pub mod compose_content_default_raw;
@@ -57,21 +68,38 @@ pub mod db_postgres_persistence;
 pub mod deploy_cancel;
 pub mod doctor;
 pub mod domain_basic;
+pub mod domain_certificate;
+pub mod domain_custom_plain_http;
+pub mod domain_options;
+pub mod domain_routing_options;
+pub mod domain_toggle;
+pub mod emergency_export;
 pub mod env_flags;
+pub mod forward_auth;
 pub mod git_options;
 pub mod global_variables;
 pub mod jump_host;
 pub mod network_isolation;
 pub mod notification_on_deploy;
+pub mod panel_routes;
 pub mod patch_workflow;
 pub mod pause_unpause;
+pub mod postgres_pitr;
 pub mod provision_matrix;
+pub mod proxy_container_name;
 pub mod proxy_none;
+pub mod proxy_ops;
+pub mod proxy_port_overrides;
+pub mod proxy_reconcile;
+pub mod proxy_switch_routes;
+pub mod proxy_watchdog;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
 pub mod registry_cleanup;
 pub mod restart_loop;
+pub mod restore_plan;
+pub mod saml_keycloak;
 pub mod service_db_backup;
 pub mod service_dependencies;
 pub mod setup_token;
@@ -84,6 +112,7 @@ pub mod steps;
 pub mod task_history;
 pub mod template_bundled_deploy;
 pub mod template_coolify_uptime_kuma;
+pub mod traefik_discovery;
 pub mod two_node_agent_metrics;
 pub mod two_node_app_deploy;
 pub mod two_node_backup_restore;
@@ -98,7 +127,34 @@ pub mod two_node_validate;
 pub mod two_node_volume_copy;
 pub mod update_from_previous;
 pub mod vault_secret_deploy;
+pub mod volume_backup_restore;
+pub mod volume_backup_schedule;
+pub mod webserver_restore_logs;
 
+pub mod app_build_options;
+pub mod app_github_deploy;
+pub mod app_github_patch_repo;
+pub mod build_resource;
+pub mod image_auto_update;
+pub mod preview_deploy_log_path;
+pub mod preview_fork_blocked;
+pub mod preview_fork_head;
+pub mod preview_fork_manual;
+pub mod preview_git_source_branch;
+pub mod preview_git_source_closed;
+pub mod preview_git_source_webhook;
+pub mod preview_lifecycle;
+pub mod preview_public_no_mounts;
+pub mod preview_public_no_secrets;
+pub mod preview_status_own;
+pub mod preview_teardown_race;
+pub mod server_bulk_actions;
+pub mod terminal_controls;
+pub mod terminal_execute_bounds;
+pub mod terminal_resize;
+pub mod terminal_sessions;
+pub mod terminal_ws;
+pub mod two_node_resource_move;
 use crate::runner::Scenario;
 
 /// Every scenario, in the order `just e2e` runs them.
@@ -375,6 +431,11 @@ pub fn all() -> Vec<Scenario> {
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
         ),
+        Scenario::runnable(
+            "cli_everyday",
+            "The everyday CLI commands answer against a real panel, signed in with oxploy login",
+            cli_everyday::run,
+        ),
         Scenario::two_nodes(
             "two_node_validate",
             "Server validate and prerequisites check the actual remote server over SSH: a healthy node passes, a stopped one fails, a missing server id is an error, and a key stored with its private half logs in",
@@ -540,6 +601,91 @@ pub fn all() -> Vec<Scenario> {
             "A remote node is provisioned through the API, validates, and a second provisioning changes nothing",
             provision_matrix::run,
         ),
+        Scenario::runnable(
+            "certificate_update",
+            "An uploaded certificate is served, and a replaced certificate is the one served after PATCH",
+            certificate_update::run,
+        ),
+        Scenario::runnable(
+            "domain_routing_options",
+            "Force HTTPS, www redirect, gzip and an added path prefix are visible in real requests",
+            domain_routing_options::run,
+        ),
+        Scenario::runnable(
+            "domain_toggle",
+            "A disabled domain answers 404 and serves again, and generated domains use the server wildcard domain",
+            domain_toggle::run,
+        ),
+        Scenario::runnable(
+            "proxy_container_name",
+            "The Traefik settings routes act on oxploy-traefik and read its ports and dashboard port",
+            proxy_container_name::run,
+        ),
+        Scenario::runnable(
+            "proxy_ops",
+            "Proxy version and overview, a bad upgrade reverts with traffic continuing, and the panel port refuses to close",
+            proxy_ops::run,
+        ),
+        Scenario::runnable(
+            "proxy_reconcile",
+            "A route file deleted by hand is written again by a proxy reconcile",
+            proxy_reconcile::run,
+        ),
+        Scenario::runnable(
+            "proxy_watchdog",
+            "A stopped proxy container is restarted by the watchdog and the host routes again",
+            proxy_watchdog::run,
+        ),
+        Scenario::runnable(
+            "traefik_discovery",
+            "A foreign Traefik router is listed by its container and importing it routes its host",
+            traefik_discovery::run,
+        ),
+        Scenario::runnable(
+            "domain_custom_plain_http",
+            "A custom domain over plain HTTP with no certificate is accepted and routes, with no tls line written",
+            domain_custom_plain_http::run,
+        ),
+        Scenario::runnable(
+            "domain_certificate",
+            "A domain naming its uploaded certificate is served with it; deleting it answers 409",
+            domain_certificate::run,
+        ),
+        Scenario::runnable(
+            "panel_routes",
+            "The panel's nip.io address follows the server IP, its certificate type is stored and served, and a switch to Caddy is refused until a certificate is named",
+            panel_routes::run,
+        ),
+        Scenario::runnable(
+            "domain_options",
+            "A primary domain receives the others with path and query kept, the panel domain moves, and the TLS ask endpoint knows its hosts",
+            domain_options::run,
+        ),
+        Scenario::runnable(
+            "acme_management",
+            "ACME certificates are listed without keys, snapshotted, restored after corruption, deleted singly, and expiry-checked",
+            acme_management::run,
+        ),
+        Scenario::runnable(
+            "proxy_port_overrides",
+            "Saving the Traefik ports pair rebinds the proxy onto them and serves there",
+            proxy_port_overrides::run,
+        ),
+        Scenario::runnable(
+            "forward_auth",
+            "A protected domain redirects to sign in and, after OIDC sign-in, answers with user headers",
+            forward_auth::run,
+        ),
+        Scenario::runnable(
+            "proxy_switch_routes",
+            "A preview and the auth service follow a switch of proxy with no reconcile",
+            proxy_switch_routes::run,
+        ),
+        Scenario::two_nodes(
+            "cloudflared_lifecycle",
+            "A Cloudflare Tunnel connector on a remote server: enable, update and disable with a fake connector image",
+            cloudflared_lifecycle::run,
+        ),
         Scenario::two_nodes(
             "container_metrics_history",
             "Per-container history survives the container and the panel restarting, and a soak of readings stays under the history file's cap",
@@ -559,6 +705,192 @@ pub fn all() -> Vec<Scenario> {
             "registry_cleanup",
             "A deploy with a registry login and an SSH key leaves neither behind, by graceful stop or by kill and cancel",
             registry_cleanup::run,
+        ),
+        Scenario::runnable(
+            "saml_keycloak",
+            "Sign-in works against a real Keycloak IdP; tampered and replayed assertions are refused",
+            saml_keycloak::run,
+        ),
+        Scenario::runnable(
+            "backup_history",
+            "One backup_execution row per run, with size and key; a failed run stores its error; the restore log streams live",
+            backup_history::run,
+        ),
+        Scenario::runnable(
+            "volume_backup_restore",
+            "A volume backed up stopped and restored matches checksums; a failed copy still restarts its container",
+            volume_backup_restore::run,
+        ),
+        Scenario::runnable(
+            "backup_options",
+            "A signed download link works and then expires; a destination keeps only the S3 flags the client reads",
+            backup_options::run,
+        ),
+        Scenario::runnable(
+            "backup_safety_net",
+            "A replica holds a copy; a blocked destination raises one alert and recovery clears it",
+            backup_safety_net::run,
+        ),
+        Scenario::runnable(
+            "restore_plan",
+            "The plan reports versions and refuses a newer-major dump for an older target before anything changes",
+            restore_plan::run,
+        ),
+        Scenario::runnable(
+            "postgres_pitr",
+            "A restore to a moment brings back the row written before it and not the one after",
+            postgres_pitr::run,
+        ),
+        Scenario::runnable(
+            "emergency_export",
+            "The password-protected archive opens only with its password and holds env and dump; a backup round-trips through Bunny",
+            emergency_export::run,
+        ),
+        Scenario::runnable(
+            "backup_restore_engines",
+            "ClickHouse and SQLite dumps restore into empty databases with matching row counts",
+            backup_restore_engines::run,
+        ),
+        Scenario::runnable(
+            "volume_backup_schedule",
+            "A volume backup cron runs by itself; a worker killed mid-copy leaves its container running again",
+            volume_backup_schedule::run,
+        ),
+        Scenario::runnable(
+            "webserver_restore_logs",
+            "The web-server restore log streams live while the archive extracts",
+            webserver_restore_logs::run,
+        ),
+        Scenario::runnable(
+            "backup_restore_newest",
+            "Web-server and compose backups restore with no file named, and a thousand-file folder answers with its newest",
+            backup_restore_newest::run,
+        ),
+        Scenario::runnable(
+            "backup_restore_postgis",
+            "A PostGIS backup restores through the backup routes and its rows come back",
+            backup_restore_postgis::run,
+        ),
+        Scenario::runnable(
+            "backup_rotation",
+            "Rotation keeps the keep count of dumps with their keys, over a thousand-file folder too",
+            backup_rotation::run,
+        ),
+        Scenario::runnable(
+            "app_build_options",
+            "Inline Dockerfile, command overrides, custom nginx validated, source commit and debug output, each by its effect",
+            app_build_options::run,
+        ),
+        Scenario::runnable(
+            "preview_lifecycle",
+            "Open, push and close a pull request: build, rebuild under one preview, zero leftovers",
+            preview_lifecycle::run,
+        ),
+        Scenario::runnable(
+            "preview_fork_blocked",
+            "A non-collaborator fork PR gets no preview and a blocked comment",
+            preview_fork_blocked::run,
+        ),
+        Scenario::runnable(
+            "preview_deploy_log_path",
+            "A webhook preview log stands in the data dir",
+            preview_deploy_log_path::run,
+        ),
+        Scenario::runnable(
+            "app_github_patch_repo",
+            "A private GitHub app is read through its App token",
+            app_github_patch_repo::run,
+        ),
+        Scenario::runnable(
+            "app_github_deploy",
+            "A private GitHub app deploys through its App token",
+            app_github_deploy::run,
+        ),
+        Scenario::runnable(
+            "preview_fork_head",
+            "A collaborator fork preview builds from the pull request head",
+            preview_fork_head::run,
+        ),
+        Scenario::runnable(
+            "preview_public_no_secrets",
+            "A public fork preview holds no production env",
+            preview_public_no_secrets::run,
+        ),
+        Scenario::runnable(
+            "preview_teardown_race",
+            "A preview torn down mid-build leaves nothing behind",
+            preview_teardown_race::run,
+        ),
+        Scenario::runnable(
+            "preview_fork_manual",
+            "A fork preview made by hand builds the head GitHub names",
+            preview_fork_manual::run,
+        ),
+        Scenario::runnable(
+            "preview_public_no_mounts",
+            "A public preview mounts none of the application mounts",
+            preview_public_no_mounts::run,
+        ),
+        Scenario::runnable(
+            "preview_status_own",
+            "A failed preview leaves the application status alone",
+            preview_status_own::run,
+        ),
+        Scenario::runnable(
+            "preview_git_source_branch",
+            "A git-source preview redeploys on its own branch",
+            preview_git_source_branch::run,
+        ),
+        Scenario::runnable(
+            "preview_git_source_closed",
+            "A closed pull request tears down git-source previews",
+            preview_git_source_closed::run,
+        ),
+        Scenario::waiting(
+            "preview_git_source_webhook",
+            "A PR webhook queues a preview of a github.com git-source app through its account",
+            "P05.S29",
+            preview_git_source_webhook::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_resource_move",
+            "An application with volume data moves from node A to node B, a cancelled move leaves the source working",
+            two_node_resource_move::run,
+        ),
+        Scenario::runnable(
+            "build_resource",
+            "A multi-platform build pushes a manifest list, versions increment, stats count runs",
+            build_resource::run,
+        ),
+        Scenario::runnable(
+            "image_auto_update",
+            "A new digest redeploys in redeploy mode and only alerts in notify mode",
+            image_auto_update::run,
+        ),
+        Scenario::two_nodes(
+            "server_bulk_actions",
+            "Stop-all then start-all on a standalone node B restores every container",
+            server_bulk_actions::run,
+        ),
+        Scenario::two_nodes(
+            "terminal_controls",
+            "Terminal controls refuse a disabled terminal and audit a live SSH terminal's connect and disconnect",
+            terminal_controls::run,
+        ),
+        Scenario::two_nodes(
+            "terminal_sessions",
+            "A named SSH terminal session on node B survives reconnect with scrollback, shares output and audits an API run",
+            terminal_sessions::run,
+        ),
+        Scenario::two_nodes(
+            "terminal_resize",
+            "A resize message resizes the SSH terminal and a named session's shell without being typed",
+            terminal_resize::run,
+        ),
+        Scenario::two_nodes(
+            "terminal_execute_bounds",
+            "A command run through the API on node B is bounded to 64 KiB and ended when the API stops waiting",
+            terminal_execute_bounds::run,
         ),
     ]
 }
@@ -586,7 +918,7 @@ mod tests {
     ];
 
     /// The step each scenario waits for. Every other one must pass today.
-    const WAITS_FOR: [(&str, &str); 0] = [];
+    const WAITS_FOR: [(&str, &str); 1] = [("preview_git_source_webhook", "P05.S29")];
 
     fn repo_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -666,6 +998,7 @@ mod tests {
         expected.push("pause_unpause");
         expected.push("two_node_multi_destination");
         expected.push("db_lifecycle");
+        expected.push("cli_everyday");
         expected.push("two_node_validate");
         expected.push("two_node_app_deploy");
         expected.push("two_node_compose_deploy");
@@ -699,10 +1032,64 @@ mod tests {
         expected.push("app_git_paketo");
         expected.push("two_node_agent_metrics");
         expected.push("provision_matrix");
+        expected.push("certificate_update");
+        expected.push("domain_routing_options");
+        expected.push("domain_toggle");
+        expected.push("proxy_container_name");
+        expected.push("proxy_ops");
+        expected.push("proxy_reconcile");
+        expected.push("proxy_watchdog");
+        expected.push("traefik_discovery");
+        expected.push("domain_custom_plain_http");
+        expected.push("domain_certificate");
+        expected.push("panel_routes");
+        expected.push("domain_options");
+        expected.push("acme_management");
+        expected.push("proxy_port_overrides");
+        expected.push("forward_auth");
+        expected.push("proxy_switch_routes");
+        expected.push("cloudflared_lifecycle");
         expected.push("container_metrics_history");
         expected.push("soak");
         expected.push("update_from_previous");
         expected.push("registry_cleanup");
+        expected.push("saml_keycloak");
+        expected.push("backup_history");
+        expected.push("volume_backup_restore");
+        expected.push("backup_options");
+        expected.push("backup_safety_net");
+        expected.push("restore_plan");
+        expected.push("postgres_pitr");
+        expected.push("emergency_export");
+        expected.push("backup_restore_engines");
+        expected.push("volume_backup_schedule");
+        expected.push("webserver_restore_logs");
+        expected.push("backup_restore_newest");
+        expected.push("backup_restore_postgis");
+        expected.push("backup_rotation");
+        expected.push("app_build_options");
+        expected.push("preview_lifecycle");
+        expected.push("preview_fork_blocked");
+        expected.push("preview_deploy_log_path");
+        expected.push("app_github_patch_repo");
+        expected.push("app_github_deploy");
+        expected.push("preview_fork_head");
+        expected.push("preview_public_no_secrets");
+        expected.push("preview_teardown_race");
+        expected.push("preview_fork_manual");
+        expected.push("preview_public_no_mounts");
+        expected.push("preview_status_own");
+        expected.push("preview_git_source_branch");
+        expected.push("preview_git_source_closed");
+        expected.push("preview_git_source_webhook");
+        expected.push("two_node_resource_move");
+        expected.push("build_resource");
+        expected.push("image_auto_update");
+        expected.push("server_bulk_actions");
+        expected.push("terminal_controls");
+        expected.push("terminal_sessions");
+        expected.push("terminal_resize");
+        expected.push("terminal_execute_bounds");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

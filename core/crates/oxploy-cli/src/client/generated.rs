@@ -612,6 +612,9 @@ pub mod schemas {
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct BackupResponse {
         pub app_name: String,
+        #[doc = "CPU percentage the dump compression may use (BAK-017); `None` is unbounded."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub compression_cpu_percentage: Option<i64>,
         pub database: String,
         pub database_type: String,
         pub destination_id: String,
@@ -20206,13 +20209,53 @@ pub mod operations {
         }
     }
 
+    #[doc = "`POST /imports` `POST /imports`: read the source again and create what the preview showed. The source is never written to; a resource that fails to create is reported under `failures` and the rest still import."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostImports;
+    impl Operation for PostImports {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/imports";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /imports/preview` `POST /imports/preview`: read the source and show what an import would create. Env values and database passwords never leave the panel here."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostImportsPreview;
+    impl Operation for PostImportsPreview {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/imports/preview";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetInvitationsByToken`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetInvitationsByTokenParams {
         pub token: String,
     }
 
-    #[doc = "`GET /invitations/{token}` The invitation one token names, as the Accept Invitation page reads it before it offers Accept (UI-043). The token itself is the credential: whoever holds the emailed link may read who it invites, by whom and until when."]
+    #[doc = "`GET /invitations/{token}` The invitation one token names, as the Accept Invitation page reads it."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetInvitationsByToken;
     impl Operation for GetInvitationsByToken {
@@ -20238,7 +20281,7 @@ pub mod operations {
         pub token: String,
     }
 
-    #[doc = "`POST /invitations/{token}/accept` Accept the invitation one token names, for the account that already exists under the invited email (UI-043). An email with no account is refused: the page that calls this offers no password to create one with; registration with the token stays the way in for it."]
+    #[doc = "`POST /invitations/{token}/accept` Accept the invitation one token names, for the account that already exists."]
     #[derive(Debug, Clone, Copy)]
     pub struct PostInvitationsByTokenAccept;
     impl Operation for PostInvitationsByTokenAccept {

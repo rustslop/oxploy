@@ -63,6 +63,27 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 description: "Release tag reported by GET /settings/release-tag (settings router)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_RELEASES_URL",
+                default: "https://api.github.com/repos/hmziqrs/oxploy/releases",
+                description: "Releases API read for update checks and the changelog \
+                              (oxploy-infra update, via the settings update routers); point it at a \
+                              fork mirror to follow that fork's releases",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_GITHUB_TOKEN",
+                default: "unset (unauthenticated; the host IP's hourly API allowance)",
+                description: "Token for the releases API in oxploy-infra update (Bearer), so a \
+                              panel behind a busy NAT is not rate-limited; needs only read \
+                              access to the releases API it points at",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_UPDATE_IMAGE_REPOSITORY",
+                default: "ghcr.io/hmziqrs/oxploy",
+                description: "Container image repository panel updates pull (oxploy-infra \
+                              update::image_for); point it at a fork mirror together with \
+                              OXPLOY_RELEASES_URL",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_WEBHOOK_ALLOW_UNSIGNED",
                 default: "unset (fail closed)",
                 description: "Emergency opt-in to unsigned git webhooks (git_provider router)",
@@ -107,6 +128,18 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 default: "unset",
                 description: "Stripe webhook signature secret (billing router; billing is \
                               scheduled for removal at 1.0, decision O-2)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_SMTP_ALLOW_PLAIN",
+                default: "unset (STARTTLS required)",
+                description: "Set to 1/true/yes to allow notification email over a plain \
+                              unencrypted SMTP relay (notifications email channel)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_TELEGRAM_API_BASE",
+                default: "https://api.telegram.org",
+                description: "Base URL of the Telegram Bot API for notification channels, or \
+                              of a stand-in in tests (notifications telegram channel)",
             },
             RuntimeEnvVar {
                 name: "TZ",
@@ -299,6 +332,11 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 description: "Where the E2E server under test listens, such as 0.0.0.0:3000; an \
                               address other machines reach exposes its admin console to them, in \
                               front of a privileged Docker host",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_E2E_SOAK_MINUTES",
+                default: "30",
+                description: "How many minutes the soak scenario loops (P18.S04); 1440 on the test bed",
             },
         ],
     ),

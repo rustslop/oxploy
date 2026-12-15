@@ -26,6 +26,8 @@ export const stack = {
 	proxy: process.env.OXPLOY_E2E_PROXY || undefined,
 	/** Where the stack's S3 stand-in answers, when its Docker host published the port. A spec that makes a backup destination (databases.spec.ts) needs it. */
 	s3: process.env.OXPLOY_E2E_S3 || undefined,
+	/** Where the stack's Telegram stand-in answers, when the ready line carried it. A spec that proves a message lands in the thread of its event (notifications.spec.ts) needs it. */
+	telegram: process.env.OXPLOY_E2E_TELEGRAM || undefined,
 };
 
 /** Open a page of the admin SPA by its route, such as `dashboard/projects`. */

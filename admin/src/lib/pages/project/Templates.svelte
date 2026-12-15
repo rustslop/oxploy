@@ -125,7 +125,11 @@
 			name: "server_id",
 			label: "Server",
 			kind: "select",
-			options: [{ value: "", label: "The default server" }, ...(servers.data ?? []).map((s) => ({ value: s.id, label: s.name }))],
+			options: [
+			{ value: "", label: "The default server" },
+			{ value: "local", label: "This host (the panel's own server)" },
+			...(servers.data ?? []).filter((s) => s.id !== "local").map((s) => ({ value: s.id, label: s.name })),
+		],
 			help: "The server the compose runs on.",
 		},
 		{
@@ -220,7 +224,9 @@
 	);
 
 	async function choose(template: CatalogTemplate) {
-		selected = template;
+		// The table's row key prefixes the format for uniqueness (the same id in
+		// two formats): the deploy itself names the bare id and its format.
+		selected = { ...template, id: template.id.split(":").pop() ?? template.id };
 		deployed = null;
 		generated = null;
 		deploy.reset();
@@ -371,7 +377,7 @@
 
 	<ResourceTable
 		{columns}
-		rows={shown}
+		rows={shown?.map((template) => ({ ...template, id: template.format + ":" + template.id }))}
 		loading={listing.isLoading}
 		error={listing.error}
 		emptyText={search || category ? "No template matches." : "No template is listed."}

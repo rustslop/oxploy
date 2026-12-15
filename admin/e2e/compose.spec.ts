@@ -78,20 +78,54 @@ test("a template deploys into a chosen environment with its edited value", async
 	const secondEnvId = secondBody.id ?? secondBody.data?.id;
 	expect(secondEnvId, "the second environment is made").toBeTruthy();
 
-	const deployed = await page.request.post(`${stack.url}/api/v1/compose/templates/deploy`, {
-		data: {
-			name: "e2e-template",
-			project_id: project!.id,
-			template_id: "meilisearch",
-			format: "magic-compose",
-			environment_id: secondEnvId,
-			variables: { SERVICE_PASSWORD_MEILISEARCH: "e2e-edited-pass" },
-		},
+	// Deployed through the catalog deploy form itself (UI-033): the form chooses
+	// the second environment and this host as the server, the payload it sends
+	// says so, and the compose it makes lands in that environment.
+	let deployPayload: { server_id?: string; environment_id?: string } = {};
+	let deployment: { composeId: string; deploymentId: string } | null = null;
+	page.on("request", (request) => {
+		if (request.method() === "POST" && request.url().includes("/compose/templates/deploy")) {
+			deployPayload = JSON.parse(request.postData() ?? "{}") as typeof deployPayload;
+		}
 	});
-	expect(deployed.ok(), await deployed.text()).toBe(true);
-	const deployment = (await deployed.json()) as { composeId: string; deploymentId: string };
+	page.on("response", async (response) => {
+		if (response.request().method() === "POST" && response.url().includes("/compose/templates/deploy")) {
+			const body = (await response.json().catch(() => null)) as typeof deployment;
+			if (body?.composeId) deployment = body;
+		}
+	});
 
-	const composeAnswer = await page.request.get(`${stack.url}/api/v1/compose/${deployment.composeId}`);
+	// The catalog page read its environments when it opened, before the second
+	// one was made above: reload it so the form offers the new environment (a
+	// same-hash goto would not remount the SPA).
+	await page.reload();
+	await expect(page.getByRole("heading", { name: "Templates", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+	await page.getByLabel("Search templates").fill("meili");
+	await expect(page.getByText(/2 of 354 templates/)).toBeVisible({ timeout: 60_000 });
+	// The bundled Meilisearch (the other match is the local catalog's blueprint
+	// of it): its row is the one whose Source reads Bundled.
+	await page
+		.locator("tr", { hasText: /meilisearch/i })
+		.filter({ hasText: "Bundled" })
+		.getByRole("button", { name: /Deploy meilisearch/i })
+		.click({ timeout: 30_000 });
+	const deployForm = page.locator("form", { hasText: "Deploy Meilisearch" });
+	await expect(deployForm).toBeVisible({ timeout: 30_000 });
+	await deployForm.getByLabel("Name of the compose").fill("e2e-template");
+	await deployForm.getByLabel("Environment").selectOption(secondEnvId!, { timeout: 30_000 });
+	await deployForm.getByLabel("Server").selectOption("local", { timeout: 30_000 });
+	await deployForm.getByLabel("Variables").fill("SERVICE_PASSWORD_MEILISEARCH=e2e-edited-pass");
+	await deployForm.getByRole("button", { name: "Deploy", exact: true }).click();
+	await expect(page.getByText(/e2e-template is made and its deploy is queued/)).toBeVisible({
+		timeout: 60_000,
+	});
+	await expect.poll(() => deployment?.composeId ?? "", { timeout: 30_000 }).not.toBe("");
+	expect(deployPayload.server_id, "the form chose this host as the server").toBe("local");
+	expect(deployPayload.environment_id, "the form chose the second environment").toBe(secondEnvId);
+
+	const composeAnswer = await page.request.get(`${stack.url}/api/v1/compose/${deployment!.composeId}`);
 	const composeBody = (await composeAnswer.json()) as {
 		environment_id?: string;
 		data?: { environment_id?: string };
@@ -102,7 +136,7 @@ test("a template deploys into a chosen environment with its edited value", async
 		.poll(
 			async () => {
 				const answer = await page.request.get(
-					`${stack.url}/api/v1/compose/${deployment.composeId}/environment`,
+					`${stack.url}/api/v1/compose/${deployment!.composeId}/environment`,
 				);
 				return JSON.stringify(await answer.json().catch(() => null)).includes("e2e-edited-pass");
 			},
@@ -113,7 +147,7 @@ test("a template deploys into a chosen environment with its edited value", async
 	let lastStatus = "";
 	const deadline = Date.now() + 180_000;
 	while (Date.now() < deadline) {
-		const answer = await page.request.get(`${stack.url}/api/v1/deployments/${deployment.deploymentId}`);
+		const answer = await page.request.get(`${stack.url}/api/v1/deployments/${deployment!.deploymentId}`);
 		const body = (await answer.json().catch(() => null)) as
 			| { status?: string; data?: { status?: string } }
 			| null;
@@ -123,7 +157,7 @@ test("a template deploys into a chosen environment with its edited value", async
 	}
 	expect(lastStatus, `the template deployment finished (last status ${lastStatus})`).toBe("done");
 
-	const removed = await page.request.delete(`${stack.url}/api/v1/compose/${deployment.composeId}`);
+	const removed = await page.request.delete(`${stack.url}/api/v1/compose/${deployment!.composeId}`);
 	expect(removed.ok(), await removed.text()).toBe(true);
 });
 

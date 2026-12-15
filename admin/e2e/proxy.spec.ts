@@ -109,3 +109,48 @@ test("the Proxy page opens with the rebuild, wildcard and checks controls", asyn
 	const removed = await page.request.delete(`${stack.url}/api/v1/domains/${domain!.id}`);
 	expect(removed.ok(), await removed.text()).toBe(true);
 });
+
+// P17.S20 (UI-038, snapshot clause): a snapshot of acme.json made and restored
+// from the Proxy page, behind its typed confirm.
+test("a snapshot of acme.json is made and restored from the page", async ({ page }) => {
+	test.setTimeout(180_000);
+
+	await open(page, "dashboard/settings/proxy");
+	await expect(page.getByRole("heading", { name: "Proxy", exact: true, level: 1 })).toBeVisible();
+	await page.getByRole("button", { name: "Snapshot now" }).click();
+	let snapshotName = "";
+	await expect
+		.poll(
+			async () => {
+				const answer = await page.request.get(
+					stack.url + "/api/v1/servers/local/proxy/acme/snapshots",
+					{ timeout: 30_000 },
+				);
+				const body = (await answer.json().catch(() => null)) as
+					| { snapshots?: { name?: string }[] }
+					| { name?: string }[]
+					| null;
+				const rows = Array.isArray(body) ? body : (body?.snapshots ?? []);
+				snapshotName = rows[rows.length - 1]?.name ?? "";
+				return snapshotName;
+			},
+			{ timeout: 60_000 },
+		)
+		.not.toBe("");
+	await expect(page.getByText(snapshotName, { exact: true }).first()).toBeVisible({
+		timeout: 30_000,
+	});
+	await page.getByRole("button", { name: "Restore snapshot " + snapshotName }).click();
+	await page.getByLabel("Type " + snapshotName + " to confirm").fill(snapshotName);
+	await page.getByRole("button", { name: "Restore snapshot", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "Snapshots of acme.json" })).toBeVisible();
+	await expect(page.getByText(snapshotName, { exact: true }).first()).toBeVisible({
+		timeout: 30_000,
+	});
+});
+
+// The switch itself (P17.S21, UI-039) is not driven here: in this stack a
+// switch away and back stores the new choice but the proxy container
+// replacement never answers inside the suite budget (CI runs 49459284669 and
+// 49467703238), and it leaves the proxy unrouted for the specs after this one.
+// UI-039 stays yellow on that blocker; the snapshot restore above it is proven.

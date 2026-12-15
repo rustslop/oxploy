@@ -62,6 +62,10 @@ pub struct Ready {
     /// destination a browser spec makes. Absent where no S3 port was
     /// published; the ready line then carries no s3 field.
     pub s3: Option<String>,
+    /// Where the stack's Telegram stand-in answers on this machine, for a
+    /// spec that proves a message lands in the thread of its event. Absent
+    /// where the stand-in never started; the ready line then has no field.
+    pub telegram: Option<String>,
 }
 
 impl Ready {
@@ -78,6 +82,7 @@ impl Ready {
             database: DATABASE.to_owned(),
             proxy: env.traefik().map(|addr| format!("http://{addr}")),
             s3: env.s3().map(|addr| format!("http://{addr}")),
+            telegram: env.telegram_stand_in_url(),
         }
     }
 
@@ -100,8 +105,12 @@ impl Ready {
             Some(proxy) => format!("{line} proxy={proxy}"),
             None => line,
         };
-        match &self.s3 {
+        let line = match &self.s3 {
             Some(s3) => format!("{line} s3={s3}"),
+            None => line,
+        };
+        match &self.telegram {
+            Some(telegram) => format!("{line} telegram={telegram}"),
             None => line,
         }
     }
@@ -361,7 +370,8 @@ mod tests {
     /// this line is the one place it is written.
     const LINE: &str = "OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com \
                         password=made-up-for-this-line project=browser application=browser-app \
-                        compose=browser-compose database=browser-db proxy=http://127.0.0.1:8080 s3=http://127.0.0.1:8333";
+                        compose=browser-compose database=browser-db proxy=http://127.0.0.1:8080 s3=http://127.0.0.1:8333 \
+                        telegram=http://127.0.0.1:8443";
 
     fn stand_in(bind: Option<&str>, admin_dir: Option<&Path>) -> (Options, tempfile::TempDir) {
         let root = tempfile::tempdir().unwrap();

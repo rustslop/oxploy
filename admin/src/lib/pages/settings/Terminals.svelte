@@ -107,7 +107,15 @@
 			: `${session.target.container_id} on ${session.target.server_id ? serverName(session.target.server_id) : "its server"}`;
 	}
 
-	const withServers = $derived((servers.data ?? []).map((server) => ({ value: server.id, label: server.name })));
+	// The panel's own host is offered first, as the Proxy and Servers pages offer it: a
+	// container terminal runs in its Docker (a shell on the host itself needs SSH, which
+	// only a remote server has, and the API says so where one is asked for).
+	const withServers = $derived([
+		{ value: "local", label: "This host (the panel's own server)" },
+		...(servers.data ?? [])
+			.filter((server) => server.id !== "local")
+			.map((server) => ({ value: server.id, label: server.name })),
+	]);
 	const startShown = $derived(
 		startFields.map((field): Field<StartValues> =>
 			field.name === "server_id" && field.kind === "select" ? { ...field, options: withServers } : field,

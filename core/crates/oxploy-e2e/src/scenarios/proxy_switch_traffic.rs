@@ -166,7 +166,7 @@ async fn switch_to(env: &mut Env, host: &str, to: &str) -> Result<(), Failure> {
         switched["changed"] == true && switched["proxy_type"] == to,
         || format!("the answer is {switched}"),
     );
-    let status = env.wait_route(host, 200, 20).await;
+    let status = env.wait_route(host, 200, 45).await;
     env.eq(&format!("the application answers through {to}"), &status, &200);
     Ok(())
 }

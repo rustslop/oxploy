@@ -416,7 +416,9 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
         let heard_now = heard.lock().map_or_default(|held| held.clone());
         env.is(
             "the listener events (diagnostic)",
-            !heard_now.iter().any(|entry| entry.contains("destroy") || entry.contains("die")),
+            !heard_now
+                .iter()
+                .any(|entry| entry.starts_with("destroy ") || entry.starts_with("die ")),
             || heard_now.join("; "),
         );
         if env.container("tls-libsql-tls").await.ok().flatten().is_none() {
@@ -489,7 +491,7 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
     env.section("libsql: a replica with TLS on");
     let mut replica = tls_request(DatabaseKind::Libsql, "tls-libsql-replica", environment);
     replica.sqld_node = Some("replica".to_owned());
-    replica.sqld_primary_url = Some("http://tls-libsql:5001".to_owned());
+    replica.sqld_primary_url = Some("https://tls-libsql:5001".to_owned());
     replica.database_root_password = None;
     let replica_id = deploy_database(env, api, DatabaseKind::Libsql, &replica).await?;
     let done = wait_database_done(env, api, DatabaseKind::Libsql, &replica_id).await;

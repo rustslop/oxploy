@@ -139,10 +139,13 @@ class H(BaseHTTPRequestHandler):
         text = body.decode('utf-8', 'replace')
         target = self.headers.get('X-Amz-Target', '')
         print('SINKPOST ' + self.path + ' target=' + target + ' body=' + text[:2000], flush=True)
-        self.send_response(202)
+        body = b'{"nextSequenceToken": "sink-token"}' if target.endswith('PutLogEvents') else b'{}'
+        self.send_response(200)
         self.send_header('Content-Type', 'application/json')
+        self.send_header('x-amzn-RequestId', 'sink-request-id')
+        self.send_header('Content-Length', str(len(body)))
         self.end_headers()
-        self.wfile.write(b'{}')
+        self.wfile.write(body)
     def do_POST(self):
         self._take()
     def log_message(self, *args):

@@ -1,9 +1,9 @@
 //! Registry credentials on a Swarm service updated through the API
 //! (DCK-022, P11.S17).
 //!
-//! A two-manager-degree Swarm runs on node B (manager) and node C
-//! (worker). A service with a private image runs pinned to node B, which
-//! holds the image and node C does not. The registry credentials are
+//! A Swarm runs on node B (manager) and node C (worker), paused while
+//! the service starts. A service with a private image runs on node B,
+//! which holds the image and node C does not. The registry credentials are
 //! attached to node B as a server, the service's secret is rotated through
 //! the API — the rotation's service updates carry the credentials, as a
 //! deploy's pull does — and node B is then drained through the API. The
@@ -92,8 +92,20 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             String::from("node B never saw two nodes")
         });
         let worker_id = crate::docker::swarm_node_id(&node_c).await?;
+        // Node C is paused until the rotation has stored the credentials:
+        // a placement constraint pinning the service to node B would keep
+        // it there through the drain, so availability does the pinning.
+        let paused = api
+            .post(
+                &format!("cluster/nodes?{q}"),
+                json!({"node_id": worker_id, "availability": "pause"}),
+            )
+            .await?;
+        env.eq("pausing node C answers 200", &paused.code(), &200);
+        let paused: Value = paused.decode()?;
+        env.eq("node C is paused", &paused["availability"], &json!("pause"));
 
-        env.section("The secret, and the service pinned to node B");
+        env.section("The secret, and the service on node B");
         let made = api
             .post(
                 &format!("swarm/secrets?{q}"),
@@ -112,7 +124,6 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             &image,
             &crate::docker::StackServiceSpec {
                 secret: Some((&secret_id, SECRET)),
-                constraint: Some(format!("node.id == {manager_id}")),
                 ..Default::default()
             },
         )
@@ -174,6 +185,17 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 .is_some_and(|names| names.iter().any(|name| name == &json!(SERVICE))),
             || format!("the rotation answered {rotated}"),
         );
+        // Node C can take tasks again, now that the rotation has stored
+        // the registry credentials on the service.
+        let resumed = api
+            .post(
+                &format!("cluster/nodes?{q}"),
+                json!({"node_id": worker_id, "availability": "active"}),
+            )
+            .await?;
+        env.eq("reactivating node C answers 200", &resumed.code(), &200);
+        let resumed: Value = resumed.decode()?;
+        env.eq("node C is active", &resumed["availability"], &json!("active"));
         let drained = api
             .post(
                 &format!("cluster/nodes?{q}"),

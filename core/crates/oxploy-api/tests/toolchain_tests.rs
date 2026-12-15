@@ -173,13 +173,14 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 ///
 /// 586 on 2026-12-14 after the P08 merge: two new test-only attributes
 /// (the backup_safety.rs test module and backup_local_tests.rs's file-level
-/// attribute) landed on top of P16's three.
+/// attribute) landed on top of P16's three. 578 after the P14 merge the
+/// same day: P14's cleanup removed net eight redundant test allowances.
 ///
 /// `docs/plans/` states this value in rows of its own, and
 /// `the_plan_states_the_allowance_baseline_the_guard_holds` holds the two
 /// together: a commit that moves this constant updates the plan's statements
 /// of it in the same commit, or fails that test.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 586;
+const ALLOW_ATTRIBUTE_BASELINE: usize = 578;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:

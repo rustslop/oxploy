@@ -117,8 +117,10 @@ async fn passkeys_register_start_returns_a_challenge() {
     }
     let c = cast().await;
     // The E2E stack serves on a random port; the RP origin carries it.
-    let mut config = oxploy_api::state::AppConfig::default();
-    config.admin_url = "http://localhost:43525".to_owned();
+    let config = oxploy_api::state::AppConfig {
+        admin_url: "http://localhost:43525".to_owned(),
+        ..Default::default()
+    };
     let mut state = AppState::new(c.state.db.clone(), config);
     state.encryption_key = c.state.encryption_key.clone();
     let s = &state;

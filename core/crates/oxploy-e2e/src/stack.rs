@@ -416,7 +416,7 @@ mod tests {
         let args = env.server_args();
         assert_eq!(args.first().map(String::as_str), Some("serve"));
         assert_eq!(flag(&args, "--bind"), Some("0.0.0.0:20080"));
-        assert_eq!(flag(&args, "--admin-url"), Some("http://127.0.0.1:20080"));
+        assert_eq!(flag(&args, "--admin-url"), Some("http://localhost:20080"));
         assert_eq!(flag(&args, "--admin-dir"), Some("/repo/admin/dist"));
         assert_eq!(flag(&args, "--data-dir"), Some(env.work_dir().join("data").to_str().unwrap()));
 
@@ -427,7 +427,8 @@ mod tests {
         let env = Env::new(&options, out).unwrap();
         let args = env.server_args();
         assert_eq!(flag(&args, "--bind"), Some(env.url().trim_start_matches("http://")));
-        assert_eq!(flag(&args, "--admin-url"), Some(env.url().as_str()));
+        let admin_url = env.url().replace("127.0.0.1", "localhost");
+        assert_eq!(flag(&args, "--admin-url"), Some(admin_url.as_str()));
         assert!(flag(&args, "--admin-dir").is_none());
     }
 

@@ -194,7 +194,7 @@ mod tests {
         let g2 = tracker.acquire("1.2.3.4").expect("second slot");
         assert_eq!(tracker.count_for_ip("1.2.3.4"), 2);
         assert!(tracker.acquire("1.2.3.4").is_none(), "third connection is refused");
-        assert!(tracker.acquire("5.6.7.8").is_ok(), "another IP has its own slots");
+        assert!(tracker.acquire("5.6.7.8").is_some(), "another IP has its own slots");
         drop(g1);
         assert_eq!(tracker.count_for_ip("1.2.3.4"), 1, "drop releases synchronously");
         let _g3 = tracker.acquire("1.2.3.4").expect("slot free again");
@@ -240,7 +240,7 @@ mod tests {
         let mut handles = Vec::new();
         for _ in 0..10 {
             let tracker = Arc::clone(&tracker);
-            handles.push(tokio::spawn(async move { tracker.acquire("10.0.0.1").ok() }));
+            handles.push(tokio::spawn(async move { tracker.acquire("10.0.0.1") }));
         }
         let guards: Vec<_> = futures_util::future::join_all(handles)
             .await
@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(guards.len(), 5, "only five of ten concurrent acquires succeed");
         assert!(tracker.acquire("10.0.0.1").is_none());
         drop(guards);
-        assert!(tracker.acquire("10.0.0.1").is_ok(), "all slots free after drop");
+        assert!(tracker.acquire("10.0.0.1").is_some(), "all slots free after drop");
     }
 
     #[test]

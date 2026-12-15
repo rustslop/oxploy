@@ -21,10 +21,9 @@
 //! bound (docs/status/threat-model.md), not a per-user quota.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::extract::FromRequestParts;
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 
@@ -154,6 +153,9 @@ impl FromRequestParts<AppState> for WsConnectionGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{IpAddr, SocketAddr};
+
+    use axum::extract::ConnectInfo;
     use axum::http::Request;
 
     fn parts_with_peer(peer: IpAddr) -> Parts {

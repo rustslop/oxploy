@@ -10,12 +10,12 @@
 
 use std::collections::BTreeMap;
 
+use oxploy_notifications::NotificationDispatcher;
 use oxploy_notifications::channels::{
     DiscordSender, GotifySender, LarkSender, MattermostSender, NtfySender, SlackSender,
     TeamsSender, WebhookSender,
 };
 use oxploy_notifications::types::{NotificationChannel, NotificationMessage};
-use oxploy_notifications::{NotificationDispatcher, NotificationSender};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 

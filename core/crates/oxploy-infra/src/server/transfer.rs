@@ -528,17 +528,42 @@ fn blanks_of(table: &str) -> &'static [&'static str] {
 /// Make a row of the bundle a row of this instance: under `organization`, with
 /// the columns that named a row of the other instance empty, and every
 /// secret stored again with the key of this instance.
+/// `jumpServerId` as `jump_server_id`: the snake-case spelling of a
+/// camelCase column name, for tables created snake-case.
+fn snake_column(column: &str) -> String {
+    let mut snake = String::with_capacity(column.len() + 4);
+    for character in column.chars() {
+        if character.is_ascii_uppercase() {
+            snake.push('_');
+            snake.push(character.to_ascii_lowercase());
+        } else {
+            snake.push(character);
+        }
+    }
+    snake
+}
+
 fn prepare(table: &str, row: &mut Value, organization: &str) -> Result<(), TransferError> {
     let Value::Object(fields) = row else {
         return Ok(());
     };
-    if let Some(owner) = fields.get_mut("organizationId")
-        && owner.is_string()
-    {
-        *owner = Value::String(organization.to_owned());
+    // The organization column is `organizationId` on some tables and
+    // `organization_id` on others (the project and server tables were
+    // created snake-case): rewrite whichever spelling the row carries,
+    // or the source organization would be inserted as-is and fail its
+    // foreign key on the target.
+    for key in ["organizationId", "organization_id"] {
+        if let Some(owner) = fields.get_mut(key)
+            && owner.is_string()
+        {
+            *owner = Value::String(organization.to_owned());
+        }
     }
     for column in blanks_of(table) {
         fields.insert((*column).to_owned(), Value::Null);
+        // The snake-case spelling too, for the same reason: populate_record
+        // ignores keys the table does not have, so naming both is safe.
+        fields.insert(snake_column(column), Value::Null);
     }
     for value in fields.values_mut() {
         if let Value::String(text) = value
@@ -600,7 +625,12 @@ pub async fn export_bundle(db: &DatabaseConnection, id: &str) -> Result<Bundle, 
         let project = rows_of(&tables, "environment")
             .iter()
             .find(|row| text_of(row, "environmentId") == Some(environment.as_str()))
-            .and_then(|row| text_of(row, "projectId"));
+            // The environment table's project column is `project_id` (its
+            // migration named it through DeriveIden, snake-case), where
+            // the project table's own id is `projectId`: accept either, or
+            // no project is exported and the environment insert fails its
+            // foreign key on the target.
+            .and_then(|row| text_of(row, "projectId").or_else(|| text_of(row, "project_id")));
         if let Some(project) = project {
             projects.insert(project.to_owned());
         }
@@ -1439,6 +1469,21 @@ mod tests {
             assert!(script.contains("oxploy.lockdir"), "{script}");
             assert!(!script.contains("flock -w"), "{script}");
         }
+    }
+
+    #[test]
+    fn prepare_rewrites_either_organization_spelling_and_blanks_snake_columns() {
+        assert_eq!(snake_column("jumpServerId"), "jump_server_id");
+        assert_eq!(
+            snake_column("cloudflareTunnelDnsProviderId"),
+            "cloudflare_tunnel_dns_provider_id"
+        );
+        assert_eq!(snake_column("dockerId"), "docker_id");
+        let mut row =
+            serde_json::json!({"organization_id": "source-org", "jump_server_id": "jump-1"});
+        assert!(prepare("server", &mut row, "target-org").is_ok());
+        assert_eq!(row["organization_id"], serde_json::json!("target-org"));
+        assert_eq!(row["jump_server_id"], serde_json::Value::Null);
     }
 
     #[test]

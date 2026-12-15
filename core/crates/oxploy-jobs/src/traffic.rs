@@ -341,19 +341,16 @@ pub fn with_trusted_ips(
             .and_then(|headers| headers.get(&trusted_key))
             .and_then(proxies_listed);
         if trusted.is_empty() {
-            if !previous.is_empty() && listed.as_deref() == Some(previous) {
-                match point.get_mut(&headers_key) {
-                    Some(serde_yaml::Value::Mapping(headers)) => {
-                        headers.remove(&trusted_key);
-                        changed = true;
-                        // An empty `forwardedHeaders` mapping is not a
-                        // config Traefik takes ("cannot be a standalone
-                        // element"): take the key out with its last entry.
-                        if headers.is_empty() {
-                            point.remove(&headers_key);
-                        }
-                    }
-                    _ => {}
+            if !previous.is_empty() && listed.as_deref() == Some(previous)
+                && let Some(serde_yaml::Value::Mapping(headers)) = point.get_mut(&headers_key)
+            {
+                headers.remove(&trusted_key);
+                changed = true;
+                // An empty `forwardedHeaders` mapping is not a
+                // config Traefik takes ("cannot be a standalone
+                // element"): take the key out with its last entry.
+                if headers.is_empty() {
+                    point.remove(&headers_key);
                 }
             }
             continue;

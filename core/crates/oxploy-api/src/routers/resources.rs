@@ -531,7 +531,7 @@ async fn start(
         }
         Kind::Database(engine) => {
             let item = find_database(&state.db, engine, &resource.id).await?.ok_or_else(missing)?;
-            let (_, body) = database::enqueue_deploy(state, engine, &item, actor).await?;
+            let (_, body) = database::enqueue_deploy(state, engine, &item, actor, None).await?;
             let field = |name: &str| {
                 body.get(name).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
             };

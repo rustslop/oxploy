@@ -1010,15 +1010,15 @@ pub fn generate(
             "collection_interval": format!("{COLLECTION_INTERVAL_SECS}s"),
             "scrapers": { "cpu": {}, "memory": {}, "network": {}, "load": {} }
         },
-        "docker_stats": {
-            "endpoint": "unix:///var/run/docker.sock",
-            "collection_interval": format!("{COLLECTION_INTERVAL_SECS}s")
-        }
+        // No docker_stats receiver: the 0.131.0 receiver pins Docker
+        // API 1.25, which current daemons refuse (minimum 1.40), and a
+        // receiver that cannot start takes the whole collector down
+        // with it. Host metrics still forward; per-container metrics
+        // come from the panel's own sampler and the agent.
     });
     let mut pipelines = serde_json::Map::new();
     if !metrics.is_empty() {
-        pipelines
-            .insert("metrics".to_owned(), pipeline(&["hostmetrics", "docker_stats"], &metrics));
+        pipelines.insert("metrics".to_owned(), pipeline(&["hostmetrics"], &metrics));
     }
     if !logs.is_empty() {
         receivers["filelog"] = json!({

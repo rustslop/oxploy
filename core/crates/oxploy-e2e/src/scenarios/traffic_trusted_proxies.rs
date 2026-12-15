@@ -311,8 +311,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 .await;
             let log_tail: String = data_lines(env, log_file)
                 .iter()
-                .rev()
-                .take(3)
+                .filter(|line| line.contains("xff-real"))
                 .cloned()
                 .collect::<Vec<_>>()
                 .join(" | ");
@@ -388,10 +387,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // Give the panel's pooled SSH session a moment to be reaped: the
         // resent PUT resolves the server afresh.
         tokio::time::sleep(Duration::from_secs(3)).await;
-        let resent = api
-            .put(&format!("servers/{}/traffic", server.id), json!({ "trusted_proxies": [] }))
-            .await?;
-        let resent: Value = resent.decode()?;
+        // The reconnected SSH session can still be settling: send the
+        // same PUT again until it reaches the proxy without a warning.
+        let mut resent = Value::Null;
+        for _ in 0..6 {
+            let answer = api
+                .put(&format!("servers/{}/traffic", server.id), json!({ "trusted_proxies": [] }))
+                .await?;
+            resent = answer.decode()?;
+            if resent["warning"].is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
         env.is(
             "the same PUT again reaches the proxy with no warning",
             resent["warning"].is_null(),

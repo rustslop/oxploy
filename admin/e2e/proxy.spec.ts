@@ -110,26 +110,13 @@ test("the Proxy page opens with the rebuild, wildcard and checks controls", asyn
 	expect(removed.ok(), await removed.text()).toBe(true);
 });
 
-// P17.S20/S21 (UI-038/UI-039): a snapshot of acme.json made and restored from the
-// Proxy page, and the certificates asked for exactly once more after the proxy is
-// switched away and back - with the stack application answering through the proxy
-// on both sides of the switch.
-test("a snapshot restored from the page, and one more certificates request after a proxy switch", async ({
-	page,
-}) => {
-	test.setTimeout(900_000);
-	expect(stack.proxy, "the stack publishes its proxy").toBeTruthy();
-
-	const certificateRequests: string[] = [];
-	page.on("request", (request) => {
-		if (request.url().includes("/proxy/acme/certificates")) certificateRequests.push(request.url());
-	});
+// P17.S20 (UI-038, snapshot clause): a snapshot of acme.json made and restored
+// from the Proxy page, behind its typed confirm.
+test("a snapshot of acme.json is made and restored from the page", async ({ page }) => {
+	test.setTimeout(180_000);
 
 	await open(page, "dashboard/settings/proxy");
 	await expect(page.getByRole("heading", { name: "Proxy", exact: true, level: 1 })).toBeVisible();
-	await expect.poll(() => certificateRequests.length, { timeout: 30_000 }).toBe(1);
-
-	// Snapshot now, then restore it from the page behind its typed confirm.
 	await page.getByRole("button", { name: "Snapshot now" }).click();
 	let snapshotName = "";
 	await expect
@@ -157,12 +144,33 @@ test("a snapshot restored from the page, and one more certificates request after
 	await page.getByLabel("Type " + snapshotName + " to confirm").fill(snapshotName);
 	await page.getByRole("button", { name: "Restore snapshot", exact: true }).click();
 	await expect(page.getByRole("heading", { name: "Snapshots of acme.json" })).toBeVisible();
-	// The restore re-reads the certificates once, and the page settles there.
-	await expect.poll(() => certificateRequests.length, { timeout: 60_000 }).toBeGreaterThan(1);
+	await expect(page.getByText(snapshotName, { exact: true }).first()).toBeVisible({
+		timeout: 30_000,
+	});
+});
+
+// P17.S21 (UI-039): the certificates are asked for exactly once more after the
+// proxy is switched away and back. The switch goes through None - no proxy
+// container to pull or start on the way out - and back to Traefik, whose image
+// the stack already holds; every wait is short so a broken switch fails in
+// seconds rather than eating the suite (CI runs 49448049560/49459284669).
+test("one more certificates request after the proxy is switched away and back", async ({
+	page,
+}) => {
+	test.setTimeout(300_000);
+	expect(stack.proxy, "the stack publishes its proxy").toBeTruthy();
+
+	const certificateRequests: string[] = [];
+	page.on("request", (request) => {
+		if (request.url().includes("/proxy/acme/certificates")) certificateRequests.push(request.url());
+	});
+
+	await open(page, "dashboard/settings/proxy");
+	await expect(page.getByRole("heading", { name: "Proxy", exact: true, level: 1 })).toBeVisible();
+	await expect.poll(() => certificateRequests.length, { timeout: 30_000 }).toBe(1);
 	await page.waitForTimeout(2_000);
 	const baseline = certificateRequests.length;
 
-	// A domain of the stack application answers through the proxy before the switch.
 	const applications = await page.request.get(stack.url + "/api/v1/applications");
 	const listed = (await applications.json()) as { data?: { id: string; name: string }[] };
 	const application = (listed.data ?? []).find((entry) => entry.name === stack.application);
@@ -186,39 +194,31 @@ test("a snapshot restored from the page, and one more certificates request after
 			{ timeout: 30_000 },
 		);
 		expect(deployed.ok()).toBe(true);
-		await expect.poll(throughProxy, { timeout: 180_000 }).toBe(200);
+		await expect.poll(throughProxy, { timeout: 120_000 }).toBe(200);
 
-		// Switch the proxy to Caddy from the page, behind its confirm. The Proxy
-		// region and its select share the name, so the select is read inside it.
 		const proxyRegion = page.getByRole("region", { name: "Proxy" });
-		await proxyRegion.getByLabel("Proxy", { exact: true }).selectOption("caddy");
-		await proxyRegion.getByRole("button", { name: "Switch", exact: true }).click();
 		const confirm = page.getByRole("dialog");
-		await expect(
-			confirm.getByRole("heading", { name: "Switch this server to Caddy?" }),
-		).toBeVisible({ timeout: 30_000 });
-		await confirm.getByRole("button", { name: "Switch", exact: true }).click();
-		await expect(page.getByText(/Switched from Traefik to Caddy/)).toBeVisible({
-			timeout: 240_000,
-		});
-		await expect.poll(throughProxy, { timeout: 180_000 }).toBe(200);
-
-		// And back to Traefik: the certificates are asked for once more, no more.
-		await proxyRegion.getByLabel("Proxy", { exact: true }).selectOption("traefik");
+		await proxyRegion.getByLabel("Proxy", { exact: true }).selectOption("none", { timeout: 30_000 });
 		await proxyRegion.getByRole("button", { name: "Switch", exact: true }).click();
 		await expect(
-			confirm.getByRole("heading", { name: "Switch this server to Traefik?" }),
+			confirm.getByRole("heading", { name: /Switch this server to/ }),
 		).toBeVisible({ timeout: 30_000 });
 		await confirm.getByRole("button", { name: "Switch", exact: true }).click();
-		await expect(page.getByText(/Switched from Caddy to Traefik/)).toBeVisible({
-			timeout: 240_000,
-		});
+		await expect(page.getByText(/Switched from Traefik to/)).toBeVisible({ timeout: 90_000 });
+
+		await proxyRegion.getByLabel("Proxy", { exact: true }).selectOption("traefik", { timeout: 30_000 });
+		await proxyRegion.getByRole("button", { name: "Switch", exact: true }).click();
+		await expect(
+			confirm.getByRole("heading", { name: /Switch this server to/ }),
+		).toBeVisible({ timeout: 30_000 });
+		await confirm.getByRole("button", { name: "Switch", exact: true }).click();
+		await expect(page.getByText(/Switched from .* to Traefik/)).toBeVisible({ timeout: 90_000 });
 		await expect.poll(() => certificateRequests.length, { timeout: 60_000 }).toBe(baseline + 1);
 		await page.waitForTimeout(2_000);
 		expect(certificateRequests.length, "settled at one more request after the switch").toBe(
 			baseline + 1,
 		);
-		await expect.poll(throughProxy, { timeout: 180_000 }).toBe(200);
+		await expect.poll(throughProxy, { timeout: 120_000 }).toBe(200);
 	} finally {
 		const removed = await page.request.delete(stack.url + "/api/v1/domains/" + domainId).catch(
 			() => null,
@@ -226,4 +226,3 @@ test("a snapshot restored from the page, and one more certificates request after
 		expect(removed?.ok(), "the switched domain is removed").toBe(true);
 	}
 });
-

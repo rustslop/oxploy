@@ -496,10 +496,26 @@ async fn libsql_tls(env: &mut Env, api: &ApiClient, environment: &str) -> Result
     let replica_id = deploy_database(env, api, DatabaseKind::Libsql, &replica).await?;
     let done = wait_database_done(env, api, DatabaseKind::Libsql, &replica_id).await;
     env.is("the TLS replica deploy ends done", done, || String::from("it did not end done"));
-    let served = libsql_https(env, "tls-libsql-replica-tls", &ca_b64, "select x from keeps").await;
+    // A replica answers from its own copy once replication lands; give it a few rounds
+    // before calling the read broken, and say what its containers logged when it never does.
+    let mut served =
+        libsql_https(env, "tls-libsql-replica-tls", &ca_b64, "select x from keeps").await;
+    for _ in 0..3 {
+        if served.contains("42") {
+            break;
+        }
+        served = libsql_https(env, "tls-libsql-replica-tls", &ca_b64, "select x from keeps").await;
+    }
     env.is("the replica serves the primary's row over https", served.contains("42"), || {
         served.clone()
     });
+    if !served.contains("42") {
+        let logs = env.container_logs("tls-libsql-replica", 30).await.unwrap_or_default();
+        env.is("the replica container logs (diagnostic)", false, || logs);
+        let listener_logs =
+            env.container_logs("tls-libsql-replica-tls", 20).await.unwrap_or_default();
+        env.is("the replica listener logs (diagnostic)", false, || listener_logs);
+    }
     delete_database(env, api, DatabaseKind::Libsql, &replica_id, "tls-libsql-replica").await?;
     delete_database(env, api, DatabaseKind::Libsql, &id, "tls-libsql").await
 }

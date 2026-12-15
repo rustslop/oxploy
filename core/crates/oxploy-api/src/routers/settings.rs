@@ -3224,8 +3224,8 @@ pub async fn update_server_ip(
     Json(body): Json<UpdateServerIpRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
-    let existing = oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default")
-        .await?;
+    let existing =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
     // Upsert, as `update_settings` does: a fresh install has no
     // settings row yet, and POST /settings/server-ip is how its
     // address is first stored (live on `panel_routes`: it answered

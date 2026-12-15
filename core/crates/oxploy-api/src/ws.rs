@@ -1314,6 +1314,8 @@ pub async fn compose_service_logs_ws(
 /// managed resources; a container that names no server before the upgrade
 /// is checked once its server is found, and the connection then ends with a
 /// close frame. A refusal before the upgrade answers `403` (SRV-020).
+// An extractor per concern: guard, auth, socket, state, headers, peer, path, query.
+#[allow(clippy::too_many_arguments)]
 #[instrument(skip(ws, state, auth, headers))]
 #[utoipa::path(
     get,
@@ -1325,7 +1327,6 @@ pub async fn compose_service_logs_ws(
     responses((status = SWITCHING_PROTOCOLS, description = "The connection upgrades to the Oxploy WebSocket protocol.")),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[allow(clippy::too_many_arguments)] // an extractor per concern: guard, auth, socket, state, headers, peer, path, query
 pub async fn container_terminal_ws(
     ws_guard: WsConnectionGuard,
     auth: AuthUser,

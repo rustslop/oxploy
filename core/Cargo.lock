@@ -4683,12 +4683,15 @@ dependencies = [
 name = "oxploy-domain"
 version = "0.1.4"
 dependencies = [
+ "base64 0.22.1",
  "hex",
+ "hmac 0.12.1",
  "rand 0.9.5",
  "regex",
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tracing",
  "ulid",

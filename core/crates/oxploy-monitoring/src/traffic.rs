@@ -179,8 +179,11 @@ impl TrustedProxy {
     pub fn contains(&self, ip: IpAddr) -> bool {
         match (self.network, ip.to_canonical()) {
             (IpAddr::V4(network), IpAddr::V4(ip)) => {
-                let mask = leading_mask(self.prefix);
-                u128::from(u32::from(network)) & mask == u128::from(u32::from(ip)) & mask
+                // The mask is in the 32 bits of the address: widened to
+                // 128 bits first, every IPv4 address would sit in every
+                // network.
+                let mask = if self.prefix == 0 { 0 } else { u32::MAX << (32 - self.prefix) };
+                u32::from(network) & mask == u32::from(ip) & mask
             }
             (IpAddr::V6(network), IpAddr::V6(ip)) => {
                 let mask = leading_mask(self.prefix);
@@ -228,7 +231,10 @@ pub fn client_of(
     if !is_trusted(peer) {
         return Some(peer);
     }
-    let chain: Vec<IpAddr> = forwarded_for?
+    let Some(forwarded_for) = forwarded_for else {
+        return Some(peer);
+    };
+    let chain: Vec<IpAddr> = forwarded_for
         .rsplit(',')
         .take(MAX_FORWARDED_ENTRIES)
         .filter_map(|entry| entry.trim().parse::<IpAddr>().ok())
@@ -477,11 +483,11 @@ fn whole(value: f64) -> Option<i64> {
 
 /// The instant `seconds` after the epoch.
 fn epoch_of(seconds: f64) -> Option<DateTime<Utc>> {
-    let nanos = whole(seconds * 1_000_000_000.0)?;
-    DateTime::<Utc>::from_timestamp(
-        nanos.div_euclid(1_000_000_000),
-        u32::try_from(nanos.rem_euclid(1_000_000_000)).ok()?,
-    )
+    // Whole seconds and the fraction apart: the nanoseconds of a current
+    // timestamp alone are past what `whole` takes as a count.
+    let secs = whole(seconds.floor())?;
+    let nanos = whole((seconds - seconds.floor()) * 1_000_000_000.0)?;
+    DateTime::<Utc>::from_timestamp(secs, u32::try_from(nanos).ok()?)
 }
 
 /// A duration Caddy writes in seconds, in milliseconds; missing where it is

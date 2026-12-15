@@ -107,7 +107,7 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
             },
             RuntimeEnvVar {
                 name: "OXPLOY_OTEL_COLLECTOR_IMAGE",
-                default: "ghcr.io/open-telemetry/opentelemetry-collector-contrib/\
+                default: "ghcr.io/open-telemetry/opentelemetry-collector-releases/\
                           opentelemetry-collector-contrib:0.131.0",
                 description: "Image the telemetry collector of a server runs from, as a \
                               stand-in on a test bed is (server/telemetry.rs)",

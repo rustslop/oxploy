@@ -31355,6 +31355,110 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetPluginsCallbackByNameConfig`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPluginsCallbackByNameConfigParams {
+        pub name: String,
+    }
+
+    #[doc = "`GET /plugins/callback/{name}/config` GET /plugins/callback/{name}/config"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPluginsCallbackByNameConfig;
+    impl Operation for GetPluginsCallbackByNameConfig {
+        type Params = GetPluginsCallbackByNameConfigParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins/callback/{name}/config";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPluginsCallbackByNameDb`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPluginsCallbackByNameDbParams {
+        pub name: String,
+    }
+
+    #[doc = "`POST /plugins/callback/{name}/db` POST /plugins/callback/{name}/db: declared permissions exist here, but the database callback is not built in this build and says so."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPluginsCallbackByNameDb;
+    impl Operation for PostPluginsCallbackByNameDb {
+        type Params = PostPluginsCallbackByNameDbParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins/callback/{name}/db";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPluginsCallbackByNameLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPluginsCallbackByNameLogParams {
+        pub name: String,
+    }
+
+    #[doc = "`POST /plugins/callback/{name}/log` POST /plugins/callback/{name}/log"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPluginsCallbackByNameLog;
+    impl Operation for PostPluginsCallbackByNameLog {
+        type Params = PostPluginsCallbackByNameLogParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins/callback/{name}/log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPluginsCallbackByNameNotify`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPluginsCallbackByNameNotifyParams {
+        pub name: String,
+    }
+
+    #[doc = "`POST /plugins/callback/{name}/notify` POST /plugins/callback/{name}/notify"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPluginsCallbackByNameNotify;
+    impl Operation for PostPluginsCallbackByNameNotify {
+        type Params = PostPluginsCallbackByNameNotifyParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins/callback/{name}/notify";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetPluginsById`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetPluginsByIdParams {

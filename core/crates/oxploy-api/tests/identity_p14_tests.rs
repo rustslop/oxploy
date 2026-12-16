@@ -520,6 +520,10 @@ const PUBLIC_ROUTES: &[&str] = &[
     "/invitations/{token}",
     "/whitelabel/logo",
     "/whitelabel/favicon",
+    // Mounted by app() only, like /mcp and /metrics: the plugin config
+    // callback refuses an anonymous caller there (401 without the
+    // per-start plugin token), but this sweep drives the inner router.
+    "/plugins/callback/{name}/config",
 ];
 
 #[tokio::test]

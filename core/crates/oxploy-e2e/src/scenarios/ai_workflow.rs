@@ -21,16 +21,8 @@ struct PrState {
 }
 
 async fn fake_pr(State(state): State<PrState>, Json(body): Json<Value>) -> Json<Value> {
-    state
-        .hits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(body);
-    let n = state
-        .hits
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .len();
+    state.hits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(body);
+    let n = state.hits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len();
     Json(json!({
         "pull_request_url": format!("https://fake-git.example/pr/{n}"),
         "number": n,
@@ -96,11 +88,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("transcript has memory_updated", t.contains("\"memory_updated\""), || {
             "no memory_updated".to_owned()
         });
-        let pr_hits = pr_state
-            .hits
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len();
+        let pr_hits = pr_state.hits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len();
         env.is("fake git host received PR request", pr_hits >= 1, || format!("hits={pr_hits}"));
 
         env.section("Run record persists transcript (audit record)");

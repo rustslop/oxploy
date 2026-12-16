@@ -188,7 +188,7 @@ pub fn parse_user_agent(user_agent: &str) -> (String, String, String) {
         "firefox"
     } else if ua.contains("chrome/") || ua.contains("chromium") {
         "chrome"
-    } else if ua.contains("safari/") {
+    } else if ua.contains("safari") {
         "safari"
     } else if ua.contains("bot") || ua.contains("crawler") {
         "bot"

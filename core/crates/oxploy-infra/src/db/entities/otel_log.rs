@@ -3,7 +3,6 @@
 //! See the migration that creates the table (`m20261216_000001`) and
 //! `oxploy_api::routers::observability` / `oxploy_jobs::observability`.
 
-
 use sea_orm::entity::prelude::*;
 
 /// One row.

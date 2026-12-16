@@ -2028,16 +2028,13 @@ pub async fn export_config(
 ) -> Result<Json<ExportResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
     let requested = body.resources.as_ref().filter(|r| !r.is_empty());
-    let entries = match (body.all.unwrap_or(false), requested) {
-        (false, Some(resources)) => {
-            let mut out = Vec::new();
-            for r in resources {
-                out.push(
-                    oxploy_jobs::automation_config::export_entry(
-                        &state.db,
-                        &r.resource_type,
-                        &r.id,
-                    )
+    let entries = if !body.all.unwrap_or(false)
+        && let Some(resources) = requested
+    {
+        let mut out = Vec::new();
+        for r in resources {
+            out.push(
+                oxploy_jobs::automation_config::export_entry(&state.db, &r.resource_type, &r.id)
                     .await
                     .map_err(|e| match e {
                         oxploy_jobs::automation_config::ConfigError::NotFound { .. } => {
@@ -2048,17 +2045,14 @@ pub async fn export_config(
                         }
                         other => ApiError::Internal(other.to_string()),
                     })?,
-                );
-            }
-            out
+            );
         }
-        _ => {
-            let org =
-                body.organization_id.as_deref().filter(|s| !s.is_empty()).map(|id| id.to_owned());
-            oxploy_jobs::automation_config::export_all(&state.db, org.as_deref())
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?
-        }
+        out
+    } else {
+        let org = body.organization_id.as_deref().filter(|s| !s.is_empty()).map(|id| id.to_owned());
+        oxploy_jobs::automation_config::export_all(&state.db, org.as_deref())
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?
     };
     let doc = oxploy_domain::automation::ResourceDocument::new(entries);
     let version = doc.version;

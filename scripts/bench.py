@@ -104,9 +104,10 @@ def newest_deployment(app_id):
 
 def measure_deploys(count, timeout_s):
     """Deploy `count` seeded applications at once; time until all are terminal."""
-    # Twenty parallel deploys each pull nginx:1.29; pull it once first so the
+    # Pull the deployed image and the post-deploy scanner once first so the
     # measurement is not dominated by Docker Hub latency or throttling.
-    subprocess.run(["docker", "pull", "nginx:1.29"], check=True, stdout=subprocess.DEVNULL)
+    for image in ("nginx:1.29", "aquasec/trivy:latest"):
+        subprocess.run(["docker", "pull", image], check=True, stdout=subprocess.DEVNULL)
     chosen = APP_IDS[:count]
     accepted = []
 

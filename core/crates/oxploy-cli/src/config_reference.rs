@@ -179,6 +179,12 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                               settings row is first made (npm_registry router)",
             },
             RuntimeEnvVar {
+                name: "PATH",
+                default: "unset (not passed to plugin child processes)",
+                description: "Process path the panel inherits, passed to plugin child \
+                              processes when set (plugins router)",
+            },
+            RuntimeEnvVar {
                 name: "HOSTNAME",
                 default: "unset (the hostname is read from /etc/hostname)",
                 description: "Hostname of the container the server runs in, read where \

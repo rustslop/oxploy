@@ -7517,11 +7517,9 @@ pub mod operations {
     pub struct PostActivatorByIdByPathParams {
         pub id: String,
         pub path: String,
-        #[serde(rename = "*path")]
-        pub _path: String,
     }
 
-    #[doc = "`POST /activator/{id}/{*path}` Any method on /activator/{id}/{*path}: the activator proxy."]
+    #[doc = "`POST /activator/{id}/{path}` Any method on /activator/{id}/{*path}: the activator proxy."]
     #[derive(Debug, Clone, Copy)]
     pub struct PostActivatorByIdByPath;
     impl Operation for PostActivatorByIdByPath {
@@ -7532,7 +7530,7 @@ pub mod operations {
 
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
-        const PATH: &'static str = "/activator/{id}/{*path}";
+        const PATH: &'static str = "/activator/{id}/{path}";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);

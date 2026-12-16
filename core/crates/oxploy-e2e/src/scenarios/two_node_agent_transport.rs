@@ -38,7 +38,13 @@ async fn play_agent(ws_url: String, token: String, stop_after: usize) -> Result<
         let Some(Ok(Ok(message))) = next.ok() else {
             return Err(format!("the panel sent nothing more after {answered} execs"));
         };
-        let text = message.to_string();
+        let text = match &message {
+            tokio_tungstenite::tungstenite::Message::Text(text) => text.to_string(),
+            tokio_tungstenite::tungstenite::Message::Binary(bytes) => {
+                String::from_utf8_lossy(bytes).into_owned()
+            }
+            _ => continue,
+        };
         let frame: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if frame.get("kind").and_then(Value::as_str) == Some("exec") {
             let id = frame.get("id").and_then(Value::as_str).unwrap_or_default();

@@ -32,6 +32,7 @@ pub mod app_rollback;
 pub mod app_stop_start_delete;
 pub mod app_zip_upload;
 pub mod attack_mode;
+pub mod automation_schedules;
 pub mod backup_engines;
 pub mod backup_history;
 pub mod backup_options;
@@ -1091,6 +1092,11 @@ pub fn all() -> Vec<Scenario> {
             general_webhooks::run,
         ),
         Scenario::runnable(
+            "automation_schedules",
+            "A plain-English schedule is accepted, a bad one is 422, and a due schedule fires on the real running stack",
+            automation_schedules::run,
+        ),
+        Scenario::runnable(
             "schedule_history",
             "A schedule fired by its cron leaves a row with its output at GET /schedules/{id}/executions",
             schedule_history::run,
@@ -1466,6 +1472,7 @@ mod tests {
         expected.push("resource_sync");
         expected.push("repo_resource");
         expected.push("general_webhooks");
+        expected.push("automation_schedules");
         expected.push("schedule_history");
         expected.push("log_drains");
         expected.push("telemetry_provider");

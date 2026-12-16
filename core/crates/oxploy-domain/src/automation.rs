@@ -301,7 +301,8 @@ pub fn compute_diff(
     diff
 }
 
-/// The fields on which `desired` and `current` disagree, treating a
+/// The managed fields (those `desired` carries) on which it and
+/// `current` disagree, treating a
 /// secret reference as equal to any stored secret (see
 /// [`compute_diff`]).
 #[must_use]
@@ -309,9 +310,12 @@ pub fn changed_fields(
     desired: &BTreeMap<String, serde_json::Value>,
     current: &BTreeMap<String, serde_json::Value>,
 ) -> Vec<String> {
+    // Only the fields the desired document carries are managed: a
+    // field it does not mention keeps whatever the panel holds, so
+    // applying a partial document makes the next diff empty instead
+    // of proposing the same update forever.
     let mut keys: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     keys.extend(desired.keys().map(String::as_str));
-    keys.extend(current.keys().map(String::as_str));
     keys.into_iter()
         .filter(|field| {
             let d = desired.get(*field);

@@ -27,6 +27,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "timeout_secs": 120,
             "memory_limit": "256m",
             "cpu_limit": "0.5",
+            // Host networking reaches a panel bound to loopback (the e2e
+            // stack). The runner rewrites host.docker.internal to 127.0.0.1
+            // for host-network containers.
+            "network": "host",
         })).await?;
         let created: Value = created.decode()?;
         let id = env.need(

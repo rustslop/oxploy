@@ -1148,7 +1148,14 @@ async fn run_in_container(
             nano_cpus: Some(nano_cpus),
             pids_limit: Some(128),
             auto_remove: Some(false),
-            extra_hosts: Some(vec!["host.docker.internal:host-gateway".to_owned()]),
+            // host-gateway resolves host.docker.internal on bridge networks;
+            // host network mode does not support extra_hosts (and does not
+            // need it, the host's loopback is directly reachable).
+            extra_hosts: if action.network.trim() == "host" {
+                None
+            } else {
+                Some(vec!["host.docker.internal:host-gateway".to_owned()])
+            },
             ..Default::default()
         }),
         ..Default::default()

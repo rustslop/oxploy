@@ -1307,13 +1307,15 @@ async fn join_server_networks(
     }
 }
 
-/// Candidate ids of the container this server runs in, best first: the
-/// hostname Docker gives a container it was told none (the start of its
-/// id), then the 64-hex ids its cgroup path (`/docker/<64 hex>` on v1,
-/// `.../docker-<64 hex>.scope` on v2) and its mount table (the hostname
-/// file is a bind mount out of `/docker/containers/<64 hex>/`) carry.
-/// The mount table also names other containers' and layers' ids, so a
-/// candidate is only believed once the daemon inspects it.
+/// Candidate ids of the container this server runs in, best first.
+///
+/// The hostname Docker gives a container it was told none (the start
+/// of its id) first, then the 64-hex ids its cgroup path
+/// (`/docker/<64 hex>` on v1, `.../docker-<64 hex>.scope` on v2) and
+/// its mount table (the hostname file is a bind mount out of
+/// `/docker/containers/<64 hex>/`) carry. The mount table also names
+/// other containers' and layers' ids, so a candidate is only believed
+/// once the daemon inspects it.
 #[must_use]
 pub fn own_container_candidates() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -1365,11 +1367,12 @@ async fn own_container_by_hostname(docker: &oxploy_infra::docker::DockerClient) 
     None
 }
 
-/// Attach the container this server runs in to the shared network as
-/// [`PANEL_UPSTREAM`], so the proxy reaches the panel (DOM-015). A container
-/// already on the network under that alias is left as it is; one on it
-/// without the alias (the usual compose case) is reconnected under the
-/// alias, which the proxy's hooks resolve the panel by.
+/// Attach this server's container to the shared network as [`PANEL_UPSTREAM`].
+///
+/// So the proxy reaches the panel (DOM-015). A container already on
+/// the network under that alias is left as it is; one on it without
+/// the alias (the usual compose case) is reconnected under the alias,
+/// which the proxy's hooks resolve the panel by.
 ///
 /// # Errors
 ///

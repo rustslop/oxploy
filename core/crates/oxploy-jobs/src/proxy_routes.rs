@@ -1307,30 +1307,41 @@ async fn join_server_networks(
     }
 }
 
-/// The id of the container this server runs in: the hostname Docker gives a
-/// container it was told none, which is the start of its id. `None` when the
-/// hostname is something else, as a custom one is.
+/// Candidate ids of the container this server runs in, best first: the
+/// hostname Docker gives a container it was told none (the start of its
+/// id), then the 64-hex ids its cgroup path (`/docker/<64 hex>` on v1,
+/// `.../docker-<64 hex>.scope` on v2) and its mount table (the hostname
+/// file is a bind mount out of `/docker/containers/<64 hex>/`) carry.
+/// The mount table also names other containers' and layers' ids, so a
+/// candidate is only believed once the daemon inspects it.
 #[must_use]
-pub fn own_container_id() -> Option<String> {
+pub fn own_container_candidates() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
     let hostname = std::fs::read_to_string("/etc/hostname")
         .map_or_else(|_| String::new(), |file| file.trim().to_owned());
     if hostname.len() == 12 && hostname.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Some(hostname);
+        out.push(hostname);
     }
-    // A container whose hostname was set to something else (a compose
-    // service name, say) still carries its full id in its cgroup path:
-    // `/docker/<64 hex>` (v1) or `.../docker-<64 hex>.scope` (v2); and
-    // its hostname file is a bind mount out of
-    // `/docker/containers/<64 hex>/` in the mount table.
     for path in ["/proc/self/cgroup", "/proc/1/cgroup", "/proc/self/mountinfo"] {
         let Ok(text) = std::fs::read_to_string(path) else { continue };
         for token in text.split(|c: char| !c.is_ascii_hexdigit()) {
             if token.len() >= 64 {
-                return Some(token[..64].to_owned());
+                let candidate = token[..64].to_owned();
+                if !out.contains(&candidate) {
+                    out.push(candidate);
+                }
             }
         }
     }
-    None
+    out.truncate(24);
+    out
+}
+
+/// The first candidate id of the container this server runs in, without
+/// checking it against the daemon.
+#[must_use]
+pub fn own_container_id() -> Option<String> {
+    own_container_candidates().into_iter().next()
 }
 
 /// The container this server runs in, found by hostname when neither the
@@ -1367,17 +1378,28 @@ async fn own_container_by_hostname(docker: &oxploy_infra::docker::DockerClient) 
 pub async fn attach_panel_container(
     docker: &oxploy_infra::docker::DockerClient,
 ) -> Result<(), InfraError> {
-    let mut id = own_container_id();
-    if id.is_none() {
-        id = own_container_by_hostname(docker).await;
+    // The first candidate the daemon can inspect wins: a mount table
+    // also names ids that are not this container (another container's,
+    // a layer's), and only the daemon can tell them apart.
+    let mut found: Option<(String, bollard::models::ContainerInspectResponse)> = None;
+    for candidate in own_container_candidates() {
+        if let Ok(inspect) = docker.inspect_container(&candidate).await {
+            found = Some((candidate, inspect));
+            break;
+        }
     }
-    let Some(id) = id else {
+    if found.is_none()
+        && let Some(id) = own_container_by_hostname(docker).await
+        && let Ok(inspect) = docker.inspect_container(&id).await
+    {
+        found = Some((id, inspect));
+    }
+    let Some((id, inspect)) = found else {
         return Err(InfraError::OperationFailed(
-            "the panel could not tell its own container: neither its hostname nor its cgroup names a container id"
+            "the panel could not tell its own container: no candidate id resolves and no container carries its hostname"
                 .to_owned(),
         ));
     };
-    let inspect = docker.inspect_container(&id).await?;
     let endpoint = inspect
         .network_settings
         .as_ref()

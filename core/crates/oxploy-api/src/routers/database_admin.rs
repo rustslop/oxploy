@@ -156,21 +156,15 @@ fn create_database_statements(family: Family, name: &str, owner: &str) -> Vec<St
 
 /// The statements that drop the logical database `name`.
 fn drop_database_statements(family: Family, name: &str) -> Vec<Statement> {
-    let name = family.quote(name);
+    let quoted = family.quote(name);
     let database = family.maintenance();
     match family {
-        // The sessions on it are ended first: a database with a session on it cannot be dropped.
-        Family::Postgres => vec![
-            Statement {
-                database: database.clone(),
-                sql: format!(
-                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = {name} \
-                     AND pid <> pg_backend_pid()"
-                ),
-            },
-            Statement { database, sql: format!("DROP DATABASE {name}") },
-        ],
-        Family::Sql => vec![Statement { database, sql: format!("DROP DATABASE {name}") }],
+        // FORCE ends the sessions on it and drops it in one statement: ending them
+        // first and dropping after races the terminations still in flight.
+        Family::Postgres => {
+            vec![Statement { database, sql: format!("DROP DATABASE {quoted} WITH (FORCE)") }]
+        }
+        Family::Sql => vec![Statement { database, sql: format!("DROP DATABASE {quoted}") }],
     }
 }
 
@@ -844,7 +838,19 @@ pub async fn drop_user<S: EngineStore>(
             "{name} is the user of this service: change its password instead"
         )));
     }
-    admin.run(&[drop_user_statements(family, &name)]).await?;
+    // A role PostgreSQL will not drop while it holds grants or owned objects in any
+    // database: DROP OWNED BY removes both, database by database, before the role goes.
+    let mut statements = Vec::new();
+    if matches!(family, Family::Postgres) {
+        for database in admin.database_names().await? {
+            statements.push(Statement {
+                database: database.into(),
+                sql: format!("DROP OWNED BY {}", family.quote(&name)),
+            });
+        }
+    }
+    statements.push(drop_user_statements(family, &name));
+    admin.run(&statements).await?;
     tracing::info!(container = %item.app_name, engine = engine.slug(), "a user was dropped");
     Ok(Json(serde_json::json!({"ok": true})))
 }

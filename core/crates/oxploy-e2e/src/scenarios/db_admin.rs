@@ -210,6 +210,24 @@ async fn one_engine(
         String::from("the per-database dump landed in the database of the row")
     });
 
+    // The granted user, holding privileges and her own table in otherdb, is dropped:
+    // the server releases her grants and objects with the role.
+    let dropped = api.drop_database_user(kind, &id, ALICE).await?;
+    env.eq(&format!("{slug}: the granted user is dropped"), &dropped.code(), &200);
+    let gone = query_as(env, kind, name, ALICE, ALICE_PASSWORD, "otherdb", "select 1").await;
+    env.is(&format!("{slug}: the dropped user reaches nothing"), gone.is_err(), || {
+        String::from("the dropped user still answered in otherdb")
+    });
+
+    let dropped_db = api.drop_logical_database(kind, &id, "otherdb").await?;
+    env.eq(&format!("{slug}: the logical database is dropped"), &dropped_db.code(), &200);
+    let listed = api.list_logical_databases(kind, &id).await?;
+    env.is(
+        &format!("{slug}: the dropped database is no longer listed"),
+        listed.code() == 200 && !listed.body.contains("otherdb"),
+        || listed.problem(),
+    );
+
     delete_database(env, api, kind, &id, name).await
 }
 

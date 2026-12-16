@@ -1661,6 +1661,28 @@ pub async fn daemon_version(docker: &Docker) -> Result<String, E2eError> {
 /// Start a throwaway registry (`registry:2`) on `docker`, published on all
 /// interfaces.
 ///
+/// The gateway address of the host daemon's default bridge network: what a
+/// container inside a sibling container's daemon (the DinD host) reaches a
+/// service on the runner host at (`RegistryRef::gateway`, the OIDC issuer).
+///
+/// # Errors
+///
+/// When the daemon reports no bridge network, or one that names no gateway.
+pub async fn bridge_gateway(docker: &Docker) -> Result<String, E2eError> {
+    let networks =
+        docker.list_networks(Some(ListNetworksOptionsBuilder::default().build())).await?;
+    let bridge = networks.iter().find(|network| network.name.as_deref() == Some("bridge"));
+    let gateway = bridge
+        .and_then(|network| network.id.as_deref())
+        .ok_or_else(|| E2eError::Other("the host daemon reports no bridge network".to_owned()))?;
+    let inspected = docker.inspect_network(gateway, None::<InspectNetworkOptions>).await?;
+    inspected
+        .ipam
+        .and_then(|ipam| ipam.config)
+        .and_then(|configs| configs.into_iter().find_map(|config| config.gateway))
+        .ok_or_else(|| E2eError::Other("the bridge network names no gateway".to_owned()))
+}
+
 /// Says its published port and the default bridge's gateway address: the
 /// loopback port for a process on this host, the gateway for a daemon in
 /// a sibling container (the DinD host pushing to it).
@@ -1692,18 +1714,7 @@ pub async fn start_registry(docker: &Docker, run_id: &str) -> Result<(u16, Strin
         .await?;
     let settings = network_settings(docker, &created.id).await?;
     let port = published_port(&settings, 5000).map_or(0, |addr| addr.port());
-    let networks =
-        docker.list_networks(Some(ListNetworksOptionsBuilder::default().build())).await?;
-    let bridge = networks.iter().find(|network| network.name.as_deref() == Some("bridge"));
-    let gateway = bridge
-        .and_then(|network| network.id.as_deref())
-        .ok_or_else(|| E2eError::Other("the host daemon reports no bridge network".to_owned()))?;
-    let inspected = docker.inspect_network(gateway, None::<InspectNetworkOptions>).await?;
-    let gateway_ip = inspected
-        .ipam
-        .and_then(|ipam| ipam.config)
-        .and_then(|configs| configs.into_iter().find_map(|config| config.gateway))
-        .ok_or_else(|| E2eError::Other("the bridge network names no gateway".to_owned()))?;
+    let gateway_ip = bridge_gateway(docker).await?;
     Ok((port, gateway_ip))
 }
 

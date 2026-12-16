@@ -264,3 +264,68 @@ test("the Compose page lists its own backups alone", async ({ page }) => {
 	await expect(page.getByText("0 3 * * *", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByText("0 4 * * *", { exact: true }).first()).toBeHidden();
 });
+// P17.S04 (UI-009): the per-service Start, Stop and Restart controls of the
+// Services tab run against the deployed stack, and the page says what each of
+// them did. The stack compose is deployed first, since a service of a stack
+// that was never deployed has nothing to start.
+test("the services tab starts, stops and restarts a service of the deployed stack", async ({
+	page,
+}) => {
+	test.setTimeout(300_000);
+
+	const composes = await page.request.get(`${stack.url}/api/v1/compose`, { timeout: 30_000 });
+	const composeBody = (await composes.json()) as
+		| { data?: { id: string; name: string }[] }
+		| { id: string; name: string }[];
+	const composeRows = Array.isArray(composeBody) ? composeBody : (composeBody.data ?? []);
+	const compose = composeRows.find((row) => row.name === stack.compose);
+	expect(compose, "the stack's compose is listed").toBeTruthy();
+	const composeId = compose!.id;
+
+	const deployed = await page.request.post(`${stack.url}/api/v1/compose/${composeId}/deploy`, {
+		timeout: 30_000,
+	});
+	expect(deployed.ok(), await deployed.text()).toBe(true);
+	const statusOf = async () => {
+		const answer = await page.request
+			.get(`${stack.url}/api/v1/deployments/compose/${composeId}`, { timeout: 10_000 })
+			.catch(() => null);
+		const body = (await answer?.json().catch(() => null)) as
+			| { status?: string }[]
+			| { data?: { status?: string }[] }
+			| null;
+		const rows = Array.isArray(body) ? body : (body?.data ?? []);
+		return rows[0]?.status ?? "";
+	};
+	await expect.poll(statusOf, { timeout: 180_000 }).toBe("done");
+
+	await openService(page, stack.compose);
+	await page.getByRole("tab", { name: "Services", exact: true }).click({ timeout: 30_000 });
+	// The table lists the services the compose file names, here the one `web`.
+	await expect(page.getByRole("cell", { name: "web", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+
+	// A click that lands while another action is still running is refused; the
+	// status of the one that ran is what the page reports.
+	const clickUntil = async (label: string, done: RegExp) => {
+		await expect
+			.poll(
+				async () => {
+					if (await page.getByText(done).isVisible().catch(() => false)) return true;
+					await page
+						.getByRole("button", { name: `${label} web`, exact: true })
+						.click({ timeout: 5_000 })
+						.catch(() => {});
+					await page.waitForTimeout(2_000);
+					return false;
+				},
+				{ timeout: 120_000 },
+			)
+			.toBe(true);
+	};
+	await clickUntil("Stop", /web stopped\./);
+	await clickUntil("Start", /web started\./);
+	await clickUntil("Restart", /web restarted\./);
+	await expect(page.getByRole("alert")).toHaveCount(0);
+});

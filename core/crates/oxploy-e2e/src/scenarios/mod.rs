@@ -1273,6 +1273,11 @@ mod tests {
         expected.push("access_log_toggle");
         expected.push("container_cpu_usage");
         expected.push("proxy_switch_traffic");
+        expected.push("db_browser_sql");
+        expected.push("db_browser_nosql");
+        expected.push("npm_registry");
+        expected.push("image_scan");
+        expected.push("plugin_sample");
         expected.push("traffic_trusted_proxies");
         assert_eq!(names, expected);
         for scenario in &all {

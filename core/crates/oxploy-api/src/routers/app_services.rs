@@ -228,10 +228,10 @@ async fn authenticate_service(
         .await?
         .ok_or(ApiError::Unauthorized)?;
     let mut candidates: Vec<String> = Vec::new();
-    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        if let Some(k) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
-            candidates.push(k.trim().to_owned());
-        }
+    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        && let Some(k) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer "))
+    {
+        candidates.push(k.trim().to_owned());
     }
     for name in ["x-oxploy-service-key", "x-service-key", "x-api-key"] {
         if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
@@ -359,10 +359,10 @@ pub async fn update_settings(
     if let Some(v) = body.blob_access_key_id {
         active.blob_access_key_id = Set(v.trim().to_owned());
     }
-    if let Some(v) = body.blob_secret_key {
-        if !v.is_empty() {
-            active.blob_secret_key_encrypted = Set(encrypt_secret(&state, &v)?);
-        }
+    if let Some(v) = body.blob_secret_key
+        && !v.is_empty()
+    {
+        active.blob_secret_key_encrypted = Set(encrypt_secret(&state, &v)?);
     }
     if let Some(v) = body.blob_prefix {
         active.blob_prefix = Set(v.trim().trim_matches('/').to_owned());
@@ -393,10 +393,10 @@ pub async fn update_settings(
     if let Some(v) = body.smtp_username {
         active.smtp_username = Set(v.trim().to_owned());
     }
-    if let Some(v) = body.smtp_password {
-        if !v.is_empty() {
-            active.smtp_password_encrypted = Set(encrypt_secret(&state, &v)?);
-        }
+    if let Some(v) = body.smtp_password
+        && !v.is_empty()
+    {
+        active.smtp_password_encrypted = Set(encrypt_secret(&state, &v)?);
     }
     if let Some(v) = body.smtp_use_tls {
         active.smtp_use_tls = Set(v);
@@ -407,10 +407,10 @@ pub async fn update_settings(
     if let Some(v) = body.ses_access_key_id {
         active.ses_access_key_id = Set(v.trim().to_owned());
     }
-    if let Some(v) = body.ses_secret_key {
-        if !v.is_empty() {
-            active.ses_secret_key_encrypted = Set(encrypt_secret(&state, &v)?);
-        }
+    if let Some(v) = body.ses_secret_key
+        && !v.is_empty()
+    {
+        active.ses_secret_key_encrypted = Set(encrypt_secret(&state, &v)?);
     }
     if let Some(v) = body.from_email {
         let t = v.trim().to_owned();
@@ -436,12 +436,13 @@ pub async fn update_settings(
         active.tracking_enabled = Set(v);
     }
 
-    let mut fresh_token: Option<String> = None;
-    if body.rotate_token == Some(true) {
+    let fresh_token = if body.rotate_token == Some(true) {
         let token = svc::new_service_token();
         active.service_token_hash = Set(svc::sha256_hex(&token));
-        fresh_token = Some(token);
-    }
+        Some(token)
+    } else {
+        None
+    };
     active.updated_at = Set(now());
     let row = active.update(&state.db).await?;
     Ok(Json(settings_view(&row, fresh_token.as_deref())))
@@ -608,7 +609,7 @@ async fn send_email_inner(
     let from_mb: Mailbox = if from_name.is_empty() {
         from_email.parse().map_err(|e| refused("from", format!("invalid from: {e}")))?
     } else {
-        format!("{} <{}>", from_name, from_email)
+        format!("{from_name} <{from_email}>")
             .parse()
             .map_err(|e| refused("from", format!("invalid from: {e}")))?
     };
@@ -617,10 +618,11 @@ async fn send_email_inner(
         "<{}.{}@{}>",
         msg_id,
         Ulid::new(),
-        row.email_domain
-            .is_empty()
-            .then(|| "localhost".to_owned())
-            .unwrap_or_else(|| row.email_domain.clone())
+        if row.email_domain.is_empty() {
+            "localhost".to_owned()
+        } else {
+            row.email_domain.clone()
+        }
     );
 
     let plain_body = if body.text.is_empty() { body.html.clone() } else { body.text.clone() };
@@ -638,7 +640,13 @@ async fn send_email_inner(
         Message::builder().from(from_mb).to(to_mb).subject(body.subject.clone()).date_now();
 
     // add Message-ID header
-    let built = if !html_body.is_empty() {
+    let built = if html_body.is_empty() {
+        builder = builder
+            .message_id(Some(rfc822_msg_id.trim_matches(|c| c == '<' || c == '>').to_owned()));
+        builder
+            .body(plain_body.clone())
+            .map_err(|e| ApiError::Internal(format!("build email failed: {e}")))?
+    } else {
         builder = builder
             .message_id(Some(rfc822_msg_id.trim_matches(|c| c == '<' || c == '>').to_owned()));
         builder
@@ -648,12 +656,6 @@ async fn send_email_inner(
                     .singlepart(SinglePart::html(html_body.clone())),
             )
             .map_err(|e| ApiError::Internal(format!("build email failed: {e}")))?
-    } else {
-        builder = builder
-            .message_id(Some(rfc822_msg_id.trim_matches(|c| c == '<' || c == '>').to_owned()));
-        builder
-            .body(plain_body.clone())
-            .map_err(|e| ApiError::Internal(format!("build email failed: {e}")))?
     };
 
     // DKIM signing (best-effort when configured)
@@ -662,9 +664,9 @@ async fn send_email_inner(
         && !row.dkim_selector.is_empty()
         && !row.email_domain.is_empty()
     {
-        let pem = decrypt_secret(&state, &row.dkim_private_key_encrypted)?;
+        let pem = decrypt_secret(state, &row.dkim_private_key_encrypted)?;
         // Sign using the canonicalized body we sent
-        let sign_body = if !html_body.is_empty() { html_body.clone() } else { plain_body.clone() };
+        let sign_body = if html_body.is_empty() { plain_body.clone() } else { html_body.clone() };
         match sign_dkim(
             &pem,
             &row.dkim_selector,
@@ -676,12 +678,8 @@ async fn send_email_inner(
         ) {
             Ok(sig_header) => {
                 // Prepend DKIM-Signature header to the raw message
-                let mut with_dkim = format!(
-                    "DKIM-Signature: {}
-",
-                    sig_header
-                )
-                .into_bytes();
+                let mut with_dkim = format!("DKIM-Signature: {sig_header}
+").into_bytes();
                 with_dkim.extend_from_slice(&final_bytes);
                 final_bytes = with_dkim;
             }
@@ -696,7 +694,7 @@ async fn send_email_inner(
         .unwrap_or(svc::EmailProvider::Smtp)
     {
         svc::EmailProvider::Smtp => {
-            send_via_smtp(row, &state, &from_email, &to, &final_bytes).await
+            send_via_smtp(row, state, &from_email, &to, &final_bytes).await
         }
         svc::EmailProvider::Ses => {
             // SES creds configured: SES API sending is not wired in this build; return a clear error.
@@ -754,7 +752,7 @@ async fn send_via_smtp(
     } else {
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&row.smtp_host)
     };
-    builder = builder.port(row.smtp_port as u16);
+    builder = builder.port(u16::try_from(row.smtp_port).unwrap_or(587));
     if !row.smtp_username.is_empty() {
         let password = if row.smtp_password_encrypted.is_empty() {
             String::new()

@@ -2485,6 +2485,9 @@ pub mod schemas {
         #[doc = "A newer image exists for an application that checks for one (NTF-027)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub image_update_available: Option<bool>,
+        #[doc = "An application-observability alarm fired or resolved (APM-015)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub observability_alarm: Option<bool>,
         #[doc = "The proxy of a server stopped answering and the watchdog restarted it (PRX-019)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub proxy_down: Option<bool>,
@@ -6444,6 +6447,9 @@ pub mod schemas {
         pub name: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub notification_type: Option<String>,
+        #[doc = "An application-observability alarm fired or resolved (APM-015)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub observability_alarm: Option<bool>,
         #[doc = "The proxy of a server stopped answering and the watchdog restarted it (PRX-019)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub proxy_down: Option<bool>,
@@ -7826,6 +7832,58 @@ pub mod operations {
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             let _ = body;
             Ok(())
+        }
+    }
+
+    /// The path parameters of `PostApiBySidEnvelope`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApiBySidEnvelopeParams {
+        pub sid: String,
+    }
+
+    #[doc = "`POST /api/{sid}/envelope/` `POST /api/{sid}/envelope/`: the canonical Sentry envelope path an unmodified SDK builds from a DSN (`http://key@host/api/v1/api/{sid}`). Same handler, DSN-shaped route."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostApiBySidEnvelope;
+    impl Operation for PostApiBySidEnvelope {
+        type Params = PostApiBySidEnvelopeParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/api/{sid}/envelope/";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostApiBySidStore`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApiBySidStoreParams {
+        pub sid: String,
+    }
+
+    #[doc = "`POST /api/{sid}/store/` `POST /api/{sid}/store/`: the canonical Sentry store path from a DSN."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostApiBySidStore;
+    impl Operation for PostApiBySidStore {
+        type Params = PostApiBySidStoreParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/api/{sid}/store/";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
         }
     }
 
@@ -20256,6 +20314,269 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetIngestBySidAnalyticsJs`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetIngestBySidAnalyticsJsParams {
+        pub sid: String,
+    }
+
+    #[doc = "`GET /ingest/{sid}/analytics.js` `GET /ingest/{sid}/analytics.js?key=…`: the embeddable script."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetIngestBySidAnalyticsJs;
+    impl Operation for GetIngestBySidAnalyticsJs {
+        type Params = GetIngestBySidAnalyticsJsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/ingest/{sid}/analytics.js";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostIngestBySidAnalyticsCollect`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostIngestBySidAnalyticsCollectParams {
+        pub sid: String,
+    }
+
+    #[doc = "`POST /ingest/{sid}/analytics/collect` `POST /ingest/{sid}/analytics/collect`: one pageview, custom event or performance entry from the script."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostIngestBySidAnalyticsCollect;
+    impl Operation for PostIngestBySidAnalyticsCollect {
+        type Params = PostIngestBySidAnalyticsCollectParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/ingest/{sid}/analytics/collect";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostIngestBySidCronBySlug`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostIngestBySidCronBySlugParams {
+        pub sid: String,
+        pub slug: String,
+    }
+
+    #[doc = "`POST /ingest/{sid}/cron/{slug}` `POST /ingest/{sid}/cron/{slug}`: a cron job's check-in."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostIngestBySidCronBySlug;
+    impl Operation for PostIngestBySidCronBySlug {
+        type Params = PostIngestBySidCronBySlugParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/ingest/{sid}/cron/{slug}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostIngestBySidEnvelope`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostIngestBySidEnvelopeParams {
+        pub sid: String,
+    }
+
+    #[doc = "`POST /ingest/{sid}/envelope` `POST /ingest/{sid}/envelope`: the Sentry envelope endpoint an unmodified Sentry SDK posts to."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostIngestBySidEnvelope;
+    impl Operation for PostIngestBySidEnvelope {
+        type Params = PostIngestBySidEnvelopeParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/ingest/{sid}/envelope";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostIngestBySidLogs`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostIngestBySidLogsParams {
+        pub sid: String,
+    }
+
+    #[doc = "`POST /ingest/{sid}/logs` `POST /ingest/{sid}/logs`: agent log lines (the Fluent Bit / agent push shape), redacted at ingest and kept for central search."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostIngestBySidLogs;
+    impl Operation for PostIngestBySidLogs {
+        type Params = PostIngestBySidLogsParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/ingest/{sid}/logs";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostIngestBySidReplay`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostIngestBySidReplayParams {
+        pub sid: String,
+    }
+
+    #[doc = "`POST /ingest/{sid}/replay` `POST /ingest/{sid}/replay`: one segment of masked-at-ingest replay events. Capped in bytes and events; retention deletes old sessions."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostIngestBySidReplay;
+    impl Operation for PostIngestBySidReplay {
+        type Params = PostIngestBySidReplayParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/ingest/{sid}/replay";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostIngestBySidRequestLogs`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostIngestBySidRequestLogsParams {
+        pub sid: String,
+    }
+
+    #[doc = "`POST /ingest/{sid}/request-logs` `POST /ingest/{sid}/request-logs`: proxy request lines pushed by the proxy/agent, normalised to routes for the request report."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostIngestBySidRequestLogs;
+    impl Operation for PostIngestBySidRequestLogs {
+        type Params = PostIngestBySidRequestLogsParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/ingest/{sid}/request-logs";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostIngestBySidRevenueByProvider`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostIngestBySidRevenueByProviderParams {
+        pub sid: String,
+        pub provider: String,
+    }
+
+    #[doc = "`POST /ingest/{sid}/revenue/{provider}` `POST /ingest/{sid}/revenue/{provider}`: a payment-provider webhook."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostIngestBySidRevenueByProvider;
+    impl Operation for PostIngestBySidRevenueByProvider {
+        type Params = PostIngestBySidRevenueByProviderParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/ingest/{sid}/revenue/{provider}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostIngestBySidStore`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostIngestBySidStoreParams {
+        pub sid: String,
+    }
+
+    #[doc = "`POST /ingest/{sid}/store` `POST /ingest/{sid}/store`: the legacy Sentry store endpoint (one JSON event)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostIngestBySidStore;
+    impl Operation for PostIngestBySidStore {
+        type Params = PostIngestBySidStoreParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/ingest/{sid}/store";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostIngestBySidV1BySignal`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostIngestBySidV1BySignalParams {
+        pub sid: String,
+        pub signal: String,
+    }
+
+    #[doc = "`POST /ingest/{sid}/v1/{signal}` `POST /ingest/{sid}/v1/{signal}`: OTLP/HTTP ingest for traces, metrics and logs, in JSON or protobuf as the SDK sends it."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostIngestBySidV1BySignal;
+    impl Operation for PostIngestBySidV1BySignal {
+        type Params = PostIngestBySidV1BySignalParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/ingest/{sid}/v1/{signal}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetInvitationsByToken`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetInvitationsByTokenParams {
@@ -30645,6 +30966,905 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetProjectsByIdObservability`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability` `GET /projects/{id}/observability`: the project's settings, making a disabled row with a fresh key where none exists (the key is returned this once)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservability;
+    impl Operation for GetProjectsByIdObservability {
+        type Params = GetProjectsByIdObservabilityParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PutProjectsByIdObservability`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PutProjectsByIdObservabilityParams {
+        pub id: String,
+    }
+
+    #[doc = "`PUT /projects/{id}/observability` `PUT /projects/{id}/observability`: turn signals on or off, set budget and retention, rotate the ingest key, set the revenue secret."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PutProjectsByIdObservability;
+    impl Operation for PutProjectsByIdObservability {
+        type Params = PutProjectsByIdObservabilityParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Put;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityAlarms`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityAlarmsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/alarms` `GET /projects/{id}/observability/alarms`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityAlarms;
+    impl Operation for GetProjectsByIdObservabilityAlarms {
+        type Params = GetProjectsByIdObservabilityAlarmsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/alarms";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdObservabilityAlarmsByAidSilence`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdObservabilityAlarmsByAidSilenceParams {
+        pub id: String,
+        pub aid: String,
+    }
+
+    #[doc = "`POST /projects/{id}/observability/alarms/{aid}/silence` `POST /projects/{id}/observability/alarms/{aid}/silence`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdObservabilityAlarmsByAidSilence;
+    impl Operation for PostProjectsByIdObservabilityAlarmsByAidSilence {
+        type Params = PostProjectsByIdObservabilityAlarmsByAidSilenceParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/alarms/{aid}/silence";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityAnalytics`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityAnalyticsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/analytics` `GET /projects/{id}/observability/analytics`: summary (visitors, pages, sources, events; bots excluded when filtering is on), a funnel over ordered steps, or Core Web Vitals (performance)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityAnalytics;
+    impl Operation for GetProjectsByIdObservabilityAnalytics {
+        type Params = GetProjectsByIdObservabilityAnalyticsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/analytics";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityCronMonitors`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityCronMonitorsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/cron-monitors` `GET /projects/{id}/observability/cron-monitors`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityCronMonitors;
+    impl Operation for GetProjectsByIdObservabilityCronMonitors {
+        type Params = GetProjectsByIdObservabilityCronMonitorsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/cron-monitors";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdObservabilityCronMonitors`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdObservabilityCronMonitorsParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/observability/cron-monitors` `POST /projects/{id}/observability/cron-monitors`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdObservabilityCronMonitors;
+    impl Operation for PostProjectsByIdObservabilityCronMonitors {
+        type Params = PostProjectsByIdObservabilityCronMonitorsParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/cron-monitors";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteProjectsByIdObservabilityCronMonitorsByCid`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteProjectsByIdObservabilityCronMonitorsByCidParams {
+        pub id: String,
+        pub cid: String,
+    }
+
+    #[doc = "`DELETE /projects/{id}/observability/cron-monitors/{cid}` `DELETE /projects/{id}/observability/cron-monitors/{cid}`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteProjectsByIdObservabilityCronMonitorsByCid;
+    impl Operation for DeleteProjectsByIdObservabilityCronMonitorsByCid {
+        type Params = DeleteProjectsByIdObservabilityCronMonitorsByCidParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/cron-monitors/{cid}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityDashboards`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityDashboardsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/dashboards` `GET /projects/{id}/observability/dashboards`: saved dashboards."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityDashboards;
+    impl Operation for GetProjectsByIdObservabilityDashboards {
+        type Params = GetProjectsByIdObservabilityDashboardsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/dashboards";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdObservabilityDashboards`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdObservabilityDashboardsParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/observability/dashboards` `POST /projects/{id}/observability/dashboards`: save a dashboard."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdObservabilityDashboards;
+    impl Operation for PostProjectsByIdObservabilityDashboards {
+        type Params = PostProjectsByIdObservabilityDashboardsParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/dashboards";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteProjectsByIdObservabilityDashboardsByDid`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteProjectsByIdObservabilityDashboardsByDidParams {
+        pub id: String,
+        pub did: String,
+    }
+
+    #[doc = "`DELETE /projects/{id}/observability/dashboards/{did}` `DELETE /projects/{id}/observability/dashboards/{did}`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteProjectsByIdObservabilityDashboardsByDid;
+    impl Operation for DeleteProjectsByIdObservabilityDashboardsByDid {
+        type Params = DeleteProjectsByIdObservabilityDashboardsByDidParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/dashboards/{did}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityErrorAlerts`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityErrorAlertsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/error-alerts` `GET /projects/{id}/observability/error-alerts`: alert rules."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityErrorAlerts;
+    impl Operation for GetProjectsByIdObservabilityErrorAlerts {
+        type Params = GetProjectsByIdObservabilityErrorAlertsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/error-alerts";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdObservabilityErrorAlerts`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdObservabilityErrorAlertsParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/observability/error-alerts` `POST /projects/{id}/observability/error-alerts`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdObservabilityErrorAlerts;
+    impl Operation for PostProjectsByIdObservabilityErrorAlerts {
+        type Params = PostProjectsByIdObservabilityErrorAlertsParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/error-alerts";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteProjectsByIdObservabilityErrorAlertsByRid`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteProjectsByIdObservabilityErrorAlertsByRidParams {
+        pub id: String,
+        pub rid: String,
+    }
+
+    #[doc = "`DELETE /projects/{id}/observability/error-alerts/{rid}` `DELETE /projects/{id}/observability/error-alerts/{rid}`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteProjectsByIdObservabilityErrorAlertsByRid;
+    impl Operation for DeleteProjectsByIdObservabilityErrorAlertsByRid {
+        type Params = DeleteProjectsByIdObservabilityErrorAlertsByRidParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/error-alerts/{rid}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityErrors`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityErrorsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/errors` `GET /projects/{id}/observability/errors`: error groups by count, or one group's events when `group_id` is given."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityErrors;
+    impl Operation for GetProjectsByIdObservabilityErrors {
+        type Params = GetProjectsByIdObservabilityErrorsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/errors";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PatchProjectsByIdObservabilityErrorsByGid`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchProjectsByIdObservabilityErrorsByGidParams {
+        pub id: String,
+        pub gid: String,
+    }
+
+    #[doc = "`PATCH /projects/{id}/observability/errors/{gid}` `PATCH /projects/{id}/observability/errors/{gid}`: group status."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PatchProjectsByIdObservabilityErrorsByGid;
+    impl Operation for PatchProjectsByIdObservabilityErrorsByGid {
+        type Params = PatchProjectsByIdObservabilityErrorsByGidParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Patch;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/errors/{gid}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityLogs`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityLogsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/logs` `GET /projects/{id}/observability/logs`: central log search over everything pushed to this project (OTLP logs and agent log lines), newest first, with neighbours around a match when asked."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityLogs;
+    impl Operation for GetProjectsByIdObservabilityLogs {
+        type Params = GetProjectsByIdObservabilityLogsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/logs";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityMetrics`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityMetricsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/metrics` `GET /projects/{id}/observability/metrics`: the metrics explorer — distinct series with their recent points."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityMetrics;
+    impl Operation for GetProjectsByIdObservabilityMetrics {
+        type Params = GetProjectsByIdObservabilityMetricsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/metrics";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityMonitors`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityMonitorsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/monitors` `GET /projects/{id}/observability/monitors`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityMonitors;
+    impl Operation for GetProjectsByIdObservabilityMonitors {
+        type Params = GetProjectsByIdObservabilityMonitorsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/monitors";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdObservabilityMonitors`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdObservabilityMonitorsParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/observability/monitors` `POST /projects/{id}/observability/monitors`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdObservabilityMonitors;
+    impl Operation for PostProjectsByIdObservabilityMonitors {
+        type Params = PostProjectsByIdObservabilityMonitorsParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/monitors";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PatchProjectsByIdObservabilityMonitorsByMid`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchProjectsByIdObservabilityMonitorsByMidParams {
+        pub id: String,
+        pub mid: String,
+    }
+
+    #[doc = "`PATCH /projects/{id}/observability/monitors/{mid}` `PATCH /projects/{id}/observability/monitors/{mid}`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PatchProjectsByIdObservabilityMonitorsByMid;
+    impl Operation for PatchProjectsByIdObservabilityMonitorsByMid {
+        type Params = PatchProjectsByIdObservabilityMonitorsByMidParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Patch;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/monitors/{mid}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteProjectsByIdObservabilityMonitorsByMid`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteProjectsByIdObservabilityMonitorsByMidParams {
+        pub id: String,
+        pub mid: String,
+    }
+
+    #[doc = "`DELETE /projects/{id}/observability/monitors/{mid}` `DELETE /projects/{id}/observability/monitors/{mid}`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteProjectsByIdObservabilityMonitorsByMid;
+    impl Operation for DeleteProjectsByIdObservabilityMonitorsByMid {
+        type Params = DeleteProjectsByIdObservabilityMonitorsByMidParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/monitors/{mid}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdObservabilityMonitorsByMidCheck`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdObservabilityMonitorsByMidCheckParams {
+        pub id: String,
+        pub mid: String,
+    }
+
+    #[doc = "`POST /projects/{id}/observability/monitors/{mid}/check` `POST /projects/{id}/observability/monitors/{mid}/check`: run one check now (the same code the tick runs)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdObservabilityMonitorsByMidCheck;
+    impl Operation for PostProjectsByIdObservabilityMonitorsByMidCheck {
+        type Params = PostProjectsByIdObservabilityMonitorsByMidCheckParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/monitors/{mid}/check";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityReplays`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityReplaysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/replays` `GET /projects/{id}/observability/replays`: recorded sessions (masked at ingest), or one session's events for playback."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityReplays;
+    impl Operation for GetProjectsByIdObservabilityReplays {
+        type Params = GetProjectsByIdObservabilityReplaysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/replays";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityRequests`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityRequestsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/requests` `GET /projects/{id}/observability/requests`: per-route request stats from pushed proxy lines, plus the recent lines themselves."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityRequests;
+    impl Operation for GetProjectsByIdObservabilityRequests {
+        type Params = GetProjectsByIdObservabilityRequestsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/requests";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityRevenue`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityRevenueParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/revenue` `GET /projects/{id}/observability/revenue`: totals per currency and the counted events (amounts in cents, as the providers send them)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityRevenue;
+    impl Operation for GetProjectsByIdObservabilityRevenue {
+        type Params = GetProjectsByIdObservabilityRevenueParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/revenue";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityStatusPages`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityStatusPagesParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/status-pages` `GET /projects/{id}/observability/status-pages`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityStatusPages;
+    impl Operation for GetProjectsByIdObservabilityStatusPages {
+        type Params = GetProjectsByIdObservabilityStatusPagesParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/status-pages";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdObservabilityStatusPages`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdObservabilityStatusPagesParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/observability/status-pages` `POST /projects/{id}/observability/status-pages`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdObservabilityStatusPages;
+    impl Operation for PostProjectsByIdObservabilityStatusPages {
+        type Params = PostProjectsByIdObservabilityStatusPagesParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/status-pages";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityStatusPagesByPid`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityStatusPagesByPidParams {
+        pub id: String,
+        pub pid: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/status-pages/{pid}` `GET /projects/{id}/observability/status-pages/{pid}`: the page with its monitors' current state and its incidents."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityStatusPagesByPid;
+    impl Operation for GetProjectsByIdObservabilityStatusPagesByPid {
+        type Params = GetProjectsByIdObservabilityStatusPagesByPidParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/status-pages/{pid}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PatchProjectsByIdObservabilityStatusPagesByPid`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchProjectsByIdObservabilityStatusPagesByPidParams {
+        pub id: String,
+        pub pid: String,
+    }
+
+    #[doc = "`PATCH /projects/{id}/observability/status-pages/{pid}` `PATCH /projects/{id}/observability/status-pages/{pid}`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PatchProjectsByIdObservabilityStatusPagesByPid;
+    impl Operation for PatchProjectsByIdObservabilityStatusPagesByPid {
+        type Params = PatchProjectsByIdObservabilityStatusPagesByPidParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Patch;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/status-pages/{pid}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteProjectsByIdObservabilityStatusPagesByPid`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteProjectsByIdObservabilityStatusPagesByPidParams {
+        pub id: String,
+        pub pid: String,
+    }
+
+    #[doc = "`DELETE /projects/{id}/observability/status-pages/{pid}` `DELETE /projects/{id}/observability/status-pages/{pid}`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteProjectsByIdObservabilityStatusPagesByPid;
+    impl Operation for DeleteProjectsByIdObservabilityStatusPagesByPid {
+        type Params = DeleteProjectsByIdObservabilityStatusPagesByPidParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/status-pages/{pid}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdObservabilityStatusPagesByPidIncidents`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdObservabilityStatusPagesByPidIncidentsParams {
+        pub id: String,
+        pub pid: String,
+    }
+
+    #[doc = "`POST /projects/{id}/observability/status-pages/{pid}/incidents` `POST /projects/{id}/observability/status-pages/{pid}/incidents`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdObservabilityStatusPagesByPidIncidents;
+    impl Operation for PostProjectsByIdObservabilityStatusPagesByPidIncidents {
+        type Params = PostProjectsByIdObservabilityStatusPagesByPidIncidentsParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/status-pages/{pid}/incidents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PatchProjectsByIdObservabilityStatusPagesByPidIncidentsByIid`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchProjectsByIdObservabilityStatusPagesByPidIncidentsByIidParams {
+        pub id: String,
+        pub pid: String,
+        pub iid: String,
+    }
+
+    #[doc = "`PATCH /projects/{id}/observability/status-pages/{pid}/incidents/{iid}` `PATCH /projects/{id}/observability/status-pages/{pid}/incidents/{iid}`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PatchProjectsByIdObservabilityStatusPagesByPidIncidentsByIid;
+    impl Operation for PatchProjectsByIdObservabilityStatusPagesByPidIncidentsByIid {
+        type Params = PatchProjectsByIdObservabilityStatusPagesByPidIncidentsByIidParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Patch;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str =
+            "/projects/{id}/observability/status-pages/{pid}/incidents/{iid}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdObservabilityTraces`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdObservabilityTracesParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/observability/traces` `GET /projects/{id}/observability/traces`: a trace by id (every span, root first), else the latest traces grouped, GenAI spans flagged."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdObservabilityTraces;
+    impl Operation for GetProjectsByIdObservabilityTraces {
+        type Params = GetProjectsByIdObservabilityTracesParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/observability/traces";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetProjectsByProjectIdEnvironments`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetProjectsByProjectIdEnvironmentsParams {
@@ -39817,6 +41037,32 @@ pub mod operations {
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             let _ = body;
             Ok(())
+        }
+    }
+
+    /// The path parameters of `GetStatusBySlug`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetStatusBySlugParams {
+        pub slug: String,
+    }
+
+    #[doc = "`GET /status/{slug}` `GET /status/{slug}`: the public status page. No login; an unpublished (or unknown) page is a 404 and exposes nothing."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetStatusBySlug;
+    impl Operation for GetStatusBySlug {
+        type Params = GetStatusBySlugParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/status/{slug}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
         }
     }
 

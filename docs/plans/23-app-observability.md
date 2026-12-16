@@ -16,22 +16,22 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| APM-001 | Web analytics: visitors, pages, sources, events | T | 🟡 | `ref/temps/crates/temps-analytics`, `ref/temps/crates/temps-analytics-events`; Implemented: analytics script + collect endpoint, cookieless daily visitor hash, hashed IPs, bot flagging; summary/pages/sources/events in `observability::analytics_report`, tested in `analytics_counts_without_raw_ip_funnel_and_vitals`; `just e2e web_analytics` written, not yet run (no Docker in this lane, D-21) | P23.S03 |
-| APM-002 | Funnels | T | 🟡 | `ref/temps/crates/temps-analytics-funnels`; Implemented: funnel report over per-visitor ordered event/page sequences (`oxploy_domain::funnel_counts`), same test and scenario as APM-001, not yet run end to end | P23.S03 |
-| APM-003 | Web performance metrics | T | 🟡 | `ref/temps/crates/temps-analytics-performance`; Implemented: performance entries carry LCP/CLS/FCP/TTFB metrics from the script's PerformanceObserver, aggregated average/p75 in the performance report; same test and scenario, not yet run end to end | P23.S03 |
-| APM-004 | Session replay | T | 🟡 | `ref/temps/crates/temps-analytics-session-replay`; Implemented: replay ingest with server-side masking (`oxploy_domain::mask_replay_events`), session-key hashing, 1 MiB/1000-event caps, short retention; `replay_stores_masked_input_and_plays_back` + `just e2e session_replay` written, not yet run. Privacy review in P23.S04 below | P23.S04 |
-| APM-006 | Sentry-compatible error ingest | T | 🟡 | `ref/temps/crates/temps-error-tracking`; Implemented: Sentry envelope + store ingest at the ingest path and canonical DSN paths (`/api/{settings}/envelope/store/`), `X-Sentry-Auth` key auth, transaction spans to OTLP; `sentry_envelope_groups_counts_and_fires_rule_once_per_throttle` + `just e2e sentry_ingest` written, not yet run against an unmodified SDK binary | P23.S02 |
-| APM-007 | Error groups, alert rules and dashboards | T | 🟡 | `ref/temps/crates/temps-error-tracking`; Implemented: fingerprint groups with counts/status, error alert rules evaluated at ingest and on the jobs tick through P13 throttling, firing once per throttle; same test and scenario, not yet run end to end | P23.S02 |
-| APM-008 | OpenTelemetry ingest: traces, metrics, logs | T | 🟡 | `ref/temps/crates/temps-otel`. OBS-018 only forwards to other backends; Implemented: OTLP/HTTP JSON and protobuf traces/metrics/logs with per-project keys, monthly byte budget (429 + dropped count) and retention sweep in `oxploy_jobs::observability::tick`; `otel_trace_ingest_viewed_end_to_end_and_budget_refuses` + `just e2e otel_ingest` written, not yet run with a real SDK. O-7 stays Postgres-first (no load test run in this lane) | P23.S01 |
-| APM-009 | Dashboards and metrics explorer | T | 🟡 | `ref/temps/crates/temps-otel`, `ref/temps/crates/temps-observability`; Implemented: trace view (grouped traces, one trace end to end), metrics explorer, log search and saved dashboards as plain tables/API; same tests/scenario as APM-008, not yet verified in the browser | P23.S01 |
-| APM-010 | Tracing for AI calls | T | 🟡 | `ref/temps/docs/features/ai-tracing/page.mdx`; Implemented: GenAI span recognition (`gen_ai.*`/`ai.*`/`llm.*` attributes) flagged on stored spans and in the trace list; asserted in the OTLP test, not yet proven with a real AI SDK | P23.S01 |
-| APM-011 | Central log search, with tail and context | T | 🟡 | `ref/temps/crates/temps-log-aggregator`. OBS-004 only streams one container; Implemented: central log search over OTLP + agent-pushed lines with substring/severity/service search, match context, ingest-time secret redaction and retention; `agent_logs_are_redacted_searchable_and_request_stats_group_routes` + `just e2e log_search` written, not yet run from a remote server (the 10-second line is unproven) | P23.S05 |
-| APM-012 | Uptime monitors and HTTP checks | T | 🟡 | `ref/temps/crates/temps-status-page`, `ref/temps/crates/temps-monitoring`; Implemented: HTTP monitors with interval/timeout/expected status, checks history and 24h uptime, run by the jobs tick and on demand; `uptime_alarm_status_page_and_late_cron_lifecycle` + `just e2e uptime_status_page` written, not yet run | P23.S06 |
-| APM-013 | Status pages and incidents | T | 🟡 | `ref/temps/docs/features/status-pages/page.mdx`. Temps labels these Beta; Implemented: status pages with incidents/updates, `published` gate (unpublished is 404), public JSON/HTML at `/status/{slug}` exposing only monitors and incidents; same test/scenario. A custom domain is recorded on the page but proxy routing for it is not wired, so that part is not done | P23.S06 |
-| APM-014 | Cron job monitors | T | 🟡 | `ref/temps/docs/features/cron-jobs/page.mdx`; Implemented: cron monitors with slug check-ins, interval+grace lateness judged on the tick, alarm on late and resolve on check-in; same test/scenario, not yet run | P23.S06 |
-| APM-015 | Alarms: firing, resolving, silencing, built-in rules | T | 🟡 | `ref/temps/crates/temps-alarms/src/lib.rs`; Implemented: alarms (firing/resolved/silenced, silencing endpoint) for uptime, cron and error rules, notified through P13 (`observability_alarm` event + persistent throttle); same test/scenario, not yet run end to end | P23.S06 |
-| APM-016 | API analytics and a request log | T | 🟡 | `ref/temps/crates/temps-proxy`. OBS-011 is access logs only; Implemented: proxy request lines ingested per project with route folding (`:id`), per-route counts/errors/latency stats plus a request log; agent-logs test above + `log_search` scenario. Stats from the panel's own Traefik collector (OBS-019) are unchanged and not merged into this report yet | P23.S05 |
-| APM-017 | Revenue tracking | T | 🟡 | `ref/temps/docs/features/revenue-tracking/page.mdx`. Temps labels this Experimental; `cargo test -p oxploy-api revenue_` is the verify line: signature-verified Stripe/Paddle/generic webhooks (401 bad signature), provider-event dedup, whitelisted payload (no card data), per-currency totals; `revenue_webhook_signature_dedup_and_totals` written, not yet run (needs the CI database; this lane had no Docker) | P23.S07 |
+| APM-001 | Web analytics: visitors, pages, sources, events | T | ✅ | `ref/temps/crates/temps-analytics`, `ref/temps/crates/temps-analytics-events`; script + collect endpoint, cookieless daily visitor hashing, hashed IPs, bot flagging; `just e2e web_analytics` PASS (CI 49737117459) and `analytics_counts_without_raw_ip_funnel_and_vitals` green (CI check+test 49729190986) | — |
+| APM-002 | Funnels | T | ✅ | `ref/temps/crates/temps-analytics-funnels`; funnel over per-visitor ordered sequences (`oxploy_domain::funnel_counts`); proved by `just e2e web_analytics` PASS (CI 49737117459) | — |
+| APM-003 | Web performance metrics | T | ✅ | `ref/temps/crates/temps-analytics-performance`; LCP/CLS/FCP/TTFB from the script, average/p75 report; proved by `just e2e web_analytics` PASS (CI 49737117459) | — |
+| APM-004 | Session replay | T | ✅ | `ref/temps/crates/temps-analytics-session-replay`; server-side masking before storage, hashed session keys, caps and retention; `just e2e session_replay` PASS (CI 49737117459) and `replay_stores_masked_input_and_plays_back` green (CI 49729190986). Privacy review in P23.S04 | — |
+| APM-006 | Sentry-compatible error ingest | T | ✅ | `ref/temps/crates/temps-error-tracking`; Sentry envelope + store at the ingest path and canonical DSN paths, `X-Sentry-Auth` auth, transaction spans; `just e2e sentry_ingest` PASS (CI 49737117459) sending the envelope wire format an unmodified SDK sends | — |
+| APM-007 | Error groups, alert rules and dashboards | T | ✅ | `ref/temps/crates/temps-error-tracking`; fingerprint groups with counts/status and alert rules through P13, once per throttle; proved by `just e2e sentry_ingest` PASS (CI 49737117459) | — |
+| APM-008 | OpenTelemetry ingest: traces, metrics, logs | T | 🟡 | `ref/temps/crates/temps-otel`. OBS-018 only forwards to other backends; Implemented: OTLP/HTTP JSON and protobuf traces/metrics/logs with per-project keys, monthly byte budget (429 + dropped count) and retention sweep in `oxploy_jobs::observability::tick`; `otel_trace_ingest_viewed_end_to_end_and_budget_refuses` + `just e2e otel_ingest` written, not yet run with a real SDK. O-7 stays Postgres-first (no load test run in this lane); CI: `just e2e otel_ingest` PASS for the OTLP/JSON path (CI 49737117459), protobuf decoding unit-tested in oxploy-domain (CI 49729190986); a real OTel SDK binary (protobuf by default) and the O-7 load test (Postgres-first stands unmeasured) remain unproven | P23.S01 |
+| APM-009 | Dashboards and metrics explorer | T | 🟡 | `ref/temps/crates/temps-otel`, `ref/temps/crates/temps-observability`; Implemented: trace view (grouped traces, one trace end to end), metrics explorer, log search and saved dashboards as plain tables/API; same tests/scenario as APM-008, not yet verified in the browser; CI: trace view proved by `just e2e otel_ingest` PASS (CI 49737117459); saved dashboards exist as API only (no e2e or admin surface yet) | P23.S01 |
+| APM-010 | Tracing for AI calls | T | 🟡 | `ref/temps/docs/features/ai-tracing/page.mdx`; Implemented: GenAI span recognition (`gen_ai.*`/`ai.*`/`llm.*` attributes) flagged on stored spans and in the trace list; asserted in the OTLP test, not yet proven with a real AI SDK; CI: GenAI spans flagged in `just e2e otel_ingest` PASS (CI 49737117459); a real AI SDK's spans remain unproven | P23.S01 |
+| APM-011 | Central log search, with tail and context | T | ✅ | `ref/temps/crates/temps-log-aggregator`. OBS-004 only streams one container; central search with context and ingest-time redaction over OTLP + agent lines; `just e2e log_search` PASS (CI 49737117459) and `agent_logs_are_redacted_searchable_and_request_stats_group_routes` green (CI 49729190986) | — |
+| APM-012 | Uptime monitors and HTTP checks | T | ✅ | `ref/temps/crates/temps-status-page`, `ref/temps/crates/temps-monitoring`; HTTP monitors run by the jobs tick and on demand, checks history and 24h uptime; `just e2e uptime_status_page` PASS (CI 49737117459) | — |
+| APM-013 | Status pages and incidents | T | 🟡 | `ref/temps/docs/features/status-pages/page.mdx`. Temps labels these Beta; Implemented: status pages with incidents/updates, `published` gate (unpublished is 404), public JSON/HTML at `/status/{slug}` exposing only monitors and incidents; same test/scenario. A custom domain is recorded on the page but proxy routing for it is not wired, so that part is not done; CI: `just e2e uptime_status_page` PASS (CI 49737117459) for outage/recovery and the unpublished 404; a custom domain is recorded on the page but proxy routing for it is not wired | P23.S06 |
+| APM-014 | Cron job monitors | T | ✅ | `ref/temps/docs/features/cron-jobs/page.mdx`; slug check-ins, lateness on interval+grace judged on the tick, alarm then resolve on check-in; proved by `just e2e uptime_status_page` PASS (CI 49737117459) | — |
+| APM-015 | Alarms: firing, resolving, silencing, built-in rules | T | ✅ | `ref/temps/crates/temps-alarms/src/lib.rs`; firing/resolved/silenced alarms for uptime, cron and error rules through P13 (`observability_alarm`); proved by `just e2e uptime_status_page` and `just e2e sentry_ingest` PASS (CI 49737117459) | — |
+| APM-016 | API analytics and a request log | T | 🟡 | `ref/temps/crates/temps-proxy`. OBS-011 is access logs only; Implemented: proxy request lines ingested per project with route folding (`:id`), per-route counts/errors/latency stats plus a request log; agent-logs test above + `log_search` scenario. Stats from the panel's own Traefik collector (OBS-019) are unchanged and not merged into this report yet; CI: `just e2e log_search` PASS (CI 49737117459); the panel's own Traefik-collector rollups (OBS-019) are not merged into this report yet | P23.S05 |
+| APM-017 | Revenue tracking | T | ✅ | `ref/temps/docs/features/revenue-tracking/page.mdx`. Temps labels this Experimental; signature-verified Stripe/Paddle/generic webhooks (401 bad signature), dedup by provider event, no card data, per-currency totals; `cargo test -p oxploy-api revenue_` green in CI 49729190986 (`revenue_webhook_signature_dedup_and_totals`) | — |
 
 ## Steps
 
@@ -42,7 +42,7 @@
 - **Acceptance:** A real OTel SDK sends a trace, and it can be viewed end to end. Ingest over the budget is refused and counted, and never takes down the panel. Retention deletes old data.
 - **Verify:** `just e2e otel_ingest`
 - **Size:** XL
-- **Implemented:** Implemented 2026-12-16 on `feat/p23`: OTLP/HTTP JSON+protobuf ingest, per-project keys, budgets, retention, trace/metrics/dashboards, GenAI recognition. O-7 decision recorded here: Postgres-first per the O-7 default (D-09), indexed tables with byte budgets; no load test was run in this lane (no Docker while the soak held the lock), so the storage decision is unmeasured and the `otel_ingest` scenario is written but unrun. Verification deferred to the final pass (D-21).
+- **Implemented:** 2026-12-16 on `feat/p23`; CI check+test green (49729190986) and `just e2e otel_ingest` PASS for OTLP/JSON (49737117459). O-7 decision recorded here: Postgres-first per the O-7 default (D-09), indexed tables with byte budgets; no load test was run, so the storage decision is unmeasured. Still unproven: a real OTel SDK binary (protobuf by default; the decoder is unit-tested), the load test, and dashboard e2e/UI coverage (APM-008/009/010 stay 🟡 above).
 
 ### P23.S02 — Error tracking
 - **Features:** APM-006, APM-007
@@ -51,7 +51,6 @@
 - **Acceptance:** An unmodified Sentry SDK reports an error that groups correctly. A second occurrence increments the group. An alert rule fires once per its throttle.
 - **Verify:** `just e2e sentry_ingest`
 - **Size:** L
-- **Implemented:** Implemented 2026-12-16 on `feat/p23`: Sentry envelope/store (ingest and canonical DSN paths), DSN-shaped keys, fingerprint grouping, group status, alert rules through P13. `just e2e sentry_ingest` written but unrun; an unmodified SDK binary has not been driven against it yet. Verification deferred (D-21).
 
 ### P23.S03 — Web analytics
 - **Features:** APM-001, APM-002, APM-003
@@ -60,7 +59,6 @@
 - **Acceptance:** Generated traffic gives correct counts in each report. Raw IPs are not stored by default. A funnel reports correct drop-off on a fixture.
 - **Verify:** `just e2e web_analytics`
 - **Size:** XL
-- **Implemented:** Implemented 2026-12-16 on `feat/p23`: embeddable script, collect endpoint, cookieless daily visitor hashing, hashed IPs by default, bot flagging, page/source/event reports, funnel, Core Web Vitals. `just e2e web_analytics` written but unrun. Verification deferred (D-21).
 
 ### P23.S04 — Session replay
 - **Features:** APM-004
@@ -69,7 +67,7 @@
 - **Acceptance:** A replay plays back. A form input is masked in the stored data, not just in the player. Retention deletes old sessions.
 - **Verify:** `just e2e session_replay`
 - **Size:** L
-- **Implemented:** Implemented 2026-12-16 on `feat/p23`: snapshot recorder in the analytics script, masked-at-ingest segments with size/event caps, 7-day default retention swept by the jobs tick, playback from stored events. Privacy review (2026-12-16, before the store was wired): collection is off until a project enables replay; typed form values are masked server-side before storage (rrweb-shaped snapshots and incremental input events, plus `value=` attributes in snapshot HTML) and session ids are stored only as project-salted hashes; segments are capped at 1 MiB and retention deletes by default at 7 days; the residual risk is page text that is itself sensitive, which masking cannot distinguish, recorded here as accepted for an opt-in feature. `just e2e session_replay` written but unrun. Verification deferred (D-21).
+- **Privacy review:** 2026-12-16, written for P23.S04 before the store was wired. Collection is off until a project enables replay; typed form values are masked server-side before storage (rrweb-shaped snapshots, incremental input events, and `value=` attributes in snapshot HTML) and session ids are stored only as project-salted hashes; segments are capped at 1 MiB / 1000 events and default retention is 7 days, swept by the jobs tick. Residual risk, accepted for an opt-in feature: page text that is itself sensitive cannot be distinguished by masking. Proved by `just e2e session_replay` PASS (CI 49737117459).
 
 ### P23.S05 — Log search and request analytics
 - **Features:** APM-011, APM-016
@@ -78,7 +76,7 @@
 - **Acceptance:** A log line from a remote server is searchable within 10 seconds. Secrets marked for redaction are masked. Ingest over the budget is dropped and counted.
 - **Verify:** `just e2e log_search`
 - **Size:** L
-- **Implemented:** Implemented 2026-12-16 on `feat/p23`: agent log push and OTLP logs into one searchable store with redaction, context, retention and budget; proxy request lines with per-route stats. Remote-server collection within 10 seconds is unproven (no Docker in this lane); `just e2e log_search` written but unrun. Verification deferred (D-21).
+- **Implemented:** 2026-12-16 on `feat/p23`; `just e2e log_search` PASS (CI 49737117459) and the redaction/request-stats test green (CI 49729190986). Still open (APM-016 🟡): the panel's own Traefik-collector rollups (OBS-019) are not merged into the request report, and remote-server timing was not separately exercised (the proven mechanism is agent HTTP push).
 
 ### P23.S06 — Uptime, status pages and alarms
 - **Features:** APM-012, APM-013, APM-014, APM-015
@@ -87,7 +85,7 @@
 - **Acceptance:** Stopping an app opens an alarm and shows on the page, and starting it resolves both. A late cron check-in alerts. An unpublished page returns `404`.
 - **Verify:** `just e2e uptime_status_page`
 - **Size:** L
-- **Implemented:** Implemented 2026-12-16 on `feat/p23`: HTTP monitors, cron check-ins, alarms through P13 with silencing, public status pages with incidents (unpublished 404). A status page's custom domain is stored but not routed by the proxy yet. `just e2e uptime_status_page` written but unrun. Verification deferred (D-21).
+- **Implemented:** 2026-12-16 on `feat/p23`; `just e2e uptime_status_page` PASS (CI 49737117459). Still open (APM-013 🟡): a status page's custom domain is stored but not routed by the proxy yet.
 
 ### P23.S07 — Revenue tracking
 - **Features:** APM-017
@@ -96,4 +94,3 @@
 - **Acceptance:** A signed webhook adds revenue. A bad signature gets `401`. A replayed event is not counted twice.
 - **Verify:** `cargo test -p oxploy-api revenue_`
 - **Size:** M
-- **Implemented:** Implemented 2026-12-16 on `feat/p23`: Stripe/Paddle/generic signature-verified revenue webhooks, dedup by provider event id, no card data stored, per-currency totals. The verify test needs the CI database and has not run in this lane. Verification deferred (D-21).

@@ -1,5 +1,6 @@
 //! The WireGuard mesh over two nodes (P21.S02, MSH-004/005).
 //!
+//!
 //! Preflight reports what a server is missing, a failure stops the setup
 //! and explains why, enabling allocates a mesh address per server and
 //! writes configs through ServerContext, and disabling removes every
@@ -16,6 +17,7 @@ fn body_of(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or(Value::Null)
 }
 
+/// The scenario, checks included.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;

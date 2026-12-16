@@ -273,7 +273,8 @@ pub async fn delete_peer(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Server)?;
     let peer = peer_of(&state, &id).await?;
-    peer.delete(&state.db).await?;
+    let active: federation_peer::ActiveModel = peer.into();
+    active.delete(&state.db).await?;
     Ok(Json(serde_json::json!({ "deleted": true, "id": id })))
 }
 

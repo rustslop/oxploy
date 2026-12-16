@@ -298,7 +298,7 @@ pub async fn put_placement(
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("server {} not found", choice.server_id)))?;
         if oxploy_domain::RuntimeTarget::parse(&server_row.runtime_target)
-            != oxploy_domain::RuntimeTarget::Standalone
+            != Some(oxploy_domain::RuntimeTarget::Standalone)
         {
             return Err(refused(
                 "servers",
@@ -333,7 +333,7 @@ pub async fn put_placement(
             body.desired_replicas
         )));
     }
-    let assignments = serde_json::to_value(&plan).map_err(ApiError::Internal)?;
+    let assignments = serde_json::to_value(&plan).map_err(|e| ApiError::Internal(e.to_string()))?;
     let existing = service_placement::Entity::find()
         .filter(service_placement::Column::ApplicationId.eq(&app.application_id))
         .one(&state.db)
@@ -674,6 +674,7 @@ pub async fn delete_placement(
             ctx.close().await;
         }
     }
-    row.delete(&state.db).await?;
+    let active: service_placement::ActiveModel = row.into();
+    active.delete(&state.db).await?;
     Ok(Json(serde_json::json!({ "deleted": true, "application_id": id })))
 }

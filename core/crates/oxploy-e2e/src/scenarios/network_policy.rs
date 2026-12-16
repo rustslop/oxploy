@@ -1,5 +1,6 @@
 //! Network policies across nodes (P21.S05, MSH-011).
 //!
+//!
 //! An allow rule for the mesh range and a deny rule for one source are
 //! stored and enforced; the test endpoint explains each decision, and
 //! removing the deny restores the flow. Enforcement lands on the target
@@ -28,6 +29,7 @@ async fn decide(api: &crate::api::ApiClient, source: &str) -> Result<bool, crate
     Ok(body_of(&answer.body)["allowed"].as_bool().unwrap_or(false))
 }
 
+/// The scenario, checks included.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;

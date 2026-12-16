@@ -438,7 +438,9 @@ async fn execute_failover(
                         .await
                         {
                             Ok(()) => rejoined = true,
-                            Err(e) => rejoin_warning = Some(e.to_string()),
+                            Err(e) => {
+                                rejoin_warning = Some(crate::routers::git_provider::detail_of(&e))
+                            }
                         }
                         ctx.close().await;
                     }
@@ -592,8 +594,10 @@ pub async fn delete_cluster(
     }
     let cluster = cluster_of(&state, &id).await?;
     for member in members_of(&state, &id).await? {
-        member.delete(&state.db).await?;
+        let active: database_cluster_member::ActiveModel = member.into();
+        active.delete(&state.db).await?;
     }
-    cluster.delete(&state.db).await?;
+    let active: database_cluster::ActiveModel = cluster.into();
+    active.delete(&state.db).await?;
     Ok(Json(serde_json::json!({ "deleted": true, "id": id })))
 }

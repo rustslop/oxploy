@@ -1,5 +1,6 @@
 //! Multi-node placement (P21.S04, MSH-006).
 //!
+//!
 //! Two Standalone nodes take one replica each of one service; the entry
 //! node's mesh load balancer carries the healthy endpoints, and deleting
 //! the placement removes the replicas. The harness has one remote node,
@@ -19,6 +20,7 @@ fn body_of(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or(Value::Null)
 }
 
+/// The scenario, checks included.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;

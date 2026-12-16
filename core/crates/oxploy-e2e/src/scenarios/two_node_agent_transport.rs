@@ -1,5 +1,6 @@
 //! The outbound agent transport over two nodes (P21.S01, MSH-001/002).
 //!
+//!
 //! Node B is put on the agent transport: a single-use onboarding key
 //! enrolls it and the enroll answers its long-lived token once. The test
 //! then plays the agent on a WebSocket: operations the panel runs on node B
@@ -64,6 +65,7 @@ async fn play_agent(ws_url: String, token: String, stop_after: usize) -> Result<
     Ok(())
 }
 
+/// The scenario, checks included.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;

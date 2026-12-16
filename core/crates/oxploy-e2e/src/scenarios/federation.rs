@@ -1,5 +1,6 @@
 //! Federation between panels (P21.S03, MSH-008/009/010).
 //!
+//!
 //! A scoped grant lets this (stand-in peer) panel be read and deployed
 //! through the federation agent endpoints; a revoked grant stops it at
 //! once. This panel then registers itself as a peer, syncs its cached
@@ -19,6 +20,7 @@ fn body_of(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or(Value::Null)
 }
 
+/// The scenario, checks included.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;

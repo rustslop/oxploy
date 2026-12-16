@@ -292,10 +292,12 @@ pub async fn delete_policy(
         .ok_or_else(|| ApiError::NotFound(format!("network policy {id} not found")))?;
     let service = row.service.clone();
     let server_id = row.server_id.clone();
-    row.delete(&state.db).await?;
+    let row_port = row.port;
+    let active: network_policy::ActiveModel = row.into();
+    active.delete(&state.db).await?;
     if let Some(server_id) = server_id {
         let port =
-            query.service_port.or_else(|| u16::try_from(row.port.unwrap_or(-1)).ok()).unwrap_or(80);
+            query.service_port.or_else(|| u16::try_from(row_port.unwrap_or(-1)).ok()).unwrap_or(80);
         apply_policy(&state, &service, &server_id, port).await?;
     }
     Ok(Json(serde_json::json!({ "deleted": true, "id": id })))
@@ -696,7 +698,9 @@ async fn proxy_inner(
                 let wake_state = state.clone();
                 let wake_app_row = app.clone();
                 let wake_origin = origin.clone();
-                let timeout = Duration::from_secs(config.wake_timeout_secs.max(1));
+                let timeout = Duration::from_secs(
+                    u64::try_from(config.wake_timeout_secs.max(1)).unwrap_or(30),
+                );
                 tokio::spawn(async move {
                     if wake_app(&wake_state, &wake_app_row).await.is_ok()
                         && await_origin(&wake_origin, timeout).await

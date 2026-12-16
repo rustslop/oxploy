@@ -3585,6 +3585,22 @@ pub mod schemas {
         pub role: Option<String>,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct InvokeMcpToolRequest {
+        #[doc = "Tool arguments passed through to the MCP server."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub arguments: Option<serde_json::Value>,
+        #[doc = "Tool name to invoke."]
+        pub tool: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct InvokeMcpToolResponse {
+        pub ok: bool,
+        pub result: serde_json::Value,
+        pub tool: String,
+    }
+
     #[doc = "One subnet of a network."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct IpamConfigEntry {
@@ -38974,6 +38990,30 @@ pub mod operations {
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/projects/{id}/ai-agents/mcp-servers";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdAiAgentsMcpServersByServerIdInvoke`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdAiAgentsMcpServersByServerIdInvokeParams {
+        pub id: String,
+        pub server_id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/ai-agents/mcp-servers/{server_id}/invoke` Invoke an MCP server tool (allowlist enforced, proxied)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdAiAgentsMcpServersByServerIdInvoke;
+    impl Operation for PostProjectsByIdAiAgentsMcpServersByServerIdInvoke {
+        type Params = PostProjectsByIdAiAgentsMcpServersByServerIdInvokeParams;
+        type Query = ();
+        type Body = schemas::InvokeMcpToolRequest;
+        type Ok = schemas::InvokeMcpToolResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/ai-agents/mcp-servers/{server_id}/invoke";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }

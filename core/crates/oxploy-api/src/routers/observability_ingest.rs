@@ -443,6 +443,24 @@ async fn process_sentry_event(
     {
         warn!(error = %e, group_id = %group.id, "error alert rules not evaluated");
     }
+    // AIX-003: automatic error-ingestion -> workflow trigger (best-effort).
+    let trigger_event = serde_json::json!({
+        "kind": "error_group",
+        "error_group_id": group.id,
+        "error_event_id": row.id,
+        "sentry_event_id": row.sentry_event_id,
+        "title": row.title,
+        "level": row.level,
+    });
+    let triggered = crate::routers::ai_agents::trigger_error_workflows_for_project(
+        &state.db,
+        &settings.project_id,
+        trigger_event,
+    )
+    .await;
+    if !triggered.is_empty() {
+        tracing::info!(count = triggered.len(), project_id = %settings.project_id, "triggered AI workflows from error ingest");
+    }
     Ok(row.sentry_event_id)
 }
 

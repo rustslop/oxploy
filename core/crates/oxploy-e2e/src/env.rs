@@ -35,6 +35,10 @@ use crate::sink::Sink;
 use crate::telegram::Telegram;
 use crate::{E2eError, Failure};
 
+/// Test override: when true, start the server with sandboxes enabled.
+pub static SANDBOXES_ENABLED_OVERRIDE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// The port the daemon inside `docker:dind` listens on, without TLS.
 const DIND_PORT: u16 = 2375;
 
@@ -2240,6 +2244,15 @@ impl Env {
             // host.docker.internal (extra_hosts=host-gateway); the panel
             // listens on 0.0.0.0 in e2e so that gateway path works.
             ("OXPLOY_API_URL".to_owned(), format!("http://host.docker.internal:{}", self.api_port)),
+            // Sandbox feature flags (P26): disabled by default; e2e can opt in.
+            (
+                "OXPLOY_SANDBOXES_ENABLED".to_owned(),
+                if SANDBOXES_ENABLED_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+                    "true".to_owned()
+                } else {
+                    std::env::var("OXPLOY_SANDBOXES_ENABLED").unwrap_or_else(|_| "false".to_owned())
+                },
+            ),
             // The panel is a process on this host, not a container on the
             // shared network: the proxy inside the throwaway host reaches
             // it at the host daemon's bridge gateway (the address its
@@ -2255,6 +2268,9 @@ impl Env {
                 ),
             ),
         ];
+        if let Ok(v) = std::env::var("OXPLOY_FIRECRACKER_BIN") {
+            env.push(("OXPLOY_FIRECRACKER_BIN".to_owned(), v));
+        }
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));
         }

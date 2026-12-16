@@ -140,6 +140,20 @@ async fn provision_docker_sandbox(
     let network_mode = if allow.is_empty() { "none".to_owned() } else { "bridge".to_owned() }; // allowlist present: bridge, no published ports; production egress filtering is firewall policy.
     let docker = bollard::Docker::connect_with_local_defaults()
         .map_err(|e| ApiError::Unavailable(format!("docker unavailable: {e}")))?;
+    // Best-effort pull so a fresh node can run the requested image.
+    {
+        use futures_util::StreamExt;
+        let mut pull = docker.create_image(
+            Some(
+                bollard::query_parameters::CreateImageOptionsBuilder::default()
+                    .from_image(&model.image)
+                    .build(),
+            ),
+            None,
+            None,
+        );
+        while let Some(_msg) = pull.next().await {}
+    }
     let name = format!("oxploy-sbx-{}", model.id);
     let labels = std::collections::HashMap::from([
         ("oxploy.sandbox".to_owned(), "true".to_owned()),

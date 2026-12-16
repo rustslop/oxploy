@@ -32,11 +32,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         // Enabled runtime proof (AIX-004/AIX-006): restart server with sandboxes enabled.
         env.section("Enable sandboxes and prove runtime isolation");
-        // SAFETY: e2e scenarios run serially in one process.
-        #[allow(unused_unsafe)]
-        unsafe {
-            std::env::set_var("OXPLOY_SANDBOXES_ENABLED", "true");
-        }
+        crate::env::SANDBOXES_ENABLED_OVERRIDE.store(true, std::sync::atomic::Ordering::Relaxed);
         env.restart_server().await?;
         let api = env.api()?;
 
@@ -130,10 +126,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("stop status", &stop.code(), &200);
 
         // restore default for other scenarios
-        #[allow(unused_unsafe)]
-        unsafe {
-            std::env::set_var("OXPLOY_SANDBOXES_ENABLED", "false");
-        }
+        crate::env::SANDBOXES_ENABLED_OVERRIDE.store(false, std::sync::atomic::Ordering::Relaxed);
         env.restart_server().await?;
         Ok(())
     })

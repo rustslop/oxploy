@@ -21,8 +21,16 @@ struct PrState {
 }
 
 async fn fake_pr(State(state): State<PrState>, Json(body): Json<Value>) -> Json<Value> {
-    state.hits.lock().unwrap().push(body);
-    let n = state.hits.lock().unwrap().len();
+    state
+        .hits
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(body);
+    let n = state
+        .hits
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .len();
     Json(json!({
         "pull_request_url": format!("https://fake-git.example/pr/{n}"),
         "number": n,
@@ -88,7 +96,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("transcript has memory_updated", t.contains("\"memory_updated\""), || {
             "no memory_updated".to_owned()
         });
-        let pr_hits = pr_state.hits.lock().unwrap().len();
+        let pr_hits = pr_state
+            .hits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
         env.is("fake git host received PR request", pr_hits >= 1, || format!("hits={pr_hits}"));
 
         env.section("Run record persists transcript (audit record)");
@@ -211,14 +223,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 .await?;
             if runs.code() == 200 {
                 let body: Value = runs.decode()?;
-                if let Some(arr) = body.as_array() {
-                    if let Some(r) = arr
+                if let Some(arr) = body.as_array()
+                    && let Some(r) = arr
                         .iter()
                         .find(|r| r.get("status").and_then(Value::as_str) == Some("completed"))
-                    {
-                        auto_run = Some(r.clone());
-                        break;
-                    }
+                {
+                    auto_run = Some(r.clone());
+                    break;
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;

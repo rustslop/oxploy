@@ -35,6 +35,10 @@ use crate::sink::Sink;
 use crate::telegram::Telegram;
 use crate::{E2eError, Failure};
 
+/// Test override: when true, start the server with sandboxes enabled.
+pub static SANDBOXES_ENABLED_OVERRIDE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// The port the daemon inside `docker:dind` listens on, without TLS.
 const DIND_PORT: u16 = 2375;
 
@@ -2243,7 +2247,11 @@ impl Env {
             // Sandbox feature flags (P26): disabled by default; e2e can opt in.
             (
                 "OXPLOY_SANDBOXES_ENABLED".to_owned(),
-                std::env::var("OXPLOY_SANDBOXES_ENABLED").unwrap_or_else(|_| "false".to_owned()),
+                if SANDBOXES_ENABLED_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+                    "true".to_owned()
+                } else {
+                    std::env::var("OXPLOY_SANDBOXES_ENABLED").unwrap_or_else(|_| "false".to_owned())
+                },
             ),
             // The panel is a process on this host, not a container on the
             // shared network: the proxy inside the throwaway host reaches

@@ -35,8 +35,9 @@ async fn play_agent(ws_url: String, token: String, stop_after: usize) -> Result<
     let mut answered = 0usize;
     while answered < stop_after {
         let next = tokio::time::timeout(Duration::from_secs(20), socket.next()).await;
-        let Some(Ok(Ok(message))) = next.ok() else {
-            return Err(format!("the panel sent nothing more after {answered} execs"));
+        let message = match next {
+            Ok(Some(Ok(message))) => message,
+            _ => return Err(format!("the panel sent nothing more after {answered} execs")),
         };
         let text = match &message {
             tokio_tungstenite::tungstenite::Message::Text(text) => text.to_string(),
@@ -99,7 +100,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let agent_outcome = agent.await;
         env.is(
             "the agent could play the connection",
-            agent_outcome.is_ok_and(|r| r.is_ok()),
+            agent_outcome.as_ref().is_ok_and(|r| (*r).is_ok()),
             || format!("{agent_outcome:?}"),
         );
         env.eq("the preflight over the agent answers", &preflight.code(), &200);

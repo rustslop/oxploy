@@ -160,7 +160,8 @@ pub async fn apply_loadbalancer(
 /// InfraError when the file cannot be removed.
 #[instrument(skip(ctx), fields(app = %app_name))]
 pub async fn remove_loadbalancer(ctx: &ServerContext, app_name: &str) -> Result<(), InfraError> {
-    let path = Path::new(&loadbalancer_path(app_name));
+    let target = loadbalancer_path(app_name);
+    let path = Path::new(&target);
     if ctx.files().exists(path).await.unwrap_or(false) {
         ctx.files().remove(path).await?;
     }

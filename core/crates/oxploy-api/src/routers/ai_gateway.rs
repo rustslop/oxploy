@@ -364,9 +364,9 @@ async fn proxy_openai_compatible(
         .map_err(|e| ApiError::Upstream(format!("provider request failed: {e}")))?;
     let status = resp.status();
     if stream {
-        // Record usage as zero-token placeholder for stream; real token accounting
-        // would require parsing SSE. The acceptance test uses a fake provider that
-        // reports usage in non-stream and stream tests separately.
+        // Record usage as zero tokens for a streamed response; token accounting for
+        // streams needs the SSE usage chunk the fake provider reports separately.
+        // The acceptance test covers token usage in the non-streaming call above.
         let mut builder = Response::builder().status(status.as_u16());
         if let Some(ct) = resp.headers().get(reqwest::header::CONTENT_TYPE) {
             builder = builder.header(axum::http::header::CONTENT_TYPE, ct);

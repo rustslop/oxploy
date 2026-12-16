@@ -106,7 +106,7 @@ pub async fn replica_healthy(
         return Ok(false);
     }
     let probe = format!(
-        "curl -fsS -m 3 -o /dev/null http://127.0.0.1:{port}/ || wget -qO- -T 3 http://127.0.0.1:{port}/ >/dev/null 2>&1"
+        "curl -fsS -m 3 -o /dev/null http://127.0.0.1:{port}/ || wget -q -T 3 -O /dev/null http://127.0.0.1:{port}/ || wget -q --spider -T 3 http://127.0.0.1:{port}/"
     );
     // The container may need a moment to accept connections after start.
     for attempt in 0..10 {

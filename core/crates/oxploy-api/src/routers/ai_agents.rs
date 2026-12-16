@@ -248,17 +248,10 @@ pub(crate) async fn execute_workflow_run(
     transcript.push(serde_json::json!({"type":"run_completed", "spent_cents": spent}));
 
     // Audit trail (best-effort) - transcript is the full record.
-    let finished = svc::finish_run(
-        db,
-        &run.id,
-        "completed",
-        Value::Array(transcript),
-        pr_url,
-        None,
-        spent,
-    )
-    .await?
-    .unwrap_or(run);
+    let finished =
+        svc::finish_run(db, &run.id, "completed", Value::Array(transcript), pr_url, None, spent)
+            .await?
+            .unwrap_or(run);
     Ok(run_resp(finished))
 }
 
@@ -282,20 +275,33 @@ pub(crate) async fn trigger_error_workflows_for_project(
                 .unwrap_or("open_pr")
                 .to_owned()
         };
-        let fake_git_url = event
-            .get("fake_git_url")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .or_else(|| wf.trigger_config_json.get("fake_git_url").and_then(Value::as_str).map(ToOwned::to_owned));
+        let fake_git_url =
+            event.get("fake_git_url").and_then(Value::as_str).map(ToOwned::to_owned).or_else(
+                || {
+                    wf.trigger_config_json
+                        .get("fake_git_url")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                },
+            );
         let mut trigger_event = event.clone();
         if let Value::Object(ref mut m) = trigger_event {
             m.insert("workflow_id".to_owned(), Value::String(wf.id.clone()));
             m.insert("trigger".to_owned(), Value::String("error_ingest".to_owned()));
         }
-        match execute_workflow_run(db, &wf, "error-ingest", trigger_event, requested_tool, fake_git_url).await {
+        match execute_workflow_run(
+            db,
+            &wf,
+            "error-ingest",
+            trigger_event,
+            requested_tool,
+            fake_git_url,
+        )
+        .await
+        {
             Ok(run) => out.push(run),
             Err(e) => {
-                tracing::warn!(error = %e, workflow_id = %wf.id, "error workflow trigger failed");
+                tracing::warn!(error = ?e, workflow_id = %wf.id, "error workflow trigger failed");
             }
         }
     }
@@ -321,7 +327,15 @@ pub async fn run_workflow(
     }
     let event = body.event.unwrap_or_else(|| serde_json::json!({"kind":"manual"}));
     let requested_tool = body.requested_tool.unwrap_or_else(|| "open_pr".to_owned());
-    let result = execute_workflow_run(&state.db, &wf, auth.user_id(), event, requested_tool, body.fake_git_url).await?;
+    let result = execute_workflow_run(
+        &state.db,
+        &wf,
+        &auth.user_id(),
+        event,
+        requested_tool,
+        body.fake_git_url,
+    )
+    .await?;
     Ok(Json(result))
 }
 
@@ -486,7 +500,8 @@ pub async fn invoke_mcp_tool(
         .map_err(|e| ApiError::BadRequest(format!("MCP server request failed: {e}")))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
-    let result: Value = serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({"raw": text}));
+    let result: Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({"raw": text}));
     if !status.is_success() {
         return Err(ApiError::BadRequest(format!("MCP server returned {status}: {result}")));
     }

@@ -146,7 +146,7 @@ async fn provision_docker_sandbox(
         let mut pull = docker.create_image(
             Some(
                 bollard::query_parameters::CreateImageOptionsBuilder::default()
-                    .from_image(model.image.clone())
+                    .from_image(&model.image)
                     .build(),
             ),
             None,

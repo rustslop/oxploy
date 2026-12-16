@@ -73,9 +73,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let transcript = run_json.get("transcript").cloned().unwrap_or(Value::Null);
         env.is("transcript array", transcript.is_array(), || "missing transcript".to_owned());
         let t = serde_json::to_string(&transcript).unwrap_or_default();
-        env.is("transcript has pr_opened", t.contains(""pr_opened""), || "no pr_opened".to_owned());
-        env.is("transcript has run_completed", t.contains(""run_completed""), || "no run_completed".to_owned());
-        env.is("transcript has memory_updated", t.contains(""memory_updated""), || "no memory_updated".to_owned());
+        env.is("transcript has pr_opened", t.contains("\"pr_opened\""), || "no pr_opened".to_owned());
+        env.is("transcript has run_completed", t.contains("\"run_completed\""), || "no run_completed".to_owned());
+        env.is("transcript has memory_updated", t.contains("\"memory_updated\""), || "no memory_updated".to_owned());
         let pr_hits = pr_state.hits.lock().unwrap().len();
         env.is("fake git host received PR request", pr_hits >= 1, || format!("hits={pr_hits}"));
 

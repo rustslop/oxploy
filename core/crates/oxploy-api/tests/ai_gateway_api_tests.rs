@@ -6,8 +6,6 @@
 //! - A key over its budget gets 429.
 //! - Usage matches the fake provider's reported tokens.
 
-use std::sync::Arc;
-
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use oxploy_api::routers;

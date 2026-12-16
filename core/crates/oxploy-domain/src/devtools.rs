@@ -1225,7 +1225,7 @@ mod tests {
         assert!(validate_dist_tag("latest").is_ok());
         assert!(validate_dist_tag("1.2.3").is_err());
         assert!(validate_dist_tag("9lives").is_err());
-        assert_eq!(tarball_file_name("@oxploy/widget", "1.0.0"), "widget-1.0.0.tgz");
+        assert_eq!(tarball_file_name("@oxploy/widget", "1.0.0"), "oxploy-widget-1.0.0.tgz");
     }
 
     #[test]

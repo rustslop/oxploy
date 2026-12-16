@@ -1654,7 +1654,7 @@ mod tests {
         );
         assert_eq!(packument["dist-tags"]["latest"], "1.0.0");
         let dist = &packument["versions"]["1.0.0"]["dist"];
-        assert_eq!(dist["tarball"], "http://panel.test/npm/@oxploy/widget/-/widget-1.0.0.tgz");
+        assert_eq!(dist["tarball"], "http://panel.test/npm/@oxploy/widget/-/oxploy-widget-1.0.0.tgz");
         assert_eq!(packument["access"], "restricted");
     }
 

@@ -20,7 +20,8 @@ use crate::api::{ApiClient, CreateDatabase, DatabaseKind};
 use crate::env::Env;
 
 fn request(kind: DatabaseKind, name: &str, environment: &str) -> CreateDatabase {
-    let redis_family = matches!(kind, DatabaseKind::Redis | DatabaseKind::Dragonfly | DatabaseKind::Keydb);
+    let redis_family =
+        matches!(kind, DatabaseKind::Redis | DatabaseKind::Dragonfly | DatabaseKind::Keydb);
     CreateDatabase {
         name: name.to_owned(),
         app_name: name.to_owned(),

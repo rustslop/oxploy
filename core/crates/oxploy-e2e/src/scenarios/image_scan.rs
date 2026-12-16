@@ -28,10 +28,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 .deployments(crate::api::DeploymentKind::Application, &app.id)
                 .await
                 .unwrap_or_default();
-            deployments
-                .first()
-                .and_then(|d| d.deployment_id.clone())
-                .unwrap_or_default()
+            deployments.first().and_then(|d| d.deployment_id.clone()).unwrap_or_default()
         };
         env.is("a deployment id was recorded", !deployment_id.is_empty(), || {
             String::from("no deployment id came back")

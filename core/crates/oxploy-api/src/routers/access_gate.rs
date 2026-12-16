@@ -25,7 +25,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::{access_gate, application, sso_provider};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
-use tracing::{instrument, warn};
+use tracing::instrument;
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;

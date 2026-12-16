@@ -6,6 +6,7 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
+pub mod access_gate;
 pub mod access_log_toggle;
 pub mod acme_management;
 pub mod adopt_container;
@@ -27,6 +28,7 @@ pub mod app_redeploy_zero_downtime;
 pub mod app_rollback;
 pub mod app_stop_start_delete;
 pub mod app_zip_upload;
+pub mod attack_mode;
 pub mod backup_engines;
 pub mod backup_history;
 pub mod backup_options;
@@ -75,6 +77,7 @@ pub mod db_major_upgrade;
 pub mod db_new_engines_everywhere;
 pub mod db_postgres_persistence;
 pub mod db_tls;
+pub mod delivery_profiles;
 pub mod deploy_cancel;
 pub mod doctor;
 pub mod domain_basic;
@@ -84,6 +87,7 @@ pub mod domain_options;
 pub mod domain_routing_options;
 pub mod domain_toggle;
 pub mod edge_cache;
+pub mod edge_rules;
 pub mod emergency_export;
 pub mod env_flags;
 pub mod federation;
@@ -747,6 +751,26 @@ pub fn all() -> Vec<Scenario> {
             forward_auth::run,
         ),
         Scenario::runnable(
+            "edge_rules",
+            "Edge rules block through the proxy as the dry run predicts (422 on a bad rule), and signatures block then log (P25.S01)",
+            edge_rules::run,
+        ),
+        Scenario::runnable(
+            "attack_mode",
+            "Attack mode challenges with proof of work: unsolved never reaches the app, solved does, a replayed clearance fails (P25.S02)",
+            attack_mode::run,
+        ),
+        Scenario::runnable(
+            "access_gate",
+            "The access gate sends anonymous visitors to sign in, 403s a user off the allow-list, and refuses a forged Access JWT (P25.S03)",
+            access_gate::run,
+        ),
+        Scenario::runnable(
+            "delivery_profiles",
+            "Delivery profiles switch direct/connector/tunnel with a check, and the asset cache purges manually and on deploy (P25.S04)",
+            delivery_profiles::run,
+        ),
+        Scenario::runnable(
             "proxy_switch_routes",
             "A preview and the auth service follow a switch of proxy with no reconcile",
             proxy_switch_routes::run,
@@ -1235,6 +1259,10 @@ mod tests {
         expected.push("acme_management");
         expected.push("proxy_port_overrides");
         expected.push("forward_auth");
+        expected.push("edge_rules");
+        expected.push("attack_mode");
+        expected.push("access_gate");
+        expected.push("delivery_profiles");
         expected.push("proxy_switch_routes");
         expected.push("cloudflared_lifecycle");
         expected.push("container_metrics_history");

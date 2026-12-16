@@ -165,6 +165,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         };
     }
     entity_columns!(
+        access_gate::Entity,
         account::Entity,
         agent_onboarding_key::Entity,
         ai::Entity,
@@ -203,6 +204,9 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         dns_provider_zone::Entity,
         docker_cleanup_execution::Entity,
         domain::Entity,
+        edge_hit::Entity,
+        edge_rule::Entity,
+        edge_settings::Entity,
         email_notification::Entity,
         engine_database::Entity,
         env_var::Entity,

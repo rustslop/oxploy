@@ -12,6 +12,7 @@ pub mod network_policy;
 pub mod service_placement;
 pub mod wireguard_mesh;
 
+pub mod access_gate;
 pub mod account;
 pub mod ai;
 pub mod alert_history;
@@ -45,6 +46,9 @@ pub mod dns_provider;
 pub mod dns_provider_zone;
 pub mod docker_cleanup_execution;
 pub mod domain;
+pub mod edge_hit;
+pub mod edge_rule;
+pub mod edge_settings;
 pub mod email_notification;
 pub mod engine_database;
 pub mod env_var;

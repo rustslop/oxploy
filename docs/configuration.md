@@ -130,6 +130,8 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | OXPLOY_WEBHOOK_ALLOW_UNSIGNED | unset (fail closed) | Emergency opt-in to unsigned git webhooks (git_provider router) |
 | OXPLOY_THRESHOLD_RECEIVER_TOKEN | unset | Shared secret for the monitoring threshold receiver (notification router) |
 | OXPLOY_CLOUD_IPS | unset (empty list) | Cloud egress IP allowlist override (settings router) |
+| OXPLOY_EDGE_FORWARD_AUTH_URL | http://oxploy-panel:3000/api/v1/edge/forward-auth | Address the proxy asks for edge decisions (P25); override it when the panel is not reachable from the proxy containers under the oxploy-panel alias (oxploy-proxy edge_panel) |
+| OXPLOY_PUBLIC_URL | unset (same-host edge entry used) | Public base URL of the panel (scheme and host); used as the edge entry address in the Caddy forward-auth sign-in redirect of edge-protected domains (proxy_routes.rs) |
 | OXPLOY_AGENT_IMAGE | ghcr.io/oxploy/agent:latest | Image the metrics agent of a server runs from, as a stand-in on a test bed is (server/agent.rs) |
 | OXPLOY_OTEL_COLLECTOR_IMAGE | ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.131.0 | Image the telemetry collector of a server runs from, as a stand-in on a test bed is (server/telemetry.rs) |
 | OXPLOY_OAUTH_{PROVIDER}_CLIENT_ID | unset | OAuth client id per provider, e.g. OXPLOY_OAUTH_GITHUB_CLIENT_ID (auth router) |

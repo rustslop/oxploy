@@ -436,6 +436,19 @@ fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, P
         })?;
         out.push_str(&render_forward_auth(auth)?);
     }
+    if route.edge_forward_auth {
+        let auth = routes
+            .edge_forward_auth
+            .as_ref()
+            .ok_or(ProxyError::Unsupported("edge_forward_auth", ProxyType::Caddy))?;
+        // The edge entry (P25.S02/S03) on this very host, proxied to the
+        // panel: Caddy cannot show the auth answer's body, so a 401 goes
+        // to the entry page, which serves the challenge or sign-in.
+        // It is handled before the hook below, so the entry path itself
+        // is never challenged.
+        out.push_str(&render_edge_entry(auth)?);
+        out.push_str(&render_edge_forward_auth(auth)?);
+    }
     for (n, redirect) in routes.redirects.iter().enumerate() {
         let matcher = format!("oxploy_redirect_{n}");
         let code = if redirect.permanent { 301 } else { 302 };
@@ -488,6 +501,65 @@ fn render_forward_auth(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
     let _ = writeln!(out, "\t\t\t\t\tredir * {} 302", token(&redirect)?);
     out.push_str("\t\t\t\t}\n");
     out.push_str("\t\t\t}\n");
+    Ok(out)
+}
+
+/// The same-host edge entry (P25.S02/S03): `/.oxploy/edge-entry` on the
+/// application's host is proxied to the panel's entry endpoint, which
+/// serves the proof-of-work page or sends the visitor to sign in. The
+/// upstream is the panel address of the edge service.
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] for a value that cannot be written as a
+/// Caddyfile token, or an address that is not an http one.
+fn render_edge_entry(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
+    let upstream =
+        auth.address.strip_prefix("http://").and_then(|rest| rest.split('/').next()).ok_or_else(
+            || ProxyError::InvalidConfig(format!("'{}' is not an http address", auth.address)),
+        )?;
+    let mut out = String::new();
+    out.push_str("\t\t\t@oxploy_edge_entry path /.oxploy/*\n");
+    out.push_str("\t\t\thandle @oxploy_edge_entry {\n");
+    let _ = writeln!(out, "\t\t\t\turi strip_prefix {}", token("/.oxploy")?);
+    let _ = writeln!(out, "\t\t\t\treverse_proxy {} {{", token(upstream)?);
+    out.push_str("\t\t\t\theader_up Host {host}\n");
+    out.push_str("\t		}\n");
+    out.push_str("\t		}\n");
+    Ok(out)
+}
+
+/// The `forward_auth` block of the edge hook (P25.S01): every request is
+/// checked at the panel's edge endpoint. A `401` (challenge or gate
+/// sign-in) redirects to the entry address — the public panel entry
+/// when one is configured, else the same-host entry above — with the
+/// original address as `rd`.
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] for a value that cannot be written as a
+/// Caddyfile token, or an address that is not an http one.
+fn render_edge_forward_auth(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
+    let (upstream, path) =
+        auth.address.strip_prefix("http://").and_then(|rest| rest.split_once('/')).ok_or_else(
+            || ProxyError::InvalidConfig(format!("'{}' is not an http address", auth.address)),
+        )?;
+    let headers = auth.response_headers.join(" ");
+    let entry = if auth.sign_in_url.trim().is_empty() {
+        "/.oxploy/api/v1/edge/entry".to_owned()
+    } else {
+        auth.sign_in_url.trim_end_matches('/').to_owned()
+    };
+    let redirect = format!("{entry}?rd={{scheme}}://{{host}}{{uri}}");
+    let mut out = String::new();
+    let _ = writeln!(out, "\t		forward_auth {} {{", token(upstream)?);
+    let _ = writeln!(out, "\t		\turi {}", token(&format!("/{path}"))?);
+    let _ = writeln!(out, "\t		\tcopy_headers {headers}");
+    out.push_str("\t		\t@oxploy_edge_unauthorized status 401\n");
+    out.push_str("\t		\thandle_response @oxploy_edge_unauthorized {\n");
+    let _ = writeln!(out, "\t		\t\tredir * {} 302", token(&redirect)?);
+    out.push_str("\t		\t}\n");
+    out.push_str("\t		}\n");
     Ok(out)
 }
 
@@ -585,6 +657,7 @@ mod tests {
                 custom_cert_resolver: None,
                 extra_middlewares: Vec::new(),
                 forward_auth: false,
+                edge_forward_auth: false,
                 primary: false,
             }],
             disabled_hosts: Vec::new(),
@@ -600,6 +673,7 @@ mod tests {
             }],
             options: ProxyAppOptions::default(),
             forward_auth: None,
+            edge_forward_auth: None,
             access_log: false,
         };
         let rendered = render_app_routes(&routes);

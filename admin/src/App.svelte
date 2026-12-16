@@ -63,6 +63,9 @@
 		"/dashboard/project/:projectId/dependencies": lazy(() =>
 			import("./lib/pages/project/Dependencies.svelte"),
 		),
+		"/dashboard/project/:projectId/edge": lazy(() =>
+			import("./lib/pages/project/Edge.svelte"),
+		),
 		"/dashboard/project/:projectId/environment/:envId": lazy(() =>
 			import("./lib/pages/project/Environment.svelte"),
 		),

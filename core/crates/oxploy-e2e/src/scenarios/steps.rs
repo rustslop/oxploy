@@ -2717,3 +2717,74 @@ mod tests {
         assert_eq!(Verdict::read(&unfinished), Verdict::NotRun);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Proxy requests (P25 edge scenarios): one request through the proxy of
+// the stack to an application host, with extra headers and cookies, no
+// redirect following. Mirrors the helper of `forward_auth` for plain
+// HTTP domains.
+// ---------------------------------------------------------------------------
+
+/// What the proxy answered.
+#[derive(Debug, Clone)]
+pub struct EdgeProxyAnswer {
+    /// HTTP status.
+    pub status: u16,
+    /// `Location` header, when one came back.
+    pub location: String,
+    /// Response body.
+    pub body: String,
+    /// `Set-Cookie` name=value pairs, for the next request.
+    pub set_cookies: Vec<String>,
+}
+
+/// One request through the proxy to `host` at `path`.
+pub async fn edge_proxy_request(
+    env: &Env,
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &[(String, String)],
+    cookies: &[String],
+    body: Option<String>,
+) -> Result<EdgeProxyAnswer, Failure> {
+    let proxy = env.traefik().ok_or_else(|| Failure::new("the stack has no proxy address"))?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| Failure::new(e.to_string()))?;
+    let url = format!("http://{proxy}{path}");
+    let mut request = match method {
+        "POST" => client.post(&url),
+        _ => client.get(&url),
+    }
+    .header(reqwest::header::HOST, host);
+    for (name, value) in headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    if !cookies.is_empty() {
+        request = request.header(reqwest::header::COOKIE, cookies.join("; "));
+    }
+    if let Some(body) = body {
+        request = request.header(reqwest::header::CONTENT_TYPE, "application/json").body(body);
+    }
+    let response =
+        request.send().await.map_err(|e| Failure::new(format!("proxy request failed: {e}")))?;
+    let status = response.status().as_u16();
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let set_cookies: Vec<String> = response
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|v| v.split(';').next())
+        .map(|pair| pair.trim().to_owned())
+        .collect();
+    let body = response.text().await.unwrap_or_default();
+    Ok(EdgeProxyAnswer { status, location, body, set_cookies })
+}

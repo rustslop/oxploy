@@ -173,6 +173,12 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                               a stand-in in tests (state.rs; managed_dns router)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_NPM_UPSTREAM_URL",
+                default: "https://registry.npmjs.org",
+                description: "Base URL of the npm upstream the registry proxies when its \
+                              settings row is first made (npm_registry router)",
+            },
+            RuntimeEnvVar {
                 name: "HOSTNAME",
                 default: "unset (the hostname is read from /etc/hostname)",
                 description: "Hostname of the container the server runs in, read where \

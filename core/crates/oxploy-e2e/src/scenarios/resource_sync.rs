@@ -14,6 +14,7 @@ fn first_value(toml: &str, key: &str) -> Option<String> {
     })
 }
 
+/// The scenario (see the module docs).
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;

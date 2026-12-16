@@ -2340,7 +2340,7 @@ async fn apply_backup(
 async fn apply_schedule(
     db: &DatabaseConnection,
     entry: &ResourceEntry,
-    opts: &ApplyOptions,
+    _opts: &ApplyOptions,
 ) -> Result<(Option<String>, bool), ConfigError> {
     let f = &entry.fields;
     if let Some(m) = schedule::Entity::find()
@@ -2361,7 +2361,6 @@ async fn apply_schedule(
         a.update(db).await?;
         return Ok((Some(m.schedule_id), false));
     }
-    let _ = opts;
     let schedule_type = match get_str(f, "schedule_type").unwrap_or("application") {
         "compose" => ScheduleType::Compose,
         "server" => ScheduleType::Server,

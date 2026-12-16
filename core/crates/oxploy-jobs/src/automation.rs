@@ -1160,7 +1160,7 @@ async fn run_in_container(
     loop {
         if cancel.is_stopped() {
             let _ = docker.stop_container(&container_id, Some(5)).await;
-            let output = docker.container_log_tail(&container_id, 200).await.unwrap_or_default();
+            let _ = docker.container_log_tail(&container_id, 200).await;
             let _ = docker.remove_container(&container_id, true).await;
             return Err(JobError::Cancelled);
         }
@@ -1188,7 +1188,7 @@ async fn run_in_container(
         .ok()
         .and_then(|i| i.state.and_then(|s| s.exit_code))
         .and_then(|c| i32::try_from(c).ok());
-    let output = docker.container_log_tail(&container_id, 200).await.unwrap_or_default();
+    let _ = docker.container_log_tail(&container_id, 200).await;
     let _ = docker.remove_container(&container_id, true).await;
 
     if timed_out {

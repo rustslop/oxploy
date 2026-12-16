@@ -72,7 +72,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             Some(json!({"value":"hello"})),
         )
         .await?;
-        env.is("kv put ok", put.status == 200, || put.text());
+        env.is("kv put ok", put.status == 200, || put.problem());
         let got =
             sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/kv/greeting"), &ta, None)
                 .await?;
@@ -83,7 +83,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/kv/greeting"), &tb, None)
                 .await?;
         env.is("cross-project kv read denied", cross.status == 401, || {
-            format!("{} {}", cross.status, cross.text())
+            format!("{} {}", cross.status, cross.problem())
         });
 
         let _ = sdk(
@@ -98,7 +98,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let expired =
             sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/kv/temp"), &ta, None).await?;
         env.is("ttl expired key 404", expired.status == 404, || {
-            format!("{} {}", expired.status, expired.text())
+            format!("{} {}", expired.status, expired.problem())
         });
 
         let big = "x".repeat(200);
@@ -111,12 +111,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         )
         .await?;
         env.is("quota breach 413", over.status == 413, || {
-            format!("{} {}", over.status, over.text())
+            format!("{} {}", over.status, over.problem())
         });
         let after =
             sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/kv/big"), &ta, None).await?;
         env.is("no partial write after quota breach", after.status == 404, || {
-            format!("{} {}", after.status, after.text())
+            format!("{} {}", after.status, after.problem())
         });
 
         let inc1 = sdk(
@@ -152,7 +152,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/blob/nope"), &tb, None)
                 .await?;
         env.is("cross-project blob read denied", cross_blob.status == 401, || {
-            format!("{} {}", cross_blob.status, cross_blob.text())
+            format!("{} {}", cross_blob.status, cross_blob.problem())
         });
 
         Ok(())

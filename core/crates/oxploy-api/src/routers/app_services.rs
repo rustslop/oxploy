@@ -29,7 +29,7 @@ use rsa::pkcs8::DecodePrivateKey;
 use rsa::sha2::Sha256;
 use rsa::signature::{SignatureEncoding, Signer};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, PaginatorTrait, QueryFilter,
+    ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, ModelTrait, QueryFilter,
     QueryOrder, QuerySelect, Set,
 };
 use serde::{Deserialize, Serialize};
@@ -241,6 +241,25 @@ async fn authenticate_service(
     if ok { Ok(row) } else { Err(ApiError::Unauthorized) }
 }
 
+fn encrypt_secret(state: &AppState, plaintext: &str) -> Result<String, ApiError> {
+    let key = state.encryption_key.as_deref().ok_or_else(|| {
+        ApiError::Unavailable(
+            "OXPLOY_DATA_KEY is not set, so app service secrets cannot be stored encrypted".into(),
+        )
+    })?;
+    oxploy_auth::encrypt(key, plaintext)
+        .map_err(|e| ApiError::Internal(format!("encryption failed: {e}")))
+}
+
+fn decrypt_secret(state: &AppState, ciphertext: &str) -> Result<String, ApiError> {
+    let key = state.encryption_key.as_deref().ok_or_else(|| {
+        ApiError::Unavailable(
+            "OXPLOY_DATA_KEY is not set, so app service secrets cannot be decrypted".into(),
+        )
+    })?;
+    oxploy_auth::decrypt(key, ciphertext)
+        .map_err(|e| ApiError::Internal(format!("decryption failed: {e}")))
+}
 fn ensure_enabled(
     row: &app_service_settings::Model,
     feature: &str,
@@ -341,7 +360,7 @@ pub async fn update_settings(
     }
     if let Some(v) = body.blob_secret_key {
         if !v.is_empty() {
-            active.blob_secret_key_encrypted = Set(state.secrets.encrypt(&v)?);
+            active.blob_secret_key_encrypted = Set(encrypt_secret(state, &v)?);
         }
     }
     if let Some(v) = body.blob_prefix {
@@ -375,7 +394,7 @@ pub async fn update_settings(
     }
     if let Some(v) = body.smtp_password {
         if !v.is_empty() {
-            active.smtp_password_encrypted = Set(state.secrets.encrypt(&v)?);
+            active.smtp_password_encrypted = Set(encrypt_secret(state, &v)?);
         }
     }
     if let Some(v) = body.smtp_use_tls {
@@ -389,7 +408,7 @@ pub async fn update_settings(
     }
     if let Some(v) = body.ses_secret_key {
         if !v.is_empty() {
-            active.ses_secret_key_encrypted = Set(state.secrets.encrypt(&v)?);
+            active.ses_secret_key_encrypted = Set(encrypt_secret(state, &v)?);
         }
     }
     if let Some(v) = body.from_email {
@@ -458,7 +477,7 @@ pub async fn generate_dkim(
         if domain.is_empty() { String::new() } else { svc::dkim_record_name(&selector, &domain) };
     let dns_value = svc::dkim_txt_value(&public_b64);
     let mut active = row.into_active_model();
-    active.dkim_private_key_encrypted = Set(state.secrets.encrypt(&private_pem)?);
+    active.dkim_private_key_encrypted = Set(encrypt_secret(&state, &private_pem)?);
     active.dkim_public_key_b64 = Set(public_b64.clone());
     if active.dkim_selector.as_ref().is_empty() {
         active.dkim_selector = Set(selector.clone());
@@ -639,7 +658,7 @@ async fn send_email_inner(
         && !row.dkim_selector.is_empty()
         && !row.email_domain.is_empty()
     {
-        let pem = state.secrets.decrypt(&row.dkim_private_key_encrypted)?;
+        let pem = decrypt_secret(&state, &row.dkim_private_key_encrypted)?;
         // Sign using the canonicalized body we sent
         let sign_body = if !html_body.is_empty() { html_body.clone() } else { plain_body.clone() };
         match sign_dkim(
@@ -736,9 +755,7 @@ async fn send_via_smtp(
         let password = if row.smtp_password_encrypted.is_empty() {
             String::new()
         } else {
-            state
-                .secrets
-                .decrypt(&row.smtp_password_encrypted)
+            decrypt_secret(state, &row.smtp_password_encrypted)
                 .map_err(|e| format!("smtp password decrypt failed: {e}"))?
         };
         builder = builder.credentials(Credentials::new(row.smtp_username.clone(), password));
@@ -1194,7 +1211,7 @@ async fn build_s3(
     let secret = if row.blob_secret_key_encrypted.is_empty() {
         String::new()
     } else {
-        state.secrets.decrypt(&row.blob_secret_key_encrypted)?
+        decrypt_secret(&state, &row.blob_secret_key_encrypted)?
     };
     let endpoint =
         if row.blob_endpoint.is_empty() { None } else { Some(row.blob_endpoint.as_str()) };

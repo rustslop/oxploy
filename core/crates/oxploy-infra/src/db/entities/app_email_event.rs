@@ -1,6 +1,7 @@
 //! The \`app_email_event\` table (P24).
 use sea_orm::entity::prelude::*;
 
+#[allow(missing_docs)]
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "app_email_event")]
 pub struct Model {
@@ -19,6 +20,7 @@ pub struct Model {
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+#[allow(missing_docs)]
 pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}

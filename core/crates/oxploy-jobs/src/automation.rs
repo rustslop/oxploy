@@ -567,7 +567,7 @@ async fn run_step(
                                     job_ids,
                                     run_id: None,
                                     output: Some(outputs.join("\n")),
-                                    error: Some(e.to_string()),
+                                    error: Some(&e.to_string()),
                                 };
                             }
                         }
@@ -658,7 +658,7 @@ async fn run_step(
                             job_ids: vec![job_id],
                             run_id: None,
                             output: None,
-                            error: Some(e.to_string()),
+                            error: Some(&e.to_string()),
                         }
                     }
                 },
@@ -810,7 +810,7 @@ pub async fn run_procedure(
                 &run_id,
                 if cancelled { "cancelled" } else { "failed" },
                 None,
-                Some(e.to_string()),
+                Some(&e.to_string()),
                 Some(serde_json::to_value(&stage_results).unwrap_or_default()),
             )
             .await;
@@ -1096,8 +1096,9 @@ async fn run_in_container(
     api_url: Option<&str>,
     cancel: &CancelScope,
 ) -> JobResult<ScriptOutcome> {
-    let api_url = api_url
+    let api_url: String = api_url
         .filter(|s| !s.is_empty())
+        .map(str::to_owned)
         .or_else(|| std::env::var("OXPLOY_API_URL").ok().filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "http://host.docker.internal:3000".to_owned());
     let runtime = if action.runtime.trim().is_empty() { "python" } else { action.runtime.trim() };
@@ -1184,7 +1185,8 @@ async fn run_in_container(
         .inspect_container(&container_id)
         .await
         .ok()
-        .and_then(|i| i.state.and_then(|s| s.exit_code));
+        .and_then(|i| i.state.and_then(|s| s.exit_code))
+        .and_then(|c| i32::try_from(c).ok());
     let output = docker.container_log_tail(&container_id, 200).await.unwrap_or_default();
     let _ = docker.remove_container(&container_id, true).await;
 
@@ -1354,14 +1356,14 @@ async fn run_repo_inner(
         let clone = match repo.branch.as_deref().filter(|s| !s.trim().is_empty()) {
             Some(branch) => format!(
                 "mkdir -p {} && git clone --branch {} --single-branch {} {}",
-                shell_quote(parent_dir(&path)),
+                shell_quote(&parent_dir(&path)),
                 shell_quote(branch),
                 shell_quote(&repo.git_url),
                 shell_quote(&path)
             ),
             None => format!(
                 "mkdir -p {} && git clone {} {}",
-                shell_quote(parent_dir(&path)),
+                shell_quote(&parent_dir(&path)),
                 shell_quote(&repo.git_url),
                 shell_quote(&path)
             ),

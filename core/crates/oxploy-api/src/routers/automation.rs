@@ -152,6 +152,7 @@ pub async fn list_procedures(
         .order_by_desc(automation_procedure::Column::CreatedAt)
         .paginate(&state.db, params.limit());
     let total = paginator.num_items().await?;
+    #[allow(unused_variables)]
     let page = params.page.max(1);
     let rows = paginator.fetch_page(page - 1).await?;
     Ok(Json(PaginatedResponse::new(
@@ -399,7 +400,7 @@ pub async fn list_actions(
         .order_by_desc(automation_action::Column::CreatedAt)
         .paginate(&state.db, params.limit());
     let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(params.page.max(1) - 1).await?;
+    let rows = paginator.fetch_page(u64::try_from(params.page.max(1) - 1).unwrap_or(0)).await?;
     Ok(Json(PaginatedResponse::new(
         rows.into_iter().map(ActionResponse::from).collect(),
         &params,
@@ -661,7 +662,7 @@ pub async fn list_runs(
         .order_by_desc(automation_run::Column::CreatedAt)
         .paginate(&state.db, params.limit());
     let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(params.page.max(1) - 1).await?;
+    let rows = paginator.fetch_page(u64::try_from(params.page.max(1) - 1).unwrap_or(0)).await?;
     Ok(Json(PaginatedResponse::new(
         rows.into_iter().map(RunResponse::from).collect(),
         &params,
@@ -925,7 +926,7 @@ pub async fn list_automation_schedules(
         .order_by_desc(automation_schedule::Column::CreatedAt)
         .paginate(&state.db, params.limit());
     let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(params.page.max(1) - 1).await?;
+    let rows = paginator.fetch_page(u64::try_from(params.page.max(1) - 1).unwrap_or(0)).await?;
     Ok(Json(PaginatedResponse::new(
         rows.into_iter().map(AutomationScheduleResponse::from_model).collect(),
         &params,
@@ -1130,7 +1131,7 @@ pub async fn list_repos(
         .order_by_desc(automation_repo::Column::CreatedAt)
         .paginate(&state.db, params.limit());
     let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(params.page.max(1) - 1).await?;
+    let rows = paginator.fetch_page(u64::try_from(params.page.max(1) - 1).unwrap_or(0)).await?;
     Ok(Json(PaginatedResponse::new(
         rows.into_iter().map(RepoResponse::from).collect(),
         &params,
@@ -1397,7 +1398,7 @@ pub async fn list_syncs(
         .order_by_desc(resource_sync::Column::CreatedAt)
         .paginate(&state.db, params.limit());
     let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(params.page.max(1) - 1).await?;
+    let rows = paginator.fetch_page(u64::try_from(params.page.max(1) - 1).unwrap_or(0)).await?;
     Ok(Json(PaginatedResponse::new(
         rows.into_iter().map(SyncResponse::from).collect(),
         &params,
@@ -1743,7 +1744,7 @@ pub async fn list_webhooks(
         .order_by_desc(automation_webhook::Column::CreatedAt)
         .paginate(&state.db, params.limit());
     let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(params.page.max(1) - 1).await?;
+    let rows = paginator.fetch_page(u64::try_from(params.page.max(1) - 1).unwrap_or(0)).await?;
     Ok(Json(PaginatedResponse::new(
         rows.into_iter().map(WebhookResponse::from).collect(),
         &params,

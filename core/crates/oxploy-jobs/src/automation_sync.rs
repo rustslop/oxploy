@@ -107,14 +107,14 @@ async fn checkout(
         match sync.branch.as_deref().filter(|s| !s.trim().is_empty()) {
             Some(branch) => format!(
                 "mkdir -p {} && git clone --branch {} --single-branch {} {}",
-                shell_quote(parent_dir(&dir)),
+                shell_quote(&parent_dir(&dir)),
                 shell_quote(branch),
                 shell_quote(&url),
                 shell_quote(&dir)
             ),
             None => format!(
                 "mkdir -p {} && git clone {} {}",
-                shell_quote(parent_dir(&dir)),
+                shell_quote(&parent_dir(&dir)),
                 shell_quote(&url),
                 shell_quote(&dir)
             ),

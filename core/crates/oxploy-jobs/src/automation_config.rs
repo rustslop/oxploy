@@ -1106,7 +1106,7 @@ pub async fn export_all(
         push(&mut out, export_entry(db, "backup", &m.backup_id).await?);
     }
     for m in schedule::Entity::find().all(db).await? {
-        if org_filter.is_some_and(|want| m.organization_id.as_deref() != Some(want)) {
+        if org_filter.is_some_and(|want| m.organization_id.as_deref() != Some(want.as_str())) {
             continue;
         }
         push(&mut out, export_entry(db, "schedule", &m.schedule_id).await?);

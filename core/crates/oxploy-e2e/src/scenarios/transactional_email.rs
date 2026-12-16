@@ -88,8 +88,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let api = env.api()?;
 
         let (addr, messages) = start_smtp_sink().await?;
-        // Server runs as a local process in E2E; connect to the sink on loopback.
-        let smtp_host = "127.0.0.1".to_owned();
+        // Server runs as a local process in E2E; connect to the sink on loopback
+        // unless a test bed overrides the host.
+        let smtp_host = std::env::var("OXPLOY_E2E_SMTP_HOST")
+            .ok()
+            .filter(|host| !host.trim().is_empty())
+            .unwrap_or_else(|| "127.0.0.1".to_owned());
         let smtp_port = i64::from(addr.port());
 
         let proj = project(env, &api, "email").await?;

@@ -685,6 +685,12 @@ export interface components {
 			/** Number of workers in the Swarm. */
 			"workers": number;
 		};
+		"ColumnResponse": {
+			"data_type": string;
+			"default"?: string | null;
+			"name": string;
+			"nullable": boolean;
+		};
 		"CommitComposeRequest": {
 			/** The file's whole content after the edit. */
 			"content": string;
@@ -1368,6 +1374,19 @@ export interface components {
 			"key": components["schemas"]["KeyResponse"];
 			/** Returned only once. */
 			"secret": string;
+		};
+		"CredentialResponse": {
+			"checked_at"?: string | null;
+			"confidence": string;
+			"created_at": string;
+			"env_key": string;
+			"id": string;
+			"kind": string;
+			"resource_id": string;
+			"resource_type": string;
+			"value_preview": string;
+			"verified_detail"?: string | null;
+			"verified_status": string;
 		};
 		"CustomChannelRequest": {
 			"endpoint": string;
@@ -2176,6 +2195,15 @@ export interface components {
 			/** ISO 8601 last update timestamp. */
 			"updated_at": string;
 		};
+		"GroupVarResponse": {
+			"id"?: string | null;
+			"is_build_time": boolean;
+			"is_literal": boolean;
+			"is_runtime": boolean;
+			"key": string;
+			"sort_order": number;
+			"value": string;
+		};
 		"HealthMonitorResponse": {
 			/** Checks in a row that failed since the last restart decision. */
 			"consecutive_failures": number;
@@ -2538,6 +2566,11 @@ export interface components {
 			/** Associated user ID. */
 			"user_id": string;
 		};
+		"MongoRunResponse": {
+			"access": string;
+			"duration_ms": number;
+			"output": string;
+		};
 		"MountResponse": {
 			"application_id"?: string | null;
 			"compose_id"?: string | null;
@@ -2790,6 +2823,11 @@ export interface components {
 			/** `application`, `compose`, `postgres`, `mysql`, `mariadb`, `mongo`, `redis` or `libsql`; a database added on the engine path is named by the slug of its engine. */
 			"service_type": string;
 			"status": string;
+		};
+		"PackageSummary": {
+			"dist_tags": unknown;
+			"name": string;
+			"versions": string[];
 		};
 		"PaginatedResponse_ActionResponse": {
 			/** The items on this page. */
@@ -3423,6 +3461,21 @@ export interface components {
 			/** Load-balancing weight. None is 1. */
 			"weight"?: number | null;
 		};
+		"PluginResponse": {
+			"command": string;
+			"created_at": string;
+			"enabled": boolean;
+			"error"?: string | null;
+			"id": string;
+			"name": string;
+			"permissions": string[];
+			"port"?: number | null;
+			"routes": string[];
+			"status": string;
+			"updated_at": string;
+			"version": string;
+			"working_dir"?: string | null;
+		};
 		"PortResponse": {
 			"application_id": string;
 			"id": string;
@@ -3544,6 +3597,21 @@ export interface components {
 			"server_ip"?: string | null;
 			"variables": { [key: string]: string };
 		};
+		"ProjectGroupMemberResponse": {
+			"app_name": string;
+			"application_id": string;
+			"name": string;
+		};
+		"ProjectGroupResponse": {
+			"branch"?: string | null;
+			"build_path"?: string | null;
+			"created_at": string;
+			"id": string;
+			"name": string;
+			"project_id": string;
+			"repository_url"?: string | null;
+			"updated_at": string;
+		};
 		"ProjectHomeStats": {
 			"applications": number;
 			"composes": number;
@@ -3634,6 +3702,27 @@ export interface components {
 			/** Seconds a held request waits for the wake. None keeps, else 30. */
 			"wake_timeout_secs"?: number | null;
 		};
+		"QueryLogEntry": {
+			"access": string;
+			"command": string;
+			"created_at": string;
+			"database_name"?: string | null;
+			"duration_ms": number;
+			"engine": string;
+			"id": string;
+			"kind": string;
+			"rows_affected"?: number | null;
+			"rows_returned"?: number | null;
+			"status": string;
+		};
+		"QueryResponse": {
+			"access": string;
+			"columns": string[];
+			"duration_ms": number;
+			"rows": ((string | null)[])[];
+			"rows_affected"?: number | null;
+			"truncated": boolean;
+		};
 		"QueryStats": {
 			/** Whether `pg_stat_statements` is installed in the database of the row. */
 			"enabled": boolean;
@@ -3676,6 +3765,11 @@ export interface components {
 			"regex": string;
 			"replacement": string;
 			"unique_config_key"?: number | null;
+		};
+		"RedisRunResponse": {
+			"access": string;
+			"duration_ms": number;
+			"output": string;
 		};
 		"RegisterImageRequest": {
 			/** Whether to deploy the application now that it runs this image. */
@@ -4092,6 +4186,18 @@ export interface components {
 		"SaveSshKeyRequest": {
 			"private_key": string;
 		};
+		"ScanResponse": {
+			"application_id"?: string | null;
+			"created_at": string;
+			"deployment_id"?: string | null;
+			"error"?: string | null;
+			"finished_at"?: string | null;
+			"id": string;
+			"image": string;
+			"scanner": string;
+			"status": string;
+			"summary"?: unknown;
+		};
 		"ScheduleExecutionResponse": {
 			"deployment_id"?: string | null;
 			/** Why the run failed, or ran no command. */
@@ -4131,11 +4237,22 @@ export interface components {
 			/** A cron expression. Blank or absent is every day at midnight. */
 			"schedule"?: string | null;
 		};
+		"SchemaTable": {
+			"schema": string;
+			"table": string;
+		};
 		"ScimProviderResponse": {
 			"id": string;
 			"organization_id"?: string | null;
 			"provider_id": string;
 			"scim_token"?: string | null;
+		};
+		"ScreenshotResponse": {
+			"created_at": string;
+			"deployment_id": string;
+			"error"?: string | null;
+			"status": string;
+			"url": string;
 		};
 		"ScriptResponse": {
 			"created_at": string;
@@ -4559,6 +4676,11 @@ export interface components {
 			"toml_text"?: string | null;
 			"updated_at": string;
 		};
+		"TableResponse": {
+			"columns": string[];
+			"rows": ((string | null)[])[];
+			"truncated": boolean;
+		};
 		"TagResponse": {
 			"color"?: string | null;
 			"created_at": string;
@@ -4723,6 +4845,15 @@ export interface components {
 			"provider": string;
 			/** When the provider last accepted the token; `None` until the first time it did. */
 			"validated_at"?: string | null;
+		};
+		"TokenSummary": {
+			"access": string;
+			"created_at": string;
+			"expires_at"?: string | null;
+			"id": string;
+			"last_used_at"?: string | null;
+			"name": string;
+			"package_pattern"?: string | null;
 		};
 		"TransferLogsResponse": {
 			"logs": string;
@@ -5618,6 +5749,8 @@ export const operations: Record<string, Operation> = {
 	"post /applications/{id}/save-gitlab-provider": { request: "SaveGitlabProviderRequest", response: "ApplicationResponse" },
 	"put /applications/{id}/scale-to-zero": { request: "PutScaleRequest", response: null },
 	"post /applications/{id}/scale-to-zero/tick": { request: null, response: null },
+	"get /applications/{id}/scans": { request: null, response: "ScanResponse[]" },
+	"post /applications/{id}/scans": { request: null, response: "ScanResponse" },
 	"delete /applications/{id}/secret-manager": { request: null, response: null },
 	"get /applications/{id}/secret-manager": { request: null, response: "LinkResponse" },
 	"put /applications/{id}/secret-manager": { request: "LinkRequest", response: "LinkResponse" },
@@ -5765,6 +5898,14 @@ export const operations: Record<string, Operation> = {
 	"get /clickhouse/search": { request: null, response: null },
 	"delete /clickhouse/{id}": { request: null, response: null },
 	"get /clickhouse/{id}": { request: null, response: "DatabaseResponse" },
+	"post /clickhouse/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /clickhouse/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /clickhouse/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /clickhouse/{id}/browser/rows/delete": { request: null, response: null },
+	"post /clickhouse/{id}/browser/rows/insert": { request: null, response: null },
+	"post /clickhouse/{id}/browser/rows/update": { request: null, response: null },
+	"get /clickhouse/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /clickhouse/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /clickhouse/{id}/ca": { request: null, response: null },
 	"post /clickhouse/{id}/change-password": { request: null, response: null },
 	"post /clickhouse/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -5778,10 +5919,17 @@ export const operations: Record<string, Operation> = {
 	"post /clickhouse/{id}/flush": { request: "FlushRequest", response: null },
 	"post /clickhouse/{id}/import": { request: null, response: null },
 	"get /clickhouse/{id}/logs": { request: null, response: null },
+	"get /clickhouse/{id}/mongo/collections": { request: null, response: null },
+	"get /clickhouse/{id}/mongo/documents": { request: null, response: null },
+	"post /clickhouse/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /clickhouse/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /clickhouse/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /clickhouse/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /clickhouse/{id}/rebuild": { request: null, response: null },
+	"get /clickhouse/{id}/redis/keys": { request: null, response: null },
+	"get /clickhouse/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /clickhouse/{id}/redis/monitor": { request: null, response: null },
+	"post /clickhouse/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /clickhouse/{id}/reload": { request: null, response: null },
 	"post /clickhouse/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /clickhouse/{id}/save-environment": { request: null, response: null },
@@ -5899,6 +6047,9 @@ export const operations: Record<string, Operation> = {
 	"post /config/export": { request: "ExportRequest", response: "ExportResponse" },
 	"post /config/import": { request: "ImportRequest", response: "ImportResponse" },
 	"get /config/types": { request: null, response: "ConfigTypesResponse" },
+	"post /credential-checks": { request: null, response: "CredentialResponse[]" },
+	"post /credential-checks/{id}/verify": { request: null, response: "CredentialResponse" },
+	"get /credential-checks/{resource_type}/{resource_id}": { request: null, response: "CredentialResponse[]" },
 	"get /custom-roles": { request: null, response: "PaginatedResponse_CustomRoleResponse" },
 	"post /custom-roles": { request: "CreateRoleRequest", response: "CustomRoleResponse" },
 	"get /custom-roles/statements": { request: null, response: "PermissionStatementsResponse" },
@@ -5927,6 +6078,9 @@ export const operations: Record<string, Operation> = {
 	"get /deployments/{id}": { request: null, response: "DeploymentResponse" },
 	"post /deployments/{id}/kill": { request: null, response: null },
 	"get /deployments/{id}/logs": { request: null, response: null },
+	"get /deployments/{id}/scans": { request: null, response: "ScanResponse[]" },
+	"get /deployments/{id}/screenshot": { request: null, response: null },
+	"post /deployments/{id}/screenshot": { request: null, response: "ScreenshotResponse" },
 	"get /destinations": { request: null, response: "PaginatedResponse_DestinationResponse" },
 	"post /destinations": { request: "CreateDestinationRequest", response: "DestinationResponse" },
 	"post /destinations/test": { request: "TestDestinationRequest", response: null },
@@ -6003,6 +6157,14 @@ export const operations: Record<string, Operation> = {
 	"get /dragonfly/search": { request: null, response: null },
 	"delete /dragonfly/{id}": { request: null, response: null },
 	"get /dragonfly/{id}": { request: null, response: "DatabaseResponse" },
+	"post /dragonfly/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /dragonfly/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /dragonfly/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /dragonfly/{id}/browser/rows/delete": { request: null, response: null },
+	"post /dragonfly/{id}/browser/rows/insert": { request: null, response: null },
+	"post /dragonfly/{id}/browser/rows/update": { request: null, response: null },
+	"get /dragonfly/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /dragonfly/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /dragonfly/{id}/ca": { request: null, response: null },
 	"post /dragonfly/{id}/change-password": { request: null, response: null },
 	"post /dragonfly/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -6016,10 +6178,17 @@ export const operations: Record<string, Operation> = {
 	"post /dragonfly/{id}/flush": { request: "FlushRequest", response: null },
 	"post /dragonfly/{id}/import": { request: null, response: null },
 	"get /dragonfly/{id}/logs": { request: null, response: null },
+	"get /dragonfly/{id}/mongo/collections": { request: null, response: null },
+	"get /dragonfly/{id}/mongo/documents": { request: null, response: null },
+	"post /dragonfly/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /dragonfly/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /dragonfly/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /dragonfly/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /dragonfly/{id}/rebuild": { request: null, response: null },
+	"get /dragonfly/{id}/redis/keys": { request: null, response: null },
+	"get /dragonfly/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /dragonfly/{id}/redis/monitor": { request: null, response: null },
+	"post /dragonfly/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /dragonfly/{id}/reload": { request: null, response: null },
 	"post /dragonfly/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /dragonfly/{id}/save-environment": { request: null, response: null },
@@ -6119,6 +6288,14 @@ export const operations: Record<string, Operation> = {
 	"get /keydb/search": { request: null, response: null },
 	"delete /keydb/{id}": { request: null, response: null },
 	"get /keydb/{id}": { request: null, response: "DatabaseResponse" },
+	"post /keydb/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /keydb/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /keydb/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /keydb/{id}/browser/rows/delete": { request: null, response: null },
+	"post /keydb/{id}/browser/rows/insert": { request: null, response: null },
+	"post /keydb/{id}/browser/rows/update": { request: null, response: null },
+	"get /keydb/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /keydb/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /keydb/{id}/ca": { request: null, response: null },
 	"post /keydb/{id}/change-password": { request: null, response: null },
 	"post /keydb/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -6132,10 +6309,17 @@ export const operations: Record<string, Operation> = {
 	"post /keydb/{id}/flush": { request: "FlushRequest", response: null },
 	"post /keydb/{id}/import": { request: null, response: null },
 	"get /keydb/{id}/logs": { request: null, response: null },
+	"get /keydb/{id}/mongo/collections": { request: null, response: null },
+	"get /keydb/{id}/mongo/documents": { request: null, response: null },
+	"post /keydb/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /keydb/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /keydb/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /keydb/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /keydb/{id}/rebuild": { request: null, response: null },
+	"get /keydb/{id}/redis/keys": { request: null, response: null },
+	"get /keydb/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /keydb/{id}/redis/monitor": { request: null, response: null },
+	"post /keydb/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /keydb/{id}/reload": { request: null, response: null },
 	"post /keydb/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /keydb/{id}/save-environment": { request: null, response: null },
@@ -6152,6 +6336,14 @@ export const operations: Record<string, Operation> = {
 	"get /libsql/search": { request: null, response: null },
 	"delete /libsql/{id}": { request: null, response: null },
 	"get /libsql/{id}": { request: null, response: "DatabaseResponse" },
+	"post /libsql/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /libsql/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /libsql/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /libsql/{id}/browser/rows/delete": { request: null, response: null },
+	"post /libsql/{id}/browser/rows/insert": { request: null, response: null },
+	"post /libsql/{id}/browser/rows/update": { request: null, response: null },
+	"get /libsql/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /libsql/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /libsql/{id}/ca": { request: null, response: null },
 	"post /libsql/{id}/change-password": { request: null, response: null },
 	"post /libsql/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -6165,10 +6357,17 @@ export const operations: Record<string, Operation> = {
 	"post /libsql/{id}/flush": { request: "FlushRequest", response: null },
 	"post /libsql/{id}/import": { request: null, response: null },
 	"get /libsql/{id}/logs": { request: null, response: null },
+	"get /libsql/{id}/mongo/collections": { request: null, response: null },
+	"get /libsql/{id}/mongo/documents": { request: null, response: null },
+	"post /libsql/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /libsql/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /libsql/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /libsql/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /libsql/{id}/rebuild": { request: null, response: null },
+	"get /libsql/{id}/redis/keys": { request: null, response: null },
+	"get /libsql/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /libsql/{id}/redis/monitor": { request: null, response: null },
+	"post /libsql/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /libsql/{id}/reload": { request: null, response: null },
 	"post /libsql/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /libsql/{id}/save-environment": { request: null, response: null },
@@ -6189,6 +6388,14 @@ export const operations: Record<string, Operation> = {
 	"get /mariadb/search": { request: null, response: null },
 	"delete /mariadb/{id}": { request: null, response: null },
 	"get /mariadb/{id}": { request: null, response: "DatabaseResponse" },
+	"post /mariadb/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /mariadb/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /mariadb/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /mariadb/{id}/browser/rows/delete": { request: null, response: null },
+	"post /mariadb/{id}/browser/rows/insert": { request: null, response: null },
+	"post /mariadb/{id}/browser/rows/update": { request: null, response: null },
+	"get /mariadb/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /mariadb/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /mariadb/{id}/ca": { request: null, response: null },
 	"post /mariadb/{id}/change-password": { request: null, response: null },
 	"post /mariadb/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -6203,10 +6410,17 @@ export const operations: Record<string, Operation> = {
 	"post /mariadb/{id}/flush": { request: "FlushRequest", response: null },
 	"post /mariadb/{id}/import": { request: null, response: null },
 	"get /mariadb/{id}/logs": { request: null, response: null },
+	"get /mariadb/{id}/mongo/collections": { request: null, response: null },
+	"get /mariadb/{id}/mongo/documents": { request: null, response: null },
+	"post /mariadb/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /mariadb/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /mariadb/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /mariadb/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /mariadb/{id}/rebuild": { request: null, response: null },
+	"get /mariadb/{id}/redis/keys": { request: null, response: null },
+	"get /mariadb/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /mariadb/{id}/redis/monitor": { request: null, response: null },
+	"post /mariadb/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /mariadb/{id}/reload": { request: null, response: null },
 	"post /mariadb/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /mariadb/{id}/save-environment": { request: null, response: null },
@@ -6232,6 +6446,14 @@ export const operations: Record<string, Operation> = {
 	"get /mongo/search": { request: null, response: null },
 	"delete /mongo/{id}": { request: null, response: null },
 	"get /mongo/{id}": { request: null, response: "DatabaseResponse" },
+	"post /mongo/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /mongo/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /mongo/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /mongo/{id}/browser/rows/delete": { request: null, response: null },
+	"post /mongo/{id}/browser/rows/insert": { request: null, response: null },
+	"post /mongo/{id}/browser/rows/update": { request: null, response: null },
+	"get /mongo/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /mongo/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /mongo/{id}/ca": { request: null, response: null },
 	"post /mongo/{id}/change-password": { request: null, response: null },
 	"post /mongo/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -6245,10 +6467,17 @@ export const operations: Record<string, Operation> = {
 	"post /mongo/{id}/flush": { request: "FlushRequest", response: null },
 	"post /mongo/{id}/import": { request: null, response: null },
 	"get /mongo/{id}/logs": { request: null, response: null },
+	"get /mongo/{id}/mongo/collections": { request: null, response: null },
+	"get /mongo/{id}/mongo/documents": { request: null, response: null },
+	"post /mongo/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /mongo/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /mongo/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /mongo/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /mongo/{id}/rebuild": { request: null, response: null },
+	"get /mongo/{id}/redis/keys": { request: null, response: null },
+	"get /mongo/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /mongo/{id}/redis/monitor": { request: null, response: null },
+	"post /mongo/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /mongo/{id}/reload": { request: null, response: null },
 	"post /mongo/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /mongo/{id}/save-environment": { request: null, response: null },
@@ -6281,6 +6510,14 @@ export const operations: Record<string, Operation> = {
 	"get /mysql/search": { request: null, response: null },
 	"delete /mysql/{id}": { request: null, response: null },
 	"get /mysql/{id}": { request: null, response: "DatabaseResponse" },
+	"post /mysql/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /mysql/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /mysql/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /mysql/{id}/browser/rows/delete": { request: null, response: null },
+	"post /mysql/{id}/browser/rows/insert": { request: null, response: null },
+	"post /mysql/{id}/browser/rows/update": { request: null, response: null },
+	"get /mysql/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /mysql/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /mysql/{id}/ca": { request: null, response: null },
 	"post /mysql/{id}/change-password": { request: null, response: null },
 	"post /mysql/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -6295,10 +6532,17 @@ export const operations: Record<string, Operation> = {
 	"post /mysql/{id}/flush": { request: "FlushRequest", response: null },
 	"post /mysql/{id}/import": { request: null, response: null },
 	"get /mysql/{id}/logs": { request: null, response: null },
+	"get /mysql/{id}/mongo/collections": { request: null, response: null },
+	"get /mysql/{id}/mongo/documents": { request: null, response: null },
+	"post /mysql/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /mysql/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /mysql/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /mysql/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /mysql/{id}/rebuild": { request: null, response: null },
+	"get /mysql/{id}/redis/keys": { request: null, response: null },
+	"get /mysql/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /mysql/{id}/redis/monitor": { request: null, response: null },
+	"post /mysql/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /mysql/{id}/reload": { request: null, response: null },
 	"post /mysql/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /mysql/{id}/save-environment": { request: null, response: null },
@@ -6386,6 +6630,13 @@ export const operations: Record<string, Operation> = {
 	"get /notifications/{id}": { request: null, response: null },
 	"patch /notifications/{id}": { request: "UpdateNotificationRequest", response: null },
 	"post /notifications/{id}/test": { request: null, response: null },
+	"get /npm/packages": { request: null, response: "PackageSummary[]" },
+	"get /npm/tokens": { request: null, response: "TokenSummary[]" },
+	"post /npm/tokens": { request: null, response: null },
+	"delete /npm/tokens/{id}": { request: null, response: null },
+	"get /npm/upstream": { request: null, response: null },
+	"put /npm/upstream": { request: null, response: null },
+	"post /npm/upstream/cleanup": { request: null, response: null },
 	"get /organizations": { request: null, response: "PaginatedResponse_OrganizationResponse" },
 	"post /organizations": { request: "CreateOrganizationRequest", response: "OrganizationResponse" },
 	"get /organizations/mine": { request: null, response: "OrganizationResponse[]" },
@@ -6441,6 +6692,17 @@ export const operations: Record<string, Operation> = {
 	"get /patches/{id}/repo-file": { request: null, response: "RepoFileResponse" },
 	"post /patches/{id}/save-file": { request: "SaveFileAsPatchRequest", response: "PatchResponse" },
 	"post /patches/{id}/toggle": { request: null, response: "PatchResponse" },
+	"get /plugins": { request: null, response: "PluginResponse[]" },
+	"post /plugins": { request: null, response: "PluginResponse" },
+	"get /plugins/callback/{name}/config": { request: null, response: null },
+	"post /plugins/callback/{name}/db": { request: null, response: null },
+	"post /plugins/callback/{name}/log": { request: null, response: null },
+	"post /plugins/callback/{name}/notify": { request: null, response: null },
+	"delete /plugins/{id}": { request: null, response: null },
+	"get /plugins/{id}": { request: null, response: "PluginResponse" },
+	"patch /plugins/{id}": { request: null, response: "PluginResponse" },
+	"post /plugins/{id}/start": { request: null, response: "PluginResponse" },
+	"post /plugins/{id}/stop": { request: null, response: "PluginResponse" },
 	"get /ports": { request: null, response: "PaginatedResponse_PortResponse" },
 	"post /ports": { request: "CreatePortRequest", response: "PortResponse" },
 	"delete /ports/{id}": { request: null, response: null },
@@ -6451,6 +6713,14 @@ export const operations: Record<string, Operation> = {
 	"get /postgis/search": { request: null, response: null },
 	"delete /postgis/{id}": { request: null, response: null },
 	"get /postgis/{id}": { request: null, response: "DatabaseResponse" },
+	"post /postgis/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /postgis/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /postgis/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /postgis/{id}/browser/rows/delete": { request: null, response: null },
+	"post /postgis/{id}/browser/rows/insert": { request: null, response: null },
+	"post /postgis/{id}/browser/rows/update": { request: null, response: null },
+	"get /postgis/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /postgis/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /postgis/{id}/ca": { request: null, response: null },
 	"post /postgis/{id}/change-password": { request: null, response: null },
 	"post /postgis/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -6465,10 +6735,17 @@ export const operations: Record<string, Operation> = {
 	"post /postgis/{id}/flush": { request: "FlushRequest", response: null },
 	"post /postgis/{id}/import": { request: null, response: null },
 	"get /postgis/{id}/logs": { request: null, response: null },
+	"get /postgis/{id}/mongo/collections": { request: null, response: null },
+	"get /postgis/{id}/mongo/documents": { request: null, response: null },
+	"post /postgis/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /postgis/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /postgis/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /postgis/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /postgis/{id}/rebuild": { request: null, response: null },
+	"get /postgis/{id}/redis/keys": { request: null, response: null },
+	"get /postgis/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /postgis/{id}/redis/monitor": { request: null, response: null },
+	"post /postgis/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /postgis/{id}/reload": { request: null, response: null },
 	"post /postgis/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /postgis/{id}/save-environment": { request: null, response: null },
@@ -6485,6 +6762,14 @@ export const operations: Record<string, Operation> = {
 	"get /postgres/search": { request: null, response: null },
 	"delete /postgres/{id}": { request: null, response: null },
 	"get /postgres/{id}": { request: null, response: "DatabaseResponse" },
+	"post /postgres/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /postgres/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /postgres/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /postgres/{id}/browser/rows/delete": { request: null, response: null },
+	"post /postgres/{id}/browser/rows/insert": { request: null, response: null },
+	"post /postgres/{id}/browser/rows/update": { request: null, response: null },
+	"get /postgres/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /postgres/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /postgres/{id}/ca": { request: null, response: null },
 	"post /postgres/{id}/change-password": { request: null, response: null },
 	"post /postgres/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -6500,10 +6785,17 @@ export const operations: Record<string, Operation> = {
 	"post /postgres/{id}/import": { request: null, response: null },
 	"get /postgres/{id}/logs": { request: null, response: null },
 	"post /postgres/{id}/major-upgrade": { request: "MajorUpgradeRequest", response: null },
+	"get /postgres/{id}/mongo/collections": { request: null, response: null },
+	"get /postgres/{id}/mongo/documents": { request: null, response: null },
+	"post /postgres/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /postgres/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /postgres/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /postgres/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /postgres/{id}/rebuild": { request: null, response: null },
+	"get /postgres/{id}/redis/keys": { request: null, response: null },
+	"get /postgres/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /postgres/{id}/redis/monitor": { request: null, response: null },
+	"post /postgres/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /postgres/{id}/reload": { request: null, response: null },
 	"post /postgres/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /postgres/{id}/save-environment": { request: null, response: null },
@@ -6519,6 +6811,14 @@ export const operations: Record<string, Operation> = {
 	"post /preview-deployments": { request: "CreatePreviewDeploymentRequest", response: "PreviewDeploymentResponse" },
 	"delete /preview-deployments/{id}": { request: null, response: null },
 	"get /preview-deployments/{id}": { request: null, response: "PreviewDeploymentResponse" },
+	"delete /project-groups/{id}": { request: null, response: null },
+	"get /project-groups/{id}": { request: null, response: "ProjectGroupResponse" },
+	"patch /project-groups/{id}": { request: null, response: "ProjectGroupResponse" },
+	"get /project-groups/{id}/env-vars": { request: null, response: "GroupVarResponse[]" },
+	"put /project-groups/{id}/env-vars": { request: null, response: "GroupVarResponse[]" },
+	"get /project-groups/{id}/members": { request: null, response: "ProjectGroupMemberResponse[]" },
+	"post /project-groups/{id}/members": { request: null, response: "ProjectGroupMemberResponse" },
+	"delete /project-groups/{id}/members/{application_id}": { request: null, response: null },
 	"get /projects": { request: null, response: "PaginatedResponse_ProjectResponse" },
 	"post /projects": { request: "CreateProjectRequest", response: "ProjectResponse" },
 	"get /projects/all-for-permissions": { request: null, response: "ProjectResponse[]" },
@@ -6601,6 +6901,8 @@ export const operations: Record<string, Operation> = {
 	"post /projects/{id}/observability/status-pages/{pid}/incidents": { request: null, response: null },
 	"patch /projects/{id}/observability/status-pages/{pid}/incidents/{iid}": { request: null, response: null },
 	"get /projects/{id}/observability/traces": { request: null, response: null },
+	"get /projects/{id}/project-groups": { request: null, response: "ProjectGroupResponse[]" },
+	"post /projects/{id}/project-groups": { request: null, response: "ProjectGroupResponse" },
 	"get /projects/{id}/sandboxes": { request: null, response: "SandboxResponse[]" },
 	"post /projects/{id}/sandboxes": { request: "CreateSandboxRequest", response: "SandboxResponse" },
 	"get /projects/{id}/sandboxes/{sandbox_id}": { request: null, response: "SandboxResponse" },
@@ -6634,6 +6936,14 @@ export const operations: Record<string, Operation> = {
 	"get /redis/search": { request: null, response: null },
 	"delete /redis/{id}": { request: null, response: null },
 	"get /redis/{id}": { request: null, response: "DatabaseResponse" },
+	"post /redis/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /redis/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /redis/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /redis/{id}/browser/rows/delete": { request: null, response: null },
+	"post /redis/{id}/browser/rows/insert": { request: null, response: null },
+	"post /redis/{id}/browser/rows/update": { request: null, response: null },
+	"get /redis/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /redis/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /redis/{id}/ca": { request: null, response: null },
 	"post /redis/{id}/change-password": { request: null, response: null },
 	"post /redis/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -6647,10 +6957,17 @@ export const operations: Record<string, Operation> = {
 	"post /redis/{id}/flush": { request: "FlushRequest", response: null },
 	"post /redis/{id}/import": { request: null, response: null },
 	"get /redis/{id}/logs": { request: null, response: null },
+	"get /redis/{id}/mongo/collections": { request: null, response: null },
+	"get /redis/{id}/mongo/documents": { request: null, response: null },
+	"post /redis/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /redis/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /redis/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /redis/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /redis/{id}/rebuild": { request: null, response: null },
+	"get /redis/{id}/redis/keys": { request: null, response: null },
+	"get /redis/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /redis/{id}/redis/monitor": { request: null, response: null },
+	"post /redis/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /redis/{id}/reload": { request: null, response: null },
 	"post /redis/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /redis/{id}/save-environment": { request: null, response: null },
@@ -6680,6 +6997,14 @@ export const operations: Record<string, Operation> = {
 	"get /rustfs/search": { request: null, response: null },
 	"delete /rustfs/{id}": { request: null, response: null },
 	"get /rustfs/{id}": { request: null, response: "DatabaseResponse" },
+	"post /rustfs/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /rustfs/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /rustfs/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /rustfs/{id}/browser/rows/delete": { request: null, response: null },
+	"post /rustfs/{id}/browser/rows/insert": { request: null, response: null },
+	"post /rustfs/{id}/browser/rows/update": { request: null, response: null },
+	"get /rustfs/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /rustfs/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /rustfs/{id}/ca": { request: null, response: null },
 	"post /rustfs/{id}/change-password": { request: null, response: null },
 	"post /rustfs/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -6693,10 +7018,17 @@ export const operations: Record<string, Operation> = {
 	"post /rustfs/{id}/flush": { request: "FlushRequest", response: null },
 	"post /rustfs/{id}/import": { request: null, response: null },
 	"get /rustfs/{id}/logs": { request: null, response: null },
+	"get /rustfs/{id}/mongo/collections": { request: null, response: null },
+	"get /rustfs/{id}/mongo/documents": { request: null, response: null },
+	"post /rustfs/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /rustfs/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /rustfs/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /rustfs/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /rustfs/{id}/rebuild": { request: null, response: null },
+	"get /rustfs/{id}/redis/keys": { request: null, response: null },
+	"get /rustfs/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /rustfs/{id}/redis/monitor": { request: null, response: null },
+	"post /rustfs/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /rustfs/{id}/reload": { request: null, response: null },
 	"post /rustfs/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /rustfs/{id}/save-environment": { request: null, response: null },
@@ -6952,6 +7284,14 @@ export const operations: Record<string, Operation> = {
 	"get /sqlite/search": { request: null, response: null },
 	"delete /sqlite/{id}": { request: null, response: null },
 	"get /sqlite/{id}": { request: null, response: "DatabaseResponse" },
+	"post /sqlite/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /sqlite/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /sqlite/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /sqlite/{id}/browser/rows/delete": { request: null, response: null },
+	"post /sqlite/{id}/browser/rows/insert": { request: null, response: null },
+	"post /sqlite/{id}/browser/rows/update": { request: null, response: null },
+	"get /sqlite/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /sqlite/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /sqlite/{id}/ca": { request: null, response: null },
 	"post /sqlite/{id}/change-password": { request: null, response: null },
 	"post /sqlite/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -6965,10 +7305,17 @@ export const operations: Record<string, Operation> = {
 	"post /sqlite/{id}/flush": { request: "FlushRequest", response: null },
 	"post /sqlite/{id}/import": { request: null, response: null },
 	"get /sqlite/{id}/logs": { request: null, response: null },
+	"get /sqlite/{id}/mongo/collections": { request: null, response: null },
+	"get /sqlite/{id}/mongo/documents": { request: null, response: null },
+	"post /sqlite/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /sqlite/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /sqlite/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /sqlite/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /sqlite/{id}/rebuild": { request: null, response: null },
+	"get /sqlite/{id}/redis/keys": { request: null, response: null },
+	"get /sqlite/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /sqlite/{id}/redis/monitor": { request: null, response: null },
+	"post /sqlite/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /sqlite/{id}/reload": { request: null, response: null },
 	"post /sqlite/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /sqlite/{id}/save-environment": { request: null, response: null },
@@ -7067,6 +7414,14 @@ export const operations: Record<string, Operation> = {
 	"get /timescaledb/search": { request: null, response: null },
 	"delete /timescaledb/{id}": { request: null, response: null },
 	"get /timescaledb/{id}": { request: null, response: "DatabaseResponse" },
+	"post /timescaledb/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /timescaledb/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /timescaledb/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /timescaledb/{id}/browser/rows/delete": { request: null, response: null },
+	"post /timescaledb/{id}/browser/rows/insert": { request: null, response: null },
+	"post /timescaledb/{id}/browser/rows/update": { request: null, response: null },
+	"get /timescaledb/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /timescaledb/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /timescaledb/{id}/ca": { request: null, response: null },
 	"post /timescaledb/{id}/change-password": { request: null, response: null },
 	"post /timescaledb/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -7081,10 +7436,17 @@ export const operations: Record<string, Operation> = {
 	"post /timescaledb/{id}/flush": { request: "FlushRequest", response: null },
 	"post /timescaledb/{id}/import": { request: null, response: null },
 	"get /timescaledb/{id}/logs": { request: null, response: null },
+	"get /timescaledb/{id}/mongo/collections": { request: null, response: null },
+	"get /timescaledb/{id}/mongo/documents": { request: null, response: null },
+	"post /timescaledb/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /timescaledb/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /timescaledb/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /timescaledb/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /timescaledb/{id}/rebuild": { request: null, response: null },
+	"get /timescaledb/{id}/redis/keys": { request: null, response: null },
+	"get /timescaledb/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /timescaledb/{id}/redis/monitor": { request: null, response: null },
+	"post /timescaledb/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /timescaledb/{id}/reload": { request: null, response: null },
 	"post /timescaledb/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /timescaledb/{id}/save-environment": { request: null, response: null },
@@ -7129,6 +7491,14 @@ export const operations: Record<string, Operation> = {
 	"get /valkey/search": { request: null, response: null },
 	"delete /valkey/{id}": { request: null, response: null },
 	"get /valkey/{id}": { request: null, response: "DatabaseResponse" },
+	"post /valkey/{id}/browser/query": { request: null, response: "QueryResponse" },
+	"get /valkey/{id}/browser/query-log": { request: null, response: "QueryLogEntry[]" },
+	"get /valkey/{id}/browser/rows": { request: null, response: "TableResponse" },
+	"post /valkey/{id}/browser/rows/delete": { request: null, response: null },
+	"post /valkey/{id}/browser/rows/insert": { request: null, response: null },
+	"post /valkey/{id}/browser/rows/update": { request: null, response: null },
+	"get /valkey/{id}/browser/schemas": { request: null, response: "SchemaTable[]" },
+	"get /valkey/{id}/browser/table": { request: null, response: "ColumnResponse[]" },
 	"get /valkey/{id}/ca": { request: null, response: null },
 	"post /valkey/{id}/change-password": { request: null, response: null },
 	"post /valkey/{id}/change-status": { request: "ChangeStatusRequest", response: null },
@@ -7142,10 +7512,17 @@ export const operations: Record<string, Operation> = {
 	"post /valkey/{id}/flush": { request: "FlushRequest", response: null },
 	"post /valkey/{id}/import": { request: null, response: null },
 	"get /valkey/{id}/logs": { request: null, response: null },
+	"get /valkey/{id}/mongo/collections": { request: null, response: null },
+	"get /valkey/{id}/mongo/documents": { request: null, response: null },
+	"post /valkey/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /valkey/{id}/move": { request: "MoveDatabaseRequest", response: null },
 	"post /valkey/{id}/move-server": { request: "MoveServerRequest", response: null },
 	"get /valkey/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /valkey/{id}/rebuild": { request: null, response: null },
+	"get /valkey/{id}/redis/keys": { request: null, response: null },
+	"get /valkey/{id}/redis/keys/{key}": { request: null, response: null },
+	"get /valkey/{id}/redis/monitor": { request: null, response: null },
+	"post /valkey/{id}/redis/run": { request: null, response: "RedisRunResponse" },
 	"post /valkey/{id}/reload": { request: null, response: null },
 	"post /valkey/{id}/save-connection": { request: "SaveConnectionRequest", response: null },
 	"post /valkey/{id}/save-environment": { request: null, response: null },

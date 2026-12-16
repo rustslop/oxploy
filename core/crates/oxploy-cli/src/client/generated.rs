@@ -1069,6 +1069,15 @@ pub mod schemas {
         pub workers: i64,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ColumnResponse {
+        pub data_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub default: Option<String>,
+        pub name: String,
+        pub nullable: bool,
+    }
+
     #[doc = "An edit of one file of a Git-backed compose, to be committed (CMP-020)."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct CommitComposeRequest {
@@ -2140,6 +2149,23 @@ pub mod schemas {
         pub key: KeyResponse,
         #[doc = "Returned only once."]
         pub secret: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CredentialResponse {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub checked_at: Option<String>,
+        pub confidence: String,
+        pub created_at: String,
+        pub env_key: String,
+        pub id: String,
+        pub kind: String,
+        pub resource_id: String,
+        pub resource_type: String,
+        pub value_preview: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub verified_detail: Option<String>,
+        pub verified_status: String,
     }
 
     #[doc = "Request body for creating/updating a Custom (webhook) notification channel."]
@@ -3352,6 +3378,18 @@ pub mod schemas {
         pub updated_at: String,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct GroupVarResponse {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub id: Option<String>,
+        pub is_build_time: bool,
+        pub is_literal: bool,
+        pub is_runtime: bool,
+        pub key: String,
+        pub sort_order: i64,
+        pub value: String,
+    }
+
     #[doc = "The policy of the monitor of an application, and what it counted."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct HealthMonitorResponse {
@@ -3892,6 +3930,13 @@ pub mod schemas {
         pub user_id: String,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct MongoRunResponse {
+        pub access: String,
+        pub duration_ms: i64,
+        pub output: String,
+    }
+
     #[doc = "Response for mount resources."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct MountResponse {
@@ -4265,6 +4310,13 @@ pub mod schemas {
         #[doc = "`application`, `compose`, `postgres`, `mysql`, `mariadb`, `mongo`, `redis` or `libsql`; a database added on the engine path is named by the slug of its engine."]
         pub service_type: String,
         pub status: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PackageSummary {
+        pub dist_tags: serde_json::Value,
+        pub name: String,
+        pub versions: Vec<String>,
     }
 
     #[doc = "Wrapper for paginated responses."]
@@ -5082,6 +5134,26 @@ pub mod schemas {
         pub weight: Option<i64>,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PluginResponse {
+        pub command: String,
+        pub created_at: String,
+        pub enabled: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub error: Option<String>,
+        pub id: String,
+        pub name: String,
+        pub permissions: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub port: Option<i64>,
+        pub routes: Vec<String>,
+        pub status: String,
+        pub updated_at: String,
+        pub version: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub working_dir: Option<String>,
+    }
+
     #[doc = "Response for port resources."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct PortResponse {
@@ -5258,6 +5330,28 @@ pub mod schemas {
         pub variables: std::collections::BTreeMap<String, String>,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ProjectGroupMemberResponse {
+        pub app_name: String,
+        pub application_id: String,
+        pub name: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ProjectGroupResponse {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub build_path: Option<String>,
+        pub created_at: String,
+        pub id: String,
+        pub name: String,
+        pub project_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub repository_url: Option<String>,
+        pub updated_at: String,
+    }
+
     #[doc = "Aggregate counts for the project home dashboard."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ProjectHomeStats {
@@ -5395,6 +5489,35 @@ pub mod schemas {
         pub wake_timeout_secs: Option<i64>,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct QueryLogEntry {
+        pub access: String,
+        pub command: String,
+        pub created_at: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub database_name: Option<String>,
+        pub duration_ms: i64,
+        pub engine: String,
+        pub id: String,
+        pub kind: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub rows_affected: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub rows_returned: Option<i64>,
+        pub status: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct QueryResponse {
+        pub access: String,
+        pub columns: Vec<String>,
+        pub duration_ms: i64,
+        pub rows: Vec<Vec<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub rows_affected: Option<i64>,
+        pub truncated: bool,
+    }
+
     #[doc = "The answer of `GET /{engine}/{id}/query-stats`."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct QueryStats {
@@ -5459,6 +5582,13 @@ pub mod schemas {
         pub replacement: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub unique_config_key: Option<i64>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct RedisRunResponse {
+        pub access: String,
+        pub duration_ms: i64,
+        pub output: String,
     }
 
     #[doc = "The body of `POST /ci/images`: an image a pipeline built."]
@@ -6147,6 +6277,25 @@ pub mod schemas {
         pub private_key: String,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ScanResponse {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub application_id: Option<String>,
+        pub created_at: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub deployment_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub error: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub finished_at: Option<String>,
+        pub id: String,
+        pub image: String,
+        pub scanner: String,
+        pub status: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub summary: Option<serde_json::Value>,
+    }
+
     #[doc = "One run of a schedule, as `GET /schedules/{id}/executions` lists it."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ScheduleExecutionResponse {
@@ -6205,6 +6354,12 @@ pub mod schemas {
         pub schedule: Option<String>,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SchemaTable {
+        pub schema: String,
+        pub table: String,
+    }
+
     #[doc = "Response for a SCIM provider (token shown once at creation)."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ScimProviderResponse {
@@ -6214,6 +6369,16 @@ pub mod schemas {
         pub provider_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub scim_token: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ScreenshotResponse {
+        pub created_at: String,
+        pub deployment_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub error: Option<String>,
+        pub status: String,
+        pub url: String,
     }
 
     #[doc = "A cloud-init script, as it is read alone: with the script."]
@@ -6829,6 +6994,13 @@ pub mod schemas {
         pub updated_at: String,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct TableResponse {
+        pub columns: Vec<String>,
+        pub rows: Vec<Vec<String>>,
+        pub truncated: bool,
+    }
+
     #[doc = "Response for tag resources."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct TagResponse {
@@ -7078,6 +7250,20 @@ pub mod schemas {
         #[doc = "When the provider last accepted the token; `None` until the first time it did."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub validated_at: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct TokenSummary {
+        pub access: String,
+        pub created_at: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub expires_at: Option<String>,
+        pub id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_used_at: Option<String>,
+        pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub package_pattern: Option<String>,
     }
 
     #[doc = "Response for `GET /transfers/{id}/logs`."]
@@ -11618,6 +11804,52 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetApplicationsByIdScans`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetApplicationsByIdScansParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /applications/{id}/scans` GET /applications/{id}/scans: its stored scan reports, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetApplicationsByIdScans;
+    impl Operation for GetApplicationsByIdScans {
+        type Params = GetApplicationsByIdScansParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ScanResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/scans";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostApplicationsByIdScans`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApplicationsByIdScansParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /applications/{id}/scans` POST /applications/{id}/scans: scan one image now and store the report."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostApplicationsByIdScans;
+    impl Operation for PostApplicationsByIdScans {
+        type Params = PostApplicationsByIdScansParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::ScanResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/scans";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetApplicationsByIdSecretManager`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetApplicationsByIdSecretManagerParams {
@@ -15163,6 +15395,199 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostClickhouseByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostClickhouseByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /clickhouse/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostClickhouseByIdBrowserQuery;
+    impl Operation for PostClickhouseByIdBrowserQuery {
+        type Params = PostClickhouseByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetClickhouseByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetClickhouseByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /clickhouse/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetClickhouseByIdBrowserQueryLog;
+    impl Operation for GetClickhouseByIdBrowserQueryLog {
+        type Params = GetClickhouseByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetClickhouseByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetClickhouseByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /clickhouse/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetClickhouseByIdBrowserRows;
+    impl Operation for GetClickhouseByIdBrowserRows {
+        type Params = GetClickhouseByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostClickhouseByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostClickhouseByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /clickhouse/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostClickhouseByIdBrowserRowsDelete;
+    impl Operation for PostClickhouseByIdBrowserRowsDelete {
+        type Params = PostClickhouseByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostClickhouseByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostClickhouseByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /clickhouse/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostClickhouseByIdBrowserRowsInsert;
+    impl Operation for PostClickhouseByIdBrowserRowsInsert {
+        type Params = PostClickhouseByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostClickhouseByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostClickhouseByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /clickhouse/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostClickhouseByIdBrowserRowsUpdate;
+    impl Operation for PostClickhouseByIdBrowserRowsUpdate {
+        type Params = PostClickhouseByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetClickhouseByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetClickhouseByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /clickhouse/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetClickhouseByIdBrowserSchemas;
+    impl Operation for GetClickhouseByIdBrowserSchemas {
+        type Params = GetClickhouseByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetClickhouseByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetClickhouseByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /clickhouse/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetClickhouseByIdBrowserTable;
+    impl Operation for GetClickhouseByIdBrowserTable {
+        type Params = GetClickhouseByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetClickhouseByIdCa`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetClickhouseByIdCaParams {
@@ -15505,6 +15930,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetClickhouseByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetClickhouseByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /clickhouse/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetClickhouseByIdMongoCollections;
+    impl Operation for GetClickhouseByIdMongoCollections {
+        type Params = GetClickhouseByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetClickhouseByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetClickhouseByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /clickhouse/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetClickhouseByIdMongoDocuments;
+    impl Operation for GetClickhouseByIdMongoDocuments {
+        type Params = GetClickhouseByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostClickhouseByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostClickhouseByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /clickhouse/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostClickhouseByIdMongoRun;
+    impl Operation for PostClickhouseByIdMongoRun {
+        type Params = PostClickhouseByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostClickhouseByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostClickhouseByIdMoveParams {
@@ -15613,6 +16110,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetClickhouseByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetClickhouseByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /clickhouse/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetClickhouseByIdRedisKeys;
+    impl Operation for GetClickhouseByIdRedisKeys {
+        type Params = GetClickhouseByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetClickhouseByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetClickhouseByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /clickhouse/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetClickhouseByIdRedisKeysByKey;
+    impl Operation for GetClickhouseByIdRedisKeysByKey {
+        type Params = GetClickhouseByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetClickhouseByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetClickhouseByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /clickhouse/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetClickhouseByIdRedisMonitor;
+    impl Operation for GetClickhouseByIdRedisMonitor {
+        type Params = GetClickhouseByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostClickhouseByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostClickhouseByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /clickhouse/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostClickhouseByIdRedisRun;
+    impl Operation for PostClickhouseByIdRedisRun {
+        type Params = PostClickhouseByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/clickhouse/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -18594,6 +19193,70 @@ pub mod operations {
         }
     }
 
+    #[doc = "`POST /credential-checks` POST /credential-checks: detect only. This path makes no network request (P22.S04): the detector is a pure function of the variables."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostCredentialChecks;
+    impl Operation for PostCredentialChecks {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = Vec<schemas::CredentialResponse>;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/credential-checks";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostCredentialChecksByIdVerify`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostCredentialChecksByIdVerifyParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /credential-checks/{id}/verify` POST /credential-checks/{id}/verify: check one stored finding now. This is the only credential path that touches the network."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostCredentialChecksByIdVerify;
+    impl Operation for PostCredentialChecksByIdVerify {
+        type Params = PostCredentialChecksByIdVerifyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::CredentialResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/credential-checks/{id}/verify";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetCredentialChecksByResourceTypeByResourceId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetCredentialChecksByResourceTypeByResourceIdParams {
+        pub resource_type: String,
+        pub resource_id: String,
+    }
+
+    #[doc = "`GET /credential-checks/{resource_type}/{resource_id}` GET /credential-checks/{resource_type}/{resource_id}: its stored findings."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetCredentialChecksByResourceTypeByResourceId;
+    impl Operation for GetCredentialChecksByResourceTypeByResourceId {
+        type Params = GetCredentialChecksByResourceTypeByResourceIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::CredentialResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/credential-checks/{resource_type}/{resource_id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The query of `GetCustomRoles`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetCustomRolesQuery {
@@ -19275,6 +19938,78 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetDeploymentsByIdScans`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDeploymentsByIdScansParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /deployments/{id}/scans` GET /deployments/{id}/scans: the scans stored for one deployment."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDeploymentsByIdScans;
+    impl Operation for GetDeploymentsByIdScans {
+        type Params = GetDeploymentsByIdScansParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ScanResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/deployments/{id}/scans";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetDeploymentsByIdScreenshot`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDeploymentsByIdScreenshotParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /deployments/{id}/screenshot` GET /deployments/{id}/screenshot: the stored PNG of a deployment."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDeploymentsByIdScreenshot;
+    impl Operation for GetDeploymentsByIdScreenshot {
+        type Params = GetDeploymentsByIdScreenshotParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/deployments/{id}/screenshot";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostDeploymentsByIdScreenshot`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDeploymentsByIdScreenshotParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /deployments/{id}/screenshot` POST /deployments/{id}/screenshot: capture the deployed address now."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostDeploymentsByIdScreenshot;
+    impl Operation for PostDeploymentsByIdScreenshot {
+        type Params = PostDeploymentsByIdScreenshotParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::ScreenshotResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/deployments/{id}/screenshot";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -21480,6 +22215,199 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostDragonflyByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDragonflyByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /dragonfly/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostDragonflyByIdBrowserQuery;
+    impl Operation for PostDragonflyByIdBrowserQuery {
+        type Params = PostDragonflyByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetDragonflyByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDragonflyByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /dragonfly/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDragonflyByIdBrowserQueryLog;
+    impl Operation for GetDragonflyByIdBrowserQueryLog {
+        type Params = GetDragonflyByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetDragonflyByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDragonflyByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /dragonfly/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDragonflyByIdBrowserRows;
+    impl Operation for GetDragonflyByIdBrowserRows {
+        type Params = GetDragonflyByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostDragonflyByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDragonflyByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /dragonfly/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostDragonflyByIdBrowserRowsDelete;
+    impl Operation for PostDragonflyByIdBrowserRowsDelete {
+        type Params = PostDragonflyByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostDragonflyByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDragonflyByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /dragonfly/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostDragonflyByIdBrowserRowsInsert;
+    impl Operation for PostDragonflyByIdBrowserRowsInsert {
+        type Params = PostDragonflyByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostDragonflyByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDragonflyByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /dragonfly/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostDragonflyByIdBrowserRowsUpdate;
+    impl Operation for PostDragonflyByIdBrowserRowsUpdate {
+        type Params = PostDragonflyByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetDragonflyByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDragonflyByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /dragonfly/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDragonflyByIdBrowserSchemas;
+    impl Operation for GetDragonflyByIdBrowserSchemas {
+        type Params = GetDragonflyByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetDragonflyByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDragonflyByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /dragonfly/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDragonflyByIdBrowserTable;
+    impl Operation for GetDragonflyByIdBrowserTable {
+        type Params = GetDragonflyByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetDragonflyByIdCa`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetDragonflyByIdCaParams {
@@ -21822,6 +22750,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetDragonflyByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDragonflyByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /dragonfly/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDragonflyByIdMongoCollections;
+    impl Operation for GetDragonflyByIdMongoCollections {
+        type Params = GetDragonflyByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetDragonflyByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDragonflyByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /dragonfly/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDragonflyByIdMongoDocuments;
+    impl Operation for GetDragonflyByIdMongoDocuments {
+        type Params = GetDragonflyByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostDragonflyByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDragonflyByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /dragonfly/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostDragonflyByIdMongoRun;
+    impl Operation for PostDragonflyByIdMongoRun {
+        type Params = PostDragonflyByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostDragonflyByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostDragonflyByIdMoveParams {
@@ -21930,6 +22930,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetDragonflyByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDragonflyByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /dragonfly/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDragonflyByIdRedisKeys;
+    impl Operation for GetDragonflyByIdRedisKeys {
+        type Params = GetDragonflyByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetDragonflyByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDragonflyByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /dragonfly/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDragonflyByIdRedisKeysByKey;
+    impl Operation for GetDragonflyByIdRedisKeysByKey {
+        type Params = GetDragonflyByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetDragonflyByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDragonflyByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /dragonfly/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDragonflyByIdRedisMonitor;
+    impl Operation for GetDragonflyByIdRedisMonitor {
+        type Params = GetDragonflyByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostDragonflyByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDragonflyByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /dragonfly/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostDragonflyByIdRedisRun;
+    impl Operation for PostDragonflyByIdRedisRun {
+        type Params = PostDragonflyByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/dragonfly/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -24445,6 +25547,199 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostKeydbByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostKeydbByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /keydb/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostKeydbByIdBrowserQuery;
+    impl Operation for PostKeydbByIdBrowserQuery {
+        type Params = PostKeydbByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetKeydbByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetKeydbByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /keydb/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetKeydbByIdBrowserQueryLog;
+    impl Operation for GetKeydbByIdBrowserQueryLog {
+        type Params = GetKeydbByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetKeydbByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetKeydbByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /keydb/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetKeydbByIdBrowserRows;
+    impl Operation for GetKeydbByIdBrowserRows {
+        type Params = GetKeydbByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostKeydbByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostKeydbByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /keydb/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostKeydbByIdBrowserRowsDelete;
+    impl Operation for PostKeydbByIdBrowserRowsDelete {
+        type Params = PostKeydbByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostKeydbByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostKeydbByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /keydb/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostKeydbByIdBrowserRowsInsert;
+    impl Operation for PostKeydbByIdBrowserRowsInsert {
+        type Params = PostKeydbByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostKeydbByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostKeydbByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /keydb/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostKeydbByIdBrowserRowsUpdate;
+    impl Operation for PostKeydbByIdBrowserRowsUpdate {
+        type Params = PostKeydbByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetKeydbByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetKeydbByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /keydb/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetKeydbByIdBrowserSchemas;
+    impl Operation for GetKeydbByIdBrowserSchemas {
+        type Params = GetKeydbByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetKeydbByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetKeydbByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /keydb/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetKeydbByIdBrowserTable;
+    impl Operation for GetKeydbByIdBrowserTable {
+        type Params = GetKeydbByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetKeydbByIdCa`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetKeydbByIdCaParams {
@@ -24787,6 +26082,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetKeydbByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetKeydbByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /keydb/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetKeydbByIdMongoCollections;
+    impl Operation for GetKeydbByIdMongoCollections {
+        type Params = GetKeydbByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetKeydbByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetKeydbByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /keydb/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetKeydbByIdMongoDocuments;
+    impl Operation for GetKeydbByIdMongoDocuments {
+        type Params = GetKeydbByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostKeydbByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostKeydbByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /keydb/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostKeydbByIdMongoRun;
+    impl Operation for PostKeydbByIdMongoRun {
+        type Params = PostKeydbByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostKeydbByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostKeydbByIdMoveParams {
@@ -24895,6 +26262,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetKeydbByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetKeydbByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /keydb/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetKeydbByIdRedisKeys;
+    impl Operation for GetKeydbByIdRedisKeys {
+        type Params = GetKeydbByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetKeydbByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetKeydbByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /keydb/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetKeydbByIdRedisKeysByKey;
+    impl Operation for GetKeydbByIdRedisKeysByKey {
+        type Params = GetKeydbByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetKeydbByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetKeydbByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /keydb/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetKeydbByIdRedisMonitor;
+    impl Operation for GetKeydbByIdRedisMonitor {
+        type Params = GetKeydbByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostKeydbByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostKeydbByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /keydb/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostKeydbByIdRedisRun;
+    impl Operation for PostKeydbByIdRedisRun {
+        type Params = PostKeydbByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/keydb/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -25299,6 +26768,199 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostLibsqlByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostLibsqlByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /libsql/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostLibsqlByIdBrowserQuery;
+    impl Operation for PostLibsqlByIdBrowserQuery {
+        type Params = PostLibsqlByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetLibsqlByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetLibsqlByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /libsql/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetLibsqlByIdBrowserQueryLog;
+    impl Operation for GetLibsqlByIdBrowserQueryLog {
+        type Params = GetLibsqlByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetLibsqlByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetLibsqlByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /libsql/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetLibsqlByIdBrowserRows;
+    impl Operation for GetLibsqlByIdBrowserRows {
+        type Params = GetLibsqlByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostLibsqlByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostLibsqlByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /libsql/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostLibsqlByIdBrowserRowsDelete;
+    impl Operation for PostLibsqlByIdBrowserRowsDelete {
+        type Params = PostLibsqlByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostLibsqlByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostLibsqlByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /libsql/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostLibsqlByIdBrowserRowsInsert;
+    impl Operation for PostLibsqlByIdBrowserRowsInsert {
+        type Params = PostLibsqlByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostLibsqlByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostLibsqlByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /libsql/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostLibsqlByIdBrowserRowsUpdate;
+    impl Operation for PostLibsqlByIdBrowserRowsUpdate {
+        type Params = PostLibsqlByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetLibsqlByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetLibsqlByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /libsql/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetLibsqlByIdBrowserSchemas;
+    impl Operation for GetLibsqlByIdBrowserSchemas {
+        type Params = GetLibsqlByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetLibsqlByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetLibsqlByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /libsql/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetLibsqlByIdBrowserTable;
+    impl Operation for GetLibsqlByIdBrowserTable {
+        type Params = GetLibsqlByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetLibsqlByIdCa`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetLibsqlByIdCaParams {
@@ -25641,6 +27303,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetLibsqlByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetLibsqlByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /libsql/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetLibsqlByIdMongoCollections;
+    impl Operation for GetLibsqlByIdMongoCollections {
+        type Params = GetLibsqlByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetLibsqlByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetLibsqlByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /libsql/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetLibsqlByIdMongoDocuments;
+    impl Operation for GetLibsqlByIdMongoDocuments {
+        type Params = GetLibsqlByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostLibsqlByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostLibsqlByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /libsql/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostLibsqlByIdMongoRun;
+    impl Operation for PostLibsqlByIdMongoRun {
+        type Params = PostLibsqlByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostLibsqlByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostLibsqlByIdMoveParams {
@@ -25749,6 +27483,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetLibsqlByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetLibsqlByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /libsql/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetLibsqlByIdRedisKeys;
+    impl Operation for GetLibsqlByIdRedisKeys {
+        type Params = GetLibsqlByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetLibsqlByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetLibsqlByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /libsql/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetLibsqlByIdRedisKeysByKey;
+    impl Operation for GetLibsqlByIdRedisKeysByKey {
+        type Params = GetLibsqlByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetLibsqlByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetLibsqlByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /libsql/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetLibsqlByIdRedisMonitor;
+    impl Operation for GetLibsqlByIdRedisMonitor {
+        type Params = GetLibsqlByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostLibsqlByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostLibsqlByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /libsql/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostLibsqlByIdRedisRun;
+    impl Operation for PostLibsqlByIdRedisRun {
+        type Params = PostLibsqlByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/libsql/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -26233,6 +28069,199 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostMariadbByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMariadbByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mariadb/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMariadbByIdBrowserQuery;
+    impl Operation for PostMariadbByIdBrowserQuery {
+        type Params = PostMariadbByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMariadbByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMariadbByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mariadb/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMariadbByIdBrowserQueryLog;
+    impl Operation for GetMariadbByIdBrowserQueryLog {
+        type Params = GetMariadbByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMariadbByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMariadbByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mariadb/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMariadbByIdBrowserRows;
+    impl Operation for GetMariadbByIdBrowserRows {
+        type Params = GetMariadbByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMariadbByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMariadbByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mariadb/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMariadbByIdBrowserRowsDelete;
+    impl Operation for PostMariadbByIdBrowserRowsDelete {
+        type Params = PostMariadbByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMariadbByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMariadbByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mariadb/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMariadbByIdBrowserRowsInsert;
+    impl Operation for PostMariadbByIdBrowserRowsInsert {
+        type Params = PostMariadbByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMariadbByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMariadbByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mariadb/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMariadbByIdBrowserRowsUpdate;
+    impl Operation for PostMariadbByIdBrowserRowsUpdate {
+        type Params = PostMariadbByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMariadbByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMariadbByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mariadb/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMariadbByIdBrowserSchemas;
+    impl Operation for GetMariadbByIdBrowserSchemas {
+        type Params = GetMariadbByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMariadbByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMariadbByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mariadb/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMariadbByIdBrowserTable;
+    impl Operation for GetMariadbByIdBrowserTable {
+        type Params = GetMariadbByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetMariadbByIdCa`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetMariadbByIdCaParams {
@@ -26602,6 +28631,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetMariadbByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMariadbByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mariadb/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMariadbByIdMongoCollections;
+    impl Operation for GetMariadbByIdMongoCollections {
+        type Params = GetMariadbByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMariadbByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMariadbByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mariadb/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMariadbByIdMongoDocuments;
+    impl Operation for GetMariadbByIdMongoDocuments {
+        type Params = GetMariadbByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMariadbByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMariadbByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mariadb/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMariadbByIdMongoRun;
+    impl Operation for PostMariadbByIdMongoRun {
+        type Params = PostMariadbByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostMariadbByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostMariadbByIdMoveParams {
@@ -26710,6 +28811,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMariadbByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMariadbByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mariadb/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMariadbByIdRedisKeys;
+    impl Operation for GetMariadbByIdRedisKeys {
+        type Params = GetMariadbByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMariadbByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMariadbByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /mariadb/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMariadbByIdRedisKeysByKey;
+    impl Operation for GetMariadbByIdRedisKeysByKey {
+        type Params = GetMariadbByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMariadbByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMariadbByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mariadb/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMariadbByIdRedisMonitor;
+    impl Operation for GetMariadbByIdRedisMonitor {
+        type Params = GetMariadbByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMariadbByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMariadbByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mariadb/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMariadbByIdRedisRun;
+    impl Operation for PostMariadbByIdRedisRun {
+        type Params = PostMariadbByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mariadb/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -27286,6 +29489,199 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostMongoByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMongoByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mongo/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMongoByIdBrowserQuery;
+    impl Operation for PostMongoByIdBrowserQuery {
+        type Params = PostMongoByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMongoByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMongoByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mongo/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMongoByIdBrowserQueryLog;
+    impl Operation for GetMongoByIdBrowserQueryLog {
+        type Params = GetMongoByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMongoByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMongoByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mongo/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMongoByIdBrowserRows;
+    impl Operation for GetMongoByIdBrowserRows {
+        type Params = GetMongoByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMongoByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMongoByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mongo/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMongoByIdBrowserRowsDelete;
+    impl Operation for PostMongoByIdBrowserRowsDelete {
+        type Params = PostMongoByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMongoByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMongoByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mongo/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMongoByIdBrowserRowsInsert;
+    impl Operation for PostMongoByIdBrowserRowsInsert {
+        type Params = PostMongoByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMongoByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMongoByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mongo/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMongoByIdBrowserRowsUpdate;
+    impl Operation for PostMongoByIdBrowserRowsUpdate {
+        type Params = PostMongoByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMongoByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMongoByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mongo/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMongoByIdBrowserSchemas;
+    impl Operation for GetMongoByIdBrowserSchemas {
+        type Params = GetMongoByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMongoByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMongoByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mongo/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMongoByIdBrowserTable;
+    impl Operation for GetMongoByIdBrowserTable {
+        type Params = GetMongoByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetMongoByIdCa`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetMongoByIdCaParams {
@@ -27628,6 +30024,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetMongoByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMongoByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mongo/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMongoByIdMongoCollections;
+    impl Operation for GetMongoByIdMongoCollections {
+        type Params = GetMongoByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMongoByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMongoByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mongo/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMongoByIdMongoDocuments;
+    impl Operation for GetMongoByIdMongoDocuments {
+        type Params = GetMongoByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMongoByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMongoByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mongo/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMongoByIdMongoRun;
+    impl Operation for PostMongoByIdMongoRun {
+        type Params = PostMongoByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostMongoByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostMongoByIdMoveParams {
@@ -27736,6 +30204,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMongoByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMongoByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mongo/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMongoByIdRedisKeys;
+    impl Operation for GetMongoByIdRedisKeys {
+        type Params = GetMongoByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMongoByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMongoByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /mongo/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMongoByIdRedisKeysByKey;
+    impl Operation for GetMongoByIdRedisKeysByKey {
+        type Params = GetMongoByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMongoByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMongoByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mongo/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMongoByIdRedisMonitor;
+    impl Operation for GetMongoByIdRedisMonitor {
+        type Params = GetMongoByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMongoByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMongoByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mongo/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMongoByIdRedisRun;
+    impl Operation for PostMongoByIdRedisRun {
+        type Params = PostMongoByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mongo/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -28553,6 +31123,199 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostMysqlByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMysqlByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mysql/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMysqlByIdBrowserQuery;
+    impl Operation for PostMysqlByIdBrowserQuery {
+        type Params = PostMysqlByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMysqlByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMysqlByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mysql/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMysqlByIdBrowserQueryLog;
+    impl Operation for GetMysqlByIdBrowserQueryLog {
+        type Params = GetMysqlByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMysqlByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMysqlByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mysql/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMysqlByIdBrowserRows;
+    impl Operation for GetMysqlByIdBrowserRows {
+        type Params = GetMysqlByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMysqlByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMysqlByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mysql/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMysqlByIdBrowserRowsDelete;
+    impl Operation for PostMysqlByIdBrowserRowsDelete {
+        type Params = PostMysqlByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMysqlByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMysqlByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mysql/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMysqlByIdBrowserRowsInsert;
+    impl Operation for PostMysqlByIdBrowserRowsInsert {
+        type Params = PostMysqlByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMysqlByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMysqlByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mysql/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMysqlByIdBrowserRowsUpdate;
+    impl Operation for PostMysqlByIdBrowserRowsUpdate {
+        type Params = PostMysqlByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMysqlByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMysqlByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mysql/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMysqlByIdBrowserSchemas;
+    impl Operation for GetMysqlByIdBrowserSchemas {
+        type Params = GetMysqlByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMysqlByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMysqlByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mysql/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMysqlByIdBrowserTable;
+    impl Operation for GetMysqlByIdBrowserTable {
+        type Params = GetMysqlByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetMysqlByIdCa`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetMysqlByIdCaParams {
@@ -28922,6 +31685,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetMysqlByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMysqlByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mysql/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMysqlByIdMongoCollections;
+    impl Operation for GetMysqlByIdMongoCollections {
+        type Params = GetMysqlByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMysqlByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMysqlByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mysql/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMysqlByIdMongoDocuments;
+    impl Operation for GetMysqlByIdMongoDocuments {
+        type Params = GetMysqlByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMysqlByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMysqlByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mysql/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMysqlByIdMongoRun;
+    impl Operation for PostMysqlByIdMongoRun {
+        type Params = PostMysqlByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostMysqlByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostMysqlByIdMoveParams {
@@ -29030,6 +31865,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMysqlByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMysqlByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mysql/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMysqlByIdRedisKeys;
+    impl Operation for GetMysqlByIdRedisKeys {
+        type Params = GetMysqlByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMysqlByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMysqlByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /mysql/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMysqlByIdRedisKeysByKey;
+    impl Operation for GetMysqlByIdRedisKeysByKey {
+        type Params = GetMysqlByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetMysqlByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetMysqlByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /mysql/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMysqlByIdRedisMonitor;
+    impl Operation for GetMysqlByIdRedisMonitor {
+        type Params = GetMysqlByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostMysqlByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostMysqlByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /mysql/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMysqlByIdRedisRun;
+    impl Operation for PostMysqlByIdRedisRun {
+        type Params = PostMysqlByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mysql/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -31087,6 +34024,146 @@ pub mod operations {
         }
     }
 
+    #[doc = "`GET /npm/packages` GET /npm/packages: the locally published packages."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetNpmPackages;
+    impl Operation for GetNpmPackages {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::PackageSummary>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/npm/packages";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`GET /npm/tokens` GET /npm/tokens: the caller's tokens (all of them for an admin)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetNpmTokens;
+    impl Operation for GetNpmTokens {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::TokenSummary>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/npm/tokens";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /npm/tokens` POST /npm/tokens: make a token. The secret is answered once."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostNpmTokens;
+    impl Operation for PostNpmTokens {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/npm/tokens";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteNpmTokensById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteNpmTokensByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`DELETE /npm/tokens/{id}` DELETE /npm/tokens/{id}: revoke a token."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteNpmTokensById;
+    impl Operation for DeleteNpmTokensById {
+        type Params = DeleteNpmTokensByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/npm/tokens/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`GET /npm/upstream` GET /npm/upstream: the proxy settings and cache size."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetNpmUpstream;
+    impl Operation for GetNpmUpstream {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/npm/upstream";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`PUT /npm/upstream` PUT /npm/upstream: change the proxy settings."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PutNpmUpstream;
+    impl Operation for PutNpmUpstream {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Put;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/npm/upstream";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /npm/upstream/cleanup` POST /npm/upstream/cleanup: evict the oldest unpinned cache tarballs until the cache is within its size bound."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostNpmUpstreamCleanup;
+    impl Operation for PostNpmUpstreamCleanup {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/npm/upstream/cleanup";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The query of `GetOrganizations`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetOrganizationsQuery {
@@ -32476,6 +35553,262 @@ pub mod operations {
         }
     }
 
+    #[doc = "`GET /plugins` GET /plugins"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPlugins;
+    impl Operation for GetPlugins {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::PluginResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /plugins` POST /plugins: register one. Registration is stored state; nothing runs until start."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPlugins;
+    impl Operation for PostPlugins {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::PluginResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPluginsCallbackByNameConfig`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPluginsCallbackByNameConfigParams {
+        pub name: String,
+    }
+
+    #[doc = "`GET /plugins/callback/{name}/config` GET /plugins/callback/{name}/config"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPluginsCallbackByNameConfig;
+    impl Operation for GetPluginsCallbackByNameConfig {
+        type Params = GetPluginsCallbackByNameConfigParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins/callback/{name}/config";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPluginsCallbackByNameDb`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPluginsCallbackByNameDbParams {
+        pub name: String,
+    }
+
+    #[doc = "`POST /plugins/callback/{name}/db` POST /plugins/callback/{name}/db: declared permissions exist here, but the database callback is not built in this build and says so."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPluginsCallbackByNameDb;
+    impl Operation for PostPluginsCallbackByNameDb {
+        type Params = PostPluginsCallbackByNameDbParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins/callback/{name}/db";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPluginsCallbackByNameLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPluginsCallbackByNameLogParams {
+        pub name: String,
+    }
+
+    #[doc = "`POST /plugins/callback/{name}/log` POST /plugins/callback/{name}/log"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPluginsCallbackByNameLog;
+    impl Operation for PostPluginsCallbackByNameLog {
+        type Params = PostPluginsCallbackByNameLogParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins/callback/{name}/log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPluginsCallbackByNameNotify`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPluginsCallbackByNameNotifyParams {
+        pub name: String,
+    }
+
+    #[doc = "`POST /plugins/callback/{name}/notify` POST /plugins/callback/{name}/notify"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPluginsCallbackByNameNotify;
+    impl Operation for PostPluginsCallbackByNameNotify {
+        type Params = PostPluginsCallbackByNameNotifyParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins/callback/{name}/notify";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPluginsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPluginsByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /plugins/{id}` GET /plugins/{id}"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPluginsById;
+    impl Operation for GetPluginsById {
+        type Params = GetPluginsByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::PluginResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PatchPluginsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchPluginsByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`PATCH /plugins/{id}` PATCH /plugins/{id}: change the manifest of a stopped plugin."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PatchPluginsById;
+    impl Operation for PatchPluginsById {
+        type Params = PatchPluginsByIdParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::PluginResponse;
+
+        const METHOD: Method = Method::Patch;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeletePluginsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeletePluginsByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`DELETE /plugins/{id}` DELETE /plugins/{id}: stop it if it runs, then remove it."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeletePluginsById;
+    impl Operation for DeletePluginsById {
+        type Params = DeletePluginsByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPluginsByIdStart`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPluginsByIdStartParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /plugins/{id}/start` POST /plugins/{id}/start: spawn the process and wait for its health."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPluginsByIdStart;
+    impl Operation for PostPluginsByIdStart {
+        type Params = PostPluginsByIdStartParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::PluginResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins/{id}/start";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPluginsByIdStop`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPluginsByIdStopParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /plugins/{id}/stop` POST /plugins/{id}/stop: kill the process. The panel carries on."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPluginsByIdStop;
+    impl Operation for PostPluginsByIdStop {
+        type Params = PostPluginsByIdStopParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::PluginResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/plugins/{id}/stop";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The query of `GetPorts`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetPortsQuery {
@@ -32713,6 +36046,199 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPostgisByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPostgisByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /postgis/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPostgisByIdBrowserQuery;
+    impl Operation for PostPostgisByIdBrowserQuery {
+        type Params = PostPostgisByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgisByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgisByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgis/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgisByIdBrowserQueryLog;
+    impl Operation for GetPostgisByIdBrowserQueryLog {
+        type Params = GetPostgisByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgisByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgisByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgis/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgisByIdBrowserRows;
+    impl Operation for GetPostgisByIdBrowserRows {
+        type Params = GetPostgisByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPostgisByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPostgisByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /postgis/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPostgisByIdBrowserRowsDelete;
+    impl Operation for PostPostgisByIdBrowserRowsDelete {
+        type Params = PostPostgisByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPostgisByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPostgisByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /postgis/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPostgisByIdBrowserRowsInsert;
+    impl Operation for PostPostgisByIdBrowserRowsInsert {
+        type Params = PostPostgisByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPostgisByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPostgisByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /postgis/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPostgisByIdBrowserRowsUpdate;
+    impl Operation for PostPostgisByIdBrowserRowsUpdate {
+        type Params = PostPostgisByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgisByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgisByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgis/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgisByIdBrowserSchemas;
+    impl Operation for GetPostgisByIdBrowserSchemas {
+        type Params = GetPostgisByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgisByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgisByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgis/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgisByIdBrowserTable;
+    impl Operation for GetPostgisByIdBrowserTable {
+        type Params = GetPostgisByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -33086,6 +36612,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetPostgisByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgisByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgis/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgisByIdMongoCollections;
+    impl Operation for GetPostgisByIdMongoCollections {
+        type Params = GetPostgisByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgisByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgisByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgis/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgisByIdMongoDocuments;
+    impl Operation for GetPostgisByIdMongoDocuments {
+        type Params = GetPostgisByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPostgisByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPostgisByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /postgis/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPostgisByIdMongoRun;
+    impl Operation for PostPostgisByIdMongoRun {
+        type Params = PostPostgisByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostPostgisByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostPostgisByIdMoveParams {
@@ -33194,6 +36792,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgisByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgisByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgis/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgisByIdRedisKeys;
+    impl Operation for GetPostgisByIdRedisKeys {
+        type Params = GetPostgisByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgisByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgisByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /postgis/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgisByIdRedisKeysByKey;
+    impl Operation for GetPostgisByIdRedisKeysByKey {
+        type Params = GetPostgisByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgisByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgisByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgis/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgisByIdRedisMonitor;
+    impl Operation for GetPostgisByIdRedisMonitor {
+        type Params = GetPostgisByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPostgisByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPostgisByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /postgis/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPostgisByIdRedisRun;
+    impl Operation for PostPostgisByIdRedisRun {
+        type Params = PostPostgisByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgis/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -33598,6 +37298,199 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostPostgresByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPostgresByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /postgres/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPostgresByIdBrowserQuery;
+    impl Operation for PostPostgresByIdBrowserQuery {
+        type Params = PostPostgresByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgresByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgresByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgres/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgresByIdBrowserQueryLog;
+    impl Operation for GetPostgresByIdBrowserQueryLog {
+        type Params = GetPostgresByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgresByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgresByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgres/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgresByIdBrowserRows;
+    impl Operation for GetPostgresByIdBrowserRows {
+        type Params = GetPostgresByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPostgresByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPostgresByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /postgres/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPostgresByIdBrowserRowsDelete;
+    impl Operation for PostPostgresByIdBrowserRowsDelete {
+        type Params = PostPostgresByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPostgresByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPostgresByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /postgres/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPostgresByIdBrowserRowsInsert;
+    impl Operation for PostPostgresByIdBrowserRowsInsert {
+        type Params = PostPostgresByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPostgresByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPostgresByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /postgres/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPostgresByIdBrowserRowsUpdate;
+    impl Operation for PostPostgresByIdBrowserRowsUpdate {
+        type Params = PostPostgresByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgresByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgresByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgres/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgresByIdBrowserSchemas;
+    impl Operation for GetPostgresByIdBrowserSchemas {
+        type Params = GetPostgresByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgresByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgresByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgres/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgresByIdBrowserTable;
+    impl Operation for GetPostgresByIdBrowserTable {
+        type Params = GetPostgresByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetPostgresByIdCa`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetPostgresByIdCaParams {
@@ -33993,6 +37886,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetPostgresByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgresByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgres/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgresByIdMongoCollections;
+    impl Operation for GetPostgresByIdMongoCollections {
+        type Params = GetPostgresByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgresByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgresByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgres/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgresByIdMongoDocuments;
+    impl Operation for GetPostgresByIdMongoDocuments {
+        type Params = GetPostgresByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPostgresByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPostgresByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /postgres/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPostgresByIdMongoRun;
+    impl Operation for PostPostgresByIdMongoRun {
+        type Params = PostPostgresByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostPostgresByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostPostgresByIdMoveParams {
@@ -34101,6 +38066,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgresByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgresByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgres/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgresByIdRedisKeys;
+    impl Operation for GetPostgresByIdRedisKeys {
+        type Params = GetPostgresByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgresByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgresByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /postgres/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgresByIdRedisKeysByKey;
+    impl Operation for GetPostgresByIdRedisKeysByKey {
+        type Params = GetPostgresByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetPostgresByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetPostgresByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /postgres/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetPostgresByIdRedisMonitor;
+    impl Operation for GetPostgresByIdRedisMonitor {
+        type Params = GetPostgresByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostPostgresByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostPostgresByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /postgres/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostPostgresByIdRedisRun;
+    impl Operation for PostPostgresByIdRedisRun {
+        type Params = PostPostgresByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/postgres/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -34470,6 +38537,197 @@ pub mod operations {
         const METHOD: Method = Method::Delete;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/preview-deployments/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectGroupsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectGroupsByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /project-groups/{id}` GET /project-groups/{id}"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectGroupsById;
+    impl Operation for GetProjectGroupsById {
+        type Params = GetProjectGroupsByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::ProjectGroupResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/project-groups/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PatchProjectGroupsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchProjectGroupsByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`PATCH /project-groups/{id}` PATCH /project-groups/{id}"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PatchProjectGroupsById;
+    impl Operation for PatchProjectGroupsById {
+        type Params = PatchProjectGroupsByIdParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::ProjectGroupResponse;
+
+        const METHOD: Method = Method::Patch;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/project-groups/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteProjectGroupsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteProjectGroupsByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`DELETE /project-groups/{id}` DELETE /project-groups/{id}: the group, its memberships and its variables go; its member applications stay, groupless."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteProjectGroupsById;
+    impl Operation for DeleteProjectGroupsById {
+        type Params = DeleteProjectGroupsByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/project-groups/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectGroupsByIdEnvVars`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectGroupsByIdEnvVarsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /project-groups/{id}/env-vars` GET /project-groups/{id}/env-vars: the shared variables. Values are masked unless the caller may read sensitive values."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectGroupsByIdEnvVars;
+    impl Operation for GetProjectGroupsByIdEnvVars {
+        type Params = GetProjectGroupsByIdEnvVarsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::GroupVarResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/project-groups/{id}/env-vars";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PutProjectGroupsByIdEnvVars`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PutProjectGroupsByIdEnvVarsParams {
+        pub id: String,
+    }
+
+    #[doc = "`PUT /project-groups/{id}/env-vars` PUT /project-groups/{id}/env-vars: replace the shared variables, and mark every member for a redeploy."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PutProjectGroupsByIdEnvVars;
+    impl Operation for PutProjectGroupsByIdEnvVars {
+        type Params = PutProjectGroupsByIdEnvVarsParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = Vec<schemas::GroupVarResponse>;
+
+        const METHOD: Method = Method::Put;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/project-groups/{id}/env-vars";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectGroupsByIdMembers`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectGroupsByIdMembersParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /project-groups/{id}/members` GET /project-groups/{id}/members"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectGroupsByIdMembers;
+    impl Operation for GetProjectGroupsByIdMembers {
+        type Params = GetProjectGroupsByIdMembersParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ProjectGroupMemberResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/project-groups/{id}/members";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectGroupsByIdMembers`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectGroupsByIdMembersParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /project-groups/{id}/members` POST /project-groups/{id}/members: add an application of the same project to the group."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectGroupsByIdMembers;
+    impl Operation for PostProjectGroupsByIdMembers {
+        type Params = PostProjectGroupsByIdMembersParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::ProjectGroupMemberResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/project-groups/{id}/members";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteProjectGroupsByIdMembersByApplicationId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteProjectGroupsByIdMembersByApplicationIdParams {
+        pub id: String,
+        pub application_id: String,
+    }
+
+    #[doc = "`DELETE /project-groups/{id}/members/{application_id}` DELETE /project-groups/{id}/members/{application_id}"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteProjectGroupsByIdMembersByApplicationId;
+    impl Operation for DeleteProjectGroupsByIdMembersByApplicationId {
+        type Params = DeleteProjectGroupsByIdMembersByApplicationIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/project-groups/{id}/members/{application_id}";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
@@ -36525,6 +40783,52 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetProjectsByIdProjectGroups`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdProjectGroupsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/project-groups` GET /projects/{id}/project-groups: the groups of one project."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdProjectGroups;
+    impl Operation for GetProjectsByIdProjectGroups {
+        type Params = GetProjectsByIdProjectGroupsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ProjectGroupResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/project-groups";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdProjectGroups`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdProjectGroupsParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/project-groups` POST /projects/{id}/project-groups: make a group in one project."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdProjectGroups;
+    impl Operation for PostProjectsByIdProjectGroups {
+        type Params = PostProjectsByIdProjectGroupsParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::ProjectGroupResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/project-groups";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetProjectsByIdSandboxes`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetProjectsByIdSandboxesParams {
@@ -37360,6 +41664,199 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostRedisByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostRedisByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /redis/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostRedisByIdBrowserQuery;
+    impl Operation for PostRedisByIdBrowserQuery {
+        type Params = PostRedisByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRedisByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRedisByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /redis/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRedisByIdBrowserQueryLog;
+    impl Operation for GetRedisByIdBrowserQueryLog {
+        type Params = GetRedisByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRedisByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRedisByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /redis/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRedisByIdBrowserRows;
+    impl Operation for GetRedisByIdBrowserRows {
+        type Params = GetRedisByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostRedisByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostRedisByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /redis/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostRedisByIdBrowserRowsDelete;
+    impl Operation for PostRedisByIdBrowserRowsDelete {
+        type Params = PostRedisByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostRedisByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostRedisByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /redis/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostRedisByIdBrowserRowsInsert;
+    impl Operation for PostRedisByIdBrowserRowsInsert {
+        type Params = PostRedisByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostRedisByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostRedisByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /redis/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostRedisByIdBrowserRowsUpdate;
+    impl Operation for PostRedisByIdBrowserRowsUpdate {
+        type Params = PostRedisByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRedisByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRedisByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /redis/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRedisByIdBrowserSchemas;
+    impl Operation for GetRedisByIdBrowserSchemas {
+        type Params = GetRedisByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRedisByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRedisByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /redis/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRedisByIdBrowserTable;
+    impl Operation for GetRedisByIdBrowserTable {
+        type Params = GetRedisByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetRedisByIdCa`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetRedisByIdCaParams {
@@ -37702,6 +42199,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetRedisByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRedisByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /redis/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRedisByIdMongoCollections;
+    impl Operation for GetRedisByIdMongoCollections {
+        type Params = GetRedisByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRedisByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRedisByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /redis/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRedisByIdMongoDocuments;
+    impl Operation for GetRedisByIdMongoDocuments {
+        type Params = GetRedisByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostRedisByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostRedisByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /redis/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostRedisByIdMongoRun;
+    impl Operation for PostRedisByIdMongoRun {
+        type Params = PostRedisByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostRedisByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostRedisByIdMoveParams {
@@ -37810,6 +42379,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRedisByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRedisByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /redis/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRedisByIdRedisKeys;
+    impl Operation for GetRedisByIdRedisKeys {
+        type Params = GetRedisByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRedisByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRedisByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /redis/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRedisByIdRedisKeysByKey;
+    impl Operation for GetRedisByIdRedisKeysByKey {
+        type Params = GetRedisByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRedisByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRedisByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /redis/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRedisByIdRedisMonitor;
+    impl Operation for GetRedisByIdRedisMonitor {
+        type Params = GetRedisByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostRedisByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostRedisByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /redis/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostRedisByIdRedisRun;
+    impl Operation for PostRedisByIdRedisRun {
+        type Params = PostRedisByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/redis/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -38549,6 +43220,199 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostRustfsByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostRustfsByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /rustfs/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostRustfsByIdBrowserQuery;
+    impl Operation for PostRustfsByIdBrowserQuery {
+        type Params = PostRustfsByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRustfsByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRustfsByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /rustfs/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRustfsByIdBrowserQueryLog;
+    impl Operation for GetRustfsByIdBrowserQueryLog {
+        type Params = GetRustfsByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRustfsByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRustfsByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /rustfs/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRustfsByIdBrowserRows;
+    impl Operation for GetRustfsByIdBrowserRows {
+        type Params = GetRustfsByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostRustfsByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostRustfsByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /rustfs/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostRustfsByIdBrowserRowsDelete;
+    impl Operation for PostRustfsByIdBrowserRowsDelete {
+        type Params = PostRustfsByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostRustfsByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostRustfsByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /rustfs/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostRustfsByIdBrowserRowsInsert;
+    impl Operation for PostRustfsByIdBrowserRowsInsert {
+        type Params = PostRustfsByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostRustfsByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostRustfsByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /rustfs/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostRustfsByIdBrowserRowsUpdate;
+    impl Operation for PostRustfsByIdBrowserRowsUpdate {
+        type Params = PostRustfsByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRustfsByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRustfsByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /rustfs/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRustfsByIdBrowserSchemas;
+    impl Operation for GetRustfsByIdBrowserSchemas {
+        type Params = GetRustfsByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRustfsByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRustfsByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /rustfs/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRustfsByIdBrowserTable;
+    impl Operation for GetRustfsByIdBrowserTable {
+        type Params = GetRustfsByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetRustfsByIdCa`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetRustfsByIdCaParams {
@@ -38891,6 +43755,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetRustfsByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRustfsByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /rustfs/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRustfsByIdMongoCollections;
+    impl Operation for GetRustfsByIdMongoCollections {
+        type Params = GetRustfsByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRustfsByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRustfsByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /rustfs/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRustfsByIdMongoDocuments;
+    impl Operation for GetRustfsByIdMongoDocuments {
+        type Params = GetRustfsByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostRustfsByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostRustfsByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /rustfs/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostRustfsByIdMongoRun;
+    impl Operation for PostRustfsByIdMongoRun {
+        type Params = PostRustfsByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostRustfsByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostRustfsByIdMoveParams {
@@ -38999,6 +43935,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRustfsByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRustfsByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /rustfs/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRustfsByIdRedisKeys;
+    impl Operation for GetRustfsByIdRedisKeys {
+        type Params = GetRustfsByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRustfsByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRustfsByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /rustfs/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRustfsByIdRedisKeysByKey;
+    impl Operation for GetRustfsByIdRedisKeysByKey {
+        type Params = GetRustfsByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetRustfsByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetRustfsByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /rustfs/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetRustfsByIdRedisMonitor;
+    impl Operation for GetRustfsByIdRedisMonitor {
+        type Params = GetRustfsByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostRustfsByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostRustfsByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /rustfs/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostRustfsByIdRedisRun;
+    impl Operation for PostRustfsByIdRedisRun {
+        type Params = PostRustfsByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/rustfs/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -45169,6 +50207,199 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostSqliteByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostSqliteByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /sqlite/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostSqliteByIdBrowserQuery;
+    impl Operation for PostSqliteByIdBrowserQuery {
+        type Params = PostSqliteByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetSqliteByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSqliteByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /sqlite/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetSqliteByIdBrowserQueryLog;
+    impl Operation for GetSqliteByIdBrowserQueryLog {
+        type Params = GetSqliteByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetSqliteByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSqliteByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /sqlite/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetSqliteByIdBrowserRows;
+    impl Operation for GetSqliteByIdBrowserRows {
+        type Params = GetSqliteByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostSqliteByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostSqliteByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /sqlite/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostSqliteByIdBrowserRowsDelete;
+    impl Operation for PostSqliteByIdBrowserRowsDelete {
+        type Params = PostSqliteByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostSqliteByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostSqliteByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /sqlite/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostSqliteByIdBrowserRowsInsert;
+    impl Operation for PostSqliteByIdBrowserRowsInsert {
+        type Params = PostSqliteByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostSqliteByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostSqliteByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /sqlite/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostSqliteByIdBrowserRowsUpdate;
+    impl Operation for PostSqliteByIdBrowserRowsUpdate {
+        type Params = PostSqliteByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetSqliteByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSqliteByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /sqlite/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetSqliteByIdBrowserSchemas;
+    impl Operation for GetSqliteByIdBrowserSchemas {
+        type Params = GetSqliteByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetSqliteByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSqliteByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /sqlite/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetSqliteByIdBrowserTable;
+    impl Operation for GetSqliteByIdBrowserTable {
+        type Params = GetSqliteByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetSqliteByIdCa`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetSqliteByIdCaParams {
@@ -45511,6 +50742,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetSqliteByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSqliteByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /sqlite/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetSqliteByIdMongoCollections;
+    impl Operation for GetSqliteByIdMongoCollections {
+        type Params = GetSqliteByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetSqliteByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSqliteByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /sqlite/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetSqliteByIdMongoDocuments;
+    impl Operation for GetSqliteByIdMongoDocuments {
+        type Params = GetSqliteByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostSqliteByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostSqliteByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /sqlite/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostSqliteByIdMongoRun;
+    impl Operation for PostSqliteByIdMongoRun {
+        type Params = PostSqliteByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostSqliteByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostSqliteByIdMoveParams {
@@ -45619,6 +50922,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetSqliteByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSqliteByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /sqlite/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetSqliteByIdRedisKeys;
+    impl Operation for GetSqliteByIdRedisKeys {
+        type Params = GetSqliteByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetSqliteByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSqliteByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /sqlite/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetSqliteByIdRedisKeysByKey;
+    impl Operation for GetSqliteByIdRedisKeysByKey {
+        type Params = GetSqliteByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetSqliteByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetSqliteByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /sqlite/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetSqliteByIdRedisMonitor;
+    impl Operation for GetSqliteByIdRedisMonitor {
+        type Params = GetSqliteByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostSqliteByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostSqliteByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /sqlite/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostSqliteByIdRedisRun;
+    impl Operation for PostSqliteByIdRedisRun {
+        type Params = PostSqliteByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/sqlite/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -48186,6 +53591,199 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostTimescaledbByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostTimescaledbByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /timescaledb/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostTimescaledbByIdBrowserQuery;
+    impl Operation for PostTimescaledbByIdBrowserQuery {
+        type Params = PostTimescaledbByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetTimescaledbByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetTimescaledbByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /timescaledb/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetTimescaledbByIdBrowserQueryLog;
+    impl Operation for GetTimescaledbByIdBrowserQueryLog {
+        type Params = GetTimescaledbByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetTimescaledbByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetTimescaledbByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /timescaledb/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetTimescaledbByIdBrowserRows;
+    impl Operation for GetTimescaledbByIdBrowserRows {
+        type Params = GetTimescaledbByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostTimescaledbByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostTimescaledbByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /timescaledb/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostTimescaledbByIdBrowserRowsDelete;
+    impl Operation for PostTimescaledbByIdBrowserRowsDelete {
+        type Params = PostTimescaledbByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostTimescaledbByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostTimescaledbByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /timescaledb/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostTimescaledbByIdBrowserRowsInsert;
+    impl Operation for PostTimescaledbByIdBrowserRowsInsert {
+        type Params = PostTimescaledbByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostTimescaledbByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostTimescaledbByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /timescaledb/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostTimescaledbByIdBrowserRowsUpdate;
+    impl Operation for PostTimescaledbByIdBrowserRowsUpdate {
+        type Params = PostTimescaledbByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetTimescaledbByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetTimescaledbByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /timescaledb/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetTimescaledbByIdBrowserSchemas;
+    impl Operation for GetTimescaledbByIdBrowserSchemas {
+        type Params = GetTimescaledbByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetTimescaledbByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetTimescaledbByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /timescaledb/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetTimescaledbByIdBrowserTable;
+    impl Operation for GetTimescaledbByIdBrowserTable {
+        type Params = GetTimescaledbByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetTimescaledbByIdCa`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetTimescaledbByIdCaParams {
@@ -48555,6 +54153,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetTimescaledbByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetTimescaledbByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /timescaledb/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetTimescaledbByIdMongoCollections;
+    impl Operation for GetTimescaledbByIdMongoCollections {
+        type Params = GetTimescaledbByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetTimescaledbByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetTimescaledbByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /timescaledb/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetTimescaledbByIdMongoDocuments;
+    impl Operation for GetTimescaledbByIdMongoDocuments {
+        type Params = GetTimescaledbByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostTimescaledbByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostTimescaledbByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /timescaledb/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostTimescaledbByIdMongoRun;
+    impl Operation for PostTimescaledbByIdMongoRun {
+        type Params = PostTimescaledbByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostTimescaledbByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostTimescaledbByIdMoveParams {
@@ -48663,6 +54333,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetTimescaledbByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetTimescaledbByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /timescaledb/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetTimescaledbByIdRedisKeys;
+    impl Operation for GetTimescaledbByIdRedisKeys {
+        type Params = GetTimescaledbByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetTimescaledbByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetTimescaledbByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /timescaledb/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetTimescaledbByIdRedisKeysByKey;
+    impl Operation for GetTimescaledbByIdRedisKeysByKey {
+        type Params = GetTimescaledbByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetTimescaledbByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetTimescaledbByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /timescaledb/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetTimescaledbByIdRedisMonitor;
+    impl Operation for GetTimescaledbByIdRedisMonitor {
+        type Params = GetTimescaledbByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostTimescaledbByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostTimescaledbByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /timescaledb/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostTimescaledbByIdRedisRun;
+    impl Operation for PostTimescaledbByIdRedisRun {
+        type Params = PostTimescaledbByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/timescaledb/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -49685,6 +55457,199 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostValkeyByIdBrowserQuery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostValkeyByIdBrowserQueryParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /valkey/{id}/browser/query` POST /{engine}/{id}/browser/query: run one statement with the timeout and the row cap. A read needs read access; a write needs update."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostValkeyByIdBrowserQuery;
+    impl Operation for PostValkeyByIdBrowserQuery {
+        type Params = PostValkeyByIdBrowserQueryParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::QueryResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/browser/query";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetValkeyByIdBrowserQueryLog`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetValkeyByIdBrowserQueryLogParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /valkey/{id}/browser/query-log` GET /{engine}/{id}/browser/query-log: the latest runs against one database, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetValkeyByIdBrowserQueryLog;
+    impl Operation for GetValkeyByIdBrowserQueryLog {
+        type Params = GetValkeyByIdBrowserQueryLogParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::QueryLogEntry>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/browser/query-log";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetValkeyByIdBrowserRows`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetValkeyByIdBrowserRowsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /valkey/{id}/browser/rows` GET /{engine}/{id}/browser/rows: one page of a table, at most the cap."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetValkeyByIdBrowserRows;
+    impl Operation for GetValkeyByIdBrowserRows {
+        type Params = GetValkeyByIdBrowserRowsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::TableResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/browser/rows";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostValkeyByIdBrowserRowsDelete`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostValkeyByIdBrowserRowsDeleteParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /valkey/{id}/browser/rows/delete` POST /{engine}/{id}/browser/rows/delete: delete the row the primary key names."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostValkeyByIdBrowserRowsDelete;
+    impl Operation for PostValkeyByIdBrowserRowsDelete {
+        type Params = PostValkeyByIdBrowserRowsDeleteParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/browser/rows/delete";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostValkeyByIdBrowserRowsInsert`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostValkeyByIdBrowserRowsInsertParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /valkey/{id}/browser/rows/insert` POST /{engine}/{id}/browser/rows/insert: add one row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostValkeyByIdBrowserRowsInsert;
+    impl Operation for PostValkeyByIdBrowserRowsInsert {
+        type Params = PostValkeyByIdBrowserRowsInsertParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/browser/rows/insert";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostValkeyByIdBrowserRowsUpdate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostValkeyByIdBrowserRowsUpdateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /valkey/{id}/browser/rows/update` POST /{engine}/{id}/browser/rows/update: change the row the primary key names. Needs update (editor) access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostValkeyByIdBrowserRowsUpdate;
+    impl Operation for PostValkeyByIdBrowserRowsUpdate {
+        type Params = PostValkeyByIdBrowserRowsUpdateParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/browser/rows/update";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetValkeyByIdBrowserSchemas`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetValkeyByIdBrowserSchemasParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /valkey/{id}/browser/schemas` GET /{engine}/{id}/browser/schemas: every schema and table of the default (or named) database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetValkeyByIdBrowserSchemas;
+    impl Operation for GetValkeyByIdBrowserSchemas {
+        type Params = GetValkeyByIdBrowserSchemasParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SchemaTable>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/browser/schemas";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetValkeyByIdBrowserTable`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetValkeyByIdBrowserTableParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /valkey/{id}/browser/table` GET /{engine}/{id}/browser/table: the structure of one table."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetValkeyByIdBrowserTable;
+    impl Operation for GetValkeyByIdBrowserTable {
+        type Params = GetValkeyByIdBrowserTableParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::ColumnResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/browser/table";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetValkeyByIdCa`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetValkeyByIdCaParams {
@@ -50027,6 +55992,78 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetValkeyByIdMongoCollections`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetValkeyByIdMongoCollectionsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /valkey/{id}/mongo/collections` GET /mongo/{id}/mongo/collections: the collections of one database."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetValkeyByIdMongoCollections;
+    impl Operation for GetValkeyByIdMongoCollections {
+        type Params = GetValkeyByIdMongoCollectionsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<String>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/mongo/collections";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetValkeyByIdMongoDocuments`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetValkeyByIdMongoDocumentsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /valkey/{id}/mongo/documents` GET /mongo/{id}/mongo/documents: one page of a collection and its total count."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetValkeyByIdMongoDocuments;
+    impl Operation for GetValkeyByIdMongoDocuments {
+        type Params = GetValkeyByIdMongoDocumentsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/mongo/documents";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostValkeyByIdMongoRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostValkeyByIdMongoRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /valkey/{id}/mongo/run` POST /mongo/{id}/mongo/run: run one mongosh script. A script that writes needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostValkeyByIdMongoRun;
+    impl Operation for PostValkeyByIdMongoRun {
+        type Params = PostValkeyByIdMongoRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::MongoRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/mongo/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostValkeyByIdMove`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostValkeyByIdMoveParams {
@@ -50135,6 +56172,108 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetValkeyByIdRedisKeys`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetValkeyByIdRedisKeysParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /valkey/{id}/redis/keys` GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is the only way the editor lists keys; KEYS never runs (P22.S02)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetValkeyByIdRedisKeys;
+    impl Operation for GetValkeyByIdRedisKeys {
+        type Params = GetValkeyByIdRedisKeysParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/redis/keys";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetValkeyByIdRedisKeysByKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetValkeyByIdRedisKeysByKeyParams {
+        pub id: String,
+        pub key: String,
+    }
+
+    #[doc = "`GET /valkey/{id}/redis/keys/{key}` GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one key, read the way its type asks."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetValkeyByIdRedisKeysByKey;
+    impl Operation for GetValkeyByIdRedisKeysByKey {
+        type Params = GetValkeyByIdRedisKeysByKeyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/redis/keys/{key}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetValkeyByIdRedisMonitor`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetValkeyByIdRedisMonitorParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /valkey/{id}/redis/monitor` GET /{engine}/{id}/redis/monitor: the live command stream for a bounded number of seconds. Editor access only."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetValkeyByIdRedisMonitor;
+    impl Operation for GetValkeyByIdRedisMonitor {
+        type Params = GetValkeyByIdRedisMonitorParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/redis/monitor";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostValkeyByIdRedisRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostValkeyByIdRedisRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /valkey/{id}/redis/run` POST /{engine}/{id}/redis/run: run one command. KEYS is refused outright; a write (and MONITOR, which is directed to the monitor endpoint) needs update access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostValkeyByIdRedisRun;
+    impl Operation for PostValkeyByIdRedisRun {
+        type Params = PostValkeyByIdRedisRunParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = schemas::RedisRunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/valkey/{id}/redis/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }

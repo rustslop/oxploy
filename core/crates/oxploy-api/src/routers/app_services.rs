@@ -756,7 +756,7 @@ async fn send_via_smtp(
             String::new()
         } else {
             decrypt_secret(state, &row.smtp_password_encrypted)
-                .map_err(|e| format!("smtp password decrypt failed: {e}"))?
+                .map_err(|e| format!("smtp password decrypt failed: {e:?}"))?
         };
         builder = builder.credentials(Credentials::new(row.smtp_username.clone(), password));
     }

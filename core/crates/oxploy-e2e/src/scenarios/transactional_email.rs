@@ -57,7 +57,7 @@ async fn start_smtp_sink() -> Result<(SocketAddr, Arc<Mutex<Vec<String>>>), Fail
                             let l = line.trim_end_matches(['\r', '\n']);
                             let l = l.strip_prefix('.').unwrap_or(l);
                             buf.push_str(l);
-                            buf.push_str("\n");
+                            buf.push('\n');
                         }
                         continue;
                     }

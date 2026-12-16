@@ -441,8 +441,8 @@ mod tests {
 
     #[test]
     fn dkim_body_hash_empty_is_crlf_hash() {
-        let h = dkim_body_hash_base64("");
         use base64::Engine;
+        let h = dkim_body_hash_base64("");
         let expected =
             base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(b"\r\n"));
         assert_eq!(h, expected);

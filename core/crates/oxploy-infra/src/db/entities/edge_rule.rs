@@ -41,6 +41,7 @@ pub enum Relation {
         from = "Column::ProjectId",
         to = "super::project::Column::ProjectId"
     )]
+    /// The project the row belongs to.
     Project,
 }
 

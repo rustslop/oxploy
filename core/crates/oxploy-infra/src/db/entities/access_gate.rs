@@ -47,6 +47,7 @@ pub enum Relation {
         from = "Column::ApplicationId",
         to = "super::application::Column::ApplicationId"
     )]
+    /// The application the row belongs to.
     Application,
 }
 

@@ -110,6 +110,41 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("GET /admin is blocked by the rule", blocked, || last_admin.clone());
         env.is("GET /hello reaches the app", allowed, || last_hello.clone());
 
+        env.section("A rewrite rule delivers the rewrite headers to the origin");
+        let rewrite = api
+            .post(
+                &format!("projects/{}/edge-rules", project.id),
+                json!({
+                    "name": "rewrite me",
+                    "expression": {"id":"root","combinator":"all","children":[
+                        {"kind":"condition","id":"c1","field":"path","op":"starts_with","values":["/rewrite-me"]}
+                    ]},
+                    "action": {"type":"rewrite","target_path":"/rewritten","headers":{"x-rewritten":"yes"}},
+                }),
+            )
+            .await?;
+        env.is("the rewrite rule is created", (200..300).contains(&rewrite.code()), || {
+            rewrite.problem()
+        });
+        let mut saw_rewrite = false;
+        let mut last_rewrite = String::new();
+        for _ in 0..15 {
+            let answer =
+                edge_proxy_request(env, "GET", &app.host(), "/rewrite-me", &[], &[], None).await?;
+            saw_rewrite = answer.status == 200
+                && answer.body.to_ascii_lowercase().contains("x-oxploy-rewrite-path")
+                && answer.body.to_ascii_lowercase().contains("x-oxploy-rewrite-headers");
+            last_rewrite =
+                format!("{} {}", answer.status, answer.body.chars().take(400).collect::<String>());
+            if saw_rewrite {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        env.is("rewrite headers reach the origin through the proxy hook", saw_rewrite, || {
+            last_rewrite.clone()
+        });
+
         env.section("Country rules evaluate (GeoIP facts)");
         let country_rule = api
             .post(
@@ -135,6 +170,45 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("dry run blocks a NL visitor", dry_country.body.contains("451"), || {
             dry_country.problem()
         });
+
+        env.section("Live country matching uses the operator GeoIP file");
+        let geoip_nl = env.work_dir().join("geo-nl.csv");
+        std::fs::write(&geoip_nl, "0.0.0.0/0,NL,EU,0,false\n")
+            .map_err(|e| Failure::new(format!("geoip file: {e}")))?;
+        let settings = api
+            .put(
+                &format!("projects/{}/edge-settings", project.id),
+                json!({"geoip_path": geoip_nl.to_string_lossy()}),
+            )
+            .await?;
+        env.is("the geoip path is stored", (200..300).contains(&settings.code()), || {
+            settings.problem()
+        });
+        let mut country_blocked = false;
+        let mut last_country = String::new();
+        for _ in 0..15 {
+            let answer = edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
+            country_blocked = answer.status == 451;
+            last_country = format!("{} {}", answer.status, answer.body.chars().take(120).collect::<String>());
+            if country_blocked {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        env.is("live country rule blocks a visitor matched by the GeoIP file", country_blocked, || {
+            last_country.clone()
+        });
+        // Restore: point at a US-mapping file so the NL rule no longer matches
+        // and the rest of this scenario (signatures) can reach the app.
+        let geoip_us = env.work_dir().join("geo-us.csv");
+        std::fs::write(&geoip_us, "0.0.0.0/0,US,NA,0,false\n")
+            .map_err(|e| Failure::new(format!("geoip file: {e}")))?;
+        let _ = api
+            .put(
+                &format!("projects/{}/edge-settings", project.id),
+                json!({"geoip_path": geoip_us.to_string_lossy()}),
+            )
+            .await?;
 
         env.section("Signatures block, then log");
         let settings = api

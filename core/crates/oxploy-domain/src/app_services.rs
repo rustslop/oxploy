@@ -41,6 +41,7 @@ pub enum EmailProvider {
 
 impl EmailProvider {
     /// Parse from the stored string.
+    /// Parse from the stored string.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "smtp" => Some(Self::Smtp),
@@ -48,6 +49,7 @@ impl EmailProvider {
             _ => None,
         }
     }
+    /// The stored string.
     /// The stored string.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -74,6 +76,7 @@ pub enum EmailStatus {
 }
 
 impl EmailStatus {
+    /// Parse from the stored string.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "queued" => Some(Self::Queued),
@@ -84,6 +87,7 @@ impl EmailStatus {
             _ => None,
         }
     }
+    /// The stored string.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "queued",
@@ -114,6 +118,7 @@ pub enum EmailEventKind {
 }
 
 impl EmailEventKind {
+    /// Parse from the stored string.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "sent" => Some(Self::Sent),
@@ -125,6 +130,7 @@ impl EmailEventKind {
             _ => None,
         }
     }
+    /// The stored string.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Sent => "sent",
@@ -193,6 +199,7 @@ pub enum FlagKind {
 }
 
 impl FlagKind {
+    /// Parse from the stored string.
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "boolean" => Some(Self::Boolean),
@@ -200,6 +207,7 @@ impl FlagKind {
             _ => None,
         }
     }
+    /// The stored string.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Boolean => "boolean",
@@ -242,9 +250,13 @@ pub fn evaluate_flag(
 /// A flag snapshot entry returned to SDKs.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlagSnapshot {
+    /// Flag key.
     pub key: String,
+    /// Flag kind (boolean or percentage).
     pub kind: String,
+    /// Whether the flag is enabled.
     pub enabled: bool,
+    /// Rollout percentage (0..=100).
     pub percentage: i32,
 }
 

@@ -15,8 +15,21 @@ use crate::Failure;
 use crate::api::ApiClient;
 use crate::env::Env;
 
-async fn sdk(api: &ApiClient, method: Method, uri: &str, token: &str, body: Option<Value>) -> Result<crate::api::Response, crate::E2eError> {
-    api.send_with_headers(method, uri, body.map(|b| b.to_string()), Duration::from_secs(10), &[("authorization", &format!("Bearer {token}"))]).await
+async fn sdk(
+    api: &ApiClient,
+    method: Method,
+    uri: &str,
+    token: &str,
+    body: Option<Value>,
+) -> Result<crate::api::Response, crate::E2eError> {
+    api.send_with_headers(
+        method,
+        uri,
+        body.map(|b| b.to_string()),
+        Duration::from_secs(10),
+        &[("authorization", &format!("Bearer {token}"))],
+    )
+    .await
 }
 
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
@@ -26,48 +39,121 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let proj_a = project(env, &api, "kv-a").await?;
         let proj_b = project(env, &api, "kv-b").await?;
 
-        let a: Value = api.put(&format!("projects/{proj_a}/services"), json!({
-            "enabled": true, "kv_enabled": true, "kv_quota_bytes": 64, "rotate_token": true
-        })).await?.decode().map_err(|e| env.abort(format!("settings a: {e}")))?;
-        let b: Value = api.put(&format!("projects/{proj_b}/services"), json!({
-            "enabled": true, "kv_enabled": true, "rotate_token": true
-        })).await?.decode().map_err(|e| env.abort(format!("settings b: {e}")))?;
+        let a: Value = api
+            .put(
+                &format!("projects/{proj_a}/services"),
+                json!({
+                    "enabled": true, "kv_enabled": true, "kv_quota_bytes": 64, "rotate_token": true
+                }),
+            )
+            .await?
+            .decode()
+            .map_err(|e| env.abort(format!("settings a: {e}")))?;
+        let b: Value = api
+            .put(
+                &format!("projects/{proj_b}/services"),
+                json!({
+                    "enabled": true, "kv_enabled": true, "rotate_token": true
+                }),
+            )
+            .await?
+            .decode()
+            .map_err(|e| env.abort(format!("settings b: {e}")))?;
         let ta = a["service_token"].as_str().unwrap_or_default().to_owned();
         let tb = b["service_token"].as_str().unwrap_or_default().to_owned();
         env.is("token a issued", !ta.is_empty(), || format!("{a}"));
         env.is("token b issued", !tb.is_empty(), || format!("{b}"));
 
-        let put = sdk(&api, Method::PUT, &format!("app-services/v1/{proj_a}/kv/greeting"), &ta, Some(json!({"value":"hello"}))).await?;
+        let put = sdk(
+            &api,
+            Method::PUT,
+            &format!("app-services/v1/{proj_a}/kv/greeting"),
+            &ta,
+            Some(json!({"value":"hello"})),
+        )
+        .await?;
         env.is("kv put ok", put.status == 200, || put.text());
-        let got = sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/kv/greeting"), &ta, None).await?;
+        let got =
+            sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/kv/greeting"), &ta, None)
+                .await?;
         let gotv: Value = got.decode().map_err(|e| env.abort(format!("kv get: {e}")))?;
         env.is("kv value matches", gotv["value"].as_str() == Some("hello"), || format!("{gotv}"));
 
-        let cross = sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/kv/greeting"), &tb, None).await?;
-        env.is("cross-project kv read denied", cross.status == 401, || format!("{} {}", cross.status, cross.text()));
+        let cross =
+            sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/kv/greeting"), &tb, None)
+                .await?;
+        env.is("cross-project kv read denied", cross.status == 401, || {
+            format!("{} {}", cross.status, cross.text())
+        });
 
-        let _ = sdk(&api, Method::PUT, &format!("app-services/v1/{proj_a}/kv/temp"), &ta, Some(json!({"value":"x","ttl_seconds":1}))).await?;
+        let _ = sdk(
+            &api,
+            Method::PUT,
+            &format!("app-services/v1/{proj_a}/kv/temp"),
+            &ta,
+            Some(json!({"value":"x","ttl_seconds":1})),
+        )
+        .await?;
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        let expired = sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/kv/temp"), &ta, None).await?;
-        env.is("ttl expired key 404", expired.status == 404, || format!("{} {}", expired.status, expired.text()));
+        let expired =
+            sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/kv/temp"), &ta, None).await?;
+        env.is("ttl expired key 404", expired.status == 404, || {
+            format!("{} {}", expired.status, expired.text())
+        });
 
         let big = "x".repeat(200);
-        let over = sdk(&api, Method::PUT, &format!("app-services/v1/{proj_a}/kv/big"), &ta, Some(json!({"value": big}))).await?;
-        env.is("quota breach 413", over.status == 413, || format!("{} {}", over.status, over.text()));
-        let after = sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/kv/big"), &ta, None).await?;
-        env.is("no partial write after quota breach", after.status == 404, || format!("{} {}", after.status, after.text()));
+        let over = sdk(
+            &api,
+            Method::PUT,
+            &format!("app-services/v1/{proj_a}/kv/big"),
+            &ta,
+            Some(json!({"value": big})),
+        )
+        .await?;
+        env.is("quota breach 413", over.status == 413, || {
+            format!("{} {}", over.status, over.text())
+        });
+        let after =
+            sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/kv/big"), &ta, None).await?;
+        env.is("no partial write after quota breach", after.status == 404, || {
+            format!("{} {}", after.status, after.text())
+        });
 
-        let inc1 = sdk(&api, Method::POST, &format!("app-services/v1/{proj_a}/kv/counter/incr"), &ta, Some(json!({"by": 2}))).await?;
+        let inc1 = sdk(
+            &api,
+            Method::POST,
+            &format!("app-services/v1/{proj_a}/kv/counter/incr"),
+            &ta,
+            Some(json!({"by": 2})),
+        )
+        .await?;
         let inc1v: Value = inc1.decode().map_err(|e| env.abort(format!("incr1: {e}")))?;
-        let inc2 = sdk(&api, Method::POST, &format!("app-services/v1/{proj_a}/kv/counter/incr"), &ta, Some(json!({"by": 3}))).await?;
+        let inc2 = sdk(
+            &api,
+            Method::POST,
+            &format!("app-services/v1/{proj_a}/kv/counter/incr"),
+            &ta,
+            Some(json!({"by": 3})),
+        )
+        .await?;
         let inc2v: Value = inc2.decode().map_err(|e| env.abort(format!("incr2: {e}")))?;
         env.is("atomic incr 2", inc1v["value"].as_i64() == Some(2), || format!("{inc1v}"));
         env.is("atomic incr 5", inc2v["value"].as_i64() == Some(5), || format!("{inc2v}"));
 
-        let _: Value = api.put(&format!("projects/{proj_a}/services"), json!({"blob_enabled": true, "blob_quota_bytes": 1024}))
-            .await?.decode().map_err(|e| env.abort(format!("blob enable: {e}")))?;
-        let cross_blob = sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/blob/nope"), &tb, None).await?;
-        env.is("cross-project blob read denied", cross_blob.status == 401, || format!("{} {}", cross_blob.status, cross_blob.text()));
+        let _: Value = api
+            .put(
+                &format!("projects/{proj_a}/services"),
+                json!({"blob_enabled": true, "blob_quota_bytes": 1024}),
+            )
+            .await?
+            .decode()
+            .map_err(|e| env.abort(format!("blob enable: {e}")))?;
+        let cross_blob =
+            sdk(&api, Method::GET, &format!("app-services/v1/{proj_a}/blob/nope"), &tb, None)
+                .await?;
+        env.is("cross-project blob read denied", cross_blob.status == 401, || {
+            format!("{} {}", cross_blob.status, cross_blob.text())
+        });
 
         Ok(())
     })

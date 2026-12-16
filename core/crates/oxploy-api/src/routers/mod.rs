@@ -271,16 +271,25 @@ fn build_health_routes(rate_limit: bool) -> Router<AppState> {
     routes.layer(tower_governor::GovernorLayer::new(governor_conf))
 }
 
-
 /// Public/SDK app-services routes (P24): service-token authenticated SDK and tracking.
 fn app_services_public_routes(_state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/app-services/v1/{project_id}/email/send", post(app_services::sdk_send_email))
         .route("/app-services/v1/{project_id}/kv", get(app_services::sdk_kv_list))
-        .route("/app-services/v1/{project_id}/kv/{key}", get(app_services::sdk_kv_get).put(app_services::sdk_kv_put).delete(app_services::sdk_kv_delete))
+        .route(
+            "/app-services/v1/{project_id}/kv/{key}",
+            get(app_services::sdk_kv_get)
+                .put(app_services::sdk_kv_put)
+                .delete(app_services::sdk_kv_delete),
+        )
         .route("/app-services/v1/{project_id}/kv/{key}/incr", post(app_services::sdk_kv_incr))
         .route("/app-services/v1/{project_id}/blob", get(app_services::sdk_blob_list))
-        .route("/app-services/v1/{project_id}/blob/{key}", get(app_services::sdk_blob_get).put(app_services::sdk_blob_put).delete(app_services::sdk_blob_delete))
+        .route(
+            "/app-services/v1/{project_id}/blob/{key}",
+            get(app_services::sdk_blob_get)
+                .put(app_services::sdk_blob_put)
+                .delete(app_services::sdk_blob_delete),
+        )
         .route("/app-services/v1/{project_id}/flags", get(app_services::sdk_flags_snapshot))
         .route("/app-services/v1/track/open/{token}", get(app_services::track_open))
         .route("/app-services/v1/track/click/{token}", get(app_services::track_click))
@@ -702,10 +711,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/projects/{id}/services",
             get(app_services::get_settings).put(app_services::update_settings),
         )
-        .route(
-            "/projects/{id}/services/email/dkim/generate",
-            post(app_services::generate_dkim),
-        )
+        .route("/projects/{id}/services/email/dkim/generate", post(app_services::generate_dkim))
         .route(
             "/projects/{id}/services/email/messages",
             get(app_services::list_messages).post(app_services::send_email_management),
@@ -714,14 +720,8 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/projects/{id}/services/email/messages/{msg_id}/events",
             get(app_services::list_message_events).post(app_services::record_email_event),
         )
-        .route(
-            "/projects/{id}/services/kv",
-            get(app_services::kv_list_management),
-        )
-        .route(
-            "/projects/{id}/services/blob",
-            get(app_services::blob_list_management),
-        )
+        .route("/projects/{id}/services/kv", get(app_services::kv_list_management))
+        .route("/projects/{id}/services/blob", get(app_services::blob_list_management))
         .route(
             "/projects/{id}/services/flags",
             get(app_services::list_flags).post(app_services::create_flag),

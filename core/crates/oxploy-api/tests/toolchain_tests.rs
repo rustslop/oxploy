@@ -182,14 +182,16 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// of it in the same commit, or fails that test.
 // 581 (master 578 +3): the three P09 test binaries (managed_dns,
 // cloudflare_tunnel, proxy_switch) carry the identity suites' crate-root
-// allowance each, like every other API wire suite.
-// 615 on 2026-12-16 after P20 (automation): the new automation modules
-// carry `large_futures` allowances where a whole config document or a
-// sync is awaited in one future (the same allowance deploy.rs already
-// carries), the new entity files their `#![allow(missing_docs)]`, and
-// the new test modules their unwrap/expect allowances, like every
-// other suite.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 615;
+// allowance each, like every other API wire suite. 582 on 2026-12-16 for
+// P23: the observability wire suite (`observability_p23_tests.rs`) carries
+// the crate-root test allowance like every other API wire suite; the 23
+// allowances P23 first added elsewhere (entity missing_docs files and
+// three cast/expect allowances) were removed in code instead.
+// 616 on 2026-12-16 after merging P20 (automation) onto P23+P25 master:
+// P20 adds automation module/test allowances (large_futures in deploy-sized
+// futures, missing_docs on entities, unwrap/expect in tests) on top of the
+// P23 baseline; combined count confirmed by the merged tree.
+const ALLOW_ATTRIBUTE_BASELINE: usize = 616;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:

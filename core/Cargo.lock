@@ -4783,6 +4783,7 @@ dependencies = [
  "oxploy-templates",
  "oxploy-test-support",
  "oxploy-traefik",
+ "reqwest",
  "sea-orm",
  "serde",
  "serde_json",

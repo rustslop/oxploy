@@ -1314,6 +1314,10 @@ export interface components {
 			/** Typed confirmation matching the organization's exact name. */
 			"confirm_name": string;
 		};
+		"DeleteRuleRequest": {
+			/** Must be `true`. */
+			"confirm": boolean;
+		};
 		"DeleteTerminalRequest": {
 			/** Must be `true`: ending a session ends what runs in it. */
 			"confirm": boolean;
@@ -1696,6 +1700,12 @@ export interface components {
 			"name": string;
 			"project_id": string;
 		};
+		"EvaluateRequest": {
+			/** Narrow to one environment; absent evaluates every rule. The environment id. */
+			"environment_id"?: string | null;
+			/** The sample. */
+			"sample": components["schemas"]["SampleRequest"];
+		};
 		"EventFlags": {
 			/** An API token runs out in less than 7 days (NTF-017). */
 			"api_token_expiring"?: boolean | null;
@@ -1721,6 +1731,8 @@ export interface components {
 			"high_disk_usage"?: boolean | null;
 			/** A newer image exists for an application that checks for one (NTF-027). */
 			"image_update_available"?: boolean | null;
+			/** An application-observability alarm fired or resolved (APM-015). */
+			"observability_alarm"?: boolean | null;
 			/** The proxy of a server stopped answering and the watchdog restarted it (PRX-019). */
 			"proxy_down"?: boolean | null;
 			/** The proxy of a server runs an older version than the recommended one (PRX-011). */
@@ -3479,6 +3491,10 @@ export interface components {
 			/** Must be `true`: every domain the service protected on this server is open to everyone from then on. */
 			"confirm": boolean;
 		};
+		"RemoveGateRequest": {
+			/** Must be `true`: removing the gate opens the application. */
+			"confirm": boolean;
+		};
 		"RemoveImageRequest": {
 			"force"?: boolean | null;
 			"id": string;
@@ -3619,6 +3635,22 @@ export interface components {
 			/** The new data, base64-encoded; at most 500 KiB once decoded. */
 			"data": string;
 		};
+		"RuleRequest": {
+			/** What a match does, tagged by `type`. The action. */
+			"action": Record<string, unknown>;
+			/** Whether the rule runs. The enabled. */
+			"enabled"?: boolean | null;
+			/** The environment the rule applies to; `null`/absent for every environment of the project. The environment id. */
+			"environment_id"?: string | null;
+			/** The match expression (a root group), in the domain wire format. The expression. */
+			"expression": Record<string, unknown>;
+			/** `enforce` or `log_only`. The mode. */
+			"mode"?: string | null;
+			/** The rule name (shown in the UI and the description). */
+			"name": string;
+			/** Evaluation order (lower first); appended at the end when absent. The position. */
+			"position"?: number | null;
+		};
 		"RunAccepted": {
 			"job_id": string;
 			"run_id": string;
@@ -3663,6 +3695,40 @@ export interface components {
 			"RelayState"?: string | null;
 			/** Base64-encoded SAML 2.0 `<samlp:Response>` XML. */
 			"SAMLResponse": string;
+		};
+		"SamplePair": {
+			/** The name. */
+			"name": string;
+			/** The value. */
+			"value": string;
+		};
+		"SampleRequest": {
+			/** The asn. */
+			"asn"?: string | null;
+			/** The bot class. */
+			"bot_class"?: string | null;
+			/** The client ip. */
+			"client_ip"?: string | null;
+			/** The continent. */
+			"continent"?: string | null;
+			/** The cookies. */
+			"cookies"?: components["schemas"]["SamplePair"][];
+			/** The country. */
+			"country"?: string | null;
+			/** The headers. */
+			"headers"?: components["schemas"]["SamplePair"][];
+			/** The host. */
+			"host"?: string | null;
+			/** The hosting provider. */
+			"hosting_provider"?: boolean | null;
+			/** The ja4. */
+			"ja4"?: string | null;
+			/** The method. */
+			"method"?: string | null;
+			/** The path. */
+			"path"?: string | null;
+			/** The query. */
+			"query"?: components["schemas"]["SamplePair"][];
 		};
 		"SaveAiCustomProvidersRequest": {
 			"organization_id": string;
@@ -4034,6 +4100,14 @@ export interface components {
 			"events"?: components["schemas"]["EventFlags"] | null;
 			"name": string;
 			"webhook_url": string;
+		};
+		"SolveRequest": {
+			/** Where to go next (the answer names a same-host target). */
+			"rd"?: string | null;
+			/** The grinding nonce that solves it. */
+			"solution": number;
+			/** The challenge token. */
+			"token": string;
 		};
 		"SshKeyResponse": {
 			"created_at": string;
@@ -4418,6 +4492,14 @@ export interface components {
 			/** Whether that release is later than the one running. */
 			"updateAvailable": boolean;
 		};
+		"UpdateDeliveryRequest": {
+			/** `cloudflare_tunnel`, `tailscale`, `ngrok` or `custom`. The connector. */
+			"connector"?: string | null;
+			/** `direct`, `tunnel` or `connector`. */
+			"profile": string;
+			/** The upstream URL for a `custom` connector. The upstream. */
+			"upstream"?: string | null;
+		};
 		"UpdateDeploymentQueueLimitRequest": {
 			"deployment_queue_limit": number;
 		};
@@ -4554,6 +4636,8 @@ export interface components {
 			"image_update_available"?: boolean | null;
 			"name"?: string | null;
 			"notification_type"?: string | null;
+			/** An application-observability alarm fired or resolved (APM-015). */
+			"observability_alarm"?: boolean | null;
 			/** The proxy of a server stopped answering and the watchdog restarted it (PRX-019). */
 			"proxy_down"?: boolean | null;
 			/** The proxy of a server runs an older version than the recommended one (PRX-011). */
@@ -4712,6 +4796,22 @@ export interface components {
 			"description"?: string | null;
 			/** Replaces the groups the service user is in. */
 			"group_ids"?: string[] | null;
+		};
+		"UpdateSettingsRequest": {
+			/** The attack difficulty. */
+			"attack_difficulty"?: number | null;
+			/** The attack mode enabled. */
+			"attack_mode_enabled"?: boolean | null;
+			/** The cache enabled. */
+			"cache_enabled"?: boolean | null;
+			/** The cache ttl secs. */
+			"cache_ttl_secs"?: number | null;
+			/** The fail open. */
+			"fail_open"?: boolean | null;
+			/** GeoIP CSV path the country rules read (`""` clears it). The geoip path. */
+			"geoip_path"?: string | null;
+			/** `off`, `log_only` or `block`. The signature mode. */
+			"signature_mode"?: string | null;
 		};
 		"UpdateSshKeyRequest": {
 			"description"?: string | null;
@@ -4887,6 +4987,22 @@ export interface components {
 			/** Optional server scope (remote servers are not yet wired for file materialization — the local proxy files are always written). */
 			"server_id"?: string | null;
 		};
+		"UpsertGateRequest": {
+			/** Allowed emails or `*@domain` patterns. The allow emails. */
+			"allow_emails"?: string[];
+			/** Allowed group names. The allow groups. */
+			"allow_groups"?: string[];
+			/** The `aud` a valid Access JWT must carry (cloudflare_access). The audience. */
+			"audience"?: string | null;
+			/** Whether the gate runs. The enabled. */
+			"enabled"?: boolean;
+			/** `panel` or `cloudflare_access`. */
+			"mode": string;
+			/** Panel SSO provider slug (panel mode, optional). The provider id. */
+			"provider_id"?: string | null;
+			/** Cloudflare team domain (cloudflare_access mode). The team domain. */
+			"team_domain"?: string | null;
+		};
 		"UpsertOAuthProviderRequest": {
 			"base_url"?: string | null;
 			"client_id"?: string | null;
@@ -4909,6 +5025,14 @@ export interface components {
 			"is_impersonated"?: boolean;
 			"last_name"?: string | null;
 			"two_factor_enabled": boolean;
+		};
+		"ValidateRuleRequest": {
+			/** The action. */
+			"action": Record<string, unknown>;
+			/** The expression. */
+			"expression": Record<string, unknown>;
+			/** The name. */
+			"name": string;
 		};
 		"VaultProviderResponse": {
 			"assignments": unknown;
@@ -5050,6 +5174,8 @@ export const operations: Record<string, Operation> = {
 	"patch /api-keys/{id}": { request: null, response: null },
 	"post /api-keys/{id}/revoke": { request: null, response: null },
 	"get /api/openapi.json": { request: null, response: null },
+	"post /api/{sid}/envelope/": { request: null, response: null },
+	"post /api/{sid}/store/": { request: null, response: null },
 	"get /applications": { request: null, response: "PaginatedResponse_ApplicationResponse" },
 	"post /applications": { request: null, response: "ApplicationResponse" },
 	"post /applications/adopt": { request: "AdoptContainerRequest", response: null },
@@ -5059,6 +5185,10 @@ export const operations: Record<string, Operation> = {
 	"delete /applications/{id}": { request: null, response: null },
 	"get /applications/{id}": { request: null, response: "ApplicationResponse" },
 	"patch /applications/{id}": { request: null, response: "ApplicationResponse" },
+	"delete /applications/{id}/access-gate": { request: "RemoveGateRequest", response: null },
+	"get /applications/{id}/access-gate": { request: null, response: null },
+	"put /applications/{id}/access-gate": { request: "UpsertGateRequest", response: null },
+	"post /applications/{id}/access-gate/sign-out": { request: null, response: null },
 	"post /applications/{id}/cancel-deployment": { request: null, response: null },
 	"get /applications/{id}/ci-tokens": { request: null, response: "CiTokenResponse[]" },
 	"post /applications/{id}/ci-tokens": { request: "CreateCiTokenRequest", response: "CreateCiTokenResponse" },
@@ -5480,6 +5610,8 @@ export const operations: Record<string, Operation> = {
 	"delete /domains/{id}": { request: null, response: null },
 	"get /domains/{id}": { request: null, response: null },
 	"patch /domains/{id}": { request: "UpdateDomainRequest", response: null },
+	"get /domains/{id}/delivery": { request: null, response: null },
+	"put /domains/{id}/delivery": { request: "UpdateDeliveryRequest", response: null },
 	"get /domains/{id}/domain-connect": { request: null, response: "DomainConnectResponse" },
 	"delete /domains/{id}/primary": { request: null, response: null },
 	"post /domains/{id}/primary": { request: null, response: null },
@@ -5517,6 +5649,13 @@ export const operations: Record<string, Operation> = {
 	"post /dragonfly/{id}/users": { request: null, response: "LogicalUser" },
 	"post /dragonfly/{id}/users/{name}/drop": { request: "DropRequest", response: null },
 	"post /dragonfly/{id}/users/{name}/privileges": { request: null, response: null },
+	"get /edge/challenge": { request: null, response: null },
+	"post /edge/challenge/solve": { request: "SolveRequest", response: null },
+	"get /edge/entry": { request: null, response: null },
+	"get /edge/gate-handoff": { request: null, response: null },
+	"get /edge/gate-return": { request: null, response: null },
+	"get /edge/gate-sign-out": { request: null, response: null },
+	"get /edge/signatures": { request: null, response: null },
 	"get /environments/search": { request: null, response: "EnvironmentResponse[]" },
 	"delete /environments/{id}": { request: null, response: null },
 	"patch /environments/{id}": { request: "UpdateEnvironmentRequest", response: "EnvironmentResponse" },
@@ -5569,6 +5708,16 @@ export const operations: Record<string, Operation> = {
 	"get /health": { request: null, response: null },
 	"post /imports": { request: null, response: null },
 	"post /imports/preview": { request: null, response: null },
+	"get /ingest/{sid}/analytics.js": { request: null, response: null },
+	"post /ingest/{sid}/analytics/collect": { request: null, response: null },
+	"post /ingest/{sid}/cron/{slug}": { request: null, response: null },
+	"post /ingest/{sid}/envelope": { request: null, response: null },
+	"post /ingest/{sid}/logs": { request: null, response: null },
+	"post /ingest/{sid}/replay": { request: null, response: null },
+	"post /ingest/{sid}/request-logs": { request: null, response: null },
+	"post /ingest/{sid}/revenue/{provider}": { request: null, response: null },
+	"post /ingest/{sid}/store": { request: null, response: null },
+	"post /ingest/{sid}/v1/{signal}": { request: null, response: null },
 	"get /invitations/{token}": { request: null, response: null },
 	"post /invitations/{token}/accept": { request: null, response: null },
 	"post /invitations/{token}/decline": { request: null, response: null },
@@ -5983,7 +6132,52 @@ export const operations: Record<string, Operation> = {
 	"post /projects/{id}/dependencies": { request: null, response: "DependencyResponse" },
 	"delete /projects/{id}/dependencies/{dependency_id}": { request: null, response: null },
 	"post /projects/{id}/duplicate": { request: "DuplicateProjectRequest", response: "ProjectResponse" },
+	"post /projects/{id}/edge-cache/purge": { request: null, response: null },
+	"get /projects/{id}/edge-hits": { request: null, response: null },
+	"get /projects/{id}/edge-rules": { request: null, response: null },
+	"post /projects/{id}/edge-rules": { request: "RuleRequest", response: null },
+	"post /projects/{id}/edge-rules/evaluate": { request: "EvaluateRequest", response: null },
+	"post /projects/{id}/edge-rules/validate": { request: "ValidateRuleRequest", response: null },
+	"delete /projects/{id}/edge-rules/{rule_id}": { request: "DeleteRuleRequest", response: null },
+	"get /projects/{id}/edge-rules/{rule_id}": { request: null, response: null },
+	"patch /projects/{id}/edge-rules/{rule_id}": { request: "RuleRequest", response: null },
+	"get /projects/{id}/edge-settings": { request: null, response: null },
+	"put /projects/{id}/edge-settings": { request: "UpdateSettingsRequest", response: null },
 	"get /projects/{id}/home-stats": { request: null, response: "ProjectHomeStats" },
+	"get /projects/{id}/observability": { request: null, response: null },
+	"put /projects/{id}/observability": { request: null, response: null },
+	"get /projects/{id}/observability/alarms": { request: null, response: null },
+	"post /projects/{id}/observability/alarms/{aid}/silence": { request: null, response: null },
+	"get /projects/{id}/observability/analytics": { request: null, response: null },
+	"get /projects/{id}/observability/cron-monitors": { request: null, response: null },
+	"post /projects/{id}/observability/cron-monitors": { request: null, response: null },
+	"delete /projects/{id}/observability/cron-monitors/{cid}": { request: null, response: null },
+	"get /projects/{id}/observability/dashboards": { request: null, response: null },
+	"post /projects/{id}/observability/dashboards": { request: null, response: null },
+	"delete /projects/{id}/observability/dashboards/{did}": { request: null, response: null },
+	"get /projects/{id}/observability/error-alerts": { request: null, response: null },
+	"post /projects/{id}/observability/error-alerts": { request: null, response: null },
+	"delete /projects/{id}/observability/error-alerts/{rid}": { request: null, response: null },
+	"get /projects/{id}/observability/errors": { request: null, response: null },
+	"patch /projects/{id}/observability/errors/{gid}": { request: null, response: null },
+	"get /projects/{id}/observability/logs": { request: null, response: null },
+	"get /projects/{id}/observability/metrics": { request: null, response: null },
+	"get /projects/{id}/observability/monitors": { request: null, response: null },
+	"post /projects/{id}/observability/monitors": { request: null, response: null },
+	"delete /projects/{id}/observability/monitors/{mid}": { request: null, response: null },
+	"patch /projects/{id}/observability/monitors/{mid}": { request: null, response: null },
+	"post /projects/{id}/observability/monitors/{mid}/check": { request: null, response: null },
+	"get /projects/{id}/observability/replays": { request: null, response: null },
+	"get /projects/{id}/observability/requests": { request: null, response: null },
+	"get /projects/{id}/observability/revenue": { request: null, response: null },
+	"get /projects/{id}/observability/status-pages": { request: null, response: null },
+	"post /projects/{id}/observability/status-pages": { request: null, response: null },
+	"delete /projects/{id}/observability/status-pages/{pid}": { request: null, response: null },
+	"get /projects/{id}/observability/status-pages/{pid}": { request: null, response: null },
+	"patch /projects/{id}/observability/status-pages/{pid}": { request: null, response: null },
+	"post /projects/{id}/observability/status-pages/{pid}/incidents": { request: null, response: null },
+	"patch /projects/{id}/observability/status-pages/{pid}/incidents/{iid}": { request: null, response: null },
+	"get /projects/{id}/observability/traces": { request: null, response: null },
 	"get /projects/{projectId}/environments": { request: null, response: "PaginatedResponse_EnvironmentResponse" },
 	"post /projects/{projectId}/environments": { request: "CreateEnvironmentRequest", response: "EnvironmentResponse" },
 	"get /ready": { request: null, response: null },
@@ -6357,6 +6551,7 @@ export const operations: Record<string, Operation> = {
 	"get /sso/{provider_id}/callback": { request: null, response: null },
 	"get /sso/{provider_id}/login": { request: null, response: null },
 	"get /sso/{provider_id}/metadata": { request: null, response: null },
+	"get /status/{slug}": { request: null, response: null },
 	"get /swarm/apps/{service_id}": { request: null, response: null },
 	"get /swarm/apps/{service_id}/stats": { request: null, response: null },
 	"get /swarm/configs": { request: null, response: "PaginatedResponse_ConfigSummary" },

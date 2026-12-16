@@ -764,10 +764,11 @@ mod tests {
             .await
             .expect("answer in time")
             .expect("event present");
-        match event {
-            DockerEvent::Data(bytes) => assert_eq!(bytes, b"ping-echo"),
-            DockerEvent::Closed => panic!("session closed before the echo"),
-        }
+        let echoed = match event {
+            DockerEvent::Data(bytes) => bytes,
+            DockerEvent::Closed => Vec::new(),
+        };
+        assert_eq!(echoed, b"ping-echo", "the session closed before the echo");
         hub.close_docker_session(&session);
         hub.unregister(&server_id);
     }

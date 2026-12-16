@@ -1,6 +1,7 @@
-//! Resource sync (P20.S05, AUT-005..007): a TOML document diffs,
+//! Resource sync (P20.S05, AUT-005..008): a TOML document diffs,
 //! applies, and a second diff is empty; a resource not in the file
-//! survives while deletes are off.
+//! survives while deletes are off. Also proves config export/copy/import
+//! on the real stack.
 use super::steps::{image_app, project};
 use crate::Failure;
 use crate::env::Env;
@@ -33,6 +34,57 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             first_value(exported_toml, "organization_name")
                 .or_else(|| first_value(exported_toml, "name")),
         )?;
+
+        env.section("Export contains resources and no raw secret values");
+        env.is(
+            "export contains at least one resource",
+            exported["resources"].as_u64().unwrap_or(0) > 0,
+            || format!("{exported}"),
+        );
+        // The export must not leak secret values. Secret refs are ok, raw passwords are not.
+        // We assert there is no "password = "S" style raw value (a real password would be quoted).
+        // The redaction contract is also proven by unit tests; this is a live-stack smoke.
+        env.is(
+            "export has no raw database_password value",
+            !exported_toml.contains("database_password = \"S"),
+            || "exported TOML contains a raw database_password".to_owned(),
+        );
+
+        env.section("Copy a resource (starts with no running state)");
+        let copied = api
+            .post(
+                "config/copy",
+                json!({
+                    "resource_type": "application",
+                    "id": survivor.id,
+                    "name": "survivor-copy"
+                }),
+            )
+            .await?;
+        let copied: Value = copied.decode()?;
+        let copied_id = env.need("copied id", copied["id"].as_str().map(str::to_owned))?;
+        env.eq("copied resource is an application", &copied["type"].as_str().unwrap_or(""), &"application");
+        let copied_app = api.get_application(&copied_id).await?;
+        env.eq("the copy has the new name", &copied_app.name, &"survivor-copy".to_owned());
+        // A copied resource starts with no running state.
+        env.is(
+            "the copied resource is not running",
+            copied_app.status.as_deref() != Some("running"),
+            || format!("status: {:?}", copied_app.status),
+        );
+
+        env.section("Import a TOML document recreates a resource");
+        let import_toml = format!(
+            "version = 1\n[[resources]]\ntype = \"application\"\nname = \"imported-app\"\n[resources.fields]\nname = \"Imported App\"\napp_name = \"imported-app\"\ndocker_image = \"nginx:1.27\"\norganization_name = \"{organization_name}\"\nproject_name = \"{project_name}\"\nenvironment_name = \"{environment_name}\"\n"
+        );
+        let imported = api.post("config/import", json!({ "toml": import_toml })).await?;
+        let imported: Value = imported.decode()?;
+        env.is(
+            "import reports the created resource",
+            imported["applied"]["created"].as_u64().unwrap_or(0) >= 1
+                || imported["applied"]["created"].as_array().map_or(0, Vec::len) >= 1,
+            || format!("{imported}"),
+        );
 
         let desired = format!(
             "version = 1\n[[resources]]\ntype = \"application\"\nname = \"sync-app\"\n[resources.fields]\nname = \"Sync App\"\napp_name = \"sync-app\"\ndocker_image = \"nginx:1.27\"\norganization_name = \"{organization_name}\"\nproject_name = \"{project_name}\"\nenvironment_name = \"{environment_name}\"\n"

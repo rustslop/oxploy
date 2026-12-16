@@ -15,15 +15,32 @@ async fn wait_run(env: &Env, api: &crate::api::ApiClient, run_id: &str, want: &s
     .await
 }
 
+async fn wait_terminal(env: &Env, api: &crate::api::ApiClient, run_id: &str) -> Value {
+    let _ = env
+        .wait_for(90, Duration::from_secs(2), || async {
+            let Ok(answer) = api.get(&format!("automation/runs/{run_id}")).await else {
+                return false;
+            };
+            let run: Value = answer.decode().unwrap_or_default();
+            matches!(run["status"].as_str(), Some("done" | "failed" | "cancelled"))
+        })
+        .await;
+    let answer = api.get(&format!("automation/runs/{run_id}")).await;
+    match answer {
+        Ok(a) => a.decode().unwrap_or_default(),
+        Err(_) => Value::Null,
+    }
+}
+
 /// The scenario (see the module docs).
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
-        env.section("A script runs in its container");
+        env.section("A script runs in its container and calls the panel API");
         let created = api.post("automation/actions", json!({
             "name": "hello-action",
             "runtime": "python",
-            "script": "print('hello-from-action')\ntry:\n    r = client.get('/api/v1/applications')\n    print('api-ok' if isinstance(r, (dict, list)) else 'api-other')\nexcept Exception as e:\n    # The panel may not be reachable from this DinD network shape;\n    # the run still proves the container executed and kept output.\n    print('api-unreachable:' + str(e)[:40])",
+            "script": "print('hello-from-action')\nr = client.get('/api/v1/applications')\nprint('api-ok' if isinstance(r, (dict, list)) else 'api-other:' + str(type(r)))",
             "timeout_secs": 120,
             "memory_limit": "256m",
             "cpu_limit": "0.5",
@@ -36,15 +53,34 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let accepted = api.post(&format!("automation/actions/{id}/run"), json!({})).await?;
         let accepted: Value = accepted.decode()?;
         let run_id = env.need("run id", accepted["run_id"].as_str().map(str::to_owned))?;
-        let done = wait_run(env, &api, &run_id, "done").await;
-        let run = api.get(&format!("automation/runs/{run_id}")).await?;
-        let run: Value = run.decode()?;
-        env.is("the script ran to done", done, || format!("run: {run}"));
+        let run = wait_terminal(env, &api, &run_id).await;
+        env.eq("the script ran to done", &run["status"].as_str().unwrap_or(""), &"done");
         env.is(
             "its output is kept on the run",
             run["output"].as_str().is_some_and(|o| o.contains("hello-from-action")),
             || format!("run: {run}"),
         );
+        env.is(
+            "the script called the panel API through the scoped token",
+            run["output"].as_str().is_some_and(|o| o.contains("api-ok")),
+            || format!("run: {run}"),
+        );
+
+        env.section("The run token is revoked after the run");
+        // The runner minted a short-lived scoped token named automation-run-<run_id>.
+        // It must be gone once the run ended (revoked in the worker).
+        let keys = api.get("api-keys").await?;
+        let keys: Value = keys.decode()?;
+        let token_name = format!("automation-run-{run_id}");
+        let still_there = keys
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(keys["data"].as_array().into_iter().flatten())
+            .any(|k| k["name"].as_str() == Some(&token_name) || k["start"].as_str() == Some(&token_name));
+        env.is("the scoped run token was revoked after the run", !still_there, || {
+            format!("token {token_name} still present in {keys}")
+        });
 
         env.section("A runaway script is killed at its limit");
         let created = api

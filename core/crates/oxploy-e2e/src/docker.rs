@@ -1695,10 +1695,11 @@ pub async fn start_registry(docker: &Docker, run_id: &str) -> Result<(u16, Strin
     Ok((port, bridge_gateway(docker).await?))
 }
 
-/// The gateway address of the host daemon's bridge network: the host
-/// address a container on any other network of this daemon (the DinD
-/// throwaway host's bridges included) reaches a process the host
-/// listens on every interface with.
+/// The gateway address of the host daemon's bridge network.
+///
+/// The host address a container on any other network of this daemon
+/// (the DinD throwaway host's bridges included) reaches a process the
+/// host listens on every interface with.
 ///
 /// # Errors
 ///

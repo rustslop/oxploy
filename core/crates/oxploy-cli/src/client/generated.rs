@@ -71,6 +71,7 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub memory_limit: Option<String>,
         pub name: String,
+        pub network: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub organization_id: Option<String>,
         pub owner_user_id: String,
@@ -1250,6 +1251,8 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub memory_limit: Option<String>,
         pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub network: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub runtime: Option<String>,
         pub script: String,
@@ -6538,6 +6541,8 @@ pub mod schemas {
         pub memory_limit: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub network: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub runtime: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]

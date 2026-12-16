@@ -35,6 +35,7 @@ export interface components {
 			"image"?: string | null;
 			"memory_limit"?: string | null;
 			"name": string;
+			"network": string;
 			"organization_id"?: string | null;
 			"owner_user_id": string;
 			"runtime": string;
@@ -807,6 +808,7 @@ export interface components {
 			"image"?: string | null;
 			"memory_limit"?: string | null;
 			"name": string;
+			"network"?: string | null;
 			"runtime"?: string | null;
 			"script": string;
 			"timeout_secs"?: number | null;
@@ -2611,7 +2613,7 @@ export interface components {
 		};
 		"PaginatedResponse_ActionResponse": {
 			/** The items on this page. */
-			"data": ({ "cpu_limit"?: string | null; "created_at": string; "description"?: string | null; "enabled": boolean; "id": string; "image"?: string | null; "memory_limit"?: string | null; "name": string; "organization_id"?: string | null; "owner_user_id": string; "runtime": string; "script": string; "timeout_secs": number; "updated_at": string })[];
+			"data": ({ "cpu_limit"?: string | null; "created_at": string; "description"?: string | null; "enabled": boolean; "id": string; "image"?: string | null; "memory_limit"?: string | null; "name": string; "network": string; "organization_id"?: string | null; "owner_user_id": string; "runtime": string; "script": string; "timeout_secs": number; "updated_at": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -4364,6 +4366,7 @@ export interface components {
 			"image"?: string | null;
 			"memory_limit"?: string | null;
 			"name"?: string | null;
+			"network"?: string | null;
 			"runtime"?: string | null;
 			"script"?: string | null;
 			"timeout_secs"?: number | null;

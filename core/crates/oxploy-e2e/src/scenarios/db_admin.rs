@@ -219,6 +219,15 @@ async fn one_engine(
         String::from("the dropped user still answered in otherdb")
     });
 
+    let dropped_db = api.drop_logical_database(kind, &id, "otherdb").await?;
+    env.eq(&format!("{slug}: the logical database is dropped"), &dropped_db.code(), &200);
+    let listed = api.list_logical_databases(kind, &id).await?;
+    env.is(
+        &format!("{slug}: the dropped database is no longer listed"),
+        listed.code() == 200 && !listed.body.contains("otherdb"),
+        || listed.problem(),
+    );
+
     delete_database(env, api, kind, &id, name).await
 }
 

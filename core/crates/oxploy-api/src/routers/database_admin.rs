@@ -156,21 +156,15 @@ fn create_database_statements(family: Family, name: &str, owner: &str) -> Vec<St
 
 /// The statements that drop the logical database `name`.
 fn drop_database_statements(family: Family, name: &str) -> Vec<Statement> {
-    let name = family.quote(name);
+    let quoted = family.quote(name);
     let database = family.maintenance();
     match family {
-        // The sessions on it are ended first: a database with a session on it cannot be dropped.
-        Family::Postgres => vec![
-            Statement {
-                database: database.clone(),
-                sql: format!(
-                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = {name} \
-                     AND pid <> pg_backend_pid()"
-                ),
-            },
-            Statement { database, sql: format!("DROP DATABASE {name}") },
-        ],
-        Family::Sql => vec![Statement { database, sql: format!("DROP DATABASE {name}") }],
+        // FORCE ends the sessions on it and drops it in one statement: ending them
+        // first and dropping after races the terminations still in flight.
+        Family::Postgres => {
+            vec![Statement { database, sql: format!("DROP DATABASE {quoted} WITH (FORCE)") }]
+        }
+        Family::Sql => vec![Statement { database, sql: format!("DROP DATABASE {quoted}") }],
     }
 }
 

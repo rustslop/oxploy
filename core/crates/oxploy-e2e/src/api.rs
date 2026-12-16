@@ -1543,6 +1543,25 @@ impl ApiClient {
         self.get(&format!("{}/{id}/databases", kind.as_str())).await
     }
 
+    /// `POST /{kind}/{id}/databases/{name}/drop`: drop a logical database (P07.S07).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn drop_logical_database(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        name: &str,
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/databases/{name}/drop", kind.as_str()),
+            json!({ "confirm_drop": true }),
+        )
+        .await
+    }
+
     /// `POST /{kind}/{id}/users`: make a user, let into `database` when it is named (P07.S07).
     ///
     /// # Errors

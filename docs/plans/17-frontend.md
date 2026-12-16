@@ -70,6 +70,7 @@
 | UI-049 | A proxy switch is shadowed by the install's OXPLOY_PROXY | O | 🟡 | Found live in the browser stack: the local proxy choice was read from the OXPLOY_PROXY env var before the web_server_settings row, so a switch the Proxy page stored in the row never took effect on later reads while the install env named Traefik. The row now wins where both name a proxy, and the env only fills a fresh install that has no row yet. Browser verification is the Proxy page switch spec, pending its run. | P17.S31 |
 | UI-050 | The connection read of a local database answers 400, so its Connection String card never renders | O | 🟡 | Found live in the browser stack: the connection handler let the CA lookup fail the whole read for a database on the local host, which has no CA by construction, so the General tab showed no connection string at all, TLS on or off. The read now answers its URLs with no CA to offer in that case, and only the CA download itself refuses. Browser verification is the database TLS spec, pending its run. | P17.S32 |
 | UI-051 | Dropping a granted database user fails in the server | O | 🟡 | Found live in the browser stack: dropping a user made and granted from the Databases tab ran a bare DROP ROLE, which PostgreSQL refuses while the user holds grants or owned objects in any database, so the dialog stayed open with the server's refusal. The drop now runs DROP OWNED BY in every database of the server before the role goes, and the db_admin scenario drops its granted user the same way. Browser verification is the database spec, pending its run. | P17.S34 |
+| UI-052 | Dropping a logical database fails in its terminate query | O | 🟡 | Found live in the browser stack: dropping a logical database ran a separate session-ending SELECT and then DROP DATABASE, which failed in the server (exit code 3) with the dialog staying open. The drop now ends its sessions with WITH (FORCE) in the same statement, and the db_admin scenario drops its logical database the same way. Browser verification is the database spec, pending its run. | P17.S35 |
 
 ## Steps
 
@@ -353,6 +354,14 @@
 - **Depends on:** P17.S32
 - **Do:** In `drop_user` (core/crates/oxploy-api/src/routers/database_admin.rs), for PostgreSQL run `DROP OWNED BY` for the user in every database of the server before the `DROP ROLE`, so grants and owned objects no longer refuse the drop. Extend the db_admin scenario to drop its granted user and prove she reaches nothing. No new dependencies.
 - **Acceptance:** A user granted on a logical database is dropped from that database's page, and can no longer sign in to it.
+- **Verify:** `cd admin && bunx playwright test databases`
+- **Implemented:** 2026-12-15. The change is in; browser verification pending.
+- **Size:** S
+### P17.S35 — End sessions by datname value, then drop the database
+- **Features:** UI-052
+- **Depends on:** P17.S34
+- **Do:** In `drop_database_statements` (core/crates/oxploy-api/src/routers/database_admin.rs), drop a PostgreSQL database with `WITH (FORCE)` so its sessions end with the drop instead of racing a separate terminate step. Extend the db_admin scenario to drop its logical database. No new dependencies.
+- **Acceptance:** A logical database is dropped from its page after its sessions end, and is no longer listed.
 - **Verify:** `cd admin && bunx playwright test databases`
 - **Implemented:** 2026-12-15. The change is in; browser verification pending.
 - **Size:** S

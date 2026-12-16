@@ -648,6 +648,13 @@ async fn registry_any(
         // /-/package/<name>/dist-tags/<tag> and the tarball form
         // /-/package/<name>/-/<file>.tgz
         let rest = &segments[2..];
+        if rest.len() >= 2 && rest[rest.len() - 1] == "dist-tags" {
+            let package_segments = &rest[..rest.len() - 1];
+            let Some((package, _)) = split_package(package_segments) else {
+                return npm_error(axum::http::StatusCode::NOT_FOUND, "package not found");
+            };
+            return dist_tags_root(&state, &headers, &session.0, &package, &method).await;
+        }
         if rest.len() >= 3 && rest[rest.len() - 2] == "dist-tags" {
             let tag = rest[rest.len() - 1].clone();
             let package_segments = &rest[..rest.len() - 2];
@@ -947,6 +954,7 @@ async fn publish(
     let mut dist_tags: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&package_row.dist_tags).unwrap_or_default();
     let mut touched_latest: Option<String> = None;
+    let incoming_versions: std::collections::BTreeSet<String> = versions_in.keys().cloned().collect();
     for (version, manifest_in) in versions_in {
         if !oxploy_domain::devtools::is_valid_version(version) {
             return npm_error(
@@ -1025,6 +1033,21 @@ async fn publish(
                     axum::http::StatusCode::BAD_REQUEST,
                     &format!("version {version} has no tarball attachment"),
                 );
+            }
+        }
+    }
+    // npm unpublish of a single version sends a PUT with that version removed.
+    if !incoming_versions.is_empty() {
+        let existing = npm_package_version::Entity::find()
+            .filter(npm_package_version::Column::PackageName.eq(package.to_owned()))
+            .all(&state.db)
+            .await
+            .unwrap_or_default();
+        for row in existing {
+            if !incoming_versions.contains(&row.version) {
+                let _ = tokio::fs::remove_file(absolute_tarball_path(state, &row.tarball_path)).await;
+                let _ = npm_package_version::Entity::delete_by_id(row.id).exec(&state.db).await;
+                dist_tags.retain(|_, value| value.as_str() != Some(row.version.as_str()));
             }
         }
     }
@@ -1136,6 +1159,29 @@ async fn unpublish_package(
         let _ = npm_package::Entity::delete_by_id(row.id).exec(&state.db).await;
     }
     npm_ok(serde_json::json!({ "ok": true }))
+}
+
+async fn dist_tags_root(
+    state: &AppState,
+    headers: &HeaderMap,
+    session: &Option<AuthUser>,
+    package: &str,
+    method: &Method,
+) -> Response {
+    if method != Method::GET {
+        return npm_error(axum::http::StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+    }
+    if let Err(response) = authorize_read(state, headers, session, package).await {
+        return response;
+    }
+    match load_package(state, package).await {
+        Ok(Some(row)) => {
+            let tags: serde_json::Value = serde_json::from_str(&row.dist_tags).unwrap_or_else(|_| serde_json::json!({}));
+            npm_ok(tags)
+        }
+        Ok(None) => npm_error(axum::http::StatusCode::NOT_FOUND, "package not found"),
+        Err(error) => npm_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, &error),
+    }
 }
 
 async fn dist_tag_op(

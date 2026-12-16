@@ -531,10 +531,11 @@ fn json_error(status: axum::http::StatusCode, message: &str) -> Response {
 }
 
 /// Forward one panel request to the plugin process behind /x/<name>.
-async fn proxy_handler(
-    State(state): State<AppState>,
+async fn proxy_handler_inner(
+    state: AppState,
     session: MaybeAuthUser,
-    Path((name, rest)): Path<(String, String)>,
+    name: String,
+    rest: String,
     uri: Uri,
     method: Method,
     headers: HeaderMap,
@@ -643,6 +644,32 @@ async fn proxy_handler(
             "the plugin process could not be reached",
         ),
     }
+}
+
+/// Forward one panel request to the plugin process behind /x/<name>.
+async fn proxy_handler(
+    State(state): State<AppState>,
+    session: MaybeAuthUser,
+    Path((name, rest)): Path<(String, String)>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    proxy_handler_inner(state, session, name, rest, uri, method, headers, body).await
+}
+
+/// Forward one panel request to /x/<name> with no trailing path.
+async fn proxy_handler_root(
+    State(state): State<AppState>,
+    session: MaybeAuthUser,
+    Path(name): Path<String>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    proxy_handler_inner(state, session, name, String::new(), uri, method, headers, body).await
 }
 
 // ----------------------------------------------------------------- Callbacks
@@ -824,6 +851,8 @@ async fn callback_db(
 /// The proxy and callback routes, at the top level beside /npm.
 pub fn proxy_routes(state: AppState) -> Router<AppState> {
     Router::new()
+        .route("/x/{name}", axum::routing::any(proxy_handler_root))
+        .route("/x/{name}/", axum::routing::any(proxy_handler_root))
         .route("/x/{name}/{*rest}", axum::routing::any(proxy_handler))
         .route("/plugins/callback/{name}/log", post(callback_log))
         .route("/plugins/callback/{name}/notify", post(callback_notify))

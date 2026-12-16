@@ -26,7 +26,7 @@ use sea_orm::{
 use tracing::warn;
 
 /// The scanner image (P22.S04 records the choice: Trivy).
-pub const SCANNER_IMAGE: &str = "aquasecur/trivy:latest";
+pub const SCANNER_IMAGE: &str = "aquasecurity/trivy:latest";
 /// The headless browser image used for the screenshot.
 pub const SCREENSHOT_IMAGE: &str = "ghcr.io/puppeteer/puppeteer:latest";
 

@@ -589,6 +589,16 @@ async fn upstream_tarball_bytes(
 fn split_package(segments: &[String]) -> Option<(String, Vec<String>)> {
     let first = segments.first()?;
     if let Some(scope) = first.strip_prefix('@') {
+        // Scoped names arrive as two segments (@scope, name) or as one
+        // percent-encoded segment (@scope/name). Handle both so real npm
+        // clients and URL-encoded callers reach the same package.
+        if let Some(slash) = first[1..].find('/') {
+            let name = &first[1 + slash + 1..];
+            if scope.is_empty() || name.is_empty() {
+                return None;
+            }
+            return Some((first.clone(), segments.iter().skip(1).cloned().collect()));
+        }
         let name = segments.get(1)?;
         if scope.is_empty() || name.is_empty() {
             return None;

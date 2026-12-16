@@ -154,6 +154,7 @@ impl SqlClient {
             Family::Postgres => vec![
                 "psql".to_owned(),
                 "-X".to_owned(),
+                "-q".to_owned(),
                 "-v".to_owned(),
                 "ON_ERROR_STOP=1".to_owned(),
                 "-U".to_owned(),

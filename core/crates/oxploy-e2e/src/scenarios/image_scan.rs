@@ -21,8 +21,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let app = image_app(env, &api, &project, "scan-app", WHOAMI).await?;
 
         env.section("deploy first, scan after");
-        let deployment_id = deploy(env, &api, &app).await?;
-        env.is("the deploy succeeded on its own", !deployment_id.is_empty(), || {
+        let status = deploy(env, &api, &app).await?;
+        env.eq("the deploy succeeded on its own", &status, &"done".to_owned());
+        let deployment_id = {
+            let deployments = api
+                .deployments(crate::api::DeploymentKind::Application, &app.id)
+                .await
+                .unwrap_or_default();
+            deployments
+                .first()
+                .and_then(|d| d.deployment_id.clone())
+                .unwrap_or_default()
+        };
+        env.is("a deployment id was recorded", !deployment_id.is_empty(), || {
             String::from("no deployment id came back")
         });
 

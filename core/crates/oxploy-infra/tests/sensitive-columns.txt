@@ -37,6 +37,7 @@ application.manualWebhookSecretSoftServe	encrypted	sealed with the data key befo
 application.preview_build_secrets	public	never written with a value: the only write sets NULL at create (oxploy-infra/src/db/services/core.rs:411) and no other write or read names it
 application.preview_env	encrypted	every value sealed as KEY=enc:... before it is stored: sealed_export_text at oxploy-infra/src/db/services/env_var.rs:285 (routers/env_vars.rs:406); opened by env_var::variables (oxploy-infra/src/db/services/env_var.rs:190)
 application.refresh_token	hashed	a hash of the token is stored: routers/application.rs:5352 and :5377
+automation_webhook.secret_encrypted	encrypted	sealed with the data key before it is stored: routers/automation.rs create_webhook (crypto::encrypt_value); opened with crypto::decrypt_value to verify a delivery signature in trigger_webhook
 backup_execution.file_key	public	the name (s3_key) of the object a run uploaded, not a credential: oxploy-jobs/src/queue.rs:1593
 bitbucket.api_token	encrypted	sealed with the data key before it is stored: routers/git_provider_account.rs:540 (seal at :337)
 bitbucket.app_password	encrypted	sealed with the data key before it is stored: routers/git_provider_account.rs:544 (seal at :337)

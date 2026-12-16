@@ -1601,7 +1601,8 @@ pub async fn create_status_page(
     }
     .insert(&state.db)
     .await?;
-    if row.published && row.domain.is_some()
+    if row.published
+        && row.domain.is_some()
         && let Err(e) = super::panel_domain::sync_panel_routes(&state).await
     {
         tracing::warn!(error = ?e, "failed to sync proxy routes for a status page domain");

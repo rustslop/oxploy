@@ -970,6 +970,7 @@ pub struct KvPutBody {
 
 /// GET /projects/{id}/services/kv (management list)
 #[instrument(skip_all)]
+#[utoipa::path(get, path = "/projects/{id}/services/kv", operation_id = "app_services_kv_list", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn kv_list_management(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1042,7 +1043,7 @@ pub async fn sdk_kv_put(
     if !svc::valid_key_name(&key) {
         return Err(refused("key", "invalid key".into()));
     }
-    let value_bytes = body.value.as_bytes().len() as i64;
+    let value_bytes = i64::try_from(body.value.len()).unwrap_or(i64::MAX);
     if value_bytes > svc::MAX_KV_VALUE_BYTES {
         return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("kv value")));
     }
@@ -1053,7 +1054,7 @@ pub async fn sdk_kv_put(
         .filter(app_kv_entry::Column::Key.eq(key.clone()))
         .one(&state.db)
         .await?;
-    let old_size = existing.as_ref().map(|e| e.value.as_bytes().len() as i64).unwrap_or(0);
+    let old_size = existing.as_ref().map_or(0_i64, |e| i64::try_from(e.value.len()).unwrap_or(i64::MAX));
     let new_used = row.kv_used_bytes - old_size + value_bytes;
     if new_used > row.kv_quota_bytes {
         return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("kv")));
@@ -1101,7 +1102,7 @@ pub async fn sdk_kv_delete(
         .one(&state.db)
         .await?;
     if let Some(entry) = found {
-        let freed = entry.value.as_bytes().len() as i64;
+        let freed = i64::try_from(entry.value.len()).unwrap_or(i64::MAX);
         entry.delete(&state.db).await?;
         let mut settings_active = row.into_active_model();
         settings_active.kv_used_bytes =
@@ -1152,8 +1153,8 @@ pub async fn sdk_kv_incr(
     };
     let new_val = current.saturating_add(by);
     let value_str = new_val.to_string();
-    let value_bytes = value_str.as_bytes().len() as i64;
-    let old_size = existing.as_ref().map(|e| e.value.as_bytes().len() as i64).unwrap_or(0);
+    let value_bytes = i64::try_from(value_str.len()).unwrap_or(i64::MAX);
+    let old_size = existing.as_ref().map_or(0_i64, |e| i64::try_from(e.value.len()).unwrap_or(i64::MAX));
     let new_used = row.kv_used_bytes - old_size + value_bytes;
     if new_used > row.kv_quota_bytes {
         return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("kv")));
@@ -1215,7 +1216,7 @@ async fn build_s3(
     let secret = if row.blob_secret_key_encrypted.is_empty() {
         String::new()
     } else {
-        decrypt_secret(&state, &row.blob_secret_key_encrypted)?
+        decrypt_secret(state, &row.blob_secret_key_encrypted)?
     };
     let endpoint =
         if row.blob_endpoint.is_empty() { None } else { Some(row.blob_endpoint.as_str()) };
@@ -1232,6 +1233,7 @@ async fn build_s3(
 
 /// GET /projects/{id}/services/blob (management list)
 #[instrument(skip_all)]
+#[utoipa::path(get, path = "/projects/{id}/services/blob", operation_id = "app_services_blob_list", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn blob_list_management(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1278,7 +1280,7 @@ pub async fn sdk_blob_put(
     if !svc::valid_key_name(&key) {
         return Err(refused("key", "invalid key".into()));
     }
-    let size = body.len() as i64;
+    let size = i64::try_from(body.len()).unwrap_or(i64::MAX);
     if size > svc::MAX_BLOB_BYTES {
         return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("blob object")));
     }
@@ -1287,7 +1289,7 @@ pub async fn sdk_blob_put(
         .filter(app_blob_object::Column::Key.eq(key.clone()))
         .one(&state.db)
         .await?;
-    let old_size = existing.as_ref().map(|e| e.size_bytes).unwrap_or(0);
+    let old_size = existing.as_ref().map_or(0_i64, |e| e.size_bytes);
     let new_used = row.blob_used_bytes - old_size + size;
     if new_used > row.blob_quota_bytes {
         return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("blob")));
@@ -1413,6 +1415,8 @@ pub struct FlagBody {
 
 /// GET /projects/{id}/services/flags
 #[instrument(skip_all)]
+#[allow(clippy::implicit_hasher)]
+#[utoipa::path(get, path = "/projects/{id}/services/flags", operation_id = "app_services_flags_list", tag = "app-services", params(("id" = String, Path), ("environment" = Option<String>, Query)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn list_flags(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1431,6 +1435,7 @@ pub async fn list_flags(
 
 /// POST /projects/{id}/services/flags
 #[instrument(skip_all)]
+#[utoipa::path(post, path = "/projects/{id}/services/flags", operation_id = "app_services_flags_create", tag = "app-services", params(("id" = String, Path)), request_body = Object, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn create_flag(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1477,6 +1482,7 @@ pub struct FlagPatchBody {
 
 /// PATCH /projects/{id}/services/flags/{flag_id}
 #[instrument(skip_all)]
+#[utoipa::path(patch, path = "/projects/{id}/services/flags/{flag_id}", operation_id = "app_services_flags_update", tag = "app-services", params(("id" = String, Path), ("flag_id" = String, Path)), request_body = Object, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn update_flag(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1513,6 +1519,7 @@ pub async fn update_flag(
 
 /// DELETE /projects/{id}/services/flags/{flag_id}
 #[instrument(skip_all)]
+#[utoipa::path(delete, path = "/projects/{id}/services/flags/{flag_id}", operation_id = "app_services_flags_delete", tag = "app-services", params(("id" = String, Path), ("flag_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn delete_flag(
     auth: AuthUser,
     State(state): State<AppState>,

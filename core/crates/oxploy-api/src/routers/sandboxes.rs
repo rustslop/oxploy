@@ -130,7 +130,7 @@ pub async fn create_sandbox(
 }
 
 async fn provision_docker_sandbox(
-    _state: &AppState,
+    state: &AppState,
     model: oxploy_infra::db::entities::sandbox::Model,
 ) -> Result<oxploy_infra::db::entities::sandbox::Model, ApiError> {
     // Safety: never mount docker socket, never host network, no privileged.
@@ -179,7 +179,7 @@ async fn provision_docker_sandbox(
         .start_container(&name, None)
         .await
         .map_err(|e| ApiError::Internal(format!("start sandbox container: {e}")))?;
-    let updated = svc::set_sandbox_status(&_state.db, &model.id, "running", Some(name))
+    let updated = svc::set_sandbox_status(&state.db, &model.id, "running", Some(name))
         .await?
         .unwrap_or(model);
     Ok(updated)
@@ -246,11 +246,11 @@ pub async fn exec_sandbox(
     if sbx.status != "running" {
         return Err(ApiError::Conflict("Sandbox is not running".into()));
     }
-    if let Some(exp) = sbx.expires_at {
-        if exp < time::OffsetDateTime::now_utc() {
-            let _ = stop_container(&state, &sbx).await;
-            return Err(ApiError::Conflict("Sandbox expired".into()));
-        }
+    if let Some(exp) = sbx.expires_at
+        && exp < time::OffsetDateTime::now_utc()
+    {
+        let _ = stop_container(&state, &sbx).await;
+        return Err(ApiError::Conflict("Sandbox expired".into()));
     }
     let container = sbx
         .container_id
@@ -291,25 +291,25 @@ async fn stop_container(
     state: &AppState,
     sbx: &oxploy_infra::db::entities::sandbox::Model,
 ) -> Result<(), ApiError> {
-    if let Some(container) = &sbx.container_id {
-        if let Ok(docker) = bollard::Docker::connect_with_local_defaults() {
-            let _ = docker
-                .stop_container(
-                    container,
-                    Some(bollard::query_parameters::StopContainerOptionsBuilder::default().build()),
-                )
-                .await;
-            let _ = docker
-                .remove_container(
-                    container,
-                    Some(
-                        bollard::query_parameters::RemoveContainerOptionsBuilder::default()
-                            .force(true)
-                            .build(),
-                    ),
-                )
-                .await;
-        }
+    if let Some(container) = &sbx.container_id
+        && let Ok(docker) = bollard::Docker::connect_with_local_defaults()
+    {
+        let _ = docker
+            .stop_container(
+                container,
+                Some(bollard::query_parameters::StopContainerOptionsBuilder::default().build()),
+            )
+            .await;
+        let _ = docker
+            .remove_container(
+                container,
+                Some(
+                    bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                        .force(true)
+                        .build(),
+                ),
+            )
+            .await;
     }
     let _ = svc::set_sandbox_status(&state.db, &sbx.id, "stopped", None).await;
     Ok(())

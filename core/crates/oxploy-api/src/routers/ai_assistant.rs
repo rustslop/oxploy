@@ -167,7 +167,7 @@ Evidence:
 
     // Any mutating request becomes a pending action requiring approval.
     let pending_action = if let Some(kind) = looks_like_action(&body.question) {
-        let action = svc::create_pending_action(&state.db, project_id.clone(), auth.user_id().to_owned(), kind.to_owned(), serde_json::json!({"question": sanitize_untrusted(&body.question), "citations": citations.iter().map(|c| serde_json::json!({"kind":c.kind,"id":c.id})).collect::<Vec<_>>()})).await?;
+        let action = svc::create_pending_action(&state.db, project_id.clone(), auth.user_id(), kind.to_owned(), serde_json::json!({"question": sanitize_untrusted(&body.question), "citations": citations.iter().map(|c| serde_json::json!({"kind":c.kind,"id":c.id})).collect::<Vec<_>>()})).await?;
         Some(PendingActionResponse {
             id: action.id,
             kind: action.kind,

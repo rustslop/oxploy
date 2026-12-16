@@ -312,7 +312,7 @@ async fn authenticate_gateway_key(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<oxploy_infra::db::entities::ai_gateway_key::Model, ApiError> {
-    let token = bearer_token(headers).ok_or_else(|| ApiError::Unauthorized)?;
+    let token = bearer_token(headers).ok_or(ApiError::Unauthorized)?;
     let hash = svc::hash_secret(&token);
     let Some(key) = svc::find_key_by_hash(&state.db, &hash).await? else {
         return Err(ApiError::Unauthorized);
@@ -342,10 +342,10 @@ async fn proxy_openai_compatible(
         ApiError::BadRequest("No enabled AI gateway provider for this project".into())
     })?;
     let provider_key = decrypt_secret(&state, &provider.api_key_encrypted)?;
-    if body.get("model").and_then(Value::as_str).unwrap_or("").is_empty() {
-        if !provider.default_model.is_empty() {
-            body["model"] = Value::String(provider.default_model.clone());
-        }
+    if body.get("model").and_then(Value::as_str).unwrap_or("").is_empty()
+        && !provider.default_model.is_empty()
+    {
+        body["model"] = Value::String(provider.default_model.clone());
     }
     let model = body.get("model").and_then(Value::as_str).unwrap_or_default().to_owned();
     let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
@@ -385,12 +385,12 @@ async fn proxy_openai_compatible(
             0,
             0,
             0,
-            status.as_u16() as i32,
+            i32::from(status.as_u16()),
         )
         .await;
         return builder.body(body).map_err(|e| ApiError::Internal(e.to_string()));
     }
-    let status_code = status.as_u16() as i32;
+    let status_code = i32::from(status.as_u16());
     let bytes = resp
         .bytes()
         .await

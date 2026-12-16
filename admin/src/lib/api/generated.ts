@@ -506,6 +506,14 @@ export interface components {
 			"channel_id": string;
 			"notification_id": string;
 		};
+		"ChatRequest": {
+			"question": string;
+		};
+		"ChatResponse": {
+			"answer": string;
+			"citations": components["schemas"]["Citation"][];
+			"pending_action"?: components["schemas"]["PendingActionResponse"] | null;
+		};
 		"CiTokenResponse": {
 			"applicationId": string;
 			"createdAt": string;
@@ -517,6 +525,11 @@ export interface components {
 			/** The start of the token, to tell one from another. */
 			"prefix": string;
 			"revokedAt"?: string | null;
+		};
+		"Citation": {
+			"id": string;
+			"kind": string;
+			"summary": string;
 		};
 		"CleanPatchReposResponse": {
 			"cleaned": number;
@@ -919,6 +932,17 @@ export interface components {
 			/** The value. It is not empty where a deploy refers to the variable: a reference to an empty variable stops the deploy. */
 			"value": string;
 		};
+		"CreateKeyRequest": {
+			"budget_cents": number;
+			"name": string;
+			"prompt_logging"?: boolean | null;
+			"rate_limit_per_minute"?: number | null;
+		};
+		"CreateMcpServerRequest": {
+			"allowlist"?: string[] | null;
+			"name": string;
+			"url": string;
+		};
 		"CreateMountRequest": {
 			"application_id"?: string | null;
 			"compose_id"?: string | null;
@@ -990,6 +1014,13 @@ export interface components {
 			"name": string;
 			"organization_id"?: string | null;
 		};
+		"CreateProviderRequest": {
+			"api_base_url": string;
+			"api_key": string;
+			"default_model"?: string | null;
+			"kind"?: string | null;
+			"name": string;
+		};
 		"CreateRecordRequest": {
 			"content": string;
 			"name": string;
@@ -1025,6 +1056,14 @@ export interface components {
 			"deployment_id": string;
 			"image"?: string | null;
 			"version"?: number | null;
+		};
+		"CreateSandboxRequest": {
+			"cpu_limit_millicores"?: number | null;
+			"egress_allowlist"?: string[] | null;
+			"image": string;
+			"memory_mb"?: number | null;
+			"provider"?: string | null;
+			"timeout_seconds"?: number | null;
 		};
 		"CreateScheduleRequest": {
 			"command"?: string | null;
@@ -1142,6 +1181,18 @@ export interface components {
 			"service_type": string;
 			"turn_off"?: boolean | null;
 			"volume_name": string;
+		};
+		"CreateWorkflowRequest": {
+			"budget_cents": number;
+			"name": string;
+			"tool_allowlist"?: string[] | null;
+			"trigger_config_json"?: unknown;
+			"trigger_kind": string;
+		};
+		"CreatedKeyResponse": {
+			"key": components["schemas"]["KeyResponse"];
+			/** Returned only once. */
+			"secret": string;
 		};
 		"CustomChannelRequest": {
 			"endpoint": string;
@@ -1647,6 +1698,9 @@ export interface components {
 			/** Scheduled weekly summary digest (NTF-030). */
 			"weekly_digest"?: boolean | null;
 		};
+		"ExecRequest": {
+			"command": string;
+		};
 		"ExecuteRequest": {
 			/** The command, read by `/bin/sh`. */
 			"command": string;
@@ -2075,6 +2129,17 @@ export interface components {
 			/** Swarm port on the manager. Docker's default applies when not set. */
 			"remote_port"?: number | null;
 		};
+		"KeyResponse": {
+			"budget_cents": number;
+			"id": string;
+			"is_enabled": boolean;
+			"key_prefix": string;
+			"name": string;
+			"project_id": string;
+			"prompt_logging": boolean;
+			"rate_limit_per_minute": number;
+			"spent_cents": number;
+		};
 		"LarkChannelRequest": {
 			"events"?: components["schemas"]["EventFlags"] | null;
 			"name": string;
@@ -2222,6 +2287,13 @@ export interface components {
 			"webhook_url": string;
 		};
 		"Maturity": "stable" | "beta" | "experimental";
+		"McpServerResponse": {
+			"allowlist": unknown;
+			"id": string;
+			"is_enabled": boolean;
+			"name": string;
+			"url": string;
+		};
 		"McpWriteToggleRequest": {
 			/** Whether MCP clients may call write tools from now on; a write then still needs the `write` scope of the token. */
 			"enabled": boolean;
@@ -3024,6 +3096,12 @@ export interface components {
 			"id": string;
 			"patch_type": string;
 		};
+		"PendingActionResponse": {
+			"id": string;
+			"kind": string;
+			"payload_json": unknown;
+			"status": string;
+		};
 		"PermissionStatementsResponse": {
 			/** All actions that can be performed on resources. */
 			"actions": string[];
@@ -3090,6 +3168,17 @@ export interface components {
 			"pull_request_url": string;
 			"status": string;
 		};
+		"PreviewRequest": {
+			"port": number;
+		};
+		"PreviewResponse": {
+			"enabled": boolean;
+			"id": string;
+			"path": string;
+			"port": number;
+			"sandbox_id": string;
+			"token": string;
+		};
 		"PreviewSettingsResponse": {
 			/** Whether pull requests get a preview. */
 			"enabled": boolean;
@@ -3138,6 +3227,15 @@ export interface components {
 			"name": string;
 			"organization_id": string;
 			"updated_at": string;
+		};
+		"ProviderResponse": {
+			"api_base_url": string;
+			"default_model": string;
+			"id": string;
+			"is_enabled": boolean;
+			"kind": string;
+			"name": string;
+			"project_id": string;
 		};
 		"ProviderSummary": {
 			/** `vault_provider_id`. */
@@ -3414,6 +3512,16 @@ export interface components {
 			/** Evaluation order (lower first); appended at the end when absent. The position. */
 			"position"?: number | null;
 		};
+		"RunResponse": {
+			"budget_cents": number;
+			"error"?: string | null;
+			"id": string;
+			"pr_url"?: string | null;
+			"spent_cents": number;
+			"status": string;
+			"transcript": unknown;
+			"workflow_id": string;
+		};
 		"RunServiceRequest": {
 			/** The command, as the separate words Docker passes to the service's entrypoint. To let a shell parse a line, name the shell: `["sh", "-c", "..."]`. */
 			"command": string[];
@@ -3430,6 +3538,11 @@ export interface components {
 			"message": string;
 			"ok": boolean;
 			"volume_backup_id": string;
+		};
+		"RunWorkflowRequest": {
+			"event"?: unknown;
+			"fake_git_url"?: string | null;
+			"requested_tool"?: string | null;
 		};
 		"SamlAcsForm": {
 			/** Opaque RelayState token echoed from the SP-initiated `AuthnRequest`. */
@@ -3470,6 +3583,19 @@ export interface components {
 			"path"?: string | null;
 			/** The query. */
 			"query"?: components["schemas"]["SamplePair"][];
+		};
+		"SandboxResponse": {
+			"cpu_limit_millicores": number;
+			"egress_allowlist": unknown;
+			"expires_at"?: string | null;
+			"id": string;
+			"image": string;
+			"memory_mb": number;
+			"preview_enabled": boolean;
+			"project_id": string;
+			"provider": string;
+			"status": string;
+			"timeout_seconds": number;
 		};
 		"SaveAiCustomProvidersRequest": {
 			"organization_id": string;
@@ -3825,6 +3951,17 @@ export interface components {
 		"SetFail2banEnabledRequest": {
 			/** Whether fail2ban should run, and start at boot. */
 			"enabled": boolean;
+		};
+		"SetupResponse": {
+			"gateway_base_url": string;
+			"note": string;
+			"project_id": string;
+			"suggested_scopes": string[];
+		};
+		"SkillResponse": {
+			"content": string;
+			"id": string;
+			"name": string;
 		};
 		"SkippedResource": {
 			"name": string;
@@ -4683,6 +4820,22 @@ export interface components {
 			"scopes"?: string | null;
 			"tenant"?: string | null;
 		};
+		"UpsertSkillRequest": {
+			"content": string;
+			"name": string;
+		};
+		"UsageResponse": {
+			"completion_tokens": number;
+			"cost_cents": number;
+			"created_at": string;
+			"endpoint": string;
+			"id": string;
+			"key_id": string;
+			"model": string;
+			"prompt_tokens": number;
+			"status_code": number;
+			"total_tokens": number;
+		};
 		"UserResponse": {
 			"avatar_url"?: string | null;
 			"created_at": string;
@@ -4772,6 +4925,15 @@ export interface components {
 			"source": string;
 			/** The domain of the server, when it has one. */
 			"wildcard_domain"?: string | null;
+		};
+		"WorkflowResponse": {
+			"budget_cents": number;
+			"id": string;
+			"memory": unknown;
+			"name": string;
+			"project_id": string;
+			"tool_allowlist": unknown;
+			"trigger_kind": string;
 		};
 		"WriteFileRequest": {
 			/** Truncate-first semantics: base64 round-trip keeps content bytes intact through the `sh -c` layer. */
@@ -5740,6 +5902,27 @@ export const operations: Record<string, Operation> = {
 	"delete /projects/{id}": { request: null, response: null },
 	"get /projects/{id}": { request: null, response: "ProjectResponse" },
 	"patch /projects/{id}": { request: "UpdateProjectRequest", response: "ProjectResponse" },
+	"get /projects/{id}/ai-agents/mcp-servers": { request: null, response: "McpServerResponse[]" },
+	"post /projects/{id}/ai-agents/mcp-servers": { request: "CreateMcpServerRequest", response: "McpServerResponse" },
+	"get /projects/{id}/ai-agents/runs/{run_id}": { request: null, response: "RunResponse" },
+	"get /projects/{id}/ai-agents/workflows": { request: null, response: "WorkflowResponse[]" },
+	"post /projects/{id}/ai-agents/workflows": { request: "CreateWorkflowRequest", response: "WorkflowResponse" },
+	"get /projects/{id}/ai-agents/workflows/{workflow_id}/runs": { request: null, response: "RunResponse[]" },
+	"post /projects/{id}/ai-agents/workflows/{workflow_id}/runs": { request: "RunWorkflowRequest", response: "RunResponse" },
+	"get /projects/{id}/ai-assistant/actions": { request: null, response: "PendingActionResponse[]" },
+	"post /projects/{id}/ai-assistant/actions/{action_id}/approve": { request: null, response: "PendingActionResponse" },
+	"post /projects/{id}/ai-assistant/actions/{action_id}/reject": { request: null, response: "PendingActionResponse" },
+	"post /projects/{id}/ai-assistant/chat": { request: "ChatRequest", response: "ChatResponse" },
+	"get /projects/{id}/ai-assistant/setup": { request: null, response: "SetupResponse" },
+	"get /projects/{id}/ai-assistant/skills": { request: null, response: "SkillResponse[]" },
+	"put /projects/{id}/ai-assistant/skills": { request: "UpsertSkillRequest", response: "SkillResponse" },
+	"get /projects/{id}/ai-gateway/keys": { request: null, response: "KeyResponse[]" },
+	"post /projects/{id}/ai-gateway/keys": { request: "CreateKeyRequest", response: "CreatedKeyResponse" },
+	"delete /projects/{id}/ai-gateway/keys/{key_id}": { request: null, response: null },
+	"get /projects/{id}/ai-gateway/keys/{key_id}/usage": { request: null, response: "UsageResponse[]" },
+	"get /projects/{id}/ai-gateway/providers": { request: null, response: "ProviderResponse[]" },
+	"post /projects/{id}/ai-gateway/providers": { request: "CreateProviderRequest", response: "ProviderResponse" },
+	"delete /projects/{id}/ai-gateway/providers/{provider_id}": { request: null, response: null },
 	"get /projects/{id}/compose-policy": { request: null, response: "ComposePolicyResponse" },
 	"put /projects/{id}/compose-policy": { request: "UpdateComposePolicyRequest", response: "ComposePolicyResponse" },
 	"get /projects/{id}/dependencies": { request: null, response: "DependencyResponse[]" },
@@ -5792,6 +5975,12 @@ export const operations: Record<string, Operation> = {
 	"post /projects/{id}/observability/status-pages/{pid}/incidents": { request: null, response: null },
 	"patch /projects/{id}/observability/status-pages/{pid}/incidents/{iid}": { request: null, response: null },
 	"get /projects/{id}/observability/traces": { request: null, response: null },
+	"get /projects/{id}/sandboxes": { request: null, response: "SandboxResponse[]" },
+	"post /projects/{id}/sandboxes": { request: "CreateSandboxRequest", response: "SandboxResponse" },
+	"get /projects/{id}/sandboxes/{sandbox_id}": { request: null, response: "SandboxResponse" },
+	"post /projects/{id}/sandboxes/{sandbox_id}/exec": { request: "ExecRequest", response: null },
+	"post /projects/{id}/sandboxes/{sandbox_id}/preview": { request: "PreviewRequest", response: "PreviewResponse" },
+	"post /projects/{id}/sandboxes/{sandbox_id}/stop": { request: null, response: "SandboxResponse" },
 	"get /projects/{projectId}/environments": { request: null, response: "PaginatedResponse_EnvironmentResponse" },
 	"post /projects/{projectId}/environments": { request: "CreateEnvironmentRequest", response: "EnvironmentResponse" },
 	"get /ready": { request: null, response: null },
@@ -5880,6 +6069,7 @@ export const operations: Record<string, Operation> = {
 	"post /rustfs/{id}/users": { request: null, response: "LogicalUser" },
 	"post /rustfs/{id}/users/{name}/drop": { request: "DropRequest", response: null },
 	"post /rustfs/{id}/users/{name}/privileges": { request: null, response: null },
+	"get /sandbox-preview/{preview_id}/{token}": { request: null, response: null },
 	"get /schedules": { request: null, response: "PaginatedResponse_ScheduleResponse" },
 	"post /schedules": { request: "CreateScheduleRequest", response: "ScheduleResponse" },
 	"delete /schedules/{id}": { request: null, response: null },

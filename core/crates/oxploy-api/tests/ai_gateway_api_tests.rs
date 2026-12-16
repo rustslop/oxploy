@@ -11,10 +11,10 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use oxploy_api::routers;
-use oxploy_api::state::{AppConfig, AppState};
+use oxploy_api::state::AppState;
 use oxploy_test_support::db::create_test_db_core;
 use oxploy_test_support::skip_without_database;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -73,6 +73,8 @@ async fn insert_session(db: &DatabaseConnection, id: &str, user_id: &str, token:
         user_agent: Set(None),
         impersonated_by: Set(None),
         active_organization_id: Set(None),
+        is_revoked: Set(false),
+        last_active_at: Set(Some(now)),
     }
     .insert(db)
     .await
@@ -86,11 +88,10 @@ async fn insert_org(db: &DatabaseConnection, id: &str, owner_id: &str) {
         name: Set("AI GW Org".to_owned()),
         created_at: Set(now),
         owner_id: Set(owner_id.to_owned()),
+        slug: Set(None),
         logo: Set(None),
         metadata: Set(None),
-        signup_open: Set(None),
-        custom_providers: Set(None),
-        llm_masking_mode: Set(None),
+        default_role: Set(None),
     }
     .insert(db)
     .await
@@ -106,6 +107,7 @@ async fn insert_project(db: &DatabaseConnection, id: &str, org_id: &str) {
         created_at: Set(now.to_string()),
         organization_id: Set(org_id.to_owned()),
         env: Set(String::new()),
+        updated_at: Set(now.to_string()),
     }
     .insert(db)
     .await
@@ -253,22 +255,10 @@ async fn ai_gateway_proxy_budget_and_usage() {
     let db = create_test_db_core().await;
     insert_user(&db, "aigw-admin", "aigw@example.com").await;
     insert_session(&db, "aigw-sess", "aigw-admin", ADMIN_TOKEN).await;
+    insert_org(&db, "org-aigw", "aigw-admin").await;
     insert_project(&db, "proj-aigw", "org-aigw").await;
 
-    let mut cfg = AppConfig::default();
-    let state = AppState::with_config(db.clone(), cfg.clone());
-    // Need encryption key for provider secret storage.
-    let key = "0123456789abcdef0123456789abcdef"; // 32 bytes hex? no, 32 bytes = 64 hex chars
-    // easier: use a 64-hex-char key
-    let hex_key = "11".repeat(32);
-    // rebuild state with key through env-like path: use AppState builder in test by setting field via with_config + manual? not possible (private).
-    // Instead use helper from state if exists; fall back to skipping key-dependent part.
-    // We'll construct by setting env var is not possible here; but AppState::from_env reads env. Not ideal.
-    // Workaround: store provider directly in DB with encrypted value using crypto helper.
-    drop(state);
-    // Build state with encryption key using internal constructor path is not exposed; use from pieces via test support if available.
-    // Simpler: use a fake provider with empty key and rely on decrypt passthrough? decrypt_value returns as-is when no enc: prefix.
-    let state = AppState::with_config(db.clone(), cfg);
+    let state = AppState::new_test(db.clone());
 
     // Insert provider row directly (api key stored as plaintext-looking but decrypt_value passes through non-enc values).
     let now = chrono::Utc::now().fixed_offset();

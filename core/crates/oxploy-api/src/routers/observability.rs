@@ -1581,7 +1581,11 @@ pub async fn create_status_page(
         return Err(refused("slug", "must be 1 to 64 letters, digits, '-' or '_'".to_owned()));
     }
     let at = now();
-    let domain = body.domain.as_deref().map(oxploy_domain::managed_dns::normalize_host).filter(|s| !s.is_empty());
+    let domain = body
+        .domain
+        .as_deref()
+        .map(oxploy_domain::managed_dns::normalize_host)
+        .filter(|s| !s.is_empty());
     let row = status_page::ActiveModel {
         id: Set(new_id()),
         settings_id: Set(settings.id.clone()),
@@ -2006,7 +2010,8 @@ pub async fn request_report(
             })
         })
         .collect();
-    collector_stats.sort_by_key(|s| std::cmp::Reverse(s.get("count").and_then(Value::as_u64).unwrap_or(0)));
+    collector_stats
+        .sort_by_key(|s| std::cmp::Reverse(s.get("count").and_then(Value::as_u64).unwrap_or(0)));
 
     let limit = query.limit.unwrap_or(100).clamp(1, 1000);
     Ok(Json(json!({

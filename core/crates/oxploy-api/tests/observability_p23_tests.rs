@@ -404,10 +404,8 @@ async fn agent_logs_are_redacted_searchable_and_request_stats_group_routes() {
 
     // A Traefik collector rollup (OBS-019) is merged into the request report.
     let now = time::OffsetDateTime::now_utc();
-    let bucket = now
-        .replace_minute(0).unwrap()
-        .replace_second(0).unwrap()
-        .replace_nanosecond(0).unwrap();
+    let bucket =
+        now.replace_minute(0).unwrap().replace_second(0).unwrap().replace_nanosecond(0).unwrap();
     oxploy_infra::db::entities::traffic_rollup::ActiveModel {
         server_id: Set("local".to_owned()),
         resource_type: Set("application".to_owned()),

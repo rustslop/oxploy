@@ -175,8 +175,14 @@ async fn serve_admin_spa(
     // A published status page custom domain is served by the panel itself
     // (APM-013): the proxy routes the domain here and the panel answers it.
     if let Some(host) = req.headers().get(http::header::HOST).and_then(|v| v.to_str().ok()) {
-        let host = host.rsplit_once(':').map_or(host, |(h, port)| if port.chars().all(|c| c.is_ascii_digit()) { h } else { host });
-        let accept = req.headers().get(http::header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("text/html");
+        let host = host.rsplit_once(':').map_or(host, |(h, port)| {
+            if port.chars().all(|c| c.is_ascii_digit()) { h } else { host }
+        });
+        let accept = req
+            .headers()
+            .get(http::header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("text/html");
         match routers::observability_ingest::public_status_for_host(&state, host, accept).await {
             Ok(Some(response)) => return response,
             Ok(None) => {}

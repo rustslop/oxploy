@@ -30,9 +30,9 @@ use rsa::sha2::Sha256;
 use rsa::signature::{SignatureEncoding, Signer};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, ModelTrait, QueryFilter,
-    QueryOrder, QuerySelect, Set,
+    QueryOrder, QuerySelect, Set, TransactionTrait,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
 use tracing::instrument;
@@ -360,7 +360,7 @@ pub async fn update_settings(
     }
     if let Some(v) = body.blob_secret_key {
         if !v.is_empty() {
-            active.blob_secret_key_encrypted = Set(encrypt_secret(state, &v)?);
+            active.blob_secret_key_encrypted = Set(encrypt_secret(&state, &v)?);
         }
     }
     if let Some(v) = body.blob_prefix {
@@ -394,7 +394,7 @@ pub async fn update_settings(
     }
     if let Some(v) = body.smtp_password {
         if !v.is_empty() {
-            active.smtp_password_encrypted = Set(encrypt_secret(state, &v)?);
+            active.smtp_password_encrypted = Set(encrypt_secret(&state, &v)?);
         }
     }
     if let Some(v) = body.smtp_use_tls {
@@ -408,7 +408,7 @@ pub async fn update_settings(
     }
     if let Some(v) = body.ses_secret_key {
         if !v.is_empty() {
-            active.ses_secret_key_encrypted = Set(encrypt_secret(state, &v)?);
+            active.ses_secret_key_encrypted = Set(encrypt_secret(&state, &v)?);
         }
     }
     if let Some(v) = body.from_email {
@@ -682,7 +682,7 @@ async fn send_email_inner(
                 final_bytes = with_dkim;
             }
             Err(e) => {
-                tracing::warn!(error = %e, "DKIM signing failed; sending unsigned");
+                tracing::warn!(error = ?e, "DKIM signing failed; sending unsigned");
             }
         }
     }

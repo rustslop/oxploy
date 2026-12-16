@@ -37,6 +37,7 @@ pub struct Model {
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 #[allow(missing_docs)]
+#[allow(clippy::empty_enums)]
 pub enum Relation {}
 
 impl ActiveModelBehavior for ActiveModel {}

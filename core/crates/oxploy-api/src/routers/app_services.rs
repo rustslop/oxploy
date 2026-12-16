@@ -868,6 +868,7 @@ pub async fn record_email_event(
 
 /// GET /app-services/v1/track/open/{token} (public pixel)
 #[instrument(skip_all)]
+#[utoipa::path(get, path = "/api/app-services/v1/track/open/{token}", operation_id = "app_services_track_open", tag = "app-services", params(("token" = String, Path)), responses((status = 200, body = String)))]
 pub async fn track_open(
     State(state): State<AppState>,
     Path(token): Path<String>,
@@ -892,6 +893,7 @@ pub struct ClickQuery {
 
 /// GET /app-services/v1/track/click/{token}?url=...
 #[instrument(skip_all)]
+#[utoipa::path(get, path = "/api/app-services/v1/track/click/{token}", operation_id = "app_services_track_click", tag = "app-services", params(("token" = String, Path), ("url" = Option<String>, Query)), responses((status = 302)))]
 pub async fn track_click(
     State(state): State<AppState>,
     Path(token): Path<String>,
@@ -1003,6 +1005,7 @@ pub async fn sdk_kv_list(
 
 /// GET /app-services/v1/{project_id}/kv/{key}
 #[instrument(skip_all)]
+#[utoipa::path(get, path = "/api/app-services/v1/{project_id}/kv/{key}", operation_id = "sdk_kv_get", tag = "app-services", params(("project_id" = String, Path), ("key" = String, Path)), responses((status = 200, body = Object)))]
 pub async fn sdk_kv_get(
     State(state): State<AppState>,
     Path((project_id, key)): Path<(String, String)>,
@@ -1027,6 +1030,7 @@ pub async fn sdk_kv_get(
 
 /// PUT /app-services/v1/{project_id}/kv/{key}
 #[instrument(skip_all)]
+#[utoipa::path(put, path = "/api/app-services/v1/{project_id}/kv/{key}", operation_id = "sdk_kv_put", tag = "app-services", params(("project_id" = String, Path), ("key" = String, Path)), request_body = Object, responses((status = 200, body = Object)))]
 pub async fn sdk_kv_put(
     State(state): State<AppState>,
     Path((project_id, key)): Path<(String, String)>,
@@ -1085,6 +1089,7 @@ pub async fn sdk_kv_put(
 
 /// DELETE /app-services/v1/{project_id}/kv/{key}
 #[instrument(skip_all)]
+#[utoipa::path(delete, path = "/api/app-services/v1/{project_id}/kv/{key}", operation_id = "sdk_kv_delete", tag = "app-services", params(("project_id" = String, Path), ("key" = String, Path)), responses((status = 200, body = Object)))]
 pub async fn sdk_kv_delete(
     State(state): State<AppState>,
     Path((project_id, key)): Path<(String, String)>,
@@ -1116,6 +1121,7 @@ pub struct KvIncrBody {
 
 /// POST /app-services/v1/{project_id}/kv/{key}/incr
 #[instrument(skip_all)]
+#[utoipa::path(post, path = "/api/app-services/v1/{project_id}/kv/{key}/incr", operation_id = "sdk_kv_incr", tag = "app-services", params(("project_id" = String, Path), ("key" = String, Path)), request_body = Object, responses((status = 200, body = Object)))]
 pub async fn sdk_kv_incr(
     State(state): State<AppState>,
     Path((project_id, key)): Path<(String, String)>,
@@ -1248,6 +1254,7 @@ pub async fn blob_list_management(
 
 /// GET /app-services/v1/{project_id}/blob
 #[instrument(skip_all)]
+#[utoipa::path(get, path = "/api/app-services/v1/{project_id}/blob", operation_id = "sdk_blob_list", tag = "app-services", params(("project_id" = String, Path)), responses((status = 200, body = Object)))]
 pub async fn sdk_blob_list(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
@@ -1266,6 +1273,7 @@ pub async fn sdk_blob_list(
 
 /// PUT /app-services/v1/{project_id}/blob/{key}
 #[instrument(skip_all)]
+#[utoipa::path(put, path = "/api/app-services/v1/{project_id}/blob/{key}", operation_id = "sdk_blob_put", tag = "app-services", params(("project_id" = String, Path), ("key" = String, Path)), responses((status = 200, body = Object)))]
 pub async fn sdk_blob_put(
     State(state): State<AppState>,
     Path((project_id, key)): Path<(String, String)>,
@@ -1332,6 +1340,7 @@ pub async fn sdk_blob_put(
 
 /// GET /app-services/v1/{project_id}/blob/{key}
 #[instrument(skip_all)]
+#[utoipa::path(get, path = "/api/app-services/v1/{project_id}/blob/{key}", operation_id = "sdk_blob_get", tag = "app-services", params(("project_id" = String, Path), ("key" = String, Path)), responses((status = 200, body = Object)))]
 pub async fn sdk_blob_get(
     State(state): State<AppState>,
     Path((project_id, key)): Path<(String, String)>,
@@ -1355,6 +1364,7 @@ pub async fn sdk_blob_get(
 
 /// DELETE /app-services/v1/{project_id}/blob/{key}
 #[instrument(skip_all)]
+#[utoipa::path(delete, path = "/api/app-services/v1/{project_id}/blob/{key}", operation_id = "sdk_blob_delete", tag = "app-services", params(("project_id" = String, Path), ("key" = String, Path)), responses((status = 200, body = Object)))]
 pub async fn sdk_blob_delete(
     State(state): State<AppState>,
     Path((project_id, key)): Path<(String, String)>,
@@ -1542,6 +1552,7 @@ pub struct SnapshotQuery {
 
 /// GET /app-services/v1/{project_id}/flags (SDK snapshot + evaluation)
 #[instrument(skip_all)]
+#[utoipa::path(get, path = "/api/app-services/v1/{project_id}/flags", operation_id = "sdk_flags_snapshot", tag = "app-services", params(("project_id" = String, Path)), responses((status = 200, body = Object)))]
 pub async fn sdk_flags_snapshot(
     State(state): State<AppState>,
     Path(project_id): Path<String>,

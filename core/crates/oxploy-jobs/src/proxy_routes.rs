@@ -67,16 +67,20 @@ pub fn proxy_of(proxy_type: ProxyType) -> Box<dyn ReverseProxy> {
 
 /// The proxy a server routes through (D-08).
 ///
-/// The local host reads `OXPLOY_PROXY` and then its `web_server_settings`
-/// row; a remote server reads its `proxy_type` column. A value that is not a
-/// proxy type counts as Traefik, the default of every install.
+/// The local host reads its `web_server_settings` row and falls back to
+/// `OXPLOY_PROXY` while no row exists (a fresh install, where `oxploy setup`
+/// put its choice nowhere else); a remote server reads its `proxy_type`
+/// column. A value that is not a proxy type counts as Traefik, the default of
+/// every install. The row wins where both name a proxy: a proxy switch stores
+/// the new choice in the row, and an env var left over from the install must
+/// not shadow it on every later read (UI-049, live in the browser stack).
 pub async fn proxy_type_for_server(db: &DatabaseConnection, server_id: Option<&str>) -> ProxyType {
     let stored: Option<String> = if is_local_server_id(server_id) {
-        match std::env::var("OXPLOY_PROXY").ok().and_then(|v| ProxyType::from_str_ci(&v).ok()) {
-            Some(proxy) => return proxy,
-            None => {
-                find_web_server_settings(db, "default").await.ok().flatten().map(|s| s.proxy_type)
-            }
+        match find_web_server_settings(db, "default").await.ok().flatten() {
+            Some(settings) => Some(settings.proxy_type),
+            None => std::env::var("OXPLOY_PROXY")
+                .ok()
+                .filter(|value| ProxyType::from_str_ci(value).is_ok()),
         }
     } else {
         server::Entity::find_by_id(server_id.unwrap_or_default())

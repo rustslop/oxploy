@@ -149,8 +149,112 @@ test("a snapshot of acme.json is made and restored from the page", async ({ page
 	});
 });
 
-// The switch itself (P17.S21, UI-039) is not driven here: in this stack a
-// switch away and back stores the new choice but the proxy container
-// replacement never answers inside the suite budget (CI runs 49459284669 and
-// 49467703238), and it leaves the proxy unrouted for the specs after this one.
-// UI-039 stays yellow on that blocker; the snapshot restore above it is proven.
+// P17.S21 (UI-039): the certificates are asked for exactly once more after the
+// proxy is switched away and back, and the page shows the new proxy after each
+// switch. The switch goes through None - no proxy container to pull or start on
+// the way out - and back to Traefik, whose image the stack already holds.
+test("one more certificates request after the proxy is switched away and back", async ({
+	page,
+}) => {
+	test.setTimeout(300_000);
+	expect(stack.proxy, "the stack publishes its proxy").toBeTruthy();
+
+	const certificateRequests: string[] = [];
+	page.on("request", (request) => {
+		if (request.url().includes("/proxy/acme/certificates")) certificateRequests.push(request.url());
+	});
+
+	await open(page, "dashboard/settings/proxy");
+	await expect(page.getByRole("heading", { name: "Proxy", exact: true, level: 1 })).toBeVisible();
+	await expect.poll(() => certificateRequests.length, { timeout: 30_000 }).toBe(1);
+	await page.waitForTimeout(2_000);
+	const baseline = certificateRequests.length;
+
+	const applications = await page.request.get(stack.url + "/api/v1/applications");
+	const listed = (await applications.json()) as { data?: { id: string; name: string }[] };
+	const application = (listed.data ?? []).find((entry) => entry.name === stack.application);
+	expect(application, "the stack's application is listed").toBeTruthy();
+	const host = stack.application + "-switched.e2e.test";
+	const created = await page.request.post(stack.url + "/api/v1/domains", {
+		data: { host, https: false, port: 80, certificate_type: "none", application_id: application!.id },
+		timeout: 30_000,
+	});
+	expect(created.ok(), await created.text()).toBe(true);
+	const domainBody = (await created.json()) as { id?: string; data?: { id: string } };
+	const domainId = domainBody.id ?? domainBody.data?.id;
+	expect(domainId, "the switched domain has an id").toBeTruthy();
+
+	// A refused or reset connection while the proxy container is replaced
+	// reads as not-yet-200, never as a thrown poll.
+	const throughProxy = async (): Promise<number> => {
+		try {
+			return (
+				await page.request.get(stack.proxy! + "/", {
+					headers: { Host: host },
+					timeout: 15_000,
+				})
+			).status();
+		} catch {
+			return -1;
+		}
+	};
+
+	try {
+		const deployed = await page.request.post(
+			stack.url + "/api/v1/applications/" + application!.id + "/deploy",
+			{ timeout: 30_000 },
+		);
+		expect(deployed.ok()).toBe(true);
+		await expect.poll(throughProxy, { timeout: 120_000 }).toBe(200);
+
+		const proxyRegion = page.getByRole("region", { name: "Proxy" });
+		const confirm = page.getByRole("dialog");
+		await proxyRegion.getByLabel("Proxy", { exact: true }).selectOption("none", { timeout: 30_000 });
+		await proxyRegion.getByRole("button", { name: "Switch", exact: true }).click();
+		await expect(
+			confirm.getByRole("heading", { name: /Switch this server to/ }),
+		).toBeVisible({ timeout: 30_000 });
+		await confirm.getByRole("button", { name: "Switch", exact: true }).click();
+		await expect(page.getByText(/Switched from Traefik to/)).toBeVisible({ timeout: 90_000 });
+		// The stored choice is what the page shows from then on (UI-049): the
+		// OXPLOY_PROXY env of the install no longer shadows it on every read.
+		await expect(page.getByText(/routes through no proxy of ours/)).toBeVisible({
+			timeout: 30_000,
+		});
+
+		await proxyRegion.getByLabel("Proxy", { exact: true }).selectOption("traefik", { timeout: 30_000 });
+		await proxyRegion.getByRole("button", { name: "Switch", exact: true }).click();
+		await expect(
+			confirm.getByRole("heading", { name: /Switch this server to/ }),
+		).toBeVisible({ timeout: 30_000 });
+		await confirm.getByRole("button", { name: "Switch", exact: true }).click();
+		await expect(page.getByText(/Switched from .* to Traefik/)).toBeVisible({ timeout: 90_000 });
+		await expect(page.getByText(/routes through Traefik/)).toBeVisible({ timeout: 30_000 });
+		await expect.poll(() => certificateRequests.length, { timeout: 60_000 }).toBe(baseline + 1);
+		await page.waitForTimeout(2_000);
+		expect(certificateRequests.length, "settled at one more request after the switch").toBe(
+			baseline + 1,
+		);
+		await expect.poll(throughProxy, { timeout: 120_000 }).toBe(200);
+	} finally {
+		// The panel is reached directly, not through the proxy, so the removal
+		// works whatever the switch left behind; it is retried while the
+		// switch's route rewrite still holds the lock.
+		await expect
+			.poll(
+				async () => {
+					try {
+						return (
+							await page.request.delete(stack.url + "/api/v1/domains/" + domainId, {
+								timeout: 15_000,
+							})
+						).ok();
+					} catch {
+						return false;
+					}
+				},
+				{ timeout: 60_000 },
+			)
+			.toBe(true);
+	}
+});

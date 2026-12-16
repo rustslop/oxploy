@@ -66,6 +66,19 @@ pub struct Ready {
     /// spec that proves a message lands in the thread of its event. Absent
     /// where the stand-in never started; the ready line then has no field.
     pub telegram: Option<String>,
+    /// Where the fake GitHub of the run answers, for a spec that makes a
+    /// preview of its pull request or installs an App on it. The ready line
+    /// carries no field where it never started.
+    pub github: Option<String>,
+    /// Where the stack points the panel for the Cloudflare API of a DNS
+    /// provider (`OXPLOY_DNS_API_BASE`), for a spec that makes a provider and
+    /// its records against it. The ready line carries no field where it never
+    /// started.
+    pub dns: Option<String>,
+    /// The issuer an SSO provider names so the auth service inside the
+    /// throwaway host reaches the OpenID Connect stand-in. The ready line
+    /// carries no field where the bridge network named no gateway.
+    pub oidc: Option<String>,
 }
 
 impl Ready {
@@ -83,6 +96,9 @@ impl Ready {
             proxy: env.traefik().map(|addr| format!("http://{addr}")),
             s3: env.s3().map(|addr| format!("http://{addr}")),
             telegram: env.telegram_stand_in_url(),
+            github: env.fake_github().map(crate::fake_github::FakeGitHub::url),
+            dns: env.cloudflare_stand_in_url(),
+            oidc: env.oidc_issuer(),
         }
     }
 
@@ -109,8 +125,20 @@ impl Ready {
             Some(s3) => format!("{line} s3={s3}"),
             None => line,
         };
-        match &self.telegram {
+        let line = match &self.telegram {
             Some(telegram) => format!("{line} telegram={telegram}"),
+            None => line,
+        };
+        let line = match &self.github {
+            Some(github) => format!("{line} github={github}"),
+            None => line,
+        };
+        let line = match &self.dns {
+            Some(dns) => format!("{line} dns={dns}"),
+            None => line,
+        };
+        match &self.oidc {
+            Some(oidc) => format!("{line} oidc={oidc}"),
             None => line,
         }
     }
@@ -191,6 +219,30 @@ async fn seed(env: &mut Env) -> Result<(), Failure> {
     )
     .map_err(|e| Failure::new(format!("local template catalog file: {e}")))?;
     env.pass("the stack has a local template catalog for its pages to list");
+    // A pull request on the fake GitHub, so a browser spec makes a preview of
+    // it: the sample repository with a Dockerfile serves `acme/api`, with the
+    // `preview` branch its pull request builds.
+    if let (Some(fake), Some(repo)) =
+        (env.fake_github().cloned(), env.git_repo(crate::git::DOCKERFILE_REPO))
+    {
+        repo.add_branch("preview", repo.head());
+        fake.add_repository("acme", "api", &repo);
+        fake.grant("1001", "acme", "api");
+        fake.add_pull(
+            "acme",
+            "api",
+            7,
+            crate::fake_github::PullConfig {
+                title: "Preview change".to_owned(),
+                head_ref: "preview".to_owned(),
+                head_sha: repo.head().to_string(),
+                head_full_name: "acme/api".to_owned(),
+                base_ref: "main".to_owned(),
+                author: "dev1".to_owned(),
+            },
+        );
+        env.pass("the fake GitHub serves acme/api with pull request 7");
+    }
     let api = env.api()?;
     let project = project(env, &api, PROJECT).await?;
     env.pass("the stack has a project for its pages to list");
@@ -371,7 +423,8 @@ mod tests {
     const LINE: &str = "OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com \
                         password=made-up-for-this-line project=browser application=browser-app \
                         compose=browser-compose database=browser-db proxy=http://127.0.0.1:8080 s3=http://127.0.0.1:8333 \
-                        telegram=http://127.0.0.1:8443";
+                        telegram=http://127.0.0.1:8443 github=http://127.0.0.1:9001 dns=http://127.0.0.1:9002 \
+                        oidc=http://172.17.0.1:9003";
 
     fn stand_in(bind: Option<&str>, admin_dir: Option<&Path>) -> (Options, tempfile::TempDir) {
         let root = tempfile::tempdir().unwrap();
@@ -409,6 +462,9 @@ mod tests {
         ready.proxy = Some("http://127.0.0.1:8080".to_owned());
         ready.s3 = Some("http://127.0.0.1:8333".to_owned());
         ready.telegram = Some("http://127.0.0.1:8443".to_owned());
+        ready.github = Some("http://127.0.0.1:9001".to_owned());
+        ready.dns = Some("http://127.0.0.1:9002".to_owned());
+        ready.oidc = Some("http://172.17.0.1:9003".to_owned());
         // The password is the one this run made up, and the line carries it whole: the browser
         // suite has no other way to learn it.
         assert_eq!(ready.password, env.admin_password());

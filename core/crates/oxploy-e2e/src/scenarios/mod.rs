@@ -123,6 +123,8 @@ pub mod registry_cleanup;
 pub mod restart_loop;
 pub mod restore_plan;
 pub mod saml_keycloak;
+pub mod sandbox_isolation;
+pub mod sandbox_isolation_firecracker;
 pub mod schedule_history;
 pub mod sentry_ingest;
 pub mod service_db_backup;

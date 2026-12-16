@@ -202,7 +202,7 @@ pub async fn run_workflow(
     // Simulated agent work: analyze event and "open PR" on fake git host.
     transcript.push(serde_json::json!({"type":"analysis", "message": "Analyzed trigger event and prepared fix proposal (read-only until approved workflow action).", "event": event}));
     let mut pr_url = None;
-    let mut spent = estimated_cost;
+    let spent = estimated_cost;
     let fake_git_url = body
         .fake_git_url
         .or_else(|| event.get("fake_git_url").and_then(Value::as_str).map(ToOwned::to_owned));

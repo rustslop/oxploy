@@ -1,4 +1,6 @@
 //! `ai_pending_action` table (P26, AIX-002).
+#![allow(missing_docs)]
+
 use sea_orm::entity::prelude::*;
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]

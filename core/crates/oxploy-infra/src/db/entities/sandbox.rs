@@ -1,4 +1,6 @@
 //! `sandbox` table (P26, AIX-004/AIX-005).
+#![allow(missing_docs)]
+
 use sea_orm::entity::prelude::*;
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]

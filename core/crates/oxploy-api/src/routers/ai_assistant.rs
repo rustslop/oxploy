@@ -222,7 +222,7 @@ pub async fn approve_action(
     if existing.status != "pending" {
         return Err(ApiError::Conflict("Action already decided".into()));
     }
-    let updated = svc::decide_pending_action(&state.db, &action_id, "approved", auth.user_id(), Some(serde_json::json!({"approved": true, "note": "Approved by human; no automatic destructive execution"}))).await?.ok_or_else(|| ApiError::NotFound("Action not found".into()))?;
+    let updated = svc::decide_pending_action(&state.db, &action_id, "approved", &auth.user_id(), Some(serde_json::json!({"approved": true, "note": "Approved by human; no automatic destructive execution"}))).await?.ok_or_else(|| ApiError::NotFound("Action not found".into()))?;
     Ok(Json(PendingActionResponse {
         id: updated.id,
         kind: updated.kind,
@@ -254,7 +254,7 @@ pub async fn reject_action(
         &state.db,
         &action_id,
         "rejected",
-        auth.user_id(),
+        &auth.user_id(),
         Some(serde_json::json!({"approved": false})),
     )
     .await?

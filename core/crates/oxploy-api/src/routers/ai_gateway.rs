@@ -310,14 +310,13 @@ async fn authenticate_gateway_key(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<oxploy_infra::db::entities::ai_gateway_key::Model, ApiError> {
-    let token = bearer_token(headers)
-        .ok_or_else(|| ApiError::Unauthorized("Missing gateway key".into()))?;
+    let token = bearer_token(headers).ok_or_else(|| ApiError::Unauthorized)?;
     let hash = svc::hash_secret(&token);
     let Some(key) = svc::find_key_by_hash(&state.db, &hash).await? else {
-        return Err(ApiError::Unauthorized("Invalid gateway key".into()));
+        return Err(ApiError::Unauthorized);
     };
     if !key.is_enabled {
-        return Err(ApiError::Unauthorized("Gateway key disabled".into()));
+        return Err(ApiError::Unauthorized);
     }
     Ok(key)
 }

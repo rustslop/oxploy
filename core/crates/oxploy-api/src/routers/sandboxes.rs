@@ -154,7 +154,7 @@ async fn provision_docker_sandbox(
         binds: Some(vec![]),
         ..Default::default()
     };
-    let config = bollard::container::Config {
+    let config = bollard::models::ContainerCreateBody {
         image: Some(model.image.clone()),
         cmd: Some(vec!["sleep".to_owned(), model.timeout_seconds.to_string()]),
         labels: Some(labels),
@@ -164,13 +164,17 @@ async fn provision_docker_sandbox(
     };
     let _ = docker
         .create_container(
-            Some(bollard::container::CreateContainerOptions { name: name.clone(), platform: None }),
+            Some(
+                bollard::query_parameters::CreateContainerOptionsBuilder::default()
+                    .name(name.clone())
+                    .build(),
+            ),
             config,
         )
         .await
         .map_err(|e| ApiError::Internal(format!("create sandbox container: {e}")))?;
     docker
-        .start_container::<String>(&name, None)
+        .start_container(&name, None)
         .await
         .map_err(|e| ApiError::Internal(format!("start sandbox container: {e}")))?;
     let updated = svc::set_sandbox_status(&_state.db, &model.id, "running", Some(name))
@@ -288,15 +292,19 @@ async fn stop_container(
     if let Some(container) = &sbx.container_id {
         if let Ok(docker) = bollard::Docker::connect_with_local_defaults() {
             let _ = docker
-                .stop_container(container, None::<bollard::container::StopContainerOptions>)
+                .stop_container(
+                    container,
+                    Some(bollard::query_parameters::StopContainerOptionsBuilder::default().build()),
+                )
                 .await;
             let _ = docker
                 .remove_container(
                     container,
-                    Some(bollard::container::RemoveContainerOptions {
-                        force: true,
-                        ..Default::default()
-                    }),
+                    Some(
+                        bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                            .force(true)
+                            .build(),
+                    ),
                 )
                 .await;
         }

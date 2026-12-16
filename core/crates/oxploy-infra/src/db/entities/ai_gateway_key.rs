@@ -1,4 +1,6 @@
 //! `ai_gateway_key` table (P26, AIX-001).
+#![allow(missing_docs)]
+
 use sea_orm::entity::prelude::*;
 
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]

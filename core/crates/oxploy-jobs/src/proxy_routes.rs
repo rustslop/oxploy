@@ -1319,13 +1319,36 @@ pub fn own_container_id() -> Option<String> {
     }
     // A container whose hostname was set to something else (a compose
     // service name, say) still carries its full id in its cgroup path:
-    // `/docker/<64 hex>` (v1) or `.../docker-<64 hex>.scope` (v2).
-    for path in ["/proc/self/cgroup", "/proc/1/cgroup"] {
+    // `/docker/<64 hex>` (v1) or `.../docker-<64 hex>.scope` (v2); and
+    // its hostname file is a bind mount out of
+    // `/docker/containers/<64 hex>/` in the mount table.
+    for path in ["/proc/self/cgroup", "/proc/1/cgroup", "/proc/self/mountinfo"] {
         let Ok(text) = std::fs::read_to_string(path) else { continue };
         for token in text.split(|c: char| !c.is_ascii_hexdigit()) {
             if token.len() >= 64 {
                 return Some(token[..64].to_owned());
             }
+        }
+    }
+    None
+}
+
+/// The container this server runs in, found by hostname when neither the
+/// hostname itself nor the cgroup or mount table names its id: the one
+/// container whose configured hostname is ours — a test stack that sets
+/// hostnames to service names still leaves exactly one match.
+async fn own_container_by_hostname(docker: &oxploy_infra::docker::DockerClient) -> Option<String> {
+    let hostname = std::fs::read_to_string("/etc/hostname")
+        .map_or_else(|_| String::new(), |file| file.trim().to_owned());
+    if hostname.is_empty() {
+        return None;
+    }
+    for summary in docker.list_containers().await.ok()? {
+        let Some(id) = summary.id else { continue };
+        let Ok(inspect) = docker.inspect_container(&id).await else { continue };
+        let configured = inspect.config.and_then(|config| config.hostname).unwrap_or_default();
+        if configured == hostname {
+            return Some(id);
         }
     }
     None
@@ -1344,7 +1367,11 @@ pub fn own_container_id() -> Option<String> {
 pub async fn attach_panel_container(
     docker: &oxploy_infra::docker::DockerClient,
 ) -> Result<(), InfraError> {
-    let Some(id) = own_container_id() else {
+    let mut id = own_container_id();
+    if id.is_none() {
+        id = own_container_by_hostname(docker).await;
+    }
+    let Some(id) = id else {
         return Err(InfraError::OperationFailed(
             "the panel could not tell its own container: neither its hostname nor its cgroup names a container id"
                 .to_owned(),

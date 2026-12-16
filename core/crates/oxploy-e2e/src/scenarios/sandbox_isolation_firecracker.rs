@@ -7,6 +7,7 @@ use super::steps::project;
 use crate::Failure;
 use crate::env::Env;
 
+/// Runs the Firecracker sandbox isolation scenario.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;

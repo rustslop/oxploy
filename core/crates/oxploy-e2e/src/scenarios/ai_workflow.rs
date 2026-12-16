@@ -7,6 +7,7 @@ use super::steps::project;
 use crate::Failure;
 use crate::env::Env;
 
+/// Runs the AI agent workflow scenario.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
@@ -37,7 +38,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
         env.is(
             "transcript present",
-            run_json.get("transcript").map(Value::is_array).unwrap_or(false),
+            run_json.get("transcript").is_some_and(Value::is_array),
             || "missing transcript".to_owned(),
         );
 

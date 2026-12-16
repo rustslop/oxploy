@@ -7,6 +7,7 @@ use super::steps::project;
 use crate::Failure;
 use crate::env::Env;
 
+/// Runs the AI assistant scenario.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
@@ -22,14 +23,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let body: Value = chat.decode()?;
         env.is(
             "answer present",
-            body.get("answer").and_then(Value::as_str).unwrap_or("").len() > 0,
+            !body.get("answer").and_then(Value::as_str).unwrap_or("").is_empty(),
             || "empty answer".to_owned(),
         );
-        env.is(
-            "citations array",
-            body.get("citations").map(Value::is_array).unwrap_or(false),
-            || "missing citations".to_owned(),
-        );
+        env.is("citations array", body.get("citations").is_some_and(Value::is_array), || {
+            "missing citations".to_owned()
+        });
 
         env.section("Action request creates pending action");
         let chat2 = api

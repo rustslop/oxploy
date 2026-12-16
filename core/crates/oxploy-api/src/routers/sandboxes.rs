@@ -166,7 +166,7 @@ async fn provision_docker_sandbox(
         .create_container(
             Some(
                 bollard::query_parameters::CreateContainerOptionsBuilder::default()
-                    .name(name.clone())
+                    .name(&name)
                     .build(),
             ),
             config,

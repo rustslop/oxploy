@@ -9,7 +9,9 @@ pub struct Migration;
 #[async_trait::async_trait]
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        for kind in ["automation_procedure", "automation_action", "automation_repo", "automation_sync"] {
+        for kind in
+            ["automation_procedure", "automation_action", "automation_repo", "automation_sync"]
+        {
             manager
                 .get_connection()
                 .execute_unprepared(&format!(

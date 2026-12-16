@@ -199,7 +199,10 @@ impl JobScheduler {
         }
         match crate::automation_schedule::catch_up(&self.db, Utc::now()).await {
             Ok(missed) if !missed.is_empty() => {
-                warn!(missed = missed.len(), "automation schedules missed runs while the panel was off; told of, not replayed")
+                warn!(
+                    missed = missed.len(),
+                    "automation schedules missed runs while the panel was off; told of, not replayed"
+                )
             }
             Ok(_) => {}
             Err(e) => warn!(error = %e, "automation schedule catch-up failed"),
@@ -323,7 +326,9 @@ impl JobScheduler {
                 }
             })
         })
-        .map_err(|e| JobError::Other(format!("failed to build automation schedule tick cron: {e}")))?;
+        .map_err(|e| {
+            JobError::Other(format!("failed to build automation schedule tick cron: {e}"))
+        })?;
         self.inner.add(job).await.map_err(|e| {
             JobError::Other(format!("failed to add automation schedule tick cron: {e}"))
         })?;

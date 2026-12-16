@@ -362,7 +362,14 @@ impl QueueDispatcher {
                     serde_json::from_value(job.payload.clone()).map_err(|e| {
                         JobError::Other(format!("invalid automation_sync payload: {e}"))
                     })?;
-                Ok(output(Box::pin(crate::automation_sync::run_sync_job(db, payload, job.actor_id.as_deref())).await?)?)
+                Ok(output(
+                    Box::pin(crate::automation_sync::run_sync_job(
+                        db,
+                        payload,
+                        job.actor_id.as_deref(),
+                    ))
+                    .await?,
+                )?)
             }
             JobKind::DatabaseImport => {
                 let payload: DatabaseImportJob = serde_json::from_value(job.payload.clone())

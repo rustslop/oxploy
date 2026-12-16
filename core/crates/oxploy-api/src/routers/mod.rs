@@ -11,8 +11,8 @@ pub mod api_key;
 pub mod app_health;
 pub mod application;
 pub mod audit_log;
-pub mod automation;
 pub mod auth;
+pub mod automation;
 pub mod backup;
 #[cfg(feature = "billing")]
 pub mod billing;
@@ -1271,29 +1271,58 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // Automation (P20): procedures, scripted actions, automation
         // schedules, repos, resource syncs, signed webhooks, batch runs
         // and config-as-code export/import/copy.
-        .route("/automation/procedures", get(automation::list_procedures).post(automation::create_procedure))
-        .route("/automation/procedures/{id}", get(automation::get_procedure).patch(automation::update_procedure).delete(automation::delete_procedure))
+        .route(
+            "/automation/procedures",
+            get(automation::list_procedures).post(automation::create_procedure),
+        )
+        .route(
+            "/automation/procedures/{id}",
+            get(automation::get_procedure)
+                .patch(automation::update_procedure)
+                .delete(automation::delete_procedure),
+        )
         .route("/automation/procedures/{id}/run", post(automation::run_procedure))
         .route("/automation/actions", get(automation::list_actions).post(automation::create_action))
-        .route("/automation/actions/{id}", get(automation::get_action).patch(automation::update_action).delete(automation::delete_action))
+        .route(
+            "/automation/actions/{id}",
+            get(automation::get_action)
+                .patch(automation::update_action)
+                .delete(automation::delete_action),
+        )
         .route("/automation/actions/{id}/run", post(automation::run_action))
         .route("/automation/runs", get(automation::list_runs))
         .route("/automation/runs/{id}", get(automation::get_run))
         .route("/automation/runs/{id}/cancel", post(automation::cancel_run))
         .route("/automation/batch/preview", post(automation::batch_preview))
         .route("/automation/batch/run", post(automation::batch_run))
-        .route("/automation/schedules", get(automation::list_automation_schedules).post(automation::create_automation_schedule))
-        .route("/automation/schedules/{id}", patch(automation::update_automation_schedule).delete(automation::delete_automation_schedule))
+        .route(
+            "/automation/schedules",
+            get(automation::list_automation_schedules).post(automation::create_automation_schedule),
+        )
+        .route(
+            "/automation/schedules/{id}",
+            patch(automation::update_automation_schedule)
+                .delete(automation::delete_automation_schedule),
+        )
         .route("/automation/repos", get(automation::list_repos).post(automation::create_repo))
-        .route("/automation/repos/{id}", patch(automation::update_repo).delete(automation::delete_repo))
+        .route(
+            "/automation/repos/{id}",
+            patch(automation::update_repo).delete(automation::delete_repo),
+        )
         .route("/automation/repos/{id}/run", post(automation::run_repo))
         .route("/automation/syncs", get(automation::list_syncs).post(automation::create_sync))
-        .route("/automation/syncs/{id}", patch(automation::update_sync).delete(automation::delete_sync))
+        .route(
+            "/automation/syncs/{id}",
+            patch(automation::update_sync).delete(automation::delete_sync),
+        )
         .route("/automation/syncs/{id}/preview", post(automation::preview_sync))
         .route("/automation/syncs/{id}/apply", post(automation::apply_sync))
         .route("/automation/syncs/{id}/commit-back", post(automation::commit_back_sync))
         .route("/automation/syncs/{id}/run", post(automation::run_sync))
-        .route("/automation/webhooks", get(automation::list_webhooks).post(automation::create_webhook))
+        .route(
+            "/automation/webhooks",
+            get(automation::list_webhooks).post(automation::create_webhook),
+        )
         .route("/automation/webhooks/{id}", delete(automation::delete_webhook))
         .route("/config/export", post(automation::export_config))
         .route("/config/import", post(automation::import_config))

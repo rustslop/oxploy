@@ -89,8 +89,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "no run appeared for the scheduled procedure".to_owned()
         });
 
-        let schedule = api.get(&format!("automation/schedules/{schedule_id}")).await?;
-        let schedule: Value = schedule.decode()?;
+        let schedules = api.get("automation/schedules?per_page=100").await?;
+        let schedules: Value = schedules.decode()?;
+        let schedule = schedules["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["id"].as_str() == Some(schedule_id.as_str()))
+            .cloned()
+            .unwrap_or(Value::Null);
         env.is(
             "the schedule records its last run",
             schedule["last_run_at"].as_str().is_some_and(|s| !s.is_empty()),

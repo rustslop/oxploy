@@ -123,10 +123,11 @@ pub fn is_secret_field(field: &str) -> bool {
         || field == "env"
 }
 
-/// The reference an export writes in place of a secret value. It names
-/// where the value lives (the panel's secret store for that resource
-/// and field) without holding it. An import cannot resolve it to a
-/// value, so it leaves the field empty and reports it; that is the
+/// The reference an export writes in place of a secret value.
+///
+/// It names where the value lives (the panel's secret store for that
+/// resource and field) without holding it. An import cannot resolve it
+/// to a value, so it leaves the field empty and reports it; that is the
 /// documented behaviour of the format (P20.S04: "secrets appear only
 /// as references, never as values").
 #[must_use]
@@ -347,10 +348,9 @@ pub fn dependency_rank(resource_type: &str) -> usize {
         "project" => 1,
         "environment" => 2,
         "server" | "registry" | "destination" | "ssh_key" | "custom_role" | "tag" => 3,
-        "application" | "compose" => 4,
-        "postgres" | "mysql" | "mariadb" | "mongo" | "redis" | "libsql" | "keydb" | "dragonfly"
-        | "clickhouse" | "sqlite" | "valkey" | "postgis" | "timescaledb" | "rustfs"
-        | "cassandra" | "scylla" => 4,
+        "application" | "compose" | "postgres" | "mysql" | "mariadb" | "mongo" | "redis"
+        | "libsql" | "keydb" | "dragonfly" | "clickhouse" | "sqlite" | "valkey" | "postgis"
+        | "timescaledb" | "rustfs" | "cassandra" | "scylla" => 4,
         "domain" | "backup" | "schedule" => 5,
         _ => 6,
     }
@@ -626,18 +626,19 @@ fn parse_english(input: &str) -> Option<Result<ParsedSchedule, String>> {
                 "weekday" => return ok(base("*", "1-5"), format!("every weekday at {clock}")),
                 "weekend" => return ok(base("*", "0,6"), format!("every weekend at {clock}")),
                 "month" => {
-                    if words.get(2) == Some(&"on") && words.get(3) == Some(&"day") {
-                        if let Ok(day) = words.get(4).copied().unwrap_or("").parse::<u32>() {
-                            if (1..=28).contains(&day) {
-                                return ok(
-                                    base(&day.to_string(), "*"),
-                                    format!("every month on day {day} at {clock}"),
-                                );
-                            }
-                            return Some(Err(format!(
-                                "'{input}': the day of the month must be between 1 and 28"
-                            )));
+                    if words.get(2) == Some(&"on")
+                        && words.get(3) == Some(&"day")
+                        && let Ok(day) = words.get(4).copied().unwrap_or("").parse::<u32>()
+                    {
+                        if (1..=28).contains(&day) {
+                            return ok(
+                                base(&day.to_string(), "*"),
+                                format!("every month on day {day} at {clock}"),
+                            );
                         }
+                        return Some(Err(format!(
+                            "'{input}': the day of the month must be between 1 and 28"
+                        )));
                     }
                     return Some(Err(format!(
                         "'{input}' is not a supported schedule; try 'every month on day 1 at 02:00'"
@@ -664,13 +665,10 @@ fn parse_english(input: &str) -> Option<Result<ParsedSchedule, String>> {
 }
 
 fn parse_clock(time: &str) -> Result<(u32, u32), String> {
-    let (digits, meridiem) = if let Some(rest) = time.strip_suffix("pm") {
-        (rest, Some(true))
-    } else if let Some(rest) = time.strip_suffix("am") {
-        (rest, Some(false))
-    } else {
-        (time, None)
-    };
+    let (digits, meridiem) = time.strip_suffix("pm").map_or_else(
+        || time.strip_suffix("am").map_or((time, None), |rest| (rest, Some(false))),
+        |rest| (rest, Some(true)),
+    );
     let (h, m) = digits
         .split_once(':')
         .ok_or_else(|| format!("'{time}' is not a time of day (expected HH:MM)"))?;
@@ -744,6 +742,7 @@ fn validate_cron_field(field: &str, (lo, hi): (u32, u32)) -> Result<(), String> 
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 

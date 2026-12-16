@@ -58,6 +58,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("an unauthenticated request is sent to sign in (401)", &anon.unwrap_or(0), &401);
 
         env.section("A user outside the allow-list gets 403; inside, the app answers");
+        let session = api.cookie_header().unwrap_or_default();
         let outside = edge_proxy_request(
             env,
             "GET",

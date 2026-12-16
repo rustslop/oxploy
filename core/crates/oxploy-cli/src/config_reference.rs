@@ -53,12 +53,12 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
             RuntimeEnvVar {
                 name: "OXPLOY_SANDBOXES_ENABLED",
                 default: "unset (disabled)",
-                description: "Set to true on a dedicated node to allow creating Docker and                               Firecracker sandboxes (sandboxes router, P26)",
+                description: "Set to true on a dedicated node to allow creating Docker and Firecracker sandboxes (sandboxes router, P26)",
             },
             RuntimeEnvVar {
                 name: "OXPLOY_FIRECRACKER_BIN",
                 default: "unset (Firecracker unavailable)",
-                description: "Path to the Firecracker binary for Firecracker sandboxes;                               /dev/kvm is required too (sandboxes router, P26)",
+                description: "Path to the Firecracker binary for Firecracker sandboxes; /dev/kvm is required too (sandboxes router, P26)",
             },
             RuntimeEnvVar {
                 name: "DOCKER_HOST",

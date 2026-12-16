@@ -55,14 +55,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        env.eq("an unauthenticated request is sent to sign in (401)", anon.unwrap_or(0), 401);
+        env.eq("an unauthenticated request is sent to sign in (401)", &anon.unwrap_or(0), &401);
 
         env.section("A user outside the allow-list gets 403; inside, the app answers");
         let session = api.cookie_header().unwrap_or_default();
         let outside =
             edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[session.clone()], None)
                 .await?;
-        env.eq("the admin (not listed) gets 403", outside.status, 403);
+        env.eq("the admin (not listed) gets 403", &outside.status, &403);
         let gate = api
             .put(
                 &format!("applications/{}/access-gate", app.id),
@@ -95,7 +95,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        env.eq("the listed admin reaches the app", inside, 200);
+        env.eq("the listed admin reaches the app", &inside, &200);
 
         env.section("Cloudflare Access gate: a forged JWT is refused");
         let gate = api
@@ -129,10 +129,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        env.eq("a forged Access JWT is refused (403)", forged_status, 403);
+        env.eq("a forged Access JWT is refused (403)", &forged_status, &403);
         let no_token =
             edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
-        env.eq("no Access token is sent to sign in (401)", no_token.status, 401);
+        env.eq("no Access token is sent to sign in (401)", &no_token.status, &401);
         Ok(())
     })
 }

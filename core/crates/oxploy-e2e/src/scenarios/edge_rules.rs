@@ -46,7 +46,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 }),
             )
             .await?;
-        env.eq("a bad CIDR answers 422", bad.code(), 422);
+        env.eq("a bad CIDR answers 422", &bad.code(), &422);
 
         env.section("A rule blocks live, as the dry run predicts");
         let created = api

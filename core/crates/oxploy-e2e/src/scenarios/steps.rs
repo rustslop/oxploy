@@ -2743,7 +2743,7 @@ pub async fn edge_proxy_request(
     headers: &[(String, String)],
     cookies: &[String],
     body: Option<String>,
-) -> Result<ProxyAnswer, Failure> {
+) -> Result<EdgeProxyAnswer, Failure> {
     let proxy = env.traefik().ok_or_else(|| Failure::new("the stack has no proxy address"))?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())

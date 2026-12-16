@@ -130,12 +130,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("The cleared visitor reaches the app; another visitor does not");
         let reached =
             edge_proxy_request(env, "GET", &app.host(), "/hello", &ua, &clearance, None).await?;
-        env.eq("the app answers the cleared visitor", reached.status, 200);
+        env.eq("the app answers the cleared visitor", &reached.status, &200);
         let other_ua = [("User-Agent".to_owned(), "e2e-other-visitor".to_owned())];
         let replayed =
             edge_proxy_request(env, "GET", &app.host(), "/hello", &other_ua, &clearance, None)
                 .await?;
-        env.eq("a replayed clearance from another visitor is challenged", replayed.status, 401);
+        env.eq("a replayed clearance from another visitor is challenged", &replayed.status, &401);
         Ok(())
     })
 }

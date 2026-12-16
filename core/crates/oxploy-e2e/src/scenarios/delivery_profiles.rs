@@ -56,7 +56,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
         let tunnel =
             api.put(&format!("domains/{domain_id}/delivery"), json!({"profile": "tunnel"})).await?;
-        env.eq("the tunnel profile refuses while no tunnel runs", tunnel.code(), 422);
+        env.eq("the tunnel profile refuses while no tunnel runs", &tunnel.code(), &422);
         let connector = api
             .put(
                 &format!("domains/{domain_id}/delivery"),
@@ -78,7 +78,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             back.problem()
         });
         let served = edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
-        env.eq("the domain keeps serving after the switches", served.status, 200);
+        env.eq("the domain keeps serving after the switches", &served.status, &200);
 
         env.section("Asset cache: version signal, manual purge, deploy purge");
         let settings = api

@@ -954,7 +954,8 @@ async fn publish(
     let mut dist_tags: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&package_row.dist_tags).unwrap_or_default();
     let mut touched_latest: Option<String> = None;
-    let incoming_versions: std::collections::BTreeSet<String> = versions_in.keys().cloned().collect();
+    let incoming_versions: std::collections::BTreeSet<String> =
+        versions_in.keys().cloned().collect();
     for (version, manifest_in) in versions_in {
         if !oxploy_domain::devtools::is_valid_version(version) {
             return npm_error(
@@ -1045,7 +1046,8 @@ async fn publish(
             .unwrap_or_default();
         for row in existing {
             if !incoming_versions.contains(&row.version) {
-                let _ = tokio::fs::remove_file(absolute_tarball_path(state, &row.tarball_path)).await;
+                let _ =
+                    tokio::fs::remove_file(absolute_tarball_path(state, &row.tarball_path)).await;
                 let _ = npm_package_version::Entity::delete_by_id(row.id).exec(&state.db).await;
                 dist_tags.retain(|_, value| value.as_str() != Some(row.version.as_str()));
             }
@@ -1176,7 +1178,8 @@ async fn dist_tags_root(
     }
     match load_package(state, package).await {
         Ok(Some(row)) => {
-            let tags: serde_json::Value = serde_json::from_str(&row.dist_tags).unwrap_or_else(|_| serde_json::json!({}));
+            let tags: serde_json::Value =
+                serde_json::from_str(&row.dist_tags).unwrap_or_else(|_| serde_json::json!({}));
             npm_ok(tags)
         }
         Ok(None) => npm_error(axum::http::StatusCode::NOT_FOUND, "package not found"),

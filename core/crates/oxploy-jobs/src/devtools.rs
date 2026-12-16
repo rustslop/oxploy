@@ -55,7 +55,7 @@ pub fn scanner_binds() -> Vec<String> {
 /// The headless-browser shell line for one screenshot. The browser binary
 /// is whichever the image provides; $1 is the address, passed as an
 /// argument.
-const SCREENSHOT_SCRIPT: &str = "const p=require('puppeteer');(async()=>{const b=await p.launch({args:['--no-sandbox','--disable-gpu']});const page=await b.newPage();await page.setViewport({width:1280,height:800});await page.goto(process.argv[process.argv.length-1],{waitUntil:'load',timeout:20000});const buf=await page.screenshot({type:'png'});await b.close();process.stdout.write(buf.toString('base64'));})().catch(e=>{console.error(e.message);process.exit(1);});";";
+const SCREENSHOT_SCRIPT: &str = "const p=require('puppeteer');(async()=>{const b=await p.launch({args:['--no-sandbox','--disable-gpu']});const page=await b.newPage();await page.setViewport({width:1280,height:800});await page.goto(process.argv[process.argv.length-1],{waitUntil:'load',timeout:20000});const buf=await page.screenshot({type:'png'});await b.close();process.stdout.write(buf.toString('base64'));})().catch(e=>{console.error(e.message);process.exit(1);});";
 
 /// The arguments of the screenshot container for one address.
 #[must_use]

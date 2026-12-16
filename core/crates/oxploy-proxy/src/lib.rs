@@ -587,14 +587,23 @@ impl ProxyForwardAuth {
     /// every request to a route whose project has edge rules, attack
     /// mode, signatures or an access gate. It is reached as the proxy
     /// reaches the panel on the shared network, like the TLS ask
-    /// endpoint. The sign-in/entry URL is public: the jobs layer fills
-    /// it from `OXPLOY_PUBLIC_URL` when one is configured, and leaves it
-    /// empty (Traefik answers carry the entry address themselves)
-    /// otherwise.
+    /// endpoint. `OXPLOY_EDGE_FORWARD_AUTH_URL` overrides the address
+    /// for a panel the proxy cannot reach under that name (a panel
+    /// process beside a Docker-in-Docker host, as in the test stack).
+    /// The sign-in/entry URL is public: the jobs layer fills it from
+    /// `OXPLOY_PUBLIC_URL` when one is configured, and leaves it empty
+    /// (Traefik answers carry the entry address themselves) otherwise.
     #[must_use]
     pub fn edge_panel() -> Self {
+        let address = std::env::var("OXPLOY_EDGE_FORWARD_AUTH_URL")
+            .ok()
+            .map(|value| value.trim().trim_end_matches('/').to_owned())
+            .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
+            .unwrap_or_else(|| {
+                format!("http://{PANEL_UPSTREAM}:{PANEL_PORT}{EDGE_FORWARD_AUTH_PATH}")
+            });
         Self {
-            address: format!("http://{PANEL_UPSTREAM}:{PANEL_PORT}{EDGE_FORWARD_AUTH_PATH}"),
+            address,
             sign_in_url: String::new(),
             response_headers: [
                 "X-Oxploy-Edge-Decision",

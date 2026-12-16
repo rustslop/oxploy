@@ -2175,6 +2175,15 @@ impl Env {
             // A browser spec fake SMTP speaks plain (no STARTTLS): the panel is
             // opted in for the harness, as a deployment with a private relay would.
             ("OXPLOY_SMTP_ALLOW_PLAIN".to_owned(), "1".to_owned()),
+            // The panel is a process on this host, not a container on the
+            // shared network: the proxy inside the throwaway host reaches
+            // it at the host-gateway name Docker gives DinD containers,
+            // which the panel binds (see server_args), not by the
+            // oxploy-panel alias a containerised panel answers to.
+            (
+                "OXPLOY_EDGE_FORWARD_AUTH_URL".to_owned(),
+                format!("http://host.docker.internal:{}/api/v1/edge/forward-auth", self.api_port),
+            ),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));
@@ -2302,10 +2311,14 @@ impl Env {
     /// loopback: that is where the runner talks to it, and what it takes for
     /// the public address of its admin UI.
     pub(crate) fn server_args(&self) -> Vec<String> {
+        // Bound on every interface by default, not loopback: containers
+        // inside the throwaway host reach the panel process at the
+        // host-gateway name (the edge hook, P25), which loopback would
+        // refuse. The runner still talks to it on loopback.
         let listen = self
             .options
             .bind
-            .map_or_else(|| format!("127.0.0.1:{}", self.api_port), |addr| addr.to_string());
+            .map_or_else(|| format!("0.0.0.0:{}", self.api_port), |addr| addr.to_string());
         let mut args = vec![
             "serve".to_owned(),
             "--bind".to_owned(),

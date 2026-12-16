@@ -100,6 +100,13 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 description: "Cloud egress IP allowlist override (settings router)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_EDGE_FORWARD_AUTH_URL",
+                default: "http://oxploy-panel:3000/api/v1/edge/forward-auth",
+                description: "Address the proxy asks for edge decisions (P25); override it when \
+                              the panel is not reachable from the proxy containers under the \
+                              oxploy-panel alias (oxploy-proxy edge_panel)",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_PUBLIC_URL",
                 default: "unset (same-host edge entry used)",
                 description: "Public base URL of the panel (scheme and host); used as the edge \

@@ -345,13 +345,23 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
     // their cookies stick to it. This router carries no edge hook.
     if edge_auth_mw.is_some() {
         let panel_service = format!("oxploy-{app_name}-edge-panel");
+        // The panel base the hook address names (scheme and authority):
+        // the entry router reaches the panel where the hook does, which
+        // an override may have moved off the shared network.
+        let panel_base = app_routes.edge_forward_auth.as_ref().map_or_else(
+            || format!("http://{}:{}", oxploy_proxy::PANEL_UPSTREAM, oxploy_proxy::PANEL_PORT),
+            |auth| match auth.address.split_once("://") {
+                Some((scheme, rest)) => {
+                    format!("{scheme}://{}", rest.split('/').next().unwrap_or_default())
+                }
+                None => {
+                    format!("http://{}:{}", oxploy_proxy::PANEL_UPSTREAM, oxploy_proxy::PANEL_PORT)
+                }
+            },
+        );
         services.insert(
             panel_service.clone(),
-            TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(format!(
-                "http://{}:{}",
-                oxploy_proxy::PANEL_UPSTREAM,
-                oxploy_proxy::PANEL_PORT
-            ))])),
+            TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(panel_base)])),
         );
         let strip = format!("oxploy-{app_name}-edge-strip");
         middlewares.insert(

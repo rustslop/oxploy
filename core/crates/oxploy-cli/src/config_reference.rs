@@ -362,7 +362,7 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
             },
             RuntimeEnvVar {
                 name: "OXPLOY_E2E_SMTP_HOST",
-                default: "host.docker.internal",
+                default: "127.0.0.1",
                 description: "SMTP host the transactional_email E2E scenario uses for the in-process sink (P24.S01)",
             },
         ],

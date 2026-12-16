@@ -88,8 +88,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let api = env.api()?;
 
         let (addr, messages) = start_smtp_sink().await?;
-        let smtp_host = std::env::var("OXPLOY_E2E_SMTP_HOST")
-            .unwrap_or_else(|_| "host.docker.internal".to_owned());
+        let smtp_host =
+            std::env::var("OXPLOY_E2E_SMTP_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
         let smtp_port = i64::from(addr.port());
 
         let proj = project(env, &api, "email").await?;

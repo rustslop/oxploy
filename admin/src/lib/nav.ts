@@ -84,6 +84,7 @@ export const navGroups: NavGroup[] = [
 		{ title: "Log Drains", url: "/dashboard/settings/log-drains", icon: ScrollText, feature: "monitoring" },
 		{ title: "Telemetry", url: "/dashboard/settings/telemetry", icon: RadioTower },
 			{ title: "Observability", url: "/dashboard/observability", icon: Eye },
+			{ title: "App services", url: "/dashboard/app-services", icon: Database },
 		{ title: "Terminals", url: "/dashboard/settings/terminals", icon: SquareTerminal },
 			{ title: "Swarm", url: "/dashboard/swarm", icon: PieChart },
 			{ title: "Traefik", url: "/dashboard/traefik", icon: FileCode2, feature: "proxy-and-domains" },

@@ -2692,6 +2692,67 @@ export const observabilityApi = {
 	requests: (projectId: string) =>
 		apiFetch<{ stats_by_route: { method: string; route: string; count: number; errors: number; avg_latency_ms: number }[] }>(`/projects/${projectId}/observability/requests`),
 };
+
+
+export interface AppServiceSettings {
+	id: string;
+	project_id: string;
+	enabled: boolean;
+	service_token?: string | null;
+	kv_enabled: boolean;
+	kv_database_id?: string | null;
+	kv_quota_bytes: number;
+	kv_used_bytes: number;
+	blob_enabled: boolean;
+	blob_endpoint: string;
+	blob_bucket: string;
+	blob_region: string;
+	blob_access_key_id: string;
+	blob_secret_configured: boolean;
+	blob_prefix: string;
+	blob_quota_bytes: number;
+	blob_used_bytes: number;
+	email_enabled: boolean;
+	email_provider: string;
+	smtp_host: string;
+	smtp_port: number;
+	smtp_username: string;
+	smtp_password_configured: boolean;
+	smtp_use_tls: boolean;
+	from_email: string;
+	from_name: string;
+	email_domain: string;
+	dkim_selector: string;
+	dkim_public_key_b64: string;
+	dkim_private_key_configured: boolean;
+	tracking_enabled: boolean;
+	created_at: string;
+	updated_at: string;
+}
+export interface AppEmailMessage { id: string; to: string; from: string; subject: string; status: string; tracking_enabled: boolean; error?: string | null; created_at: string; }
+export interface AppFlag { id: string; environment: string; key: string; kind: string; enabled: boolean; percentage: number; description: string; }
+
+export const appServicesApi = {
+	settings: (projectId: string) => apiFetch<AppServiceSettings>(`/projects/${projectId}/services`),
+	updateSettings: (projectId: string, body: Record<string, unknown>) =>
+		apiFetch<AppServiceSettings>(`/projects/${projectId}/services`, { method: "PUT", body: JSON.stringify(body) }),
+	generateDkim: (projectId: string) =>
+		apiFetch<{ selector: string; dns_name: string; dns_value: string }>(`/projects/${projectId}/services/email/dkim/generate`, { method: "POST" }),
+	listMessages: (projectId: string) =>
+		apiFetch<{ items: AppEmailMessage[] }>(`/projects/${projectId}/services/email/messages`),
+	sendMessage: (projectId: string, body: { to: string; subject: string; text?: string; html?: string }) =>
+		apiFetch<AppEmailMessage>(`/projects/${projectId}/services/email/messages`, { method: "POST", body: JSON.stringify(body) }),
+	listFlags: (projectId: string, environment?: string) =>
+		apiFetch<{ items: AppFlag[] }>(`/projects/${projectId}/services/flags${environment ? `?environment=${encodeURIComponent(environment)}` : ""}`),
+	createFlag: (projectId: string, body: { key: string; environment?: string; kind?: string; enabled?: boolean; percentage?: number; description?: string }) =>
+		apiFetch<AppFlag>(`/projects/${projectId}/services/flags`, { method: "POST", body: JSON.stringify(body) }),
+	updateFlag: (projectId: string, flagId: string, body: Record<string, unknown>) =>
+		apiFetch<AppFlag>(`/projects/${projectId}/services/flags/${flagId}`, { method: "PATCH", body: JSON.stringify(body) }),
+	deleteFlag: (projectId: string, flagId: string) =>
+		apiFetch(`/projects/${projectId}/services/flags/${flagId}`, { method: "DELETE" }),
+	listKv: (projectId: string) => apiFetch<{ items: { key: string; value: string; expires_at?: string | null }[] }>(`/projects/${projectId}/services/kv`),
+	listBlob: (projectId: string) => apiFetch<{ items: { key: string; content_type: string; size_bytes: number }[] }>(`/projects/${projectId}/services/blob`),
+};
 export const trafficApi = {
 	server: (serverId: string) => apiFetch<ServerTrafficSettings>(`/servers/${encodeURIComponent(serverId)}/traffic`),
 	updateServer: (serverId: string, body: { enabled?: boolean; ip_mode?: string; trusted_proxies?: string[] }) =>

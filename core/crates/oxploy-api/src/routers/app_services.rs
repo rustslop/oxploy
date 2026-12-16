@@ -1,0 +1,1388 @@
+//! Application services (P24): email, KV, blob, feature flags and SDK.
+//!
+//! Per-project settings carry one service token (the SDK credential).
+//! Management routes are session/token authenticated and scoped to a
+//! project the caller can access. SDK routes authenticate with the
+//! per-project service token. Tracking routes (open/click) are public but
+//! bound to a random per-message token; they only record when tracking was
+//! enabled on the message (privacy default: off).
+
+use std::collections::BTreeMap;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use lettre::message::{Mailbox, Message, MultiPart, SinglePart, header as mail_header};
+use lettre::transport::smtp::authentication::Credentials;
+use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
+use oxploy_domain::app_services as svc;
+use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::{
+    app_blob_object, app_email_event, app_email_message, app_feature_flag, app_kv_entry,
+    app_service_settings, project,
+};
+use rsa::pkcs8::DecodePrivateKey;
+use rsa::sha2::Sha256;
+use rsa::signature::{SignatureEncoding, Signer};
+use rsa::RsaPrivateKey;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect, Set,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use time::{Duration, OffsetDateTime};
+use tracing::instrument;
+use ulid::Ulid;
+
+use crate::error::ApiError;
+use crate::extractors::AuthUser;
+use crate::state::AppState;
+
+fn new_id() -> String { Ulid::new().to_string() }
+fn now() -> OffsetDateTime { OffsetDateTime::now_utc() }
+fn ts(v: OffsetDateTime) -> String {
+    v.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+}
+fn ts_opt(v: Option<OffsetDateTime>) -> Value { v.map_or(Value::Null, |v| Value::String(ts(v))) }
+
+fn refused(field: &str, reason: String) -> ApiError {
+    crate::routers::field_validation_error(field, reason)
+}
+
+async fn project_for(
+    auth: &AuthUser,
+    state: &AppState,
+    project_id: &str,
+    action: Action,
+) -> Result<project::Model, ApiError> {
+    auth.require_permission(action, ResourceType::Project)?;
+    let row = project::Entity::find_by_id(project_id.to_owned())
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("project not found".to_owned()))?;
+    auth.require_org_match(&row.organization_id, "project")?;
+    if !auth.can_access_project(project_id) {
+        return Err(ApiError::NotFound("project not found".to_owned()));
+    }
+    Ok(row)
+}
+
+async fn settings_for_project(
+    state: &AppState,
+    project_id: &str,
+) -> Result<Option<app_service_settings::Model>, ApiError> {
+    Ok(app_service_settings::Entity::find()
+        .filter(app_service_settings::Column::ProjectId.eq(project_id.to_owned()))
+        .one(&state.db)
+        .await?)
+}
+
+async fn get_or_create_settings(
+    state: &AppState,
+    proj: &project::Model,
+) -> Result<(app_service_settings::Model, Option<String>), ApiError> {
+    if let Some(row) = settings_for_project(state, &proj.project_id).await? {
+        return Ok((row, None));
+    }
+    let token = svc::new_service_token();
+    let at = now();
+    let row = app_service_settings::ActiveModel {
+        id: Set(new_id()),
+        project_id: Set(proj.project_id.clone()),
+        organization_id: Set(proj.organization_id.clone()),
+        enabled: Set(false),
+        service_token_hash: Set(svc::sha256_hex(&token)),
+        kv_enabled: Set(false),
+        kv_database_id: Set(None),
+        kv_quota_bytes: Set(svc::DEFAULT_KV_QUOTA_BYTES),
+        kv_used_bytes: Set(0),
+        blob_enabled: Set(false),
+        blob_endpoint: Set(String::new()),
+        blob_bucket: Set(String::new()),
+        blob_region: Set(String::new()),
+        blob_access_key_id: Set(String::new()),
+        blob_secret_key_encrypted: Set(String::new()),
+        blob_prefix: Set(String::new()),
+        blob_quota_bytes: Set(svc::DEFAULT_BLOB_QUOTA_BYTES),
+        blob_used_bytes: Set(0),
+        email_enabled: Set(false),
+        email_provider: Set("smtp".to_owned()),
+        smtp_host: Set(String::new()),
+        smtp_port: Set(587),
+        smtp_username: Set(String::new()),
+        smtp_password_encrypted: Set(String::new()),
+        smtp_use_tls: Set(true),
+        ses_region: Set(String::new()),
+        ses_access_key_id: Set(String::new()),
+        ses_secret_key_encrypted: Set(String::new()),
+        from_email: Set(String::new()),
+        from_name: Set(String::new()),
+        email_domain: Set(String::new()),
+        dkim_selector: Set(String::new()),
+        dkim_private_key_encrypted: Set(String::new()),
+        dkim_public_key_b64: Set(String::new()),
+        tracking_enabled: Set(false),
+        created_at: Set(at),
+        updated_at: Set(at),
+    }
+    .insert(&state.db)
+    .await?;
+    Ok((row, Some(token)))
+}
+
+fn settings_view(row: &app_service_settings::Model, fresh_token: Option<&str>) -> Value {
+    json!({
+        "id": row.id,
+        "project_id": row.project_id,
+        "organization_id": row.organization_id,
+        "enabled": row.enabled,
+        "service_token": fresh_token,
+        "kv_enabled": row.kv_enabled,
+        "kv_database_id": row.kv_database_id,
+        "kv_quota_bytes": row.kv_quota_bytes,
+        "kv_used_bytes": row.kv_used_bytes,
+        "blob_enabled": row.blob_enabled,
+        "blob_endpoint": row.blob_endpoint,
+        "blob_bucket": row.blob_bucket,
+        "blob_region": row.blob_region,
+        "blob_access_key_id": row.blob_access_key_id,
+        "blob_secret_configured": !row.blob_secret_key_encrypted.is_empty(),
+        "blob_prefix": row.blob_prefix,
+        "blob_quota_bytes": row.blob_quota_bytes,
+        "blob_used_bytes": row.blob_used_bytes,
+        "email_enabled": row.email_enabled,
+        "email_provider": row.email_provider,
+        "smtp_host": row.smtp_host,
+        "smtp_port": row.smtp_port,
+        "smtp_username": row.smtp_username,
+        "smtp_password_configured": !row.smtp_password_encrypted.is_empty(),
+        "smtp_use_tls": row.smtp_use_tls,
+        "ses_region": row.ses_region,
+        "ses_access_key_id": row.ses_access_key_id,
+        "ses_secret_configured": !row.ses_secret_key_encrypted.is_empty(),
+        "from_email": row.from_email,
+        "from_name": row.from_name,
+        "email_domain": row.email_domain,
+        "dkim_selector": row.dkim_selector,
+        "dkim_public_key_b64": row.dkim_public_key_b64,
+        "dkim_private_key_configured": !row.dkim_private_key_encrypted.is_empty(),
+        "tracking_enabled": row.tracking_enabled,
+        "created_at": ts(row.created_at),
+        "updated_at": ts(row.updated_at),
+    })
+}
+
+fn message_view(row: &app_email_message::Model) -> Value {
+    json!({
+        "id": row.id,
+        "project_id": row.project_id,
+        "to": row.to_email,
+        "from": row.from_email,
+        "subject": row.subject,
+        "status": row.status,
+        "provider_message_id": row.provider_message_id,
+        "tracking_enabled": row.tracking_enabled,
+        "error": row.error,
+        "created_at": ts(row.created_at),
+        "updated_at": ts(row.updated_at),
+    })
+}
+
+fn event_view(row: &app_email_event::Model) -> Value {
+    json!({
+        "id": row.id,
+        "message_id": row.message_id,
+        "kind": row.kind,
+        "meta": row.meta,
+        "created_at": ts(row.created_at),
+    })
+}
+
+async fn require_settings(state: &AppState, proj: &project::Model) -> Result<app_service_settings::Model, ApiError> {
+    Ok(get_or_create_settings(state, proj).await?.0)
+}
+
+/// Authenticate an SDK request by the project's service token.
+async fn authenticate_service(
+    state: &AppState,
+    project_id: &str,
+    headers: &HeaderMap,
+) -> Result<app_service_settings::Model, ApiError> {
+    let row = app_service_settings::Entity::find()
+        .filter(app_service_settings::Column::ProjectId.eq(project_id.to_owned()))
+        .one(&state.db)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(auth) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        if let Some(k) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
+            candidates.push(k.trim().to_owned());
+        }
+    }
+    for name in ["x-oxploy-service-key", "x-service-key", "x-api-key"] {
+        if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            candidates.push(v.trim().to_owned());
+        }
+    }
+    let ok = candidates.iter().any(|c| svc::sha256_hex(c) == row.service_token_hash);
+    if ok { Ok(row) } else { Err(ApiError::Unauthorized) }
+}
+
+fn ensure_enabled(row: &app_service_settings::Model, feature: &str, flag: bool) -> Result<(), ApiError> {
+    if !row.enabled || !flag {
+        return Err(ApiError::Forbidden(format!("{feature} is not enabled for this project")));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateSettingsBody {
+    pub enabled: Option<bool>,
+    pub kv_enabled: Option<bool>,
+    pub kv_database_id: Option<Option<String>>,
+    pub kv_quota_bytes: Option<i64>,
+    pub blob_enabled: Option<bool>,
+    pub blob_endpoint: Option<String>,
+    pub blob_bucket: Option<String>,
+    pub blob_region: Option<String>,
+    pub blob_access_key_id: Option<String>,
+    pub blob_secret_key: Option<String>,
+    pub blob_prefix: Option<String>,
+    pub blob_quota_bytes: Option<i64>,
+    pub email_enabled: Option<bool>,
+    pub email_provider: Option<String>,
+    pub smtp_host: Option<String>,
+    pub smtp_port: Option<i32>,
+    pub smtp_username: Option<String>,
+    pub smtp_password: Option<String>,
+    pub smtp_use_tls: Option<bool>,
+    pub ses_region: Option<String>,
+    pub ses_access_key_id: Option<String>,
+    pub ses_secret_key: Option<String>,
+    pub from_email: Option<String>,
+    pub from_name: Option<String>,
+    pub email_domain: Option<String>,
+    pub dkim_selector: Option<String>,
+    pub tracking_enabled: Option<bool>,
+    pub rotate_token: Option<bool>,
+}
+
+/// GET /projects/{id}/services
+#[instrument(skip_all)]
+#[utoipa::path(get, path = "/projects/{id}/services", operation_id = "app_services_get_settings", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+pub async fn get_settings(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let proj = project_for(&auth, &state, &id, Action::Read).await?;
+    let (row, fresh) = get_or_create_settings(&state, &proj).await?;
+    Ok(Json(settings_view(&row, fresh.as_deref())))
+}
+
+/// PUT /projects/{id}/services
+#[instrument(skip_all)]
+#[utoipa::path(put, path = "/projects/{id}/services", operation_id = "app_services_update_settings", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+pub async fn update_settings(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateSettingsBody>,
+) -> Result<Json<Value>, ApiError> {
+    let proj = project_for(&auth, &state, &id, Action::Update).await?;
+    let (row, _) = get_or_create_settings(&state, &proj).await?;
+    let mut active = row.clone().into_active_model();
+    if let Some(v) = body.enabled { active.enabled = Set(v); }
+    if let Some(v) = body.kv_enabled { active.kv_enabled = Set(v); }
+    if let Some(v) = body.kv_database_id { active.kv_database_id = Set(v.filter(|s| !s.is_empty())); }
+    if let Some(v) = body.kv_quota_bytes {
+        if v <= 0 { return Err(refused("kv_quota_bytes", "must be positive".into())); }
+        active.kv_quota_bytes = Set(v);
+    }
+    if let Some(v) = body.blob_enabled { active.blob_enabled = Set(v); }
+    if let Some(v) = body.blob_endpoint { active.blob_endpoint = Set(v.trim().to_owned()); }
+    if let Some(v) = body.blob_bucket { active.blob_bucket = Set(v.trim().to_owned()); }
+    if let Some(v) = body.blob_region { active.blob_region = Set(v.trim().to_owned()); }
+    if let Some(v) = body.blob_access_key_id { active.blob_access_key_id = Set(v.trim().to_owned()); }
+    if let Some(v) = body.blob_secret_key {
+        if !v.is_empty() { active.blob_secret_key_encrypted = Set(state.secrets.encrypt(&v)?); }
+    }
+    if let Some(v) = body.blob_prefix { active.blob_prefix = Set(v.trim().trim_matches('/').to_owned()); }
+    if let Some(v) = body.blob_quota_bytes {
+        if v <= 0 { return Err(refused("blob_quota_bytes", "must be positive".into())); }
+        active.blob_quota_bytes = Set(v);
+    }
+    if let Some(v) = body.email_enabled { active.email_enabled = Set(v); }
+    if let Some(v) = body.email_provider {
+        let p = svc::EmailProvider::parse(v.trim()).ok_or_else(|| refused("email_provider", "must be smtp or ses".into()))?;
+        active.email_provider = Set(p.as_str().to_owned());
+    }
+    if let Some(v) = body.smtp_host { active.smtp_host = Set(v.trim().to_owned()); }
+    if let Some(v) = body.smtp_port {
+        if !(1..=65535).contains(&v) { return Err(refused("smtp_port", "must be 1-65535".into())); }
+        active.smtp_port = Set(v);
+    }
+    if let Some(v) = body.smtp_username { active.smtp_username = Set(v.trim().to_owned()); }
+    if let Some(v) = body.smtp_password {
+        if !v.is_empty() { active.smtp_password_encrypted = Set(state.secrets.encrypt(&v)?); }
+    }
+    if let Some(v) = body.smtp_use_tls { active.smtp_use_tls = Set(v); }
+    if let Some(v) = body.ses_region { active.ses_region = Set(v.trim().to_owned()); }
+    if let Some(v) = body.ses_access_key_id { active.ses_access_key_id = Set(v.trim().to_owned()); }
+    if let Some(v) = body.ses_secret_key {
+        if !v.is_empty() { active.ses_secret_key_encrypted = Set(state.secrets.encrypt(&v)?); }
+    }
+    if let Some(v) = body.from_email {
+        let t = v.trim().to_owned();
+        if !t.is_empty() && !svc::looks_like_email(&t) { return Err(refused("from_email", "invalid email".into())); }
+        active.from_email = Set(t);
+    }
+    if let Some(v) = body.from_name { active.from_name = Set(v.trim().to_owned()); }
+    if let Some(v) = body.email_domain { active.email_domain = Set(v.trim().trim_end_matches('.').to_owned()); }
+    if let Some(v) = body.dkim_selector {
+        let t = v.trim().to_owned();
+        if !t.is_empty() && !svc::valid_dkim_selector(&t) { return Err(refused("dkim_selector", "invalid selector".into())); }
+        active.dkim_selector = Set(t);
+    }
+    if let Some(v) = body.tracking_enabled { active.tracking_enabled = Set(v); }
+
+    let mut fresh_token: Option<String> = None;
+    if body.rotate_token == Some(true) {
+        let token = svc::new_service_token();
+        active.service_token_hash = Set(svc::sha256_hex(&token));
+        fresh_token = Some(token);
+    }
+    active.updated_at = Set(now());
+    let row = active.update(&state.db).await?;
+    Ok(Json(settings_view(&row, fresh_token.as_deref())))
+}
+
+/// POST /projects/{id}/services/email/dkim/generate
+#[instrument(skip_all)]
+#[utoipa::path(post, path = "/projects/{id}/services/email/dkim/generate", operation_id = "app_services_generate_dkim", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+pub async fn generate_dkim(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let proj = project_for(&auth, &state, &id, Action::Update).await?;
+    let row = require_settings(&state, &proj).await?;
+    let mut rng = rsa::rand_core::OsRng;
+    let private_key = RsaPrivateKey::new(&mut rng, 2048)
+        .map_err(|e| ApiError::Internal(format!("dkim key generation failed: {e}")))?;
+    use rsa::pkcs8::EncodePrivateKey;
+    use rsa::pkcs8::EncodePublicKey;
+    let private_pem = private_key
+        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+        .map_err(|e| ApiError::Internal(format!("dkim key encode failed: {e}")))?
+        .to_string();
+    let public_der = private_key
+        .to_public_key()
+        .to_public_key_der()
+        .map_err(|e| ApiError::Internal(format!("dkim public key encode failed: {e}")))?;
+    let public_b64 = base64::engine::general_purpose::STANDARD.encode(public_der.as_bytes());
+    let selector = if row.dkim_selector.is_empty() { "oxploy".to_owned() } else { row.dkim_selector.clone() };
+    let domain = row.email_domain.clone();
+    let dns_name = if domain.is_empty() { String::new() } else { svc::dkim_record_name(&selector, &domain) };
+    let dns_value = svc::dkim_txt_value(&public_b64);
+    let mut active = row.into_active_model();
+    active.dkim_private_key_encrypted = Set(state.secrets.encrypt(&private_pem)?);
+    active.dkim_public_key_b64 = Set(public_b64.clone());
+    if active.dkim_selector.as_ref().is_empty() { active.dkim_selector = Set(selector.clone()); }
+    active.updated_at = Set(now());
+    let row = active.update(&state.db).await?;
+    Ok(Json(json!({
+        "selector": selector,
+        "dns_name": dns_name,
+        "dns_value": dns_value,
+        "dkim_public_key_b64": public_b64,
+        "settings": settings_view(&row, None),
+    })))
+}
+
+fn sign_dkim(private_key_pem: &str, selector: &str, domain: &str, from: &str, to: &str, subject: &str, body_text: &str) -> Result<String, ApiError> {
+    let key = RsaPrivateKey::from_pkcs8_pem(private_key_pem)
+        .map_err(|e| ApiError::Internal(format!("dkim key parse failed: {e}")))?;
+    let body_hash = svc::dkim_body_hash_base64(body_text);
+    let signed_headers = "from:to:subject";
+    let dkim_unsigned = svc::dkim_signature_header_value_unsigned(selector, domain, signed_headers, &body_hash);
+    let mut canon = String::new();
+    for (name, value) in [("from", from), ("to", to), ("subject", subject)] {
+        canon.push_str(&svc::dkim_canonicalize_header(name, value));
+        canon.push_str("
+");
+    }
+    canon.push_str(&svc::dkim_canonicalize_header("dkim-signature", &dkim_unsigned));
+    let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new(key);
+    let sig = signer.sign(canon.as_bytes());
+    let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
+    Ok(format!("{dkim_unsigned}{sig_b64}"))
+}{sig_b64}"))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SendEmailBody {
+    pub to: String,
+    pub subject: String,
+    #[serde(default)]
+    pub html: String,
+    #[serde(default)]
+    pub text: String,
+    pub from: Option<String>,
+    pub from_name: Option<String>,
+}
+
+/// POST /projects/{id}/services/email/messages (management send)
+#[instrument(skip_all)]
+#[utoipa::path(post, path = "/projects/{id}/services/email/messages", operation_id = "app_services_send_email", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+pub async fn send_email_management(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SendEmailBody>,
+) -> Result<Json<Value>, ApiError> {
+    let proj = project_for(&auth, &state, &id, Action::Update).await?;
+    let row = require_settings(&state, &proj).await?;
+    ensure_enabled(&row, "email", row.email_enabled)?;
+    send_email_inner(&state, &row, body, true).await
+}
+
+/// POST /app-services/v1/{project_id}/email/send (SDK)
+#[instrument(skip_all)]
+#[utoipa::path(post, path = "/app-services/v1/{project_id}/email/send", operation_id = "app_services_sdk_send_email", tag = "app-services", params(("project_id" = String, Path)), responses((status = 200, body = Object)))]
+pub async fn sdk_send_email(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Json(body): Json<SendEmailBody>,
+) -> Result<Json<Value>, ApiError> {
+    let row = authenticate_service(&state, &project_id, &headers).await?;
+    ensure_enabled(&row, "email", row.email_enabled)?;
+    send_email_inner(&state, &row, body, false).await
+}
+
+async fn send_email_inner(
+    state: &AppState,
+    row: &app_service_settings::Model,
+    body: SendEmailBody,
+    _management: bool,
+) -> Result<Json<Value>, ApiError> {
+    let to = body.to.trim().to_owned();
+    if !svc::looks_like_email(&to) { return Err(refused("to", "invalid email".into())); }
+    if body.subject.trim().is_empty() { return Err(refused("subject", "subject is required".into())); }
+    let from_email = body.from.clone().unwrap_or_else(|| row.from_email.clone());
+    if !svc::looks_like_email(&from_email) { return Err(refused("from", "from email is not configured".into())); }
+    let from_name = body.from_name.clone().unwrap_or_else(|| row.from_name.clone());
+
+    let at = now();
+    let msg_id = new_id();
+    let tracking_token = svc::new_service_token();
+    let tracking_enabled = row.tracking_enabled;
+    let mut message_row = app_email_message::ActiveModel {
+        id: Set(msg_id.clone()),
+        project_id: Set(row.project_id.clone()),
+        to_email: Set(to.clone()),
+        from_email: Set(from_email.clone()),
+        subject: Set(body.subject.clone()),
+        body_html: Set(body.html.clone()),
+        body_text: Set(body.text.clone()),
+        status: Set(svc::EmailStatus::Queued.as_str().to_owned()),
+        provider_message_id: Set(None),
+        tracking_enabled: Set(tracking_enabled),
+        tracking_token: Set(tracking_token.clone()),
+        error: Set(None),
+        created_at: Set(at),
+        updated_at: Set(at),
+    }
+    .insert(&state.db)
+    .await?;
+
+    // Build message
+    let from_mb: Mailbox = if from_name.is_empty() {
+        from_email.parse().map_err(|e| refused("from", format!("invalid from: {e}")))?
+    } else {
+        format!("{} <{}>", from_name, from_email).parse().map_err(|e| refused("from", format!("invalid from: {e}")))?
+    };
+    let to_mb: Mailbox = to.parse().map_err(|e| refused("to", format!("invalid to: {e}")))?;
+    let rfc822_msg_id = format!("<{}.{}@{}>", msg_id, Ulid::new(), row.email_domain.is_empty().then(|| "localhost".to_owned()).unwrap_or_else(|| row.email_domain.clone()));
+
+    let plain_body = if body.text.is_empty() { body.html.clone() } else { body.text.clone() };
+    let html_body = if tracking_enabled && !body.html.is_empty() {
+        // inject open pixel
+        format!("{}<img src="/api/app-services/v1/track/open/{}" width="1" height="1" alt="" />", body.html, tracking_token)
+    } else {
+        body.html.clone()
+    };
+
+    let mut builder = Message::builder()
+        .from(from_mb)
+        .to(to_mb)
+        .subject(body.subject.clone())
+        .date_now();
+
+    // add Message-ID header
+    let built = if !html_body.is_empty() {
+        builder = builder.message_id(Some(rfc822_msg_id.trim_matches(|c| c == '<' || c == '>').to_owned()));
+        builder.multipart(MultiPart::alternative()
+            .singlepart(SinglePart::plain(plain_body.clone()))
+            .singlepart(SinglePart::html(html_body.clone())))
+            .map_err(|e| ApiError::Internal(format!("build email failed: {e}")))?
+    } else {
+        builder = builder.message_id(Some(rfc822_msg_id.trim_matches(|c| c == '<' || c == '>').to_owned()));
+        builder.body(plain_body.clone())
+            .map_err(|e| ApiError::Internal(format!("build email failed: {e}")))?
+    };
+
+    // DKIM signing (best-effort when configured)
+    let mut final_bytes = built.formatted();
+    if !row.dkim_private_key_encrypted.is_empty() && !row.dkim_selector.is_empty() && !row.email_domain.is_empty() {
+        let pem = state.secrets.decrypt(&row.dkim_private_key_encrypted)?;
+        // Sign using the canonicalized body we sent
+        let sign_body = if !html_body.is_empty() { html_body.clone() } else { plain_body.clone() };
+        match sign_dkim(&pem, &row.dkim_selector, &row.email_domain, &from_email, &to, &body.subject, &sign_body) {
+            Ok(sig_header) => {
+                // Prepend DKIM-Signature header to the raw message
+                let mut with_dkim = format!("DKIM-Signature: {}
+", sig_header).into_bytes();
+                with_dkim.extend_from_slice(&final_bytes);
+                final_bytes = with_dkim;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "DKIM signing failed; sending unsigned");
+            }
+        }
+    }
+
+    // Send via SMTP
+    let send_result: Result<String, String> = match svc::EmailProvider::parse(&row.email_provider).unwrap_or(svc::EmailProvider::Smtp) {
+        svc::EmailProvider::Smtp => {
+            send_via_smtp(row, &state, &from_email, &to, &final_bytes).await
+        }
+        svc::EmailProvider::Ses => {
+            // SES: for now attempt SMTP-style send is not possible; return a clear error if not configured.
+            // Minimal SES support: use SES SMTP endpoint is common, but we model it as provider.
+            // If SES creds are configured, we report not-yet-wired in this build to avoid fake success.
+            Err("SES API sending is not configured on this build; use SMTP provider or configure SES SMTP".to_owned())
+        }
+    };
+
+    let (status, err, provider_id) = match send_result {
+        Ok(pid) => (svc::EmailStatus::Sent, None, Some(pid)),
+        Err(e) => (svc::EmailStatus::Failed, Some(e), None),
+    };
+
+    let mut active = message_row.clone().into_active_model();
+    active.status = Set(status.as_str().to_owned());
+    active.error = Set(err.clone());
+    active.provider_message_id = Set(provider_id.clone());
+    active.updated_at = Set(now());
+    message_row = active.update(&state.db).await?;
+
+    // record event
+    let _ = app_email_event::ActiveModel {
+        id: Set(new_id()),
+        project_id: Set(row.project_id.clone()),
+        message_id: Set(message_row.id.clone()),
+        kind: Set(if status == svc::EmailStatus::Sent { svc::EmailEventKind::Sent.as_str() } else { svc::EmailEventKind::Bounced.as_str() }.to_owned()),
+        meta: Set(json!({"provider_message_id": provider_id, "error": err})),
+        created_at: Set(now()),
+    }
+    .insert(&state.db)
+    .await;
+
+    Ok(Json(message_view(&message_row)))
+}
+
+async fn send_via_smtp(
+    row: &app_service_settings::Model,
+    state: &AppState,
+    from: &str,
+    to: &str,
+    raw: &[u8],
+) -> Result<String, String> {
+    if row.smtp_host.is_empty() {
+        return Err("smtp_host is not configured".to_owned());
+    }
+    let mut builder = if row.smtp_use_tls {
+        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&row.smtp_host)
+            .map_err(|e| format!("smtp relay error: {e}"))?
+    } else {
+        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&row.smtp_host)
+    };
+    builder = builder.port(row.smtp_port as u16);
+    if !row.smtp_username.is_empty() {
+        let password = if row.smtp_password_encrypted.is_empty() {
+            String::new()
+        } else {
+            state.secrets.decrypt(&row.smtp_password_encrypted).map_err(|e| format!("smtp password decrypt failed: {e}"))?
+        };
+        builder = builder.credentials(Credentials::new(row.smtp_username.clone(), password));
+    }
+    let mailer = builder.build();
+    let envelope = lettre::address::Envelope::new(
+        Some(from.parse().map_err(|e| format!("invalid from: {e}"))?),
+        vec![to.parse().map_err(|e| format!("invalid to: {e}"))?],
+    ).map_err(|e| format!("envelope error: {e}"))?;
+    let response = mailer.send_raw(&envelope, raw).await.map_err(|e| format!("smtp send failed: {e}"))?;
+    let msg = response.message().next().unwrap_or("ok").to_owned();
+    Ok(msg)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListQuery {
+    pub limit: Option<u64>,
+}
+
+/// GET /projects/{id}/services/email/messages
+#[instrument(skip_all)]
+#[utoipa::path(get, path = "/projects/{id}/services/email/messages", operation_id = "app_services_list_messages", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+pub async fn list_messages(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<ListQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let _proj = project_for(&auth, &state, &id, Action::Read).await?;
+    let limit = q.limit.unwrap_or(100).min(500);
+    let rows = app_email_message::Entity::find()
+        .filter(app_email_message::Column::ProjectId.eq(id))
+        .order_by_desc(app_email_message::Column::CreatedAt)
+        .limit(limit)
+        .all(&state.db)
+        .await?;
+    Ok(Json(json!({"items": rows.iter().map(message_view).collect::<Vec<_>>()})))
+}
+
+/// GET /projects/{id}/services/email/messages/{msg_id}/events
+#[instrument(skip_all)]
+#[utoipa::path(get, path = "/projects/{id}/services/email/messages/{msg_id}/events", operation_id = "app_services_list_message_events", tag = "app-services", params(("id" = String, Path), ("msg_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+pub async fn list_message_events(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((id, msg_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let _proj = project_for(&auth, &state, &id, Action::Read).await?;
+    let rows = app_email_event::Entity::find()
+        .filter(app_email_event::Column::ProjectId.eq(id))
+        .filter(app_email_event::Column::MessageId.eq(msg_id))
+        .order_by_asc(app_email_event::Column::CreatedAt)
+        .all(&state.db)
+        .await?;
+    Ok(Json(json!({"items": rows.iter().map(event_view).collect::<Vec<_>>()})))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RecordEventBody {
+    pub kind: String,
+    pub meta: Option<Value>,
+}
+
+/// POST /projects/{id}/services/email/messages/{msg_id}/events (record bounce/delivery)
+#[instrument(skip_all)]
+#[utoipa::path(post, path = "/projects/{id}/services/email/messages/{msg_id}/events", operation_id = "app_services_record_email_event", tag = "app-services", params(("id" = String, Path), ("msg_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+pub async fn record_email_event(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((id, msg_id)): Path<(String, String)>,
+    Json(body): Json<RecordEventBody>,
+) -> Result<Json<Value>, ApiError> {
+    let _proj = project_for(&auth, &state, &id, Action::Update).await?;
+    let msg = app_email_message::Entity::find_by_id(msg_id.clone())
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("message not found".to_owned()))?;
+    if msg.project_id != id { return Err(ApiError::NotFound("message not found".to_owned())); }
+    let kind = svc::EmailEventKind::parse(body.kind.trim())
+        .ok_or_else(|| refused("kind", "unknown event kind".into()))?;
+    let ev = app_email_event::ActiveModel {
+        id: Set(new_id()),
+        project_id: Set(id.clone()),
+        message_id: Set(msg_id.clone()),
+        kind: Set(kind.as_str().to_owned()),
+        meta: Set(body.meta.unwrap_or_else(|| json!({}))),
+        created_at: Set(now()),
+    }
+    .insert(&state.db)
+    .await?;
+
+    // bounce updates the message record (acceptance)
+    if matches!(kind, svc::EmailEventKind::Bounced | svc::EmailEventKind::Complaint) {
+        let mut active = msg.into_active_model();
+        active.status = Set(svc::EmailStatus::Bounced.as_str().to_owned());
+        active.updated_at = Set(now());
+        active.update(&state.db).await?;
+    } else if matches!(kind, svc::EmailEventKind::Delivered) {
+        let mut active = msg.into_active_model();
+        active.status = Set(svc::EmailStatus::Delivered.as_str().to_owned());
+        active.updated_at = Set(now());
+        active.update(&state.db).await?;
+    }
+
+    Ok(Json(event_view(&ev)))
+}
+
+/// GET /app-services/v1/track/open/{token} (public pixel)
+#[instrument(skip_all)]
+pub async fn track_open(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<Response, ApiError> {
+    record_tracking(&state, &token, svc::EmailEventKind::Opened, json!({})).await;
+    // 1x1 transparent gif
+    let pixel: &[u8] = &[
+        71,73,70,56,57,97,1,0,1,0,128,0,0,0,0,0,255,255,255,33,249,4,1,0,0,0,0,44,0,0,0,0,1,0,1,0,0,2,2,68,1,0,59
+    ];
+    Ok(([(header::CONTENT_TYPE, "image/gif"), (header::CACHE_CONTROL, "no-store")], Bytes::from_static(pixel)).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ClickQuery { pub url: Option<String> }
+
+/// GET /app-services/v1/track/click/{token}?url=...
+#[instrument(skip_all)]
+pub async fn track_click(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    Query(q): Query<ClickQuery>,
+) -> Result<Response, ApiError> {
+    let target = q.url.unwrap_or_else(|| "/".to_owned());
+    // only allow http(s) redirects to avoid open redirect to weird schemes
+    let safe = if target.starts_with("https://") || target.starts_with("http://") { target } else { "/".to_owned() };
+    record_tracking(&state, &token, svc::EmailEventKind::Clicked, json!({"url": safe})).await;
+    Ok((StatusCode::FOUND, [(header::LOCATION, safe)]).into_response())
+}
+
+async fn record_tracking(state: &AppState, token: &str, kind: svc::EmailEventKind, meta: Value) {
+    let Ok(Some(msg)) = app_email_message::Entity::find()
+        .filter(app_email_message::Column::TrackingToken.eq(token.to_owned()))
+        .one(&state.db)
+        .await else { return; };
+    if !msg.tracking_enabled { return; }
+    let _ = app_email_event::ActiveModel {
+        id: Set(new_id()),
+        project_id: Set(msg.project_id.clone()),
+        message_id: Set(msg.id.clone()),
+        kind: Set(kind.as_str().to_owned()),
+        meta: Set(meta),
+        created_at: Set(now()),
+    }
+    .insert(&state.db)
+    .await;
+}
+
+// ---------- KV (SVC-003) ----------
+
+fn kv_entry_view(row: &app_kv_entry::Model) -> Value {
+    json!({
+        "key": row.key,
+        "value": row.value,
+        "expires_at": ts_opt(row.expires_at),
+        "created_at": ts(row.created_at),
+        "updated_at": ts(row.updated_at),
+    })
+}
+
+fn is_expired(row: &app_kv_entry::Model, at: OffsetDateTime) -> bool {
+    row.expires_at.is_some_and(|e| e <= at)
+}
+
+async fn purge_expired_kv(state: &AppState, project_id: &str) {
+    let at = now();
+    // best-effort cleanup
+    let _ = app_kv_entry::Entity::delete_many()
+        .filter(app_kv_entry::Column::ProjectId.eq(project_id.to_owned()))
+        .filter(app_kv_entry::Column::ExpiresAt.lte(at))
+        .exec(&state.db)
+        .await;
+}
+
+#[derive(Debug, Deserialize)]
+pub struct KvPutBody {
+    pub value: String,
+    pub ttl_seconds: Option<i64>,
+}
+
+/// GET /projects/{id}/services/kv (management list)
+#[instrument(skip_all)]
+pub async fn kv_list_management(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let _proj = project_for(&auth, &state, &id, Action::Read).await?;
+    purge_expired_kv(&state, &id).await;
+    let rows = app_kv_entry::Entity::find()
+        .filter(app_kv_entry::Column::ProjectId.eq(id))
+        .order_by_asc(app_kv_entry::Column::Key)
+        .limit(500)
+        .all(&state.db)
+        .await?;
+    Ok(Json(json!({"items": rows.iter().map(kv_entry_view).collect::<Vec<_>>()})))
+}
+
+/// GET /app-services/v1/{project_id}/kv (SDK list)
+#[instrument(skip_all)]
+pub async fn sdk_kv_list(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let row = authenticate_service(&state, &project_id, &headers).await?;
+    ensure_enabled(&row, "kv", row.kv_enabled)?;
+    purge_expired_kv(&state, &project_id).await;
+    let rows = app_kv_entry::Entity::find()
+        .filter(app_kv_entry::Column::ProjectId.eq(project_id))
+        .order_by_asc(app_kv_entry::Column::Key)
+        .limit(500)
+        .all(&state.db)
+        .await?;
+    Ok(Json(json!({"items": rows.iter().map(kv_entry_view).collect::<Vec<_>>()})))
+}
+
+/// GET /app-services/v1/{project_id}/kv/{key}
+#[instrument(skip_all)]
+pub async fn sdk_kv_get(
+    State(state): State<AppState>,
+    Path((project_id, key)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let row = authenticate_service(&state, &project_id, &headers).await?;
+    ensure_enabled(&row, "kv", row.kv_enabled)?;
+    let found = app_kv_entry::Entity::find()
+        .filter(app_kv_entry::Column::ProjectId.eq(project_id.clone()))
+        .filter(app_kv_entry::Column::Key.eq(key.clone()))
+        .one(&state.db)
+        .await?;
+    let Some(entry) = found else { return Err(ApiError::NotFound("key not found".to_owned())); };
+    if is_expired(&entry, now()) {
+        let _ = entry.delete(&state.db).await;
+        return Err(ApiError::NotFound("key not found".to_owned()));
+    }
+    Ok(Json(kv_entry_view(&entry)))
+}
+
+/// PUT /app-services/v1/{project_id}/kv/{key}
+#[instrument(skip_all)]
+pub async fn sdk_kv_put(
+    State(state): State<AppState>,
+    Path((project_id, key)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<KvPutBody>,
+) -> Result<Json<Value>, ApiError> {
+    let row = authenticate_service(&state, &project_id, &headers).await?;
+    ensure_enabled(&row, "kv", row.kv_enabled)?;
+    if !svc::valid_key_name(&key) { return Err(refused("key", "invalid key".into())); }
+    let value_bytes = body.value.as_bytes().len() as i64;
+    if value_bytes > svc::MAX_KV_VALUE_BYTES {
+        return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("kv value")));
+    }
+    let at = now();
+    let expires_at = body.ttl_seconds.map(|s| at + Duration::seconds(s.max(1)));
+    let existing = app_kv_entry::Entity::find()
+        .filter(app_kv_entry::Column::ProjectId.eq(project_id.clone()))
+        .filter(app_kv_entry::Column::Key.eq(key.clone()))
+        .one(&state.db)
+        .await?;
+    let old_size = existing.as_ref().map(|e| e.value.as_bytes().len() as i64).unwrap_or(0);
+    let new_used = row.kv_used_bytes - old_size + value_bytes;
+    if new_used > row.kv_quota_bytes {
+        return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("kv")));
+    }
+    // no partial write: only persist after quota passes
+    let saved = if let Some(existing) = existing {
+        let mut active = existing.into_active_model();
+        active.value = Set(body.value.clone());
+        active.expires_at = Set(expires_at);
+        active.updated_at = Set(at);
+        active.update(&state.db).await?
+    } else {
+        app_kv_entry::ActiveModel {
+            id: Set(new_id()),
+            project_id: Set(project_id.clone()),
+            key: Set(key.clone()),
+            value: Set(body.value.clone()),
+            expires_at: Set(expires_at),
+            created_at: Set(at),
+            updated_at: Set(at),
+        }
+        .insert(&state.db)
+        .await?
+    };
+    // update usage
+    let mut settings_active = row.into_active_model();
+    settings_active.kv_used_bytes = Set(new_used.max(0));
+    settings_active.updated_at = Set(at);
+    settings_active.update(&state.db).await?;
+    Ok(Json(kv_entry_view(&saved)))
+}
+
+/// DELETE /app-services/v1/{project_id}/kv/{key}
+#[instrument(skip_all)]
+pub async fn sdk_kv_delete(
+    State(state): State<AppState>,
+    Path((project_id, key)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let row = authenticate_service(&state, &project_id, &headers).await?;
+    ensure_enabled(&row, "kv", row.kv_enabled)?;
+    let found = app_kv_entry::Entity::find()
+        .filter(app_kv_entry::Column::ProjectId.eq(project_id.clone()))
+        .filter(app_kv_entry::Column::Key.eq(key.clone()))
+        .one(&state.db)
+        .await?;
+    if let Some(entry) = found {
+        let freed = entry.value.as_bytes().len() as i64;
+        entry.delete(&state.db).await?;
+        let mut settings_active = row.into_active_model();
+        settings_active.kv_used_bytes = Set((settings_active.kv_used_bytes.as_ref() - freed).max(0));
+        settings_active.updated_at = Set(now());
+        settings_active.update(&state.db).await?;
+    }
+    Ok(Json(json!({"deleted": true})))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct KvIncrBody { pub by: Option<i64> }
+
+/// POST /app-services/v1/{project_id}/kv/{key}/incr
+#[instrument(skip_all)]
+pub async fn sdk_kv_incr(
+    State(state): State<AppState>,
+    Path((project_id, key)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<KvIncrBody>,
+) -> Result<Json<Value>, ApiError> {
+    let row = authenticate_service(&state, &project_id, &headers).await?;
+    ensure_enabled(&row, "kv", row.kv_enabled)?;
+    if !svc::valid_key_name(&key) { return Err(refused("key", "invalid key".into())); }
+    let by = body.by.unwrap_or(1);
+    let at = now();
+    // transaction for atomicity
+    let txn = state.db.begin().await?;
+    let found = app_kv_entry::Entity::find()
+        .filter(app_kv_entry::Column::ProjectId.eq(project_id.clone()))
+        .filter(app_kv_entry::Column::Key.eq(key.clone()))
+        .one(&txn)
+        .await?;
+    let (current, existing) = match found {
+        Some(e) if !is_expired(&e, at) => {
+            let v = e.value.parse::<i64>().unwrap_or(0);
+            (v, Some(e))
+        }
+        Some(e) => { let _ = e.clone().delete(&txn).await; (0i64, None) }
+        None => (0i64, None),
+    };
+    let new_val = current.saturating_add(by);
+    let value_str = new_val.to_string();
+    let value_bytes = value_str.as_bytes().len() as i64;
+    let old_size = existing.as_ref().map(|e| e.value.as_bytes().len() as i64).unwrap_or(0);
+    let new_used = row.kv_used_bytes - old_size + value_bytes;
+    if new_used > row.kv_quota_bytes {
+        return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("kv")));
+    }
+    let saved = if let Some(e) = existing {
+        let mut a = e.into_active_model();
+        a.value = Set(value_str);
+        a.updated_at = Set(at);
+        a.update(&txn).await?
+    } else {
+        app_kv_entry::ActiveModel {
+            id: Set(new_id()), project_id: Set(project_id.clone()), key: Set(key.clone()),
+            value: Set(value_str), expires_at: Set(None), created_at: Set(at), updated_at: Set(at),
+        }.insert(&txn).await?
+    };
+    let mut settings_active = row.into_active_model();
+    settings_active.kv_used_bytes = Set(new_used.max(0));
+    settings_active.updated_at = Set(at);
+    settings_active.update(&txn).await?;
+    txn.commit().await?;
+    Ok(Json(json!({"key": saved.key, "value": saved.value.parse::<i64>().unwrap_or(0)})))
+}
+
+// ---------- Blob (SVC-004) ----------
+
+fn blob_view(row: &app_blob_object::Model) -> Value {
+    json!({
+        "key": row.key,
+        "content_type": row.content_type,
+        "size_bytes": row.size_bytes,
+        "created_at": ts(row.created_at),
+        "updated_at": ts(row.updated_at),
+    })
+}
+
+fn blob_storage_key(row: &app_service_settings::Model, key: &str) -> String {
+    let prefix = row.blob_prefix.trim_matches('/');
+    if prefix.is_empty() {
+        format!("projects/{}/blobs/{}", row.project_id, key.trim_start_matches('/'))
+    } else {
+        format!("{}/projects/{}/blobs/{}", prefix, row.project_id, key.trim_start_matches('/'))
+    }
+}
+
+async fn build_s3(state: &AppState, row: &app_service_settings::Model) -> Result<oxploy_infra::s3::S3Service, ApiError> {
+    if row.blob_bucket.is_empty() {
+        return Err(ApiError::BadRequest("blob bucket is not configured".to_owned()));
+    }
+    let secret = if row.blob_secret_key_encrypted.is_empty() {
+        String::new()
+    } else {
+        state.secrets.decrypt(&row.blob_secret_key_encrypted)?
+    };
+    let endpoint = if row.blob_endpoint.is_empty() { None } else { Some(row.blob_endpoint.as_str()) };
+    oxploy_infra::s3::S3Service::new(endpoint, &row.blob_region, &row.blob_bucket, &row.blob_access_key_id, &secret)
+        .await
+        .map_err(|e| ApiError::Internal(format!("s3 client error: {e}")))
+}
+
+/// GET /projects/{id}/services/blob (management list)
+#[instrument(skip_all)]
+pub async fn blob_list_management(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let _proj = project_for(&auth, &state, &id, Action::Read).await?;
+    let rows = app_blob_object::Entity::find()
+        .filter(app_blob_object::Column::ProjectId.eq(id))
+        .order_by_asc(app_blob_object::Column::Key)
+        .limit(500)
+        .all(&state.db)
+        .await?;
+    Ok(Json(json!({"items": rows.iter().map(blob_view).collect::<Vec<_>>()})))
+}
+
+/// GET /app-services/v1/{project_id}/blob
+#[instrument(skip_all)]
+pub async fn sdk_blob_list(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let row = authenticate_service(&state, &project_id, &headers).await?;
+    ensure_enabled(&row, "blob", row.blob_enabled)?;
+    let rows = app_blob_object::Entity::find()
+        .filter(app_blob_object::Column::ProjectId.eq(project_id))
+        .order_by_asc(app_blob_object::Column::Key)
+        .limit(500)
+        .all(&state.db)
+        .await?;
+    Ok(Json(json!({"items": rows.iter().map(blob_view).collect::<Vec<_>>()})))
+}
+
+/// PUT /app-services/v1/{project_id}/blob/{key}
+#[instrument(skip_all)]
+pub async fn sdk_blob_put(
+    State(state): State<AppState>,
+    Path((project_id, key)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let row = authenticate_service(&state, &project_id, &headers).await?;
+    ensure_enabled(&row, "blob", row.blob_enabled)?;
+    if !svc::valid_key_name(&key) { return Err(refused("key", "invalid key".into())); }
+    let size = body.len() as i64;
+    if size > svc::MAX_BLOB_BYTES {
+        return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("blob object")));
+    }
+    let existing = app_blob_object::Entity::find()
+        .filter(app_blob_object::Column::ProjectId.eq(project_id.clone()))
+        .filter(app_blob_object::Column::Key.eq(key.clone()))
+        .one(&state.db)
+        .await?;
+    let old_size = existing.as_ref().map(|e| e.size_bytes).unwrap_or(0);
+    let new_used = row.blob_used_bytes - old_size + size;
+    if new_used > row.blob_quota_bytes {
+        return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("blob")));
+    }
+    let storage_key = blob_storage_key(&row, &key);
+    let s3 = build_s3(&state, &row).await?;
+    s3.put_object(&storage_key, &body).await
+        .map_err(|e| ApiError::Internal(format!("blob put failed: {e}")))?;
+    let at = now();
+    let content_type = headers.get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let saved = if let Some(existing) = existing {
+        let mut a = existing.into_active_model();
+        a.content_type = Set(content_type);
+        a.size_bytes = Set(size);
+        a.storage_key = Set(storage_key);
+        a.updated_at = Set(at);
+        a.update(&state.db).await?
+    } else {
+        app_blob_object::ActiveModel {
+            id: Set(new_id()), project_id: Set(project_id.clone()), key: Set(key.clone()),
+            content_type: Set(content_type), size_bytes: Set(size), storage_key: Set(storage_key),
+            created_at: Set(at), updated_at: Set(at),
+        }.insert(&state.db).await?
+    };
+    let mut settings_active = row.into_active_model();
+    settings_active.blob_used_bytes = Set(new_used.max(0));
+    settings_active.updated_at = Set(at);
+    settings_active.update(&state.db).await?;
+    Ok(Json(blob_view(&saved)))
+}
+
+/// GET /app-services/v1/{project_id}/blob/{key}
+#[instrument(skip_all)]
+pub async fn sdk_blob_get(
+    State(state): State<AppState>,
+    Path((project_id, key)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let row = authenticate_service(&state, &project_id, &headers).await?;
+    ensure_enabled(&row, "blob", row.blob_enabled)?;
+    let found = app_blob_object::Entity::find()
+        .filter(app_blob_object::Column::ProjectId.eq(project_id.clone()))
+        .filter(app_blob_object::Column::Key.eq(key.clone()))
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("blob not found".to_owned()))?;
+    let s3 = build_s3(&state, &row).await?;
+    let data = s3.get_object(&found.storage_key).await
+        .map_err(|e| ApiError::Internal(format!("blob get failed: {e}")))?;
+    Ok(([(header::CONTENT_TYPE, found.content_type.clone())], Bytes::from(data)).into_response())
+}
+
+/// DELETE /app-services/v1/{project_id}/blob/{key}
+#[instrument(skip_all)]
+pub async fn sdk_blob_delete(
+    State(state): State<AppState>,
+    Path((project_id, key)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let row = authenticate_service(&state, &project_id, &headers).await?;
+    ensure_enabled(&row, "blob", row.blob_enabled)?;
+    let found = app_blob_object::Entity::find()
+        .filter(app_blob_object::Column::ProjectId.eq(project_id.clone()))
+        .filter(app_blob_object::Column::Key.eq(key.clone()))
+        .one(&state.db)
+        .await?;
+    if let Some(obj) = found {
+        let s3 = build_s3(&state, &row).await?;
+        s3.delete_object(&obj.storage_key).await
+            .map_err(|e| ApiError::Internal(format!("blob delete failed: {e}")))?;
+        let freed = obj.size_bytes;
+        obj.delete(&state.db).await?;
+        let mut settings_active = row.into_active_model();
+        settings_active.blob_used_bytes = Set((settings_active.blob_used_bytes.as_ref() - freed).max(0));
+        settings_active.updated_at = Set(now());
+        settings_active.update(&state.db).await?;
+    }
+    Ok(Json(json!({"deleted": true})))
+}
+
+// ---------- Feature flags (SVC-005) ----------
+
+fn flag_view(row: &app_feature_flag::Model) -> Value {
+    json!({
+        "id": row.id,
+        "project_id": row.project_id,
+        "environment": row.environment,
+        "key": row.key,
+        "kind": row.kind,
+        "enabled": row.enabled,
+        "percentage": row.percentage,
+        "description": row.description,
+        "created_at": ts(row.created_at),
+        "updated_at": ts(row.updated_at),
+    })
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FlagBody {
+    pub key: String,
+    pub environment: Option<String>,
+    pub kind: Option<String>,
+    pub enabled: Option<bool>,
+    pub percentage: Option<i32>,
+    pub description: Option<String>,
+}
+
+/// GET /projects/{id}/services/flags
+#[instrument(skip_all)]
+pub async fn list_flags(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let _proj = project_for(&auth, &state, &id, Action::Read).await?;
+    let mut find = app_feature_flag::Entity::find()
+        .filter(app_feature_flag::Column::ProjectId.eq(id));
+    if let Some(env) = q.get("environment") { find = find.filter(app_feature_flag::Column::Environment.eq(env.clone())); }
+    let rows = find.order_by_asc(app_feature_flag::Column::Key).all(&state.db).await?;
+    Ok(Json(json!({"items": rows.iter().map(flag_view).collect::<Vec<_>>()})))
+}
+
+/// POST /projects/{id}/services/flags
+#[instrument(skip_all)]
+pub async fn create_flag(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<FlagBody>,
+) -> Result<Json<Value>, ApiError> {
+    let proj = project_for(&auth, &state, &id, Action::Update).await?;
+    let key = body.key.trim().to_owned();
+    if !svc::valid_flag_key(&key) { return Err(refused("key", "invalid flag key".into())); }
+    let environment = body.environment.unwrap_or_else(|| "production".to_owned());
+    if !svc::valid_env_name(&environment) { return Err(refused("environment", "invalid environment".into())); }
+    let kind = svc::FlagKind::parse(body.kind.as_deref().unwrap_or("boolean"))
+        .ok_or_else(|| refused("kind", "must be boolean or percentage".into()))?;
+    let percentage = svc::clamp_percentage(body.percentage.unwrap_or(0));
+    let at = now();
+    let row = app_feature_flag::ActiveModel {
+        id: Set(new_id()),
+        project_id: Set(proj.project_id.clone()),
+        environment: Set(environment),
+        key: Set(key),
+        kind: Set(kind.as_str().to_owned()),
+        enabled: Set(body.enabled.unwrap_or(false)),
+        percentage: Set(percentage),
+        description: Set(body.description.unwrap_or_default()),
+        created_at: Set(at),
+        updated_at: Set(at),
+    }
+    .insert(&state.db)
+    .await?;
+    Ok(Json(flag_view(&row)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FlagPatchBody {
+    pub enabled: Option<bool>,
+    pub percentage: Option<i32>,
+    pub description: Option<String>,
+    pub kind: Option<String>,
+}
+
+/// PATCH /projects/{id}/services/flags/{flag_id}
+#[instrument(skip_all)]
+pub async fn update_flag(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((id, flag_id)): Path<(String, String)>,
+    Json(body): Json<FlagPatchBody>,
+) -> Result<Json<Value>, ApiError> {
+    let _proj = project_for(&auth, &state, &id, Action::Update).await?;
+    let row = app_feature_flag::Entity::find_by_id(flag_id.clone())
+        .one(&state.db).await?
+        .ok_or_else(|| ApiError::NotFound("flag not found".to_owned()))?;
+    if row.project_id != id { return Err(ApiError::NotFound("flag not found".to_owned())); }
+    let mut active = row.into_active_model();
+    if let Some(v) = body.enabled { active.enabled = Set(v); }
+    if let Some(v) = body.percentage { active.percentage = Set(svc::clamp_percentage(v)); }
+    if let Some(v) = body.description { active.description = Set(v); }
+    if let Some(v) = body.kind {
+        let kind = svc::FlagKind::parse(&v).ok_or_else(|| refused("kind", "must be boolean or percentage".into()))?;
+        active.kind = Set(kind.as_str().to_owned());
+    }
+    active.updated_at = Set(now());
+    let row = active.update(&state.db).await?;
+    Ok(Json(flag_view(&row)))
+}
+
+/// DELETE /projects/{id}/services/flags/{flag_id}
+#[instrument(skip_all)]
+pub async fn delete_flag(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((id, flag_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let _proj = project_for(&auth, &state, &id, Action::Delete).await?;
+    let row = app_feature_flag::Entity::find_by_id(flag_id.clone())
+        .one(&state.db).await?
+        .ok_or_else(|| ApiError::NotFound("flag not found".to_owned()))?;
+    if row.project_id != id { return Err(ApiError::NotFound("flag not found".to_owned())); }
+    row.delete(&state.db).await?;
+    Ok(Json(json!({"deleted": true})))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SnapshotQuery {
+    pub environment: Option<String>,
+    pub subject: Option<String>,
+}
+
+/// GET /app-services/v1/{project_id}/flags (SDK snapshot + evaluation)
+#[instrument(skip_all)]
+pub async fn sdk_flags_snapshot(
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<SnapshotQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let row = authenticate_service(&state, &project_id, &headers).await?;
+    if !row.enabled { return Err(ApiError::Forbidden("app services are not enabled for this project".to_owned())); }
+    let env = q.environment.unwrap_or_else(|| "production".to_owned());
+    let rows = app_feature_flag::Entity::find()
+        .filter(app_feature_flag::Column::ProjectId.eq(project_id.clone()))
+        .filter(app_feature_flag::Column::Environment.eq(env.clone()))
+        .order_by_asc(app_feature_flag::Column::Key)
+        .all(&state.db)
+        .await?;
+    let flags: Vec<svc::FlagSnapshot> = rows.iter().map(|r| svc::FlagSnapshot {
+        key: r.key.clone(), kind: r.kind.clone(), enabled: r.enabled, percentage: r.percentage,
+    }).collect();
+    let subject = q.subject.unwrap_or_default();
+    let evaluated = if subject.is_empty() { BTreeMap::new() } else { svc::evaluate_snapshot(&flags, &subject) };
+    // exposure events into P23 (best-effort) when a subject is present
+    if !subject.is_empty() {
+        record_flag_exposures(&state, &project_id, &env, &subject, &evaluated).await;
+    }
+    Ok(Json(json!({
+        "environment": env,
+        "flags": rows.iter().map(flag_view).collect::<Vec<_>>(),
+        "evaluated": evaluated,
+    })))
+}
+
+async fn record_flag_exposures(
+    state: &AppState,
+    project_id: &str,
+    environment: &str,
+    subject: &str,
+    evaluated: &BTreeMap<String, bool>,
+) {
+    // Insert exposure into P23 analytics_event when observability settings exist.
+    let Ok(Some(obs)) = oxploy_infra::db::entities::obs_settings::Entity::find()
+        .filter(oxploy_infra::db::entities::obs_settings::Column::ProjectId.eq(project_id.to_owned()))
+        .one(&state.db)
+        .await else { return; };
+    if !obs.enabled || !obs.analytics_enabled { return; }
+    let at = now();
+    for (key, value) in evaluated {
+        let _ = oxploy_infra::db::entities::analytics_event::ActiveModel {
+            id: Set(new_id()),
+            settings_id: Set(obs.id.clone()),
+            project_id: Set(project_id.to_owned()),
+            kind: Set("custom".to_owned()),
+            visitor_hash: Set(svc::sha256_hex(subject)),
+            session_hash: Set(None),
+            ip_hash: Set(None),
+            page_path: Set(None),
+            page_url: Set(None),
+            referrer_host: Set(None),
+            source: Set("sdk".to_owned()),
+            medium: Set(Some("feature-flag".to_owned())),
+            campaign: Set(None),
+            event_name: Set(Some(format!("flag:{key}"))),
+            browser: Set(String::new()),
+            os: Set(String::new()),
+            device: Set(String::new()),
+            is_bot: Set(false),
+            metrics: Set(json!({})),
+            properties: Set(json!({"flag": key, "value": value, "environment": environment, "subject_hash": svc::sha256_hex(subject)})),
+            created_at: Set(at),
+        }
+        .insert(&state.db)
+        .await;
+    }
+}

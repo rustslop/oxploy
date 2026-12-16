@@ -134,7 +134,10 @@ pub mod step_up;
 pub mod steps;
 pub mod task_history;
 pub mod telemetry_provider;
+pub mod flags_sdk;
+pub mod kv_blob;
 pub mod template_bundled_deploy;
+pub mod transactional_email;
 pub mod template_coolify_uptime_kuma;
 pub mod traefik_discovery;
 pub mod traffic_trusted_proxies;
@@ -1080,6 +1083,21 @@ pub fn all() -> Vec<Scenario> {
             log_search::run,
         ),
         Scenario::runnable(
+            "transactional_email",
+            "A message reaches a test SMTP sink with DKIM signature, tracking gated, and a bounce updates the record",
+            transactional_email::run,
+        ),
+        Scenario::runnable(
+            "kv_blob",
+            "Project token isolation for KV/blob, TTL expiry, quota 413 with no partial write, atomic increment",
+            kv_blob::run,
+        ),
+        Scenario::runnable(
+            "flags_sdk",
+            "Flag change reaches client on poll, percentage rollout stable per user, SDK works end-to-end",
+            flags_sdk::run,
+        ),
+        Scenario::runnable(
             "uptime_status_page",
             "A down monitor alarms and shows as an outage on the public page, recovery resolves both, and a late cron alerts then resolves on check-in",
             uptime_status_page::run,
@@ -1313,6 +1331,9 @@ mod tests {
         expected.push("web_analytics");
         expected.push("session_replay");
         expected.push("log_search");
+        expected.push("transactional_email");
+        expected.push("kv_blob");
+        expected.push("flags_sdk");
         expected.push("uptime_status_page");
         assert_eq!(names, expected);
         for scenario in &all {

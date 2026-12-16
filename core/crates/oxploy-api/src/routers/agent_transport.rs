@@ -393,7 +393,7 @@ pub async fn rotate_all_tokens(
 /// Authenticated with the token of its server (Authorization: Bearer), the
 /// same token metrics pushes use. A revoked or rotated token cannot dial:
 /// the hash on the row no longer matches.
-#[instrument(skip_all, fields(server_id = %query.server_id))]
+#[instrument(skip_all, fields(server_id = %query.server_id.as_deref().unwrap_or("?")))]
 #[utoipa::path(
     get,
     path = "/agent-transport/connect",

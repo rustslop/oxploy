@@ -163,12 +163,14 @@ pub fn screenshot_relative_path(deployment_id: &str) -> String {
     format!("screenshots/{deployment_id}.png")
 }
 
+/// The eight-byte signature every PNG file starts with.
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
 fn png_bytes(text: &str) -> Result<Vec<u8>, String> {
     let joined: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(&joined)
         .map_err(|e| format!("the screenshot was not base64: {e}"))?;
-    const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
     if !bytes.starts_with(&PNG_SIGNATURE) {
         return Err("the screenshot output was not a PNG".to_owned());
     }

@@ -984,7 +984,7 @@ pub async fn export_all(
         );
     }
     for m in project::Entity::find().all(db).await? {
-        if org_filter.is_some_and(|want| want != m.organization_id) {
+        if org_filter.as_ref().is_some_and(|want| want != &m.organization_id) {
             continue;
         }
         let mut f = fields();
@@ -1079,25 +1079,25 @@ pub async fn export_all(
         }
     }
     for m in server::Entity::find().all(db).await? {
-        if org_filter.is_some_and(|want| want != m.organization_id) {
+        if org_filter.as_ref().is_some_and(|want| want != &m.organization_id) {
             continue;
         }
         push(&mut out, export_entry(db, "server", &m.server_id).await?);
     }
     for m in registry::Entity::find().all(db).await? {
-        if org_filter.is_some_and(|want| want != m.organization_id) {
+        if org_filter.as_ref().is_some_and(|want| want != &m.organization_id) {
             continue;
         }
         push(&mut out, export_entry(db, "registry", &m.registry_id).await?);
     }
     for m in destination::Entity::find().all(db).await? {
-        if org_filter.is_some_and(|want| want != m.organization_id) {
+        if org_filter.as_ref().is_some_and(|want| want != &m.organization_id) {
             continue;
         }
         push(&mut out, export_entry(db, "destination", &m.destination_id).await?);
     }
     for m in ssh_key::Entity::find().all(db).await? {
-        if org_filter.is_some_and(|want| want != m.organization_id) {
+        if org_filter.as_ref().is_some_and(|want| want != &m.organization_id) {
             continue;
         }
         push(&mut out, export_entry(db, "ssh_key", &m.ssh_key_id).await?);
@@ -1106,7 +1106,10 @@ pub async fn export_all(
         push(&mut out, export_entry(db, "backup", &m.backup_id).await?);
     }
     for m in schedule::Entity::find().all(db).await? {
-        if org_filter.is_some_and(|want| m.organization_id.as_deref() != Some(want.as_str())) {
+        if org_filter
+            .as_ref()
+            .is_some_and(|want| m.organization_id.as_deref() != Some(want.as_str()))
+        {
             continue;
         }
         push(&mut out, export_entry(db, "schedule", &m.schedule_id).await?);
@@ -1115,13 +1118,13 @@ pub async fn export_all(
         push(&mut out, export_entry(db, "domain", &m.domain_id).await?);
     }
     for m in custom_role::Entity::find().all(db).await? {
-        if org_filter.is_some_and(|want| want != m.organization_id) {
+        if org_filter.as_ref().is_some_and(|want| want != &m.organization_id) {
             continue;
         }
         push(&mut out, export_entry(db, "custom_role", &m.id).await?);
     }
     for m in tag::Entity::find().all(db).await? {
-        if org_filter.is_some_and(|want| want != m.organization_id) {
+        if org_filter.as_ref().is_some_and(|want| want != &m.organization_id) {
             continue;
         }
         push(&mut out, export_entry(db, "tag", &m.tag_id).await?);

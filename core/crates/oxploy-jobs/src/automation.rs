@@ -567,7 +567,7 @@ async fn run_step(
                                     job_ids,
                                     run_id: None,
                                     output: Some(outputs.join("\n")),
-                                    error: Some(&e.to_string()),
+                                    error: Some(e.to_string()),
                                 };
                             }
                         }
@@ -658,7 +658,7 @@ async fn run_step(
                             job_ids: vec![job_id],
                             run_id: None,
                             output: None,
-                            error: Some(&e.to_string()),
+                            error: Some(e.to_string()),
                         }
                     }
                 },
@@ -830,22 +830,23 @@ pub async fn run_procedure(
             )));
         }
         let outcomes = futures::future::join_all(pending).await;
-        let failed = outcomes.iter().find(|o| o.status != "done");
+        let failed = outcomes.iter().find(|o| o.status != "done").map(|o| {
+            (o.label.clone(), o.error.clone().unwrap_or_else(|| "step failed".to_owned()))
+        });
         let all_output: String = outcomes
             .iter()
             .filter_map(|o| o.output.as_ref().map(|text| format!("{}: {text}", o.label)))
             .collect::<Vec<_>>()
             .join("\n");
         let cancelled = outcomes.iter().any(|o| o.status == "cancelled") || cancel.is_stopped();
-        if let Some(bad) = failed {
-            let error = bad.error.clone().unwrap_or_else(|| "step failed".into());
+        if let Some((bad_label, error)) = failed {
             stage_results.push(outcomes);
             set_run_status(
                 db,
                 &run_id,
                 if cancelled { "cancelled" } else { "failed" },
                 Some(&all_output),
-                Some(&format!("stage {} step '{}' failed: {error}", stage_index + 1, bad.label)),
+                Some(&format!("stage {} step '{}' failed: {error}", stage_index + 1, bad_label)),
                 Some(serde_json::to_value(&stage_results).unwrap_or_default()),
             )
             .await;
@@ -855,7 +856,7 @@ pub async fn run_procedure(
             return Err(JobError::Other(format!(
                 "stage {} step '{}' failed: {error}",
                 stage_index + 1,
-                bad.label
+                bad_label
             )));
         }
         stage_results.push(outcomes);

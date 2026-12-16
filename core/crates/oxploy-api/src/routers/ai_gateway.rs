@@ -7,11 +7,11 @@
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::ai_gateway as svc;
@@ -32,7 +32,15 @@ pub struct ProviderResponse {
 
 impl From<oxploy_infra::db::entities::ai_gateway_provider::Model> for ProviderResponse {
     fn from(m: oxploy_infra::db::entities::ai_gateway_provider::Model) -> Self {
-        Self { id: m.id, project_id: m.project_id, name: m.name, kind: m.kind, api_base_url: m.api_base_url, default_model: m.default_model, is_enabled: m.is_enabled }
+        Self {
+            id: m.id,
+            project_id: m.project_id,
+            name: m.name,
+            kind: m.kind,
+            api_base_url: m.api_base_url,
+            default_model: m.default_model,
+            is_enabled: m.is_enabled,
+        }
     }
 }
 
@@ -73,7 +81,17 @@ pub struct CreatedKeyResponse {
 
 impl From<oxploy_infra::db::entities::ai_gateway_key::Model> for KeyResponse {
     fn from(m: oxploy_infra::db::entities::ai_gateway_key::Model) -> Self {
-        Self { id: m.id, project_id: m.project_id, name: m.name, key_prefix: m.key_prefix, budget_cents: m.budget_cents, spent_cents: m.spent_cents, rate_limit_per_minute: m.rate_limit_per_minute, prompt_logging: m.prompt_logging, is_enabled: m.is_enabled }
+        Self {
+            id: m.id,
+            project_id: m.project_id,
+            name: m.name,
+            key_prefix: m.key_prefix,
+            budget_cents: m.budget_cents,
+            spent_cents: m.spent_cents,
+            rate_limit_per_minute: m.rate_limit_per_minute,
+            prompt_logging: m.prompt_logging,
+            is_enabled: m.is_enabled,
+        }
     }
 }
 
@@ -118,7 +136,10 @@ fn decrypt_secret(state: &AppState, stored: &str) -> Result<String, ApiError> {
     crate::crypto::decrypt_value(key, stored).map_err(ApiError::from)
 }
 
-async fn ensure_project(state: &AppState, project_id: &str) -> Result<oxploy_infra::db::entities::project::Model, ApiError> {
+async fn ensure_project(
+    state: &AppState,
+    project_id: &str,
+) -> Result<oxploy_infra::db::entities::project::Model, ApiError> {
     oxploy_infra::db::services::core::find_project_by_id(&state.db, project_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("Project {project_id} not found")))
@@ -137,14 +158,28 @@ pub async fn create_provider(
     body.validate()?;
     let project = ensure_project(&state, &project_id).await?;
     let encrypted = encrypt_secret(&state, &body.api_key)?;
-    let model = svc::create_provider(&state.db, project.project_id.clone(), project.organization_id.clone(), body.name, body.kind.unwrap_or_else(|| "openai_compatible".to_owned()), body.api_base_url, encrypted, body.default_model.unwrap_or_default()).await?;
+    let model = svc::create_provider(
+        &state.db,
+        project.project_id.clone(),
+        project.organization_id.clone(),
+        body.name,
+        body.kind.unwrap_or_else(|| "openai_compatible".to_owned()),
+        body.api_base_url,
+        encrypted,
+        body.default_model.unwrap_or_default(),
+    )
+    .await?;
     Ok(Json(ProviderResponse::from(model)))
 }
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-gateway/providers", operation_id = "ai_gateway_list_providers", tag = "ai-gateway", params(("id" = String, Path)), responses((status = 200, body = Vec<ProviderResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 /// List providers.
-pub async fn list_providers(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>) -> Result<Json<Vec<ProviderResponse>>, ApiError> {
+pub async fn list_providers(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Vec<ProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     ensure_project(&state, &project_id).await?;
     let items = svc::list_providers(&state.db, &project_id).await?;
@@ -154,11 +189,19 @@ pub async fn list_providers(auth: AuthUser, State(state): State<AppState>, Path(
 #[instrument(skip_all)]
 #[utoipa::path(delete, path = "/projects/{id}/ai-gateway/providers/{provider_id}", operation_id = "ai_gateway_delete_provider", tag = "ai-gateway", params(("id" = String, Path), ("provider_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 /// Delete provider.
-pub async fn delete_provider(auth: AuthUser, State(state): State<AppState>, Path((project_id, provider_id)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
+pub async fn delete_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((project_id, provider_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Settings)?;
     ensure_project(&state, &project_id).await?;
-    let Some(existing) = svc::find_provider(&state.db, &provider_id).await? else { return Err(ApiError::NotFound("Provider not found".into())); };
-    if existing.project_id != project_id { return Err(ApiError::NotFound("Provider not found".into())); }
+    let Some(existing) = svc::find_provider(&state.db, &provider_id).await? else {
+        return Err(ApiError::NotFound("Provider not found".into()));
+    };
+    if existing.project_id != project_id {
+        return Err(ApiError::NotFound("Provider not found".into()));
+    }
     svc::delete_provider(&state.db, &provider_id).await?;
     Ok(Json(serde_json::json!({"deleted": true})))
 }
@@ -166,18 +209,36 @@ pub async fn delete_provider(auth: AuthUser, State(state): State<AppState>, Path
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-gateway/keys", operation_id = "ai_gateway_create_key", tag = "ai-gateway", params(("id" = String, Path)), request_body = CreateKeyRequest, responses((status = 200, body = CreatedKeyResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 /// Create key.
-pub async fn create_key(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>, Json(body): Json<CreateKeyRequest>) -> Result<Json<CreatedKeyResponse>, ApiError> {
+pub async fn create_key(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<CreateKeyRequest>,
+) -> Result<Json<CreatedKeyResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Settings)?;
     body.validate()?;
     let project = ensure_project(&state, &project_id).await?;
-    let (model, secret) = svc::create_key(&state.db, project.project_id.clone(), project.organization_id.clone(), body.name, body.budget_cents, body.rate_limit_per_minute.unwrap_or(60), body.prompt_logging.unwrap_or(false)).await?;
+    let (model, secret) = svc::create_key(
+        &state.db,
+        project.project_id.clone(),
+        project.organization_id.clone(),
+        body.name,
+        body.budget_cents,
+        body.rate_limit_per_minute.unwrap_or(60),
+        body.prompt_logging.unwrap_or(false),
+    )
+    .await?;
     Ok(Json(CreatedKeyResponse { key: KeyResponse::from(model), secret }))
 }
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-gateway/keys", operation_id = "ai_gateway_list_keys", tag = "ai-gateway", params(("id" = String, Path)), responses((status = 200, body = Vec<KeyResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 /// List keys.
-pub async fn list_keys(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>) -> Result<Json<Vec<KeyResponse>>, ApiError> {
+pub async fn list_keys(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Vec<KeyResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     ensure_project(&state, &project_id).await?;
     let items = svc::list_keys(&state.db, &project_id).await?;
@@ -187,11 +248,19 @@ pub async fn list_keys(auth: AuthUser, State(state): State<AppState>, Path(proje
 #[instrument(skip_all)]
 #[utoipa::path(delete, path = "/projects/{id}/ai-gateway/keys/{key_id}", operation_id = "ai_gateway_delete_key", tag = "ai-gateway", params(("id" = String, Path), ("key_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 /// Delete key.
-pub async fn delete_key(auth: AuthUser, State(state): State<AppState>, Path((project_id, key_id)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
+pub async fn delete_key(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((project_id, key_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Settings)?;
     ensure_project(&state, &project_id).await?;
-    let Some(existing) = svc::find_key(&state.db, &key_id).await? else { return Err(ApiError::NotFound("Key not found".into())); };
-    if existing.project_id != project_id { return Err(ApiError::NotFound("Key not found".into())); }
+    let Some(existing) = svc::find_key(&state.db, &key_id).await? else {
+        return Err(ApiError::NotFound("Key not found".into()));
+    };
+    if existing.project_id != project_id {
+        return Err(ApiError::NotFound("Key not found".into()));
+    }
     svc::delete_key(&state.db, &key_id).await?;
     Ok(Json(serde_json::json!({"deleted": true})))
 }
@@ -199,13 +268,37 @@ pub async fn delete_key(auth: AuthUser, State(state): State<AppState>, Path((pro
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-gateway/keys/{key_id}/usage", operation_id = "ai_gateway_key_usage", tag = "ai-gateway", params(("id" = String, Path), ("key_id" = String, Path)), responses((status = 200, body = Vec<UsageResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 /// Key usage.
-pub async fn key_usage(auth: AuthUser, State(state): State<AppState>, Path((project_id, key_id)): Path<(String, String)>) -> Result<Json<Vec<UsageResponse>>, ApiError> {
+pub async fn key_usage(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((project_id, key_id)): Path<(String, String)>,
+) -> Result<Json<Vec<UsageResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     ensure_project(&state, &project_id).await?;
-    let Some(existing) = svc::find_key(&state.db, &key_id).await? else { return Err(ApiError::NotFound("Key not found".into())); };
-    if existing.project_id != project_id { return Err(ApiError::NotFound("Key not found".into())); }
+    let Some(existing) = svc::find_key(&state.db, &key_id).await? else {
+        return Err(ApiError::NotFound("Key not found".into()));
+    };
+    if existing.project_id != project_id {
+        return Err(ApiError::NotFound("Key not found".into()));
+    }
     let items = svc::usage_for_key(&state.db, &key_id).await?;
-    Ok(Json(items.into_iter().map(|m| UsageResponse { id: m.id, key_id: m.key_id, model: m.model, endpoint: m.endpoint, prompt_tokens: m.prompt_tokens, completion_tokens: m.completion_tokens, total_tokens: m.total_tokens, cost_cents: m.cost_cents, status_code: m.status_code, created_at: m.created_at.to_string() }).collect()))
+    Ok(Json(
+        items
+            .into_iter()
+            .map(|m| UsageResponse {
+                id: m.id,
+                key_id: m.key_id,
+                model: m.model,
+                endpoint: m.endpoint,
+                prompt_tokens: m.prompt_tokens,
+                completion_tokens: m.completion_tokens,
+                total_tokens: m.total_tokens,
+                cost_cents: m.cost_cents,
+                status_code: m.status_code,
+                created_at: m.created_at.to_string(),
+            })
+            .collect(),
+    ))
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<String> {
@@ -213,8 +306,12 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
     v.strip_prefix("Bearer ").map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
 }
 
-async fn authenticate_gateway_key(state: &AppState, headers: &HeaderMap) -> Result<oxploy_infra::db::entities::ai_gateway_key::Model, ApiError> {
-    let token = bearer_token(headers).ok_or_else(|| ApiError::Unauthorized("Missing gateway key".into()))?;
+async fn authenticate_gateway_key(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<oxploy_infra::db::entities::ai_gateway_key::Model, ApiError> {
+    let token = bearer_token(headers)
+        .ok_or_else(|| ApiError::Unauthorized("Missing gateway key".into()))?;
     let hash = svc::hash_secret(&token);
     let Some(key) = svc::find_key_by_hash(&state.db, &hash).await? else {
         return Err(ApiError::Unauthorized("Invalid gateway key".into()));
@@ -240,7 +337,9 @@ async fn proxy_openai_compatible(
         return Err(ApiError::TooManyRequests("AI gateway budget exceeded for this key".into()));
     }
     let providers = svc::list_providers(&state.db, &key.project_id).await?;
-    let provider = providers.into_iter().find(|p| p.is_enabled).ok_or_else(|| ApiError::BadRequest("No enabled AI gateway provider for this project".into()))?;
+    let provider = providers.into_iter().find(|p| p.is_enabled).ok_or_else(|| {
+        ApiError::BadRequest("No enabled AI gateway provider for this project".into())
+    })?;
     let provider_key = decrypt_secret(&state, &provider.api_key_encrypted)?;
     if body.get("model").and_then(Value::as_str).unwrap_or("").is_empty() {
         if !provider.default_model.is_empty() {
@@ -249,9 +348,14 @@ async fn proxy_openai_compatible(
     }
     let model = body.get("model").and_then(Value::as_str).unwrap_or_default().to_owned();
     let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
-    let url = format!("{}/{}", provider.api_base_url.trim_end_matches('/'), endpoint.trim_start_matches('/'));
+    let url = format!(
+        "{}/{}",
+        provider.api_base_url.trim_end_matches('/'),
+        endpoint.trim_start_matches('/')
+    );
     let client = reqwest::Client::new();
-    let resp = client.post(&url)
+    let resp = client
+        .post(&url)
         .bearer_auth(&provider_key)
         .json(&body)
         .send()
@@ -269,36 +373,83 @@ async fn proxy_openai_compatible(
         let stream = resp.bytes_stream();
         let body = Body::from_stream(stream);
         // best-effort usage record for stream (tokens unknown)
-        let _ = svc::record_usage(&state.db, key.project_id.clone(), key.id.clone(), Some(provider.id.clone()), model, endpoint.to_owned(), 0, 0, 0, 0, status.as_u16() as i32).await;
+        let _ = svc::record_usage(
+            &state.db,
+            key.project_id.clone(),
+            key.id.clone(),
+            Some(provider.id.clone()),
+            model,
+            endpoint.to_owned(),
+            0,
+            0,
+            0,
+            0,
+            status.as_u16() as i32,
+        )
+        .await;
         return builder.body(body).map_err(|e| ApiError::Internal(e.to_string()));
     }
     let status_code = status.as_u16() as i32;
-    let bytes = resp.bytes().await.map_err(|e| ApiError::Upstream(format!("provider response read failed: {e}")))?;
-    let parsed: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| serde_json::json!({"raw": String::from_utf8_lossy(&bytes).to_string()}));
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| ApiError::Upstream(format!("provider response read failed: {e}")))?;
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap_or_else(
+        |_| serde_json::json!({"raw": String::from_utf8_lossy(&bytes).to_string()}),
+    );
     let usage = parsed.get("usage").cloned().unwrap_or_default();
     let prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_i64).unwrap_or(0);
     let completion_tokens = usage.get("completion_tokens").and_then(Value::as_i64).unwrap_or(0);
-    let total_tokens = usage.get("total_tokens").and_then(Value::as_i64).unwrap_or(prompt_tokens + completion_tokens);
+    let total_tokens = usage
+        .get("total_tokens")
+        .and_then(Value::as_i64)
+        .unwrap_or(prompt_tokens + completion_tokens);
     // simple deterministic cost model: 1 cent per 1000 tokens, minimum 0
     let cost_cents = (total_tokens + 999) / 1000;
-    let _ = svc::record_usage(&state.db, key.project_id.clone(), key.id.clone(), Some(provider.id.clone()), model, endpoint.to_owned(), prompt_tokens, completion_tokens, total_tokens, cost_cents, status_code).await;
-    Ok((StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY), Json(parsed)).into_response())
+    let _ = svc::record_usage(
+        &state.db,
+        key.project_id.clone(),
+        key.id.clone(),
+        Some(provider.id.clone()),
+        model,
+        endpoint.to_owned(),
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        cost_cents,
+        status_code,
+    )
+    .await;
+    Ok((StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY), Json(parsed))
+        .into_response())
 }
 
 #[instrument(skip_all)]
 /// V1 chat completions.
-pub async fn v1_chat_completions(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Result<Response, ApiError> {
+pub async fn v1_chat_completions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
     proxy_openai_compatible(state, headers, "chat/completions", body).await
 }
 
 #[instrument(skip_all)]
 /// V1 embeddings.
-pub async fn v1_embeddings(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Result<Response, ApiError> {
+pub async fn v1_embeddings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
     proxy_openai_compatible(state, headers, "embeddings", body).await
 }
 
 #[instrument(skip_all)]
 /// V1 responses.
-pub async fn v1_responses(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Result<Response, ApiError> {
+pub async fn v1_responses(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
     proxy_openai_compatible(state, headers, "responses", body).await
 }

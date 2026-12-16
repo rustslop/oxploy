@@ -130,13 +130,13 @@ pub async fn find_key_by_hash(
     db: &DatabaseConnection,
     hash: &str,
 ) -> Result<Option<ai_gateway_key::Model>, DbErr> {
-    ai_gateway_key::Entity::find()
-        .filter(ai_gateway_key::Column::KeyHash.eq(hash))
-        .one(db)
-        .await
+    ai_gateway_key::Entity::find().filter(ai_gateway_key::Column::KeyHash.eq(hash)).one(db).await
 }
 
-pub async fn find_key(db: &DatabaseConnection, id: &str) -> Result<Option<ai_gateway_key::Model>, DbErr> {
+pub async fn find_key(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<ai_gateway_key::Model>, DbErr> {
     ai_gateway_key::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
@@ -194,7 +194,10 @@ pub async fn usage_for_key(
         .await
 }
 
-pub async fn usage_totals_for_key(db: &DatabaseConnection, key_id: &str) -> Result<(i64, i64), DbErr> {
+pub async fn usage_totals_for_key(
+    db: &DatabaseConnection,
+    key_id: &str,
+) -> Result<(i64, i64), DbErr> {
     let items = usage_for_key(db, key_id).await?;
     let tokens = items.iter().map(|i| i.total_tokens).sum();
     let cost = items.iter().map(|i| i.cost_cents).sum();
@@ -236,7 +239,10 @@ pub async fn list_pending_actions(
         .await
 }
 
-pub async fn find_pending_action(db: &DatabaseConnection, id: &str) -> Result<Option<ai_pending_action::Model>, DbErr> {
+pub async fn find_pending_action(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<ai_pending_action::Model>, DbErr> {
     ai_pending_action::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
@@ -247,7 +253,9 @@ pub async fn decide_pending_action(
     decided_by: &str,
     result_json: Option<serde_json::Value>,
 ) -> Result<Option<ai_pending_action::Model>, DbErr> {
-    let Some(existing) = find_pending_action(db, id).await? else { return Ok(None); };
+    let Some(existing) = find_pending_action(db, id).await? else {
+        return Ok(None);
+    };
     let mut active: ai_pending_action::ActiveModel = existing.into();
     active.status = Set(status.to_owned());
     active.decided_by = Set(Some(decided_by.to_owned()));
@@ -287,8 +295,15 @@ pub async fn upsert_skill(
     m.insert(db).await
 }
 
-pub async fn list_skills(db: &DatabaseConnection, project_id: &str) -> Result<Vec<ai_skill::Model>, DbErr> {
-    ai_skill::Entity::find().filter(ai_skill::Column::ProjectId.eq(project_id)).order_by_asc(ai_skill::Column::Name).all(db).await
+pub async fn list_skills(
+    db: &DatabaseConnection,
+    project_id: &str,
+) -> Result<Vec<ai_skill::Model>, DbErr> {
+    ai_skill::Entity::find()
+        .filter(ai_skill::Column::ProjectId.eq(project_id))
+        .order_by_asc(ai_skill::Column::Name)
+        .all(db)
+        .await
 }
 
 // --- Agent workflows / runs / MCP servers ---
@@ -319,11 +334,21 @@ pub async fn create_workflow(
     m.insert(db).await
 }
 
-pub async fn list_workflows(db: &DatabaseConnection, project_id: &str) -> Result<Vec<ai_agent_workflow::Model>, DbErr> {
-    ai_agent_workflow::Entity::find().filter(ai_agent_workflow::Column::ProjectId.eq(project_id)).order_by_desc(ai_agent_workflow::Column::CreatedAt).all(db).await
+pub async fn list_workflows(
+    db: &DatabaseConnection,
+    project_id: &str,
+) -> Result<Vec<ai_agent_workflow::Model>, DbErr> {
+    ai_agent_workflow::Entity::find()
+        .filter(ai_agent_workflow::Column::ProjectId.eq(project_id))
+        .order_by_desc(ai_agent_workflow::Column::CreatedAt)
+        .all(db)
+        .await
 }
 
-pub async fn find_workflow(db: &DatabaseConnection, id: &str) -> Result<Option<ai_agent_workflow::Model>, DbErr> {
+pub async fn find_workflow(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<ai_agent_workflow::Model>, DbErr> {
     ai_agent_workflow::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
@@ -358,7 +383,9 @@ pub async fn finish_run(
     error: Option<String>,
     spent_cents: i64,
 ) -> Result<Option<ai_agent_run::Model>, DbErr> {
-    let Some(existing) = ai_agent_run::Entity::find_by_id(id.to_owned()).one(db).await? else { return Ok(None); };
+    let Some(existing) = ai_agent_run::Entity::find_by_id(id.to_owned()).one(db).await? else {
+        return Ok(None);
+    };
     let mut active: ai_agent_run::ActiveModel = existing.into();
     active.status = Set(status.to_owned());
     active.transcript_json = Set(transcript_json);
@@ -369,11 +396,21 @@ pub async fn finish_run(
     Ok(Some(active.update(db).await?))
 }
 
-pub async fn list_runs(db: &DatabaseConnection, workflow_id: &str) -> Result<Vec<ai_agent_run::Model>, DbErr> {
-    ai_agent_run::Entity::find().filter(ai_agent_run::Column::WorkflowId.eq(workflow_id)).order_by_desc(ai_agent_run::Column::StartedAt).all(db).await
+pub async fn list_runs(
+    db: &DatabaseConnection,
+    workflow_id: &str,
+) -> Result<Vec<ai_agent_run::Model>, DbErr> {
+    ai_agent_run::Entity::find()
+        .filter(ai_agent_run::Column::WorkflowId.eq(workflow_id))
+        .order_by_desc(ai_agent_run::Column::StartedAt)
+        .all(db)
+        .await
 }
 
-pub async fn find_run(db: &DatabaseConnection, id: &str) -> Result<Option<ai_agent_run::Model>, DbErr> {
+pub async fn find_run(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<ai_agent_run::Model>, DbErr> {
     ai_agent_run::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
@@ -383,7 +420,9 @@ pub async fn append_workflow_memory(
     key: &str,
     value: serde_json::Value,
 ) -> Result<Option<ai_agent_workflow::Model>, DbErr> {
-    let Some(existing) = find_workflow(db, workflow_id).await? else { return Ok(None); };
+    let Some(existing) = find_workflow(db, workflow_id).await? else {
+        return Ok(None);
+    };
     let mut mem = existing.memory_json.clone();
     if let Some(obj) = mem.as_object_mut() {
         obj.insert(key.to_owned(), value);
@@ -417,11 +456,21 @@ pub async fn create_mcp_server(
     m.insert(db).await
 }
 
-pub async fn list_mcp_servers(db: &DatabaseConnection, project_id: &str) -> Result<Vec<ai_mcp_server::Model>, DbErr> {
-    ai_mcp_server::Entity::find().filter(ai_mcp_server::Column::ProjectId.eq(project_id)).order_by_asc(ai_mcp_server::Column::Name).all(db).await
+pub async fn list_mcp_servers(
+    db: &DatabaseConnection,
+    project_id: &str,
+) -> Result<Vec<ai_mcp_server::Model>, DbErr> {
+    ai_mcp_server::Entity::find()
+        .filter(ai_mcp_server::Column::ProjectId.eq(project_id))
+        .order_by_asc(ai_mcp_server::Column::Name)
+        .all(db)
+        .await
 }
 
-pub async fn find_mcp_server(db: &DatabaseConnection, id: &str) -> Result<Option<ai_mcp_server::Model>, DbErr> {
+pub async fn find_mcp_server(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<ai_mcp_server::Model>, DbErr> {
     ai_mcp_server::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
@@ -458,11 +507,21 @@ pub async fn create_sandbox(
     m.insert(db).await
 }
 
-pub async fn list_sandboxes(db: &DatabaseConnection, project_id: &str) -> Result<Vec<sandbox::Model>, DbErr> {
-    sandbox::Entity::find().filter(sandbox::Column::ProjectId.eq(project_id)).order_by_desc(sandbox::Column::CreatedAt).all(db).await
+pub async fn list_sandboxes(
+    db: &DatabaseConnection,
+    project_id: &str,
+) -> Result<Vec<sandbox::Model>, DbErr> {
+    sandbox::Entity::find()
+        .filter(sandbox::Column::ProjectId.eq(project_id))
+        .order_by_desc(sandbox::Column::CreatedAt)
+        .all(db)
+        .await
 }
 
-pub async fn find_sandbox(db: &DatabaseConnection, id: &str) -> Result<Option<sandbox::Model>, DbErr> {
+pub async fn find_sandbox(
+    db: &DatabaseConnection,
+    id: &str,
+) -> Result<Option<sandbox::Model>, DbErr> {
     sandbox::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
@@ -472,10 +531,14 @@ pub async fn set_sandbox_status(
     status: &str,
     container_id: Option<String>,
 ) -> Result<Option<sandbox::Model>, DbErr> {
-    let Some(existing) = find_sandbox(db, id).await? else { return Ok(None); };
+    let Some(existing) = find_sandbox(db, id).await? else {
+        return Ok(None);
+    };
     let mut active: sandbox::ActiveModel = existing.into();
     active.status = Set(status.to_owned());
-    if container_id.is_some() { active.container_id = Set(container_id); }
+    if container_id.is_some() {
+        active.container_id = Set(container_id);
+    }
     Ok(Some(active.update(db).await?))
 }
 
@@ -504,13 +567,25 @@ pub async fn create_sandbox_preview(
     Ok((model, token.to_owned()))
 }
 
-pub async fn list_sandbox_previews(db: &DatabaseConnection, sandbox_id: &str) -> Result<Vec<sandbox_preview::Model>, DbErr> {
-    sandbox_preview::Entity::find().filter(sandbox_preview::Column::SandboxId.eq(sandbox_id)).all(db).await
+pub async fn list_sandbox_previews(
+    db: &DatabaseConnection,
+    sandbox_id: &str,
+) -> Result<Vec<sandbox_preview::Model>, DbErr> {
+    sandbox_preview::Entity::find()
+        .filter(sandbox_preview::Column::SandboxId.eq(sandbox_id))
+        .all(db)
+        .await
 }
 
-pub async fn find_sandbox_preview_by_token(db: &DatabaseConnection, token: &str) -> Result<Option<sandbox_preview::Model>, DbErr> {
+pub async fn find_sandbox_preview_by_token(
+    db: &DatabaseConnection,
+    token: &str,
+) -> Result<Option<sandbox_preview::Model>, DbErr> {
     let hash = hash_secret(token);
-    sandbox_preview::Entity::find().filter(sandbox_preview::Column::TokenHash.eq(hash)).one(db).await
+    sandbox_preview::Entity::find()
+        .filter(sandbox_preview::Column::TokenHash.eq(hash))
+        .one(db)
+        .await
 }
 
 pub async fn count_active_sandboxes(db: &DatabaseConnection) -> Result<u64, DbErr> {

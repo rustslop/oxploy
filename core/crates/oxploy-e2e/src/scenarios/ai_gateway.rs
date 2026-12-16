@@ -15,9 +15,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let key = api.post(&format!("projects/{project_id}/ai-gateway/keys"), json!({"name":"k1","budget_cents":100,"rate_limit_per_minute":60,"prompt_logging":false})).await?;
         env.eq("create key status", &key.code(), &200);
         let key_json: Value = key.decode()?;
-        let secret = env.need("secret", key_json.get("secret").and_then(Value::as_str).map(str::to_owned))?;
-        env.is("secret has prefix", secret.starts_with("oxk_"), || "missing oxk_ prefix".to_owned());
-        let key_id = env.need("key id", key_json.get("key").and_then(|k| k.get("id")).and_then(Value::as_str).map(str::to_owned))?;
+        let secret =
+            env.need("secret", key_json.get("secret").and_then(Value::as_str).map(str::to_owned))?;
+        env.is("secret has prefix", secret.starts_with("oxk_"), || {
+            "missing oxk_ prefix".to_owned()
+        });
+        let key_id = env.need(
+            "key id",
+            key_json
+                .get("key")
+                .and_then(|k| k.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        )?;
 
         env.section("List keys hides secret");
         let list = api.get(&format!("projects/{project_id}/ai-gateway/keys")).await?;

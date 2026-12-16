@@ -9,8 +9,8 @@
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
-use axum::extract::{Path, State};
 use axum::Json;
+use axum::extract::{Path, State};
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::ai_gateway as svc;
@@ -34,11 +34,25 @@ pub struct SandboxResponse {
 }
 
 fn to_resp(m: oxploy_infra::db::entities::sandbox::Model) -> SandboxResponse {
-    SandboxResponse { id: m.id, project_id: m.project_id, provider: m.provider, status: m.status, image: m.image, egress_allowlist: m.egress_allowlist_json, cpu_limit_millicores: m.cpu_limit_millicores, memory_mb: m.memory_mb, timeout_seconds: m.timeout_seconds, preview_enabled: m.preview_enabled, expires_at: m.expires_at.map(|t| t.to_string()) }
+    SandboxResponse {
+        id: m.id,
+        project_id: m.project_id,
+        provider: m.provider,
+        status: m.status,
+        image: m.image,
+        egress_allowlist: m.egress_allowlist_json,
+        cpu_limit_millicores: m.cpu_limit_millicores,
+        memory_mb: m.memory_mb,
+        timeout_seconds: m.timeout_seconds,
+        preview_enabled: m.preview_enabled,
+        expires_at: m.expires_at.map(|t| t.to_string()),
+    }
 }
 
 async fn ensure_project(state: &AppState, project_id: &str) -> Result<(), ApiError> {
-    oxploy_infra::db::services::core::find_project_by_id(&state.db, project_id).await?.ok_or_else(|| ApiError::NotFound(format!("Project {project_id} not found")))?;
+    oxploy_infra::db::services::core::find_project_by_id(&state.db, project_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("Project {project_id} not found")))?;
     Ok(())
 }
 
@@ -47,7 +61,8 @@ fn sandboxes_enabled() -> bool {
 }
 
 fn firecracker_available() -> bool {
-    std::path::Path::new("/dev/kvm").exists() && std::env::var("OXPLOY_FIRECRACKER_BIN").ok().is_some()
+    std::path::Path::new("/dev/kvm").exists()
+        && std::env::var("OXPLOY_FIRECRACKER_BIN").ok().is_some()
 }
 
 #[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
@@ -70,7 +85,12 @@ pub struct CreateSandboxRequest {
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/sandboxes", operation_id = "sandbox_create", tag = "sandboxes", params(("id" = String, Path)), request_body = CreateSandboxRequest, responses((status = 200, body = SandboxResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 /// Create sandbox.
-pub async fn create_sandbox(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>, Json(body): Json<CreateSandboxRequest>) -> Result<Json<SandboxResponse>, ApiError> {
+pub async fn create_sandbox(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+    Json(body): Json<CreateSandboxRequest>,
+) -> Result<Json<SandboxResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     ensure_project(&state, &project_id).await?;
@@ -84,8 +104,19 @@ pub async fn create_sandbox(auth: AuthUser, State(state): State<AppState>, Path(
     if provider != "docker" && provider != "firecracker" {
         return Err(ApiError::BadRequest("provider must be docker or firecracker".into()));
     }
-    let egress = serde_json::to_value(body.egress_allowlist.unwrap_or_default()).unwrap_or_else(|_| serde_json::json!([]));
-    let model = svc::create_sandbox(&state.db, project_id, provider.clone(), body.image.clone(), egress, body.cpu_limit_millicores.unwrap_or(500), body.memory_mb.unwrap_or(512), body.timeout_seconds.unwrap_or(300)).await?;
+    let egress = serde_json::to_value(body.egress_allowlist.unwrap_or_default())
+        .unwrap_or_else(|_| serde_json::json!([]));
+    let model = svc::create_sandbox(
+        &state.db,
+        project_id,
+        provider.clone(),
+        body.image.clone(),
+        egress,
+        body.cpu_limit_millicores.unwrap_or(500),
+        body.memory_mb.unwrap_or(512),
+        body.timeout_seconds.unwrap_or(300),
+    )
+    .await?;
     // For docker provider we create a real container with no docker socket, no host net, NetworkMode none by default.
     let model = if provider == "docker" {
         provision_docker_sandbox(&state, model).await?
@@ -96,12 +127,17 @@ pub async fn create_sandbox(auth: AuthUser, State(state): State<AppState>, Path(
     Ok(Json(to_resp(model)))
 }
 
-async fn provision_docker_sandbox(_state: &AppState, model: oxploy_infra::db::entities::sandbox::Model) -> Result<oxploy_infra::db::entities::sandbox::Model, ApiError> {
+async fn provision_docker_sandbox(
+    _state: &AppState,
+    model: oxploy_infra::db::entities::sandbox::Model,
+) -> Result<oxploy_infra::db::entities::sandbox::Model, ApiError> {
     // Safety: never mount docker socket, never host network, no privileged.
     // Default-deny egress by using NetworkMode "none".
-    let allow: Vec<String> = serde_json::from_value(model.egress_allowlist_json.clone()).unwrap_or_default();
+    let allow: Vec<String> =
+        serde_json::from_value(model.egress_allowlist_json.clone()).unwrap_or_default();
     let network_mode = if allow.is_empty() { "none".to_owned() } else { "bridge".to_owned() }; // allowlist present: bridge, no published ports; production egress filtering is firewall policy.
-    let docker = bollard::Docker::connect_with_local_defaults().map_err(|e| ApiError::Unavailable(format!("docker unavailable: {e}")))?;
+    let docker = bollard::Docker::connect_with_local_defaults()
+        .map_err(|e| ApiError::Unavailable(format!("docker unavailable: {e}")))?;
     let name = format!("oxploy-sbx-{}", model.id);
     let labels = std::collections::HashMap::from([
         ("oxploy.sandbox".to_owned(), "true".to_owned()),
@@ -126,16 +162,31 @@ async fn provision_docker_sandbox(_state: &AppState, model: oxploy_infra::db::en
         network_disabled: Some(allow.is_empty()),
         ..Default::default()
     };
-    let _ = docker.create_container(Some(bollard::container::CreateContainerOptions { name: name.clone(), platform: None }), config).await.map_err(|e| ApiError::Internal(format!("create sandbox container: {e}")))?;
-    docker.start_container::<String>(&name, None).await.map_err(|e| ApiError::Internal(format!("start sandbox container: {e}")))?;
-    let updated = svc::set_sandbox_status(&_state.db, &model.id, "running", Some(name)).await?.unwrap_or(model);
+    let _ = docker
+        .create_container(
+            Some(bollard::container::CreateContainerOptions { name: name.clone(), platform: None }),
+            config,
+        )
+        .await
+        .map_err(|e| ApiError::Internal(format!("create sandbox container: {e}")))?;
+    docker
+        .start_container::<String>(&name, None)
+        .await
+        .map_err(|e| ApiError::Internal(format!("start sandbox container: {e}")))?;
+    let updated = svc::set_sandbox_status(&_state.db, &model.id, "running", Some(name))
+        .await?
+        .unwrap_or(model);
     Ok(updated)
 }
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/sandboxes", operation_id = "sandbox_list", tag = "sandboxes", params(("id" = String, Path)), responses((status = 200, body = Vec<SandboxResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 /// List sandboxes.
-pub async fn list_sandboxes(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>) -> Result<Json<Vec<SandboxResponse>>, ApiError> {
+pub async fn list_sandboxes(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Vec<SandboxResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
     let items = svc::list_sandboxes(&state.db, &project_id).await?;
@@ -145,11 +196,19 @@ pub async fn list_sandboxes(auth: AuthUser, State(state): State<AppState>, Path(
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/sandboxes/{sandbox_id}", operation_id = "sandbox_get", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), responses((status = 200, body = SandboxResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 /// Get sandbox.
-pub async fn get_sandbox(auth: AuthUser, State(state): State<AppState>, Path((project_id, sandbox_id)): Path<(String, String)>) -> Result<Json<SandboxResponse>, ApiError> {
+pub async fn get_sandbox(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((project_id, sandbox_id)): Path<(String, String)>,
+) -> Result<Json<SandboxResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
-    let Some(sbx) = svc::find_sandbox(&state.db, &sandbox_id).await? else { return Err(ApiError::NotFound("Sandbox not found".into())); };
-    if sbx.project_id != project_id { return Err(ApiError::NotFound("Sandbox not found".into())); }
+    let Some(sbx) = svc::find_sandbox(&state.db, &sandbox_id).await? else {
+        return Err(ApiError::NotFound("Sandbox not found".into()));
+    };
+    if sbx.project_id != project_id {
+        return Err(ApiError::NotFound("Sandbox not found".into()));
+    }
     Ok(Json(to_resp(sbx)))
 }
 
@@ -163,34 +222,83 @@ pub struct ExecRequest {
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/sandboxes/{sandbox_id}/exec", operation_id = "sandbox_exec", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), request_body = ExecRequest, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 /// Exec sandbox.
-pub async fn exec_sandbox(auth: AuthUser, State(state): State<AppState>, Path((project_id, sandbox_id)): Path<(String, String)>, Json(body): Json<ExecRequest>) -> Result<Json<Value>, ApiError> {
+pub async fn exec_sandbox(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((project_id, sandbox_id)): Path<(String, String)>,
+    Json(body): Json<ExecRequest>,
+) -> Result<Json<Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
     ensure_project(&state, &project_id).await?;
-    let Some(sbx) = svc::find_sandbox(&state.db, &sandbox_id).await? else { return Err(ApiError::NotFound("Sandbox not found".into())); };
-    if sbx.project_id != project_id { return Err(ApiError::NotFound("Sandbox not found".into())); }
-    if sbx.status != "running" { return Err(ApiError::Conflict("Sandbox is not running".into())); }
-    if let Some(exp) = sbx.expires_at { if exp < time::OffsetDateTime::now_utc() { let _ = stop_container(&state, &sbx).await; return Err(ApiError::Conflict("Sandbox expired".into())); } }
-    let container = sbx.container_id.clone().ok_or_else(|| ApiError::Conflict("Sandbox has no container".into()))?;
-    let docker = bollard::Docker::connect_with_local_defaults().map_err(|e| ApiError::Unavailable(format!("docker unavailable: {e}")))?;
-    let exec = docker.create_exec(&container, bollard::exec::CreateExecOptions::<String> { attach_stdout: Some(true), attach_stderr: Some(true), cmd: Some(vec!["sh".to_owned(), "-lc".to_owned(), body.command]), ..Default::default() }).await.map_err(|e| ApiError::Internal(format!("exec create: {e}")))?;
-    let started = docker.start_exec(&exec.id, None).await.map_err(|e| ApiError::Internal(format!("exec start: {e}")))?;
+    let Some(sbx) = svc::find_sandbox(&state.db, &sandbox_id).await? else {
+        return Err(ApiError::NotFound("Sandbox not found".into()));
+    };
+    if sbx.project_id != project_id {
+        return Err(ApiError::NotFound("Sandbox not found".into()));
+    }
+    if sbx.status != "running" {
+        return Err(ApiError::Conflict("Sandbox is not running".into()));
+    }
+    if let Some(exp) = sbx.expires_at {
+        if exp < time::OffsetDateTime::now_utc() {
+            let _ = stop_container(&state, &sbx).await;
+            return Err(ApiError::Conflict("Sandbox expired".into()));
+        }
+    }
+    let container = sbx
+        .container_id
+        .clone()
+        .ok_or_else(|| ApiError::Conflict("Sandbox has no container".into()))?;
+    let docker = bollard::Docker::connect_with_local_defaults()
+        .map_err(|e| ApiError::Unavailable(format!("docker unavailable: {e}")))?;
+    let exec = docker
+        .create_exec(
+            &container,
+            bollard::exec::CreateExecOptions::<String> {
+                attach_stdout: Some(true),
+                attach_stderr: Some(true),
+                cmd: Some(vec!["sh".to_owned(), "-lc".to_owned(), body.command]),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|e| ApiError::Internal(format!("exec create: {e}")))?;
+    let started = docker
+        .start_exec(&exec.id, None)
+        .await
+        .map_err(|e| ApiError::Internal(format!("exec start: {e}")))?;
     let mut out = String::new();
     if let bollard::exec::StartExecResults::Attached { mut output, .. } = started {
         use futures_util::StreamExt;
         while let Some(Ok(msg)) = output.next().await {
             out.push_str(&msg.to_string());
-            if out.len() > 64 * 1024 { break; }
+            if out.len() > 64 * 1024 {
+                break;
+            }
         }
     }
     Ok(Json(serde_json::json!({"output": out})))
 }
 
-async fn stop_container(state: &AppState, sbx: &oxploy_infra::db::entities::sandbox::Model) -> Result<(), ApiError> {
+async fn stop_container(
+    state: &AppState,
+    sbx: &oxploy_infra::db::entities::sandbox::Model,
+) -> Result<(), ApiError> {
     if let Some(container) = &sbx.container_id {
         if let Ok(docker) = bollard::Docker::connect_with_local_defaults() {
-            let _ = docker.stop_container(container, None::<bollard::container::StopContainerOptions>).await;
-            let _ = docker.remove_container(container, Some(bollard::container::RemoveContainerOptions { force: true, ..Default::default() })).await;
+            let _ = docker
+                .stop_container(container, None::<bollard::container::StopContainerOptions>)
+                .await;
+            let _ = docker
+                .remove_container(
+                    container,
+                    Some(bollard::container::RemoveContainerOptions {
+                        force: true,
+                        ..Default::default()
+                    }),
+                )
+                .await;
         }
     }
     let _ = svc::set_sandbox_status(&state.db, &sbx.id, "stopped", None).await;
@@ -200,13 +308,23 @@ async fn stop_container(state: &AppState, sbx: &oxploy_infra::db::entities::sand
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/sandboxes/{sandbox_id}/stop", operation_id = "sandbox_stop", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), responses((status = 200, body = SandboxResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 /// Stop sandbox.
-pub async fn stop_sandbox(auth: AuthUser, State(state): State<AppState>, Path((project_id, sandbox_id)): Path<(String, String)>) -> Result<Json<SandboxResponse>, ApiError> {
+pub async fn stop_sandbox(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((project_id, sandbox_id)): Path<(String, String)>,
+) -> Result<Json<SandboxResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
-    let Some(sbx) = svc::find_sandbox(&state.db, &sandbox_id).await? else { return Err(ApiError::NotFound("Sandbox not found".into())); };
-    if sbx.project_id != project_id { return Err(ApiError::NotFound("Sandbox not found".into())); }
+    let Some(sbx) = svc::find_sandbox(&state.db, &sandbox_id).await? else {
+        return Err(ApiError::NotFound("Sandbox not found".into()));
+    };
+    if sbx.project_id != project_id {
+        return Err(ApiError::NotFound("Sandbox not found".into()));
+    }
     stop_container(&state, &sbx).await?;
-    let sbx = svc::find_sandbox(&state.db, &sandbox_id).await?.ok_or_else(|| ApiError::NotFound("Sandbox not found".into()))?;
+    let sbx = svc::find_sandbox(&state.db, &sandbox_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("Sandbox not found".into()))?;
     Ok(Json(to_resp(sbx)))
 }
 
@@ -230,35 +348,63 @@ pub struct PreviewResponse {
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/sandboxes/{sandbox_id}/preview", operation_id = "sandbox_preview_create", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), request_body = PreviewRequest, responses((status = 200, body = PreviewResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 /// Create preview.
-pub async fn create_preview(auth: AuthUser, State(state): State<AppState>, Path((project_id, sandbox_id)): Path<(String, String)>, Json(body): Json<PreviewRequest>) -> Result<Json<PreviewResponse>, ApiError> {
+pub async fn create_preview(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path((project_id, sandbox_id)): Path<(String, String)>,
+    Json(body): Json<PreviewRequest>,
+) -> Result<Json<PreviewResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
     ensure_project(&state, &project_id).await?;
-    let Some(sbx) = svc::find_sandbox(&state.db, &sandbox_id).await? else { return Err(ApiError::NotFound("Sandbox not found".into())); };
-    if sbx.project_id != project_id { return Err(ApiError::NotFound("Sandbox not found".into())); }
-    if !sandboxes_enabled() { return Err(ApiError::Forbidden("Sandbox previews are disabled (sandboxes disabled on this node)".into())); }
+    let Some(sbx) = svc::find_sandbox(&state.db, &sandbox_id).await? else {
+        return Err(ApiError::NotFound("Sandbox not found".into()));
+    };
+    if sbx.project_id != project_id {
+        return Err(ApiError::NotFound("Sandbox not found".into()));
+    }
+    if !sandboxes_enabled() {
+        return Err(ApiError::Forbidden(
+            "Sandbox previews are disabled (sandboxes disabled on this node)".into(),
+        ));
+    }
     let token = format!("sbxp_{}", uuid::Uuid::new_v4().simple());
-    let (model, secret) = svc::create_sandbox_preview(&state.db, sandbox_id.clone(), body.port, &token).await?;
+    let (model, secret) =
+        svc::create_sandbox_preview(&state.db, sandbox_id.clone(), body.port, &token).await?;
     let path = format!("/api/v1/sandbox-preview/{}/{}", model.id, secret);
-    Ok(Json(PreviewResponse { id: model.id, sandbox_id, port: model.port, enabled: model.enabled, token: secret, path }))
+    Ok(Json(PreviewResponse {
+        id: model.id,
+        sandbox_id,
+        port: model.port,
+        enabled: model.enabled,
+        token: secret,
+        path,
+    }))
 }
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/sandbox-preview/{preview_id}/{token}", operation_id = "sandbox_preview_access", tag = "sandboxes", params(("preview_id" = String, Path), ("token" = String, Path)), responses((status = 200, body = Object)))]
 /// Access preview.
-pub async fn access_preview(State(state): State<AppState>, Path((_preview_id, token)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
+pub async fn access_preview(
+    State(state): State<AppState>,
+    Path((_preview_id, token)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
     if !sandboxes_enabled() {
         return Err(ApiError::Forbidden("Sandbox previews are disabled".into()));
     }
     let Some(preview) = svc::find_sandbox_preview_by_token(&state.db, &token).await? else {
         return Err(ApiError::NotFound("Preview not found".into()));
     };
-    if !preview.enabled { return Err(ApiError::Forbidden("Preview disabled".into())); }
+    if !preview.enabled {
+        return Err(ApiError::Forbidden("Preview disabled".into()));
+    }
     let Some(sbx) = svc::find_sandbox(&state.db, &preview.sandbox_id).await? else {
         return Err(ApiError::NotFound("Sandbox not found".into()));
     };
     // Minimal gateway response: proves tokenized access + sandbox binding.
     // Full reverse-proxy streaming is environment-specific; this endpoint is
     // intentionally simple and safe (no unauthenticated panel data).
-    Ok(Json(serde_json::json!({"ok": true, "sandbox_id": sbx.id, "port": preview.port, "status": sbx.status})))
+    Ok(Json(
+        serde_json::json!({"ok": true, "sandbox_id": sbx.id, "port": preview.port, "status": sbx.status}),
+    ))
 }

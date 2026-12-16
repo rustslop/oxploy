@@ -15,7 +15,7 @@ use oxploy_api::state::{AppConfig, AppState};
 use oxploy_test_support::db::create_test_db_core;
 use oxploy_test_support::skip_without_database;
 use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
@@ -116,12 +116,20 @@ fn app(state: &AppState) -> axum::Router {
     routers::build_api_v1_no_rate_limit(state).with_state(state.clone())
 }
 
-async fn send(state: &AppState, method: &str, uri: &str, body: Option<Value>, token: Option<&str>) -> (StatusCode, Value) {
+async fn send(
+    state: &AppState,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder().method(method).uri(uri);
     if let Some(token) = token {
         builder = builder.header("cookie", format!("__Host-oxploy_session={token}"));
     }
-    if body.is_some() { builder = builder.header("content-type", "application/json"); }
+    if body.is_some() {
+        builder = builder.header("content-type", "application/json");
+    }
     let req = builder.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
     let resp = tower::ServiceExt::oneshot(app(state), req).await.unwrap();
     let status = resp.status();
@@ -132,8 +140,15 @@ async fn send(state: &AppState, method: &str, uri: &str, body: Option<Value>, to
 }
 
 #[derive(Debug, Clone)]
-struct Recorded { path: String, authorization: Option<String>, body: String }
-struct FakeOpenAi { hits: Arc<Mutex<Vec<Recorded>>>, port: u16 }
+struct Recorded {
+    path: String,
+    authorization: Option<String>,
+    body: String,
+}
+struct FakeOpenAi {
+    hits: Arc<Mutex<Vec<Recorded>>>,
+    port: u16,
+}
 impl FakeOpenAi {
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -144,23 +159,36 @@ impl FakeOpenAi {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { return };
                 let hits = Arc::clone(&server_hits);
-                tokio::spawn(async move { let _ = serve(stream, hits).await; });
+                tokio::spawn(async move {
+                    let _ = serve(stream, hits).await;
+                });
             }
         });
         Self { hits, port }
     }
-    fn base_url(&self) -> String { format!("http://127.0.0.1:{}/v1", self.port) }
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}/v1", self.port)
+    }
 }
 
-async fn serve(mut stream: TcpStream, hits: Arc<Mutex<Vec<Recorded>>>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn serve(
+    mut stream: TcpStream,
+    hits: Arc<Mutex<Vec<Recorded>>>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut buf = vec![0u8; 65536];
     let mut n = 0usize;
     loop {
         let read = stream.read(&mut buf[n..]).await?;
-        if read == 0 { return Ok(()); }
+        if read == 0 {
+            return Ok(());
+        }
         n += read;
-        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") { break; }
-        if n >= buf.len() { break; }
+        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+        if n >= buf.len() {
+            break;
+        }
     }
     let req = String::from_utf8_lossy(&buf[..n]).to_string();
     let mut lines = req.lines();
@@ -172,18 +200,25 @@ async fn serve(mut stream: TcpStream, hits: Arc<Mutex<Vec<Recorded>>>) -> Result
     let mut content_length = 0usize;
     for line in req.lines() {
         let lower = line.to_lowercase();
-        if let Some(v) = lower.strip_prefix("authorization:") { authorization = Some(line.splitn(2, ':').nth(1).unwrap_or("").trim().to_string()); }
-        if let Some(v) = lower.strip_prefix("content-length:") { content_length = v.trim().parse().unwrap_or(0); }
+        if let Some(v) = lower.strip_prefix("authorization:") {
+            authorization = Some(line.splitn(2, ':').nth(1).unwrap_or("").trim().to_string());
+        }
+        if let Some(v) = lower.strip_prefix("content-length:") {
+            content_length = v.trim().parse().unwrap_or(0);
+        }
     }
     let header_end = req.find("\r\n\r\n").map(|i| i + 4).unwrap_or(n);
     let mut body_bytes = buf[header_end..n].to_vec();
     while body_bytes.len() < content_length {
         let mut tmp = vec![0u8; content_length - body_bytes.len()];
         let read = stream.read(&mut tmp).await?;
-        if read == 0 { break; }
+        if read == 0 {
+            break;
+        }
         body_bytes.extend_from_slice(&tmp[..read]);
     }
-    let body = String::from_utf8_lossy(&body_bytes[..content_length.min(body_bytes.len())]).to_string();
+    let body =
+        String::from_utf8_lossy(&body_bytes[..content_length.min(body_bytes.len())]).to_string();
     hits.lock().await.push(Recorded { path: path.clone(), authorization, body: body.clone() });
 
     let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
@@ -200,7 +235,11 @@ async fn serve(mut stream: TcpStream, hits: Arc<Mutex<Vec<Recorded>>>) -> Result
     } else {
         ("404 Not Found", "application/json", json!({"error":"not found"}).to_string())
     };
-    let resp = format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", payload.len(), payload);
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        payload.len(),
+        payload
+    );
     stream.write_all(resp.as_bytes()).await?;
     stream.flush().await?;
     Ok(())
@@ -208,7 +247,9 @@ async fn serve(mut stream: TcpStream, hits: Arc<Mutex<Vec<Recorded>>>) -> Result
 
 #[tokio::test]
 async fn ai_gateway_proxy_budget_and_usage() {
-    if skip_without_database().await { return; }
+    if skip_without_database().await {
+        return;
+    }
     let db = create_test_db_core().await;
     insert_user(&db, "aigw-admin", "aigw@example.com").await;
     insert_session(&db, "aigw-sess", "aigw-admin", ADMIN_TOKEN).await;
@@ -255,10 +296,13 @@ async fn ai_gateway_proxy_budget_and_usage() {
     assert!(secret.starts_with("oxk_"));
 
     // Non-streaming call.
-    let req = Request::builder().method("POST").uri("/ai-gateway/v1/chat/completions")
+    let req = Request::builder()
+        .method("POST")
+        .uri("/ai-gateway/v1/chat/completions")
         .header("content-type", "application/json")
         .header("authorization", format!("Bearer {secret}"))
-        .body(Body::from(json!({"messages":[{"role":"user","content":"hi"}]}).to_string())).unwrap();
+        .body(Body::from(json!({"messages":[{"role":"user","content":"hi"}]}).to_string()))
+        .unwrap();
     let resp = tower::ServiceExt::oneshot(app(&state), req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), 10_000_000).await.unwrap();
@@ -267,7 +311,14 @@ async fn ai_gateway_proxy_budget_and_usage() {
     assert_eq!(body["usage"]["total_tokens"], 5);
 
     // Usage matches fake provider reported tokens.
-    let (status, usage) = send(&state, "GET", &format!("/projects/proj-aigw/ai-gateway/keys/{key_id}/usage"), None, Some(ADMIN_TOKEN)).await;
+    let (status, usage) = send(
+        &state,
+        "GET",
+        &format!("/projects/proj-aigw/ai-gateway/keys/{key_id}/usage"),
+        None,
+        Some(ADMIN_TOKEN),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{usage}");
     let items = usage.as_array().unwrap();
     assert_eq!(items.len(), 1);
@@ -276,10 +327,15 @@ async fn ai_gateway_proxy_budget_and_usage() {
     assert_eq!(items[0]["total_tokens"], 5);
 
     // Streaming call.
-    let req = Request::builder().method("POST").uri("/ai-gateway/v1/chat/completions")
+    let req = Request::builder()
+        .method("POST")
+        .uri("/ai-gateway/v1/chat/completions")
         .header("content-type", "application/json")
         .header("authorization", format!("Bearer {secret}"))
-        .body(Body::from(json!({"messages":[{"role":"user","content":"hi"}],"stream":true}).to_string())).unwrap();
+        .body(Body::from(
+            json!({"messages":[{"role":"user","content":"hi"}],"stream":true}).to_string(),
+        ))
+        .unwrap();
     let resp = tower::ServiceExt::oneshot(app(&state), req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let bytes = axum::body::to_bytes(resp.into_body(), 10_000_000).await.unwrap();
@@ -288,16 +344,23 @@ async fn ai_gateway_proxy_budget_and_usage() {
     assert!(text.contains("[DONE]"));
 
     // Budget exceeded => 429. Set spent_cents over budget.
-    let key_model = oxploy_infra::db::entities::ai_gateway_key::Entity::find_by_id(key_id.clone()).one(&db).await.unwrap().unwrap();
+    let key_model = oxploy_infra::db::entities::ai_gateway_key::Entity::find_by_id(key_id.clone())
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
     let mut active: oxploy_infra::db::entities::ai_gateway_key::ActiveModel = key_model.into();
     active.spent_cents = Set(100);
     active.budget_cents = Set(100);
     active.update(&db).await.unwrap();
 
-    let req = Request::builder().method("POST").uri("/ai-gateway/v1/chat/completions")
+    let req = Request::builder()
+        .method("POST")
+        .uri("/ai-gateway/v1/chat/completions")
         .header("content-type", "application/json")
         .header("authorization", format!("Bearer {secret}"))
-        .body(Body::from(json!({"messages":[{"role":"user","content":"hi"}]}).to_string())).unwrap();
+        .body(Body::from(json!({"messages":[{"role":"user","content":"hi"}]}).to_string()))
+        .unwrap();
     let resp = tower::ServiceExt::oneshot(app(&state), req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
 }

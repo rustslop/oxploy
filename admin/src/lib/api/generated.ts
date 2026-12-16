@@ -26,6 +26,22 @@ export interface components {
 			"blockers": components["schemas"]["AccountDeletionBlocker"][];
 			"can_delete": boolean;
 		};
+		"ActionResponse": {
+			"cpu_limit"?: string | null;
+			"created_at": string;
+			"description"?: string | null;
+			"enabled": boolean;
+			"id": string;
+			"image"?: string | null;
+			"memory_limit"?: string | null;
+			"name": string;
+			"organization_id"?: string | null;
+			"owner_user_id": string;
+			"runtime": string;
+			"script": string;
+			"timeout_secs": number;
+			"updated_at": string;
+		};
 		"AddApplicationServerRequest": {
 			/** The managed network to attach to on that server (RUN-024). */
 			"network_id"?: string | null;
@@ -341,6 +357,20 @@ export interface components {
 			/** The window, `HH:MM-HH:MM`, in the instance timezone. */
 			"window": string;
 		};
+		"AutomationScheduleResponse": {
+			"created_at": string;
+			"cron_expression": string;
+			"enabled": boolean;
+			"expression": string;
+			"id": string;
+			"last_run_at"?: string | null;
+			"name": string;
+			"next_run_at"?: string | null;
+			"target_id": string;
+			"target_type": string;
+			"timezone": string;
+			"updated_at": string;
+		};
 		"BackupCodesRequest": {
 			"password": string;
 		};
@@ -408,6 +438,18 @@ export interface components {
 			/** Optional RFC 3339 timestamp; absent = permanent ban. */
 			"ban_expires_at"?: string | null;
 			"ban_reason": string;
+		};
+		"BatchMatchResponse": {
+			"app_name": string;
+			"id": string;
+			"name": string;
+		};
+		"BatchPreviewResponse": {
+			"matches": components["schemas"]["BatchMatchResponse"][];
+		};
+		"BatchRequest": {
+			"kind": string;
+			"pattern": string;
 		};
 		"BitbucketTokenExchangeRequest": {
 			/** The authorization code received from Bitbucket OAuth callback. */
@@ -692,6 +734,10 @@ export interface components {
 			/** The version index Docker holds for it. */
 			"version"?: number | null;
 		};
+		"ConfigTypesResponse": {
+			"types": string[];
+			"version": number;
+		};
 		"ConfigureAutomaticUpdatesRequest": {
 			/** Whether the server installs its security updates on its own. */
 			"enabled": boolean;
@@ -743,6 +789,28 @@ export interface components {
 			/** Name of the container, where Docker says it. */
 			"name"?: string | null;
 		};
+		"CopyRequest": {
+			"id": string;
+			"name"?: string | null;
+			"organization_id"?: string | null;
+			"resource_type": string;
+		};
+		"CopyResponse": {
+			"id": string;
+			"name": string;
+			"type": string;
+		};
+		"CreateActionRequest": {
+			"cpu_limit"?: string | null;
+			"description"?: string | null;
+			"enabled"?: boolean | null;
+			"image"?: string | null;
+			"memory_limit"?: string | null;
+			"name": string;
+			"runtime"?: string | null;
+			"script": string;
+			"timeout_secs"?: number | null;
+		};
 		"CreateAiRequest": {
 			"api_key": string;
 			"api_url": string;
@@ -750,6 +818,14 @@ export interface components {
 			"model": string;
 			"name": string;
 			"organization_id": string;
+		};
+		"CreateAutomationScheduleRequest": {
+			"enabled"?: boolean | null;
+			"expression": string;
+			"name": string;
+			"target_id": string;
+			"target_type": string;
+			"timezone"?: string | null;
 		};
 		"CreateCiTokenRequest": {
 			/** How many days the token lasts; it lasts until revoked when left out. */
@@ -985,6 +1061,13 @@ export interface components {
 			"pull_request_title": string;
 			"pull_request_url": string;
 		};
+		"CreateProcedureRequest": {
+			"description"?: string | null;
+			"enabled"?: boolean | null;
+			"name": string;
+			"organization_id"?: string | null;
+			"stages": unknown;
+		};
 		"CreateProjectRequest": {
 			"description"?: string | null;
 			"name": string;
@@ -1012,6 +1095,15 @@ export interface components {
 			"registry_type": string;
 			"registry_url": string;
 			"username": string;
+		};
+		"CreateRepoRequest": {
+			"branch"?: string | null;
+			"enabled"?: boolean | null;
+			"git_url": string;
+			"name": string;
+			"repo_path"?: string | null;
+			"script": string;
+			"server_id"?: string | null;
 		};
 		"CreateRoleRequest": {
 			/** Optional description (max 500 characters). */
@@ -1078,6 +1170,17 @@ export interface components {
 			"private_key": string;
 			"public_key"?: string | null;
 		};
+		"CreateSyncRequest": {
+			"auto_apply"?: boolean | null;
+			"branch"?: string | null;
+			"delete_enabled"?: boolean | null;
+			"git_url"?: string | null;
+			"name": string;
+			"repo_path"?: string | null;
+			"server_id"?: string | null;
+			"source_type": string;
+			"toml_text"?: string | null;
+		};
 		"CreateTagRequest": {
 			"color"?: string | null;
 			"name": string;
@@ -1142,6 +1245,14 @@ export interface components {
 			"service_type": string;
 			"turn_off"?: boolean | null;
 			"volume_name": string;
+		};
+		"CreateWebhookRequest": {
+			"branch_filter"?: string | null;
+			"name": string;
+			/** The signing secret; generated when omitted and shown once. */
+			"secret"?: string | null;
+			"target_id": string;
+			"target_type": string;
 		};
 		"CustomChannelRequest": {
 			"endpoint": string;
@@ -1659,8 +1770,17 @@ export interface components {
 			/** Whether more was written than the answer holds. */
 			"truncated": boolean;
 		};
+		"ExportRef": {
+			"id": string;
+			"type": string;
+		};
 		"ExportRequest": {
 			"password": string;
+		};
+		"ExportResponse": {
+			"resources": number;
+			"toml": string;
+			"version": number;
 		};
 		"FeatureMaturity": {
 			/** The feature, as `kebab-case`. */
@@ -1977,6 +2097,13 @@ export interface components {
 			"name": string;
 			"project_id": string;
 			"source_url"?: string | null;
+		};
+		"ImportRequest": {
+			"organization_id"?: string | null;
+			"toml": string;
+		};
+		"ImportResponse": {
+			"applied": unknown;
 		};
 		"ImportRouter": {
 			/** The router, by its name in the discovery listing. */
@@ -2482,6 +2609,18 @@ export interface components {
 			"service_type": string;
 			"status": string;
 		};
+		"PaginatedResponse_ActionResponse": {
+			/** The items on this page. */
+			"data": ({ "cpu_limit"?: string | null; "created_at": string; "description"?: string | null; "enabled": boolean; "id": string; "image"?: string | null; "memory_limit"?: string | null; "name": string; "organization_id"?: string | null; "owner_user_id": string; "runtime": string; "script": string; "timeout_secs": number; "updated_at": string })[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
 		"PaginatedResponse_AiResponse": {
 			/** The items on this page. */
 			"data": { "api_url": string; "created_at": string; "id": string; "is_enabled": boolean; "model": string; "name": string; "organization_id": string }[];
@@ -2521,6 +2660,18 @@ export interface components {
 		"PaginatedResponse_AuditLogResponse": {
 			/** The items on this page. */
 			"data": ({ "action": string; "created_at": string; "id": string; "metadata"?: string | null; "organization_id"?: string | null; "resource_id"?: string | null; "resource_name"?: string | null; "resource_type": string; "user_email": string; "user_id"?: string | null; "user_role": string })[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
+		"PaginatedResponse_AutomationScheduleResponse": {
+			/** The items on this page. */
+			"data": ({ "created_at": string; "cron_expression": string; "enabled": boolean; "expression": string; "id": string; "last_run_at"?: string | null; "name": string; "next_run_at"?: string | null; "target_id": string; "target_type": string; "timezone": string; "updated_at": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -2734,6 +2885,18 @@ export interface components {
 			/** Total number of pages. */
 			"total_pages": number;
 		};
+		"PaginatedResponse_ProcedureResponse": {
+			/** The items on this page. */
+			"data": ({ "created_at": string; "description"?: string | null; "enabled": boolean; "id": string; "name": string; "organization_id"?: string | null; "stages": unknown; "updated_at": string })[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
 		"PaginatedResponse_ProjectResponse": {
 			/** The items on this page. */
 			"data": ({ "created_at": string; "description"?: string | null; "id": string; "name": string; "organization_id": string; "updated_at": string })[];
@@ -2782,9 +2945,33 @@ export interface components {
 			/** Total number of pages. */
 			"total_pages": number;
 		};
+		"PaginatedResponse_RepoResponse": {
+			/** The items on this page. */
+			"data": ({ "branch"?: string | null; "created_at": string; "enabled": boolean; "git_url": string; "id": string; "last_run_at"?: string | null; "name": string; "organization_id"?: string | null; "repo_path"?: string | null; "script": string; "server_id"?: string | null; "updated_at": string })[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
 		"PaginatedResponse_RollbackResponse": {
 			/** The items on this page. */
 			"data": ({ "created_at": string; "deployment_id": string; "id": string; "image"?: string | null; "version"?: number | null })[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
+		"PaginatedResponse_RunResponse": {
+			/** The items on this page. */
+			"data": ({ "action_id"?: string | null; "actor_user_id"?: string | null; "created_at": string; "error"?: string | null; "finished_at"?: string | null; "id": string; "job_id"?: string | null; "kind": string; "output"?: string | null; "procedure_id"?: string | null; "repo_id"?: string | null; "stage_results": unknown; "started_at"?: string | null; "status": string; "sync_id"?: string | null })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -2890,6 +3077,18 @@ export interface components {
 			/** Total number of pages. */
 			"total_pages": number;
 		};
+		"PaginatedResponse_SyncResponse": {
+			/** The items on this page. */
+			"data": ({ "auto_apply": boolean; "branch"?: string | null; "created_at": string; "delete_enabled": boolean; "git_url"?: string | null; "id": string; "last_applied_at"?: string | null; "name": string; "organization_id"?: string | null; "pending_diff": unknown; "repo_path"?: string | null; "server_id"?: string | null; "source_type": string; "toml_text"?: string | null; "updated_at": string })[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
 		"PaginatedResponse_TagResponse": {
 			/** The items on this page. */
 			"data": ({ "color"?: string | null; "created_at": string; "id": string; "name": string; "organization_id": string })[];
@@ -2941,6 +3140,18 @@ export interface components {
 		"PaginatedResponse_VolumeBackupResponse": {
 			/** The items on this page. */
 			"data": ({ "app_name": string; "application_id"?: string | null; "created_at": string; "cron_expression": string; "destination_id": string; "enabled"?: boolean | null; "id": string; "last_success_at"?: string | null; "name": string; "prefix": string; "replica_destination_id"?: string | null; "service_type": string; "turn_off": boolean; "volume_name": string })[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
+		"PaginatedResponse_WebhookResponse": {
+			/** The items on this page. */
+			"data": ({ "branch_filter"?: string | null; "created_at": string; "enabled": boolean; "id": string; "name": string; "organization_id"?: string | null; "secret"?: string | null; "target_id": string; "target_type": string; "trigger_path": string; "updated_at": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -3105,6 +3316,16 @@ export interface components {
 			"status": number;
 			"title": string;
 			"type": string;
+		};
+		"ProcedureResponse": {
+			"created_at": string;
+			"description"?: string | null;
+			"enabled": boolean;
+			"id": string;
+			"name": string;
+			"organization_id"?: string | null;
+			"stages": unknown;
+			"updated_at": string;
 		};
 		"ProcessTemplateRequest": {
 			"metadata": unknown;
@@ -3273,6 +3494,20 @@ export interface components {
 			"patched": boolean;
 			"path": string;
 		};
+		"RepoResponse": {
+			"branch"?: string | null;
+			"created_at": string;
+			"enabled": boolean;
+			"git_url": string;
+			"id": string;
+			"last_run_at"?: string | null;
+			"name": string;
+			"organization_id"?: string | null;
+			"repo_path"?: string | null;
+			"script": string;
+			"server_id"?: string | null;
+			"updated_at": string;
+		};
 		"ResendChannelRequest": {
 			"api_key": string;
 			"events"?: components["schemas"]["EventFlags"] | null;
@@ -3381,6 +3616,28 @@ export interface components {
 		"RotateSecretRequest": {
 			/** The new data, base64-encoded; at most 500 KiB once decoded. */
 			"data": string;
+		};
+		"RunAccepted": {
+			"job_id": string;
+			"run_id": string;
+			"status": string;
+		};
+		"RunResponse": {
+			"action_id"?: string | null;
+			"actor_user_id"?: string | null;
+			"created_at": string;
+			"error"?: string | null;
+			"finished_at"?: string | null;
+			"id": string;
+			"job_id"?: string | null;
+			"kind": string;
+			"output"?: string | null;
+			"procedure_id"?: string | null;
+			"repo_id"?: string | null;
+			"stage_results": unknown;
+			"started_at"?: string | null;
+			"status": string;
+			"sync_id"?: string | null;
 		};
 		"RunServiceRequest": {
 			/** The command, as the separate words Docker passes to the service's entrypoint. To let a shell parse a line, name the shell: `["sh", "-c", "..."]`. */
@@ -3904,6 +4161,33 @@ export interface components {
 			/** `traefik`, `caddy` or `none`. */
 			"proxy_type": string;
 		};
+		"SyncApplyResponse": {
+			"applied": unknown;
+		};
+		"SyncCommitBackResponse": {
+			"commit": string;
+		};
+		"SyncPreviewResponse": {
+			"applied": boolean;
+			"diff": unknown;
+		};
+		"SyncResponse": {
+			"auto_apply": boolean;
+			"branch"?: string | null;
+			"created_at": string;
+			"delete_enabled": boolean;
+			"git_url"?: string | null;
+			"id": string;
+			"last_applied_at"?: string | null;
+			"name": string;
+			"organization_id"?: string | null;
+			"pending_diff": unknown;
+			"repo_path"?: string | null;
+			"server_id"?: string | null;
+			"source_type": string;
+			"toml_text"?: string | null;
+			"updated_at": string;
+		};
 		"TagResponse": {
 			"color"?: string | null;
 			"created_at": string;
@@ -4073,12 +4357,29 @@ export interface components {
 			/** The jail that banned the address. */
 			"jail": string;
 		};
+		"UpdateActionRequest": {
+			"cpu_limit"?: string | null;
+			"description"?: string | null;
+			"enabled"?: boolean | null;
+			"image"?: string | null;
+			"memory_limit"?: string | null;
+			"name"?: string | null;
+			"runtime"?: string | null;
+			"script"?: string | null;
+			"timeout_secs"?: number | null;
+		};
 		"UpdateAiRequest": {
 			"api_key"?: string | null;
 			"api_url"?: string | null;
 			"is_enabled"?: boolean | null;
 			"model"?: string | null;
 			"name"?: string | null;
+		};
+		"UpdateAutomationScheduleRequest": {
+			"enabled"?: boolean | null;
+			"expression"?: string | null;
+			"name"?: string | null;
+			"timezone"?: string | null;
 		};
 		"UpdateBuildsConcurrencyRequest": {
 			"builds_concurrency": number;
@@ -4306,6 +4607,12 @@ export interface components {
 			"published_port"?: number | null;
 			"target_port"?: number | null;
 		};
+		"UpdateProcedureRequest": {
+			"description"?: string | null;
+			"enabled"?: boolean | null;
+			"name"?: string | null;
+			"stages"?: unknown;
+		};
 		"UpdateProfileRequest": {
 			"email"?: string | null;
 			"first_name"?: string | null;
@@ -4339,6 +4646,15 @@ export interface components {
 			"registry_name"?: string | null;
 			"registry_url"?: string | null;
 			"username"?: string | null;
+		};
+		"UpdateRepoRequest": {
+			"branch"?: string | null;
+			"enabled"?: boolean | null;
+			"git_url"?: string | null;
+			"name"?: string | null;
+			"repo_path"?: string | null;
+			"script"?: string | null;
+			"server_id"?: string | null;
 		};
 		"UpdateScheduleRequest": {
 			"command"?: string | null;
@@ -4418,6 +4734,17 @@ export interface components {
 			"log": string;
 			/** Whether the container an update runs in is up. */
 			"running": boolean;
+		};
+		"UpdateSyncRequest": {
+			"auto_apply"?: boolean | null;
+			"branch"?: string | null;
+			"delete_enabled"?: boolean | null;
+			"git_url"?: string | null;
+			"name"?: string | null;
+			"repo_path"?: string | null;
+			"server_id"?: string | null;
+			"source_type"?: string | null;
+			"toml_text"?: string | null;
 		};
 		"UpdateTagRequest": {
 			"color"?: string | null;
@@ -4625,6 +4952,20 @@ export interface components {
 			/** Specific S3 key to restore. If empty, restores the latest backup. */
 			"s3_key"?: string | null;
 		};
+		"WebhookResponse": {
+			"branch_filter"?: string | null;
+			"created_at": string;
+			"enabled": boolean;
+			"id": string;
+			"name": string;
+			"organization_id"?: string | null;
+			/** The signing secret; present only on the create answer, which shows it once. */
+			"secret"?: string | null;
+			"target_id": string;
+			"target_type": string;
+			"trigger_path": string;
+			"updated_at": string;
+		};
 		"WhitelabelSettings": {
 			/** Accent color (hex). */
 			"accent_color": string;
@@ -4817,6 +5158,44 @@ export const operations: Record<string, Operation> = {
 	"post /auth/send-verification": { request: "SendVerificationRequest", response: null },
 	"post /auth/step-up": { request: "StepUpRequest", response: null },
 	"post /auth/verify-email": { request: "VerifyEmailRequest", response: null },
+	"post /automation-webhooks/{id}/trigger": { request: null, response: null },
+	"get /automation/actions": { request: null, response: "PaginatedResponse_ActionResponse" },
+	"post /automation/actions": { request: "CreateActionRequest", response: "ActionResponse" },
+	"delete /automation/actions/{id}": { request: null, response: null },
+	"get /automation/actions/{id}": { request: null, response: "ActionResponse" },
+	"patch /automation/actions/{id}": { request: "UpdateActionRequest", response: "ActionResponse" },
+	"post /automation/actions/{id}/run": { request: null, response: "RunAccepted" },
+	"post /automation/batch/preview": { request: "BatchRequest", response: "BatchPreviewResponse" },
+	"post /automation/batch/run": { request: "BatchRequest", response: "RunAccepted" },
+	"get /automation/procedures": { request: null, response: "PaginatedResponse_ProcedureResponse" },
+	"post /automation/procedures": { request: "CreateProcedureRequest", response: "ProcedureResponse" },
+	"delete /automation/procedures/{id}": { request: null, response: null },
+	"get /automation/procedures/{id}": { request: null, response: "ProcedureResponse" },
+	"patch /automation/procedures/{id}": { request: "UpdateProcedureRequest", response: "ProcedureResponse" },
+	"post /automation/procedures/{id}/run": { request: null, response: "RunAccepted" },
+	"get /automation/repos": { request: null, response: "PaginatedResponse_RepoResponse" },
+	"post /automation/repos": { request: "CreateRepoRequest", response: "RepoResponse" },
+	"delete /automation/repos/{id}": { request: null, response: null },
+	"patch /automation/repos/{id}": { request: "UpdateRepoRequest", response: "RepoResponse" },
+	"post /automation/repos/{id}/run": { request: null, response: "RunAccepted" },
+	"get /automation/runs": { request: null, response: "PaginatedResponse_RunResponse" },
+	"get /automation/runs/{id}": { request: null, response: "RunResponse" },
+	"post /automation/runs/{id}/cancel": { request: null, response: "RunResponse" },
+	"get /automation/schedules": { request: null, response: "PaginatedResponse_AutomationScheduleResponse" },
+	"post /automation/schedules": { request: "CreateAutomationScheduleRequest", response: "AutomationScheduleResponse" },
+	"delete /automation/schedules/{id}": { request: null, response: null },
+	"patch /automation/schedules/{id}": { request: "UpdateAutomationScheduleRequest", response: "AutomationScheduleResponse" },
+	"get /automation/syncs": { request: null, response: "PaginatedResponse_SyncResponse" },
+	"post /automation/syncs": { request: "CreateSyncRequest", response: "SyncResponse" },
+	"delete /automation/syncs/{id}": { request: null, response: null },
+	"patch /automation/syncs/{id}": { request: "UpdateSyncRequest", response: "SyncResponse" },
+	"post /automation/syncs/{id}/apply": { request: null, response: "SyncApplyResponse" },
+	"post /automation/syncs/{id}/commit-back": { request: null, response: "SyncCommitBackResponse" },
+	"post /automation/syncs/{id}/preview": { request: null, response: "SyncPreviewResponse" },
+	"post /automation/syncs/{id}/run": { request: null, response: "RunAccepted" },
+	"get /automation/webhooks": { request: null, response: "PaginatedResponse_WebhookResponse" },
+	"post /automation/webhooks": { request: "CreateWebhookRequest", response: "WebhookResponse" },
+	"delete /automation/webhooks/{id}": { request: null, response: null },
 	"get /backups": { request: null, response: "PaginatedResponse_BackupResponse" },
 	"post /backups": { request: null, response: "BackupResponse" },
 	"delete /backups/{id}": { request: null, response: null },
@@ -5007,6 +5386,10 @@ export const operations: Record<string, Operation> = {
 	"post /compose/{id}/stop": { request: null, response: null },
 	"get /compose/{id}/traffic": { request: null, response: null },
 	"post /compose/{id}/unpause": { request: null, response: null },
+	"post /config/copy": { request: "CopyRequest", response: "CopyResponse" },
+	"post /config/export": { request: "ExportRequest", response: "ExportResponse" },
+	"post /config/import": { request: "ImportRequest", response: "ImportResponse" },
+	"get /config/types": { request: null, response: "ConfigTypesResponse" },
 	"get /custom-roles": { request: null, response: "PaginatedResponse_CustomRoleResponse" },
 	"post /custom-roles": { request: "CreateRoleRequest", response: "CustomRoleResponse" },
 	"get /custom-roles/statements": { request: null, response: "PermissionStatementsResponse" },

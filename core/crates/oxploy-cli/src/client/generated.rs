@@ -57,6 +57,29 @@ pub mod schemas {
         pub can_delete: bool,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ActionResponse {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cpu_limit: Option<String>,
+        pub created_at: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub description: Option<String>,
+        pub enabled: bool,
+        pub id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub image: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub memory_limit: Option<String>,
+        pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub organization_id: Option<String>,
+        pub owner_user_id: String,
+        pub runtime: String,
+        pub script: String,
+        pub timeout_secs: i64,
+        pub updated_at: String,
+    }
+
     #[doc = "Request body for adding a server an application deploys to."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AddApplicationServerRequest {
@@ -551,6 +574,24 @@ pub mod schemas {
         pub window: String,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct AutomationScheduleResponse {
+        pub created_at: String,
+        pub cron_expression: String,
+        pub enabled: bool,
+        pub expression: String,
+        pub id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_run_at: Option<String>,
+        pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub next_run_at: Option<String>,
+        pub target_id: String,
+        pub target_type: String,
+        pub timezone: String,
+        pub updated_at: String,
+    }
+
     #[doc = "Generate backup codes for 2FA."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct BackupCodesRequest {
@@ -649,6 +690,24 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub ban_expires_at: Option<String>,
         pub ban_reason: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct BatchMatchResponse {
+        pub app_name: String,
+        pub id: String,
+        pub name: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct BatchPreviewResponse {
+        pub matches: Vec<BatchMatchResponse>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct BatchRequest {
+        pub kind: String,
+        pub pattern: String,
     }
 
     #[doc = "Request body for exchanging an OAuth authorization code for a Bitbucket access token."]
@@ -1074,6 +1133,12 @@ pub mod schemas {
         pub version: Option<i64>,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ConfigTypesResponse {
+        pub types: Vec<String>,
+        pub version: i64,
+    }
+
     #[doc = "Request body for turning automatic security updates on or off."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ConfigureAutomaticUpdatesRequest {
@@ -1155,6 +1220,43 @@ pub mod schemas {
         pub name: Option<String>,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CopyRequest {
+        pub id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub organization_id: Option<String>,
+        pub resource_type: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CopyResponse {
+        pub id: String,
+        pub name: String,
+        pub r#type: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CreateActionRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cpu_limit: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub description: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub image: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub memory_limit: Option<String>,
+        pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub runtime: Option<String>,
+        pub script: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub timeout_secs: Option<i64>,
+    }
+
     #[doc = "Request body for creating an AI configuration."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct CreateAiRequest {
@@ -1165,6 +1267,18 @@ pub mod schemas {
         pub model: String,
         pub name: String,
         pub organization_id: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CreateAutomationScheduleRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub enabled: Option<bool>,
+        pub expression: String,
+        pub name: String,
+        pub target_id: String,
+        pub target_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub timezone: Option<String>,
     }
 
     #[doc = "The body of `POST /applications/{id}/ci-tokens`."]
@@ -1541,6 +1655,18 @@ pub mod schemas {
         pub pull_request_url: String,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CreateProcedureRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub description: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub enabled: Option<bool>,
+        pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub organization_id: Option<String>,
+        pub stages: serde_json::Value,
+    }
+
     #[doc = "Request body for creating a project."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct CreateProjectRequest {
@@ -1584,6 +1710,21 @@ pub mod schemas {
         pub registry_type: String,
         pub registry_url: String,
         pub username: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CreateRepoRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub enabled: Option<bool>,
+        pub git_url: String,
+        pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub repo_path: Option<String>,
+        pub script: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server_id: Option<String>,
     }
 
     #[doc = "Request body for creating a new custom role."]
@@ -1695,6 +1836,26 @@ pub mod schemas {
         pub public_key: Option<String>,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CreateSyncRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub auto_apply: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub delete_enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub git_url: Option<String>,
+        pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub repo_path: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server_id: Option<String>,
+        pub source_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub toml_text: Option<String>,
+    }
+
     #[doc = "Request body for creating a tag."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct CreateTagRequest {
@@ -1791,6 +1952,18 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub turn_off: Option<bool>,
         pub volume_name: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CreateWebhookRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch_filter: Option<String>,
+        pub name: String,
+        #[doc = "The signing secret; generated when omitted and shown once."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub secret: Option<String>,
+        pub target_id: String,
+        pub target_type: String,
     }
 
     #[doc = "Request body for creating/updating a Custom (webhook) notification channel."]
@@ -2560,10 +2733,23 @@ pub mod schemas {
         pub truncated: bool,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ExportRef {
+        pub id: String,
+        pub r#type: String,
+    }
+
     #[doc = "What the export is encrypted with."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ExportRequest {
         pub password: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ExportResponse {
+        pub resources: i64,
+        pub toml: String,
+        pub version: i64,
     }
 
     #[doc = "One feature of the registry."]
@@ -3018,6 +3204,18 @@ pub mod schemas {
         pub project_id: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub source_url: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ImportRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub organization_id: Option<String>,
+        pub toml: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ImportResponse {
+        pub applied: serde_json::Value,
     }
 
     #[doc = "One router to import."]
@@ -3788,6 +3986,21 @@ pub mod schemas {
 
     #[doc = "Wrapper for paginated responses."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PaginatedResponse_ActionResponse {
+        #[doc = "The items on this page."]
+        pub data: Vec<serde_json::Value>,
+        #[doc = "Current page number."]
+        pub page: i64,
+        #[doc = "Items per page."]
+        pub per_page: i64,
+        #[doc = "Total item count."]
+        pub total: i64,
+        #[doc = "Total number of pages."]
+        pub total_pages: i64,
+    }
+
+    #[doc = "Wrapper for paginated responses."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct PaginatedResponse_AiResponse {
         #[doc = "The items on this page."]
         pub data: Vec<serde_json::Value>,
@@ -3834,6 +4047,21 @@ pub mod schemas {
     #[doc = "Wrapper for paginated responses."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct PaginatedResponse_AuditLogResponse {
+        #[doc = "The items on this page."]
+        pub data: Vec<serde_json::Value>,
+        #[doc = "Current page number."]
+        pub page: i64,
+        #[doc = "Items per page."]
+        pub per_page: i64,
+        #[doc = "Total item count."]
+        pub total: i64,
+        #[doc = "Total number of pages."]
+        pub total_pages: i64,
+    }
+
+    #[doc = "Wrapper for paginated responses."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PaginatedResponse_AutomationScheduleResponse {
         #[doc = "The items on this page."]
         pub data: Vec<serde_json::Value>,
         #[doc = "Current page number."]
@@ -4103,6 +4331,21 @@ pub mod schemas {
 
     #[doc = "Wrapper for paginated responses."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PaginatedResponse_ProcedureResponse {
+        #[doc = "The items on this page."]
+        pub data: Vec<serde_json::Value>,
+        #[doc = "Current page number."]
+        pub page: i64,
+        #[doc = "Items per page."]
+        pub per_page: i64,
+        #[doc = "Total item count."]
+        pub total: i64,
+        #[doc = "Total number of pages."]
+        pub total_pages: i64,
+    }
+
+    #[doc = "Wrapper for paginated responses."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct PaginatedResponse_ProjectResponse {
         #[doc = "The items on this page."]
         pub data: Vec<serde_json::Value>,
@@ -4163,7 +4406,37 @@ pub mod schemas {
 
     #[doc = "Wrapper for paginated responses."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PaginatedResponse_RepoResponse {
+        #[doc = "The items on this page."]
+        pub data: Vec<serde_json::Value>,
+        #[doc = "Current page number."]
+        pub page: i64,
+        #[doc = "Items per page."]
+        pub per_page: i64,
+        #[doc = "Total item count."]
+        pub total: i64,
+        #[doc = "Total number of pages."]
+        pub total_pages: i64,
+    }
+
+    #[doc = "Wrapper for paginated responses."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct PaginatedResponse_RollbackResponse {
+        #[doc = "The items on this page."]
+        pub data: Vec<serde_json::Value>,
+        #[doc = "Current page number."]
+        pub page: i64,
+        #[doc = "Items per page."]
+        pub per_page: i64,
+        #[doc = "Total item count."]
+        pub total: i64,
+        #[doc = "Total number of pages."]
+        pub total_pages: i64,
+    }
+
+    #[doc = "Wrapper for paginated responses."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PaginatedResponse_RunResponse {
         #[doc = "The items on this page."]
         pub data: Vec<serde_json::Value>,
         #[doc = "Current page number."]
@@ -4298,6 +4571,21 @@ pub mod schemas {
 
     #[doc = "Wrapper for paginated responses."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PaginatedResponse_SyncResponse {
+        #[doc = "The items on this page."]
+        pub data: Vec<serde_json::Value>,
+        #[doc = "Current page number."]
+        pub page: i64,
+        #[doc = "Items per page."]
+        pub per_page: i64,
+        #[doc = "Total item count."]
+        pub total: i64,
+        #[doc = "Total number of pages."]
+        pub total_pages: i64,
+    }
+
+    #[doc = "Wrapper for paginated responses."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct PaginatedResponse_TagResponse {
         #[doc = "The items on this page."]
         pub data: Vec<serde_json::Value>,
@@ -4359,6 +4647,21 @@ pub mod schemas {
     #[doc = "Wrapper for paginated responses."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct PaginatedResponse_VolumeBackupResponse {
+        #[doc = "The items on this page."]
+        pub data: Vec<serde_json::Value>,
+        #[doc = "Current page number."]
+        pub page: i64,
+        #[doc = "Items per page."]
+        pub per_page: i64,
+        #[doc = "Total item count."]
+        pub total: i64,
+        #[doc = "Total number of pages."]
+        pub total_pages: i64,
+    }
+
+    #[doc = "Wrapper for paginated responses."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PaginatedResponse_WebhookResponse {
         #[doc = "The items on this page."]
         pub data: Vec<serde_json::Value>,
         #[doc = "Current page number."]
@@ -4601,6 +4904,20 @@ pub mod schemas {
         pub status: i64,
         pub title: String,
         pub r#type: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ProcedureResponse {
+        pub created_at: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub description: Option<String>,
+        pub enabled: bool,
+        pub id: String,
+        pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub organization_id: Option<String>,
+        pub stages: serde_json::Value,
+        pub updated_at: String,
     }
 
     #[doc = "Process a template — resolve variables and return the full processed shape (envs / domains / mounts)."]
@@ -4872,6 +5189,27 @@ pub mod schemas {
         pub path: String,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct RepoResponse {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+        pub created_at: String,
+        pub enabled: bool,
+        pub git_url: String,
+        pub id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_run_at: Option<String>,
+        pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub organization_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub repo_path: Option<String>,
+        pub script: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server_id: Option<String>,
+        pub updated_at: String,
+    }
+
     #[doc = "Request body for creating/updating a Resend notification channel."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ResendChannelRequest {
@@ -5032,6 +5370,42 @@ pub mod schemas {
     pub struct RotateSecretRequest {
         #[doc = "The new data, base64-encoded; at most 500 KiB once decoded."]
         pub data: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct RunAccepted {
+        pub job_id: String,
+        pub run_id: String,
+        pub status: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct RunResponse {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub action_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub actor_user_id: Option<String>,
+        pub created_at: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub error: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub finished_at: Option<String>,
+        pub id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub job_id: Option<String>,
+        pub kind: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub output: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub procedure_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub repo_id: Option<String>,
+        pub stage_results: serde_json::Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub started_at: Option<String>,
+        pub status: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub sync_id: Option<String>,
     }
 
     #[doc = "What a one-off run of a service is asked to run (CMP-019)."]
@@ -5844,6 +6218,48 @@ pub mod schemas {
         pub proxy_type: String,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SyncApplyResponse {
+        pub applied: serde_json::Value,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SyncCommitBackResponse {
+        pub commit: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SyncPreviewResponse {
+        pub applied: bool,
+        pub diff: serde_json::Value,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SyncResponse {
+        pub auto_apply: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+        pub created_at: String,
+        pub delete_enabled: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub git_url: Option<String>,
+        pub id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_applied_at: Option<String>,
+        pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub organization_id: Option<String>,
+        pub pending_diff: serde_json::Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub repo_path: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server_id: Option<String>,
+        pub source_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub toml_text: Option<String>,
+        pub updated_at: String,
+    }
+
     #[doc = "Response for tag resources."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct TagResponse {
@@ -6108,6 +6524,28 @@ pub mod schemas {
         pub jail: String,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct UpdateActionRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cpu_limit: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub description: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub image: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub memory_limit: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub runtime: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub script: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub timeout_secs: Option<i64>,
+    }
+
     #[doc = "Request body for updating an AI configuration."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct UpdateAiRequest {
@@ -6121,6 +6559,18 @@ pub mod schemas {
         pub model: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub name: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct UpdateAutomationScheduleRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub expression: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub timezone: Option<String>,
     }
 
     #[doc = "Request body for updating a server's builds concurrency."]
@@ -6548,6 +6998,18 @@ pub mod schemas {
         pub target_port: Option<i64>,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct UpdateProcedureRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub description: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub stages: Option<serde_json::Value>,
+    }
+
     #[doc = "Request body for updating the current user's profile."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct UpdateProfileRequest {
@@ -6618,6 +7080,24 @@ pub mod schemas {
         pub registry_url: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub username: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct UpdateRepoRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub git_url: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub repo_path: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub script: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server_id: Option<String>,
     }
 
     #[doc = "Request body for updating a schedule."]
@@ -6759,6 +7239,28 @@ pub mod schemas {
         pub log: String,
         #[doc = "Whether the container an update runs in is up."]
         pub running: bool,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct UpdateSyncRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub auto_apply: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub delete_enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub git_url: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub repo_path: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub source_type: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub toml_text: Option<String>,
     }
 
     #[doc = "Request body for renaming / recoloring a tag."]
@@ -7106,6 +7608,25 @@ pub mod schemas {
         #[doc = "Specific S3 key to restore. If empty, restores the latest backup."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub s3_key: Option<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct WebhookResponse {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch_filter: Option<String>,
+        pub created_at: String,
+        pub enabled: bool,
+        pub id: String,
+        pub name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub organization_id: Option<String>,
+        #[doc = "The signing secret; present only on the create answer, which shows it once."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub secret: Option<String>,
+        pub target_id: String,
+        pub target_type: String,
+        pub trigger_path: String,
+        pub updated_at: String,
     }
 
     #[doc = "Current whitelabel settings — the public shape served to both the admin UI and (without a session) the login page."]
@@ -10622,6 +11143,876 @@ pub mod operations {
                 return Ok(serde_json::Value::Null);
             }
             serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostAutomationWebhooksByIdTrigger`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostAutomationWebhooksByIdTriggerParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /automation-webhooks/{id}/trigger` POST /automation-webhooks/{id}/trigger — the public signed webhook."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationWebhooksByIdTrigger;
+    impl Operation for PostAutomationWebhooksByIdTrigger {
+        type Params = PostAutomationWebhooksByIdTriggerParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation-webhooks/{id}/trigger";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The query of `GetAutomationActions`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAutomationActionsQuery {
+        #[doc = "Page number (1-based)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
+        #[doc = "Items per page."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
+    }
+
+    #[doc = "`GET /automation/actions` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAutomationActions;
+    impl Operation for GetAutomationActions {
+        type Params = ();
+        type Query = GetAutomationActionsQuery;
+        type Body = ();
+        type Ok = schemas::PaginatedResponse_ActionResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/actions";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /automation/actions` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationActions;
+    impl Operation for PostAutomationActions {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::CreateActionRequest;
+        type Ok = schemas::ActionResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/actions";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetAutomationActionsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAutomationActionsByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /automation/actions/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAutomationActionsById;
+    impl Operation for GetAutomationActionsById {
+        type Params = GetAutomationActionsByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::ActionResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/actions/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PatchAutomationActionsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchAutomationActionsByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`PATCH /automation/actions/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PatchAutomationActionsById;
+    impl Operation for PatchAutomationActionsById {
+        type Params = PatchAutomationActionsByIdParams;
+        type Query = ();
+        type Body = schemas::UpdateActionRequest;
+        type Ok = schemas::ActionResponse;
+
+        const METHOD: Method = Method::Patch;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/actions/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteAutomationActionsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteAutomationActionsByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`DELETE /automation/actions/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteAutomationActionsById;
+    impl Operation for DeleteAutomationActionsById {
+        type Params = DeleteAutomationActionsByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/actions/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
+        }
+    }
+
+    /// The path parameters of `PostAutomationActionsByIdRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostAutomationActionsByIdRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /automation/actions/{id}/run` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationActionsByIdRun;
+    impl Operation for PostAutomationActionsByIdRun {
+        type Params = PostAutomationActionsByIdRunParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::RunAccepted;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/actions/{id}/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /automation/batch/preview` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationBatchPreview;
+    impl Operation for PostAutomationBatchPreview {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::BatchRequest;
+        type Ok = schemas::BatchPreviewResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/batch/preview";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /automation/batch/run` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationBatchRun;
+    impl Operation for PostAutomationBatchRun {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::BatchRequest;
+        type Ok = schemas::RunAccepted;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/batch/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The query of `GetAutomationProcedures`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAutomationProceduresQuery {
+        #[doc = "Page number (1-based)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
+        #[doc = "Items per page."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
+    }
+
+    #[doc = "`GET /automation/procedures` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAutomationProcedures;
+    impl Operation for GetAutomationProcedures {
+        type Params = ();
+        type Query = GetAutomationProceduresQuery;
+        type Body = ();
+        type Ok = schemas::PaginatedResponse_ProcedureResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/procedures";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /automation/procedures` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationProcedures;
+    impl Operation for PostAutomationProcedures {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::CreateProcedureRequest;
+        type Ok = schemas::ProcedureResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/procedures";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetAutomationProceduresById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAutomationProceduresByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /automation/procedures/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAutomationProceduresById;
+    impl Operation for GetAutomationProceduresById {
+        type Params = GetAutomationProceduresByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::ProcedureResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/procedures/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PatchAutomationProceduresById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchAutomationProceduresByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`PATCH /automation/procedures/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PatchAutomationProceduresById;
+    impl Operation for PatchAutomationProceduresById {
+        type Params = PatchAutomationProceduresByIdParams;
+        type Query = ();
+        type Body = schemas::UpdateProcedureRequest;
+        type Ok = schemas::ProcedureResponse;
+
+        const METHOD: Method = Method::Patch;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/procedures/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteAutomationProceduresById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteAutomationProceduresByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`DELETE /automation/procedures/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteAutomationProceduresById;
+    impl Operation for DeleteAutomationProceduresById {
+        type Params = DeleteAutomationProceduresByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/procedures/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
+        }
+    }
+
+    /// The path parameters of `PostAutomationProceduresByIdRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostAutomationProceduresByIdRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /automation/procedures/{id}/run` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationProceduresByIdRun;
+    impl Operation for PostAutomationProceduresByIdRun {
+        type Params = PostAutomationProceduresByIdRunParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::RunAccepted;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/procedures/{id}/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The query of `GetAutomationRepos`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAutomationReposQuery {
+        #[doc = "Page number (1-based)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
+        #[doc = "Items per page."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
+    }
+
+    #[doc = "`GET /automation/repos` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAutomationRepos;
+    impl Operation for GetAutomationRepos {
+        type Params = ();
+        type Query = GetAutomationReposQuery;
+        type Body = ();
+        type Ok = schemas::PaginatedResponse_RepoResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/repos";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /automation/repos` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationRepos;
+    impl Operation for PostAutomationRepos {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::CreateRepoRequest;
+        type Ok = schemas::RepoResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/repos";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PatchAutomationReposById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchAutomationReposByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`PATCH /automation/repos/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PatchAutomationReposById;
+    impl Operation for PatchAutomationReposById {
+        type Params = PatchAutomationReposByIdParams;
+        type Query = ();
+        type Body = schemas::UpdateRepoRequest;
+        type Ok = schemas::RepoResponse;
+
+        const METHOD: Method = Method::Patch;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/repos/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteAutomationReposById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteAutomationReposByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`DELETE /automation/repos/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteAutomationReposById;
+    impl Operation for DeleteAutomationReposById {
+        type Params = DeleteAutomationReposByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/repos/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
+        }
+    }
+
+    /// The path parameters of `PostAutomationReposByIdRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostAutomationReposByIdRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /automation/repos/{id}/run` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationReposByIdRun;
+    impl Operation for PostAutomationReposByIdRun {
+        type Params = PostAutomationReposByIdRunParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::RunAccepted;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/repos/{id}/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The query of `GetAutomationRuns`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAutomationRunsQuery {
+        #[doc = "Page number (1-based)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
+        #[doc = "Items per page."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
+    }
+
+    #[doc = "`GET /automation/runs` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAutomationRuns;
+    impl Operation for GetAutomationRuns {
+        type Params = ();
+        type Query = GetAutomationRunsQuery;
+        type Body = ();
+        type Ok = schemas::PaginatedResponse_RunResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/runs";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetAutomationRunsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAutomationRunsByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /automation/runs/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAutomationRunsById;
+    impl Operation for GetAutomationRunsById {
+        type Params = GetAutomationRunsByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::RunResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/runs/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostAutomationRunsByIdCancel`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostAutomationRunsByIdCancelParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /automation/runs/{id}/cancel` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationRunsByIdCancel;
+    impl Operation for PostAutomationRunsByIdCancel {
+        type Params = PostAutomationRunsByIdCancelParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::RunResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/runs/{id}/cancel";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The query of `GetAutomationSchedules`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAutomationSchedulesQuery {
+        #[doc = "Page number (1-based)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
+        #[doc = "Items per page."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
+    }
+
+    #[doc = "`GET /automation/schedules` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAutomationSchedules;
+    impl Operation for GetAutomationSchedules {
+        type Params = ();
+        type Query = GetAutomationSchedulesQuery;
+        type Body = ();
+        type Ok = schemas::PaginatedResponse_AutomationScheduleResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/schedules";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /automation/schedules` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationSchedules;
+    impl Operation for PostAutomationSchedules {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::CreateAutomationScheduleRequest;
+        type Ok = schemas::AutomationScheduleResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/schedules";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PatchAutomationSchedulesById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchAutomationSchedulesByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`PATCH /automation/schedules/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PatchAutomationSchedulesById;
+    impl Operation for PatchAutomationSchedulesById {
+        type Params = PatchAutomationSchedulesByIdParams;
+        type Query = ();
+        type Body = schemas::UpdateAutomationScheduleRequest;
+        type Ok = schemas::AutomationScheduleResponse;
+
+        const METHOD: Method = Method::Patch;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/schedules/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteAutomationSchedulesById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteAutomationSchedulesByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`DELETE /automation/schedules/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteAutomationSchedulesById;
+    impl Operation for DeleteAutomationSchedulesById {
+        type Params = DeleteAutomationSchedulesByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/schedules/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
+        }
+    }
+
+    /// The query of `GetAutomationSyncs`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAutomationSyncsQuery {
+        #[doc = "Page number (1-based)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
+        #[doc = "Items per page."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
+    }
+
+    #[doc = "`GET /automation/syncs` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAutomationSyncs;
+    impl Operation for GetAutomationSyncs {
+        type Params = ();
+        type Query = GetAutomationSyncsQuery;
+        type Body = ();
+        type Ok = schemas::PaginatedResponse_SyncResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/syncs";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /automation/syncs` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationSyncs;
+    impl Operation for PostAutomationSyncs {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::CreateSyncRequest;
+        type Ok = schemas::SyncResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/syncs";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PatchAutomationSyncsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchAutomationSyncsByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`PATCH /automation/syncs/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PatchAutomationSyncsById;
+    impl Operation for PatchAutomationSyncsById {
+        type Params = PatchAutomationSyncsByIdParams;
+        type Query = ();
+        type Body = schemas::UpdateSyncRequest;
+        type Ok = schemas::SyncResponse;
+
+        const METHOD: Method = Method::Patch;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/syncs/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteAutomationSyncsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteAutomationSyncsByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`DELETE /automation/syncs/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteAutomationSyncsById;
+    impl Operation for DeleteAutomationSyncsById {
+        type Params = DeleteAutomationSyncsByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/syncs/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
+        }
+    }
+
+    /// The path parameters of `PostAutomationSyncsByIdApply`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostAutomationSyncsByIdApplyParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /automation/syncs/{id}/apply` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationSyncsByIdApply;
+    impl Operation for PostAutomationSyncsByIdApply {
+        type Params = PostAutomationSyncsByIdApplyParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::SyncApplyResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/syncs/{id}/apply";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostAutomationSyncsByIdCommitBack`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostAutomationSyncsByIdCommitBackParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /automation/syncs/{id}/commit-back` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationSyncsByIdCommitBack;
+    impl Operation for PostAutomationSyncsByIdCommitBack {
+        type Params = PostAutomationSyncsByIdCommitBackParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::SyncCommitBackResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/syncs/{id}/commit-back";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostAutomationSyncsByIdPreview`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostAutomationSyncsByIdPreviewParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /automation/syncs/{id}/preview` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationSyncsByIdPreview;
+    impl Operation for PostAutomationSyncsByIdPreview {
+        type Params = PostAutomationSyncsByIdPreviewParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::SyncPreviewResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/syncs/{id}/preview";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostAutomationSyncsByIdRun`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostAutomationSyncsByIdRunParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /automation/syncs/{id}/run` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationSyncsByIdRun;
+    impl Operation for PostAutomationSyncsByIdRun {
+        type Params = PostAutomationSyncsByIdRunParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::RunAccepted;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/syncs/{id}/run";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The query of `GetAutomationWebhooks`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAutomationWebhooksQuery {
+        #[doc = "Page number (1-based)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
+        #[doc = "Items per page."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
+    }
+
+    #[doc = "`GET /automation/webhooks` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAutomationWebhooks;
+    impl Operation for GetAutomationWebhooks {
+        type Params = ();
+        type Query = GetAutomationWebhooksQuery;
+        type Body = ();
+        type Ok = schemas::PaginatedResponse_WebhookResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/webhooks";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /automation/webhooks` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAutomationWebhooks;
+    impl Operation for PostAutomationWebhooks {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::CreateWebhookRequest;
+        type Ok = schemas::WebhookResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/webhooks";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteAutomationWebhooksById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteAutomationWebhooksByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`DELETE /automation/webhooks/{id}` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteAutomationWebhooksById;
+    impl Operation for DeleteAutomationWebhooksById {
+        type Params = DeleteAutomationWebhooksByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/automation/webhooks/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
         }
     }
 
@@ -15504,6 +16895,74 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /config/copy` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostConfigCopy;
+    impl Operation for PostConfigCopy {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::CopyRequest;
+        type Ok = schemas::CopyResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/config/copy";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /config/export` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostConfigExport;
+    impl Operation for PostConfigExport {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::ExportRequest;
+        type Ok = schemas::ExportResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/config/export";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /config/import` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostConfigImport;
+    impl Operation for PostConfigImport {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::ImportRequest;
+        type Ok = schemas::ImportResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/config/import";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`GET /config/types` "]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetConfigTypes;
+    impl Operation for GetConfigTypes {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::ConfigTypesResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/config/types";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }

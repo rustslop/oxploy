@@ -20,6 +20,7 @@ mod config;
 mod push;
 mod sampler;
 mod spool;
+mod transport;
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -105,6 +106,16 @@ async fn run(config: Config) -> Result<(), AgentError> {
         buffer_ticks = config.buffer_ticks,
         "oxploy-agent started"
     );
+    if config.transport_enabled {
+        info!(
+            connect_url = %config.connect_url,
+            "the outbound agent transport is on: the panel can reach this server through this connection"
+        );
+        let transport_config = config.clone();
+        tokio::spawn(async move {
+            transport::run(transport_config).await;
+        });
+    }
     // What an earlier run, or a panel that was away, left goes first.
     agent.flush().await;
 

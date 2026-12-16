@@ -1141,6 +1141,12 @@ async fn run_in_container(
         ..Default::default()
     };
 
+    // The image is pulled first: a fresh server has none of the runtime
+    // images, and creating a container from a missing one is a 404.
+    docker
+        .pull_image_blocking(&image)
+        .await
+        .map_err(|e| JobError::Other(format!("could not pull the action image ({image}): {e}")))?;
     let container_id =
         docker.create_and_start_container_body(&container_name, body).await.map_err(|e| {
             JobError::Other(format!("could not start the action container ({image}): {e}"))

@@ -168,7 +168,8 @@ fn png_bytes(text: &str) -> Result<Vec<u8>, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(&joined)
         .map_err(|e| format!("the screenshot was not base64: {e}"))?;
-    if bytes.len() < 8 || bytes[0] != 0x89 || bytes[1] != b'P' {
+    const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if !bytes.starts_with(&PNG_SIGNATURE) {
         return Err("the screenshot output was not a PNG".to_owned());
     }
     Ok(bytes)
@@ -347,15 +348,14 @@ mod tests {
             Some("https://x.test")
         );
         assert!(
-            screenshot_argv("https://x.test")
-                .iter()
-                .any(|part| part == "--screenshot=/tmp/ox-shot.png")
+            screenshot_argv("https://x.test").join(" ").contains("--screenshot=/tmp/ox-shot.png")
         );
     }
 
     #[test]
     fn png_output_must_decode_to_a_png() {
-        let png = base64::engine::general_purpose::STANDARD.encode([0x89, b'P', b'N', b'G']);
+        let png = base64::engine::general_purpose::STANDARD
+            .encode([0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00]);
         assert!(png_bytes(&png).is_ok());
         assert!(png_bytes("not base64 at all").is_err());
     }

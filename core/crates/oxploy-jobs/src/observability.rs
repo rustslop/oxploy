@@ -25,12 +25,12 @@ use tracing::{instrument, warn};
 use ulid::Ulid;
 
 use oxploy_infra::db::entities::{
-    alarm, analytics_event, cron_monitor, error_alert_rule, error_event, error_group, obs_settings,
-    otel_log, otel_metric, obs_request_log, otel_span, session_replay, uptime_check,
+    alarm, analytics_event, cron_monitor, error_alert_rule, error_event, error_group,
+    obs_request_log, obs_settings, otel_log, otel_metric, otel_span, session_replay, uptime_check,
     uptime_monitor,
 };
 
-use crate::{notify_firing, notify_recovery, JobResult};
+use crate::{JobResult, notify_firing, notify_recovery};
 
 /// How often the scheduler runs one observability pass.
 pub const TICK_CRON: &str = "*/30 * * * * *";
@@ -55,11 +55,7 @@ fn new_id() -> String {
 /// Whether an HTTP status answers a monitor: the expected status where
 /// one is set, else any status below 400.
 pub fn status_matches(expected: i32, actual: i32) -> bool {
-    if expected > 0 {
-        actual == expected
-    } else {
-        (200..400).contains(&actual)
-    }
+    if expected > 0 { actual == expected } else { (200..400).contains(&actual) }
 }
 
 /// When a cron monitor's next check-in is due at the latest, and whether
@@ -91,7 +87,11 @@ pub fn monitor_due(
     }
 }
 
-fn alarm_message(name: &str, message: &str, severity: &str) -> oxploy_notifications::NotificationMessage {
+fn alarm_message(
+    name: &str,
+    message: &str,
+    severity: &str,
+) -> oxploy_notifications::NotificationMessage {
     let sev = if severity.eq_ignore_ascii_case("error") {
         oxploy_notifications::Severity::Error
     } else if severity.eq_ignore_ascii_case("info") {
@@ -99,7 +99,8 @@ fn alarm_message(name: &str, message: &str, severity: &str) -> oxploy_notificati
     } else {
         oxploy_notifications::Severity::Warn
     };
-    oxploy_notifications::NotificationMessage::new(name.to_owned(), message.to_owned()).severity(sev)
+    oxploy_notifications::NotificationMessage::new(name.to_owned(), message.to_owned())
+        .severity(sev)
 }
 
 async fn notify_fired(
@@ -130,12 +131,7 @@ async fn notify_resolved(db: &DatabaseConnection, kind: &str, source_id: &str, n
         kind.to_owned(),
         source_id.to_owned(),
     );
-    let _ = notify_recovery(
-        db,
-        &key,
-        alarm_message(name, "resolved", "info"),
-    )
-    .await;
+    let _ = notify_recovery(db, &key, alarm_message(name, "resolved", "info")).await;
 }
 
 /// Open (or refresh) the firing alarm for one source, unless it is
@@ -159,9 +155,7 @@ pub async fn fire_alarm(
         .one(db)
         .await?;
     if let Some(row) = existing {
-        if row.status == "silenced"
-            && row.silenced_until.is_some_and(|until| until > now)
-        {
+        if row.status == "silenced" && row.silenced_until.is_some_and(|until| until > now) {
             return Ok(None);
         }
         let mut active: alarm::ActiveModel = row.clone().into();
@@ -253,9 +247,9 @@ pub async fn evaluate_error_rules(
         if i64::try_from(count).unwrap_or(0) < rule.threshold_count.max(1) {
             continue;
         }
-        let throttled = rule.last_fired_at.is_some_and(|last| {
-            now < last + Duration::seconds(rule.throttle_secs.max(0))
-        });
+        let throttled = rule
+            .last_fired_at
+            .is_some_and(|last| now < last + Duration::seconds(rule.throttle_secs.max(0)));
         if throttled {
             continue;
         }
@@ -276,7 +270,9 @@ pub async fn evaluate_error_rules(
     Ok(fired)
 }
 
-async fn run_http_check(monitor: &uptime_monitor::Model) -> (bool, Option<i32>, i32, Option<String>) {
+async fn run_http_check(
+    monitor: &uptime_monitor::Model,
+) -> (bool, Option<i32>, i32, Option<String>) {
     if let Err(why) = oxploy_domain::observability::validate_outbound_url(&monitor.url) {
         return (false, None, 0, Some(why));
     }
@@ -364,7 +360,6 @@ async fn retention_sweep(
     Ok(deleted)
 }
 
-
 /// Run one check of one monitor now, store it, and open or resolve its
 /// alarm. Used by the manual "check now" endpoint; the tick does the
 /// same for every due monitor inline.
@@ -405,7 +400,8 @@ pub async fn check_monitor(
             monitor.url,
             error.as_deref().unwrap_or("check failed")
         );
-        let _ = fire_alarm(db, settings, "uptime", &monitor.id, &monitor.name, "error", &message).await;
+        let _ =
+            fire_alarm(db, settings, "uptime", &monitor.id, &monitor.name, "error", &message).await;
     }
     Ok(saved)
 }
@@ -421,7 +417,9 @@ pub async fn tick(db: &DatabaseConnection) -> JobResult<TickReport> {
     for settings in &all {
         match retention_sweep(db, settings).await {
             Ok(n) => report.rows_retained_deleted += n,
-            Err(e) => warn!(error = %e, settings_id = %settings.id, "observability retention failed"),
+            Err(e) => {
+                warn!(error = %e, settings_id = %settings.id, "observability retention failed")
+            }
         }
         // Uptime monitors.
         let monitors = uptime_monitor::Entity::find()
@@ -456,7 +454,8 @@ pub async fn tick(db: &DatabaseConnection) -> JobResult<TickReport> {
             active.last_status_code = Set(code);
             active.last_latency_ms = Set(Some(latency));
             active.last_status = Set(Some(if ok { "up".to_owned() } else { "down".to_owned() }));
-            active.consecutive_failures = Set(if ok { 0 } else { monitor.consecutive_failures + 1 });
+            active.consecutive_failures =
+                Set(if ok { 0 } else { monitor.consecutive_failures + 1 });
             active.updated_at = Set(checked_at);
             if let Err(e) = active.update(db).await {
                 warn!(error = %e, monitor_id = %monitor.id, "uptime monitor not updated");

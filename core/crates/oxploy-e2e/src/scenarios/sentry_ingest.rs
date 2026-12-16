@@ -42,22 +42,45 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
         let project = project(env, &api, "sentry").await?;
-        let (sid, key) = enable(env, &api, &project, json!({ "error_tracking_enabled": true })).await?;
+        let (sid, key) =
+            enable(env, &api, &project, json!({ "error_tracking_enabled": true })).await?;
         let rule = api.post(&format!("projects/{project}/observability/error-alerts"), json!({ "name": "pay errors", "threshold_count": 2, "window_secs": 3600, "throttle_secs": 3600 })).await?;
         env.eq("the alert rule is saved", &rule.code(), &200);
-        let event = |id: &str, user: u64| format!("{{\"sent_at\":\"2026-12-16T00:00:00Z\"}}\n{{\"type\":\"event\"}}\n{{\"event_id\":\"{id}\",\"level\":\"error\",\"platform\":\"python\",\"culprit\":\"pay.py\",\"exception\":{{\"values\":[{{\"type\":\"ValueError\",\"value\":\"user {user} failed\",\"stacktrace\":{{\"frames\":[{{\"filename\":\"pay.py\",\"function\":\"charge\",\"lineno\":42}}]}}}}]}}}}");
+        let event = |id: &str, user: u64| {
+            format!(
+                "{{\"sent_at\":\"2026-12-16T00:00:00Z\"}}\n{{\"type\":\"event\"}}\n{{\"event_id\":\"{id}\",\"level\":\"error\",\"platform\":\"python\",\"culprit\":\"pay.py\",\"exception\":{{\"values\":[{{\"type\":\"ValueError\",\"value\":\"user {user} failed\",\"stacktrace\":{{\"frames\":[{{\"filename\":\"pay.py\",\"function\":\"charge\",\"lineno\":42}}]}}}}]}}}}"
+            )
+        };
         let sentry_auth = format!("Sentry sentry_key={key}");
         for (id, user) in [("evt-a", 41u64), ("evt-b", 99u64), ("evt-c", 7u64)] {
-            let sent = api.send_with_headers(Method::POST, &format!("ingest/{sid}/envelope"), Some(event(id, user)), Duration::from_secs(10), &[("x-sentry-auth", &sentry_auth)]).await?;
+            let sent = api
+                .send_with_headers(
+                    Method::POST,
+                    &format!("ingest/{sid}/envelope"),
+                    Some(event(id, user)),
+                    Duration::from_secs(10),
+                    &[("x-sentry-auth", &sentry_auth)],
+                )
+                .await?;
             env.is("the envelope is accepted", sent.code() == 200, || sent.problem());
         }
         let errors = api.get(&format!("projects/{project}/observability/errors")).await?;
         let errors: Value = errors.decode()?;
         let groups = errors["groups"].as_array().cloned().unwrap_or_default();
-        env.is("the errors are one group of three", groups.len() == 1 && groups[0]["count"] == 3, || format!("{errors}"));
+        env.is(
+            "the errors are one group of three",
+            groups.len() == 1 && groups[0]["count"] == 3,
+            || format!("{errors}"),
+        );
         let alarms = api.get(&format!("projects/{project}/observability/alarms")).await?;
         let alarms: Value = alarms.decode()?;
-        let firing = alarms["alarms"].as_array().cloned().unwrap_or_default().into_iter().filter(|a| a["kind"] == "error_rule" && a["status"] == "firing").count();
+        let firing = alarms["alarms"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| a["kind"] == "error_rule" && a["status"] == "firing")
+            .count();
         env.eq("the rule fired exactly once", &firing, &1);
         Ok(())
     })

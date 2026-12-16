@@ -75,18 +75,45 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             let sent = collect(&api, &sid, &auth, chrome, payload).await?;
             env.is("the event is stored", sent.code() == 200, || sent.problem());
         }
-        let _ = collect(&api, &sid, &auth, "curl/8.0", json!({ "type": "pageview", "path": "/bot" })).await?;
+        let _ =
+            collect(&api, &sid, &auth, "curl/8.0", json!({ "type": "pageview", "path": "/bot" }))
+                .await?;
         let summary = api.get(&format!("projects/{project}/observability/analytics")).await?;
         let summary: Value = summary.decode()?;
-        env.is("bots are counted and filtered", summary["totals"]["bot_events"] == 1 && summary["totals"]["pageviews"] == 1, || format!("{summary}"));
-        let funnel = api.get(&format!("projects/{project}/observability/analytics?report=funnel&steps=view,signup,pay")).await?;
+        env.is(
+            "bots are counted and filtered",
+            summary["totals"]["bot_events"] == 1 && summary["totals"]["pageviews"] == 1,
+            || format!("{summary}"),
+        );
+        let funnel = api
+            .get(&format!(
+                "projects/{project}/observability/analytics?report=funnel&steps=view,signup,pay"
+            ))
+            .await?;
         let funnel: Value = funnel.decode()?;
-        let counts: Vec<u64> = funnel["steps"].as_array().cloned().unwrap_or_default().iter().filter_map(|s| s["visitors"].as_u64()).collect();
+        let counts: Vec<u64> = funnel["steps"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| s["visitors"].as_u64())
+            .collect();
         env.is("the funnel drops off 1, 1, 1", counts == vec![1, 1, 1], || format!("{counts:?}"));
-        let perf = api.get(&format!("projects/{project}/observability/analytics?report=performance")).await?;
+        let perf = api
+            .get(&format!("projects/{project}/observability/analytics?report=performance"))
+            .await?;
         let perf: Value = perf.decode()?;
-        let lcp = perf["vitals"].as_array().cloned().unwrap_or_default().into_iter().find(|v| v["name"] == "lcp");
-        env.is("LCP is reported", lcp.is_some_and(|v| v["average"].as_f64().is_some_and(|a| (a - 1200.0).abs() < 0.001)), || format!("{perf}"));
+        let lcp = perf["vitals"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|v| v["name"] == "lcp");
+        env.is(
+            "LCP is reported",
+            lcp.is_some_and(|v| v["average"].as_f64().is_some_and(|a| (a - 1200.0).abs() < 0.001)),
+            || format!("{perf}"),
+        );
         Ok(())
     })
 }

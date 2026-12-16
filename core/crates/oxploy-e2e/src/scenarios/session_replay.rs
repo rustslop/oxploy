@@ -42,7 +42,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
         let project = project(env, &api, "replay").await?;
-        let (sid, key) = enable(env, &api, &project, json!({ "replay_enabled": true, "analytics_enabled": true })).await?;
+        let (sid, key) = enable(
+            env,
+            &api,
+            &project,
+            json!({ "replay_enabled": true, "analytics_enabled": true }),
+        )
+        .await?;
         let auth = format!("Bearer {key}");
         let payload = json!({
             "session_id": "sess-1",
@@ -52,14 +58,27 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 {"type": 3, "data": {"source": 2, "text": "hello shopper"}}
             ]
         });
-        let sent = api.send_with_headers(Method::POST, &format!("ingest/{sid}/replay"), Some(payload.to_string()), Duration::from_secs(10), &[("authorization", &auth)]).await?;
+        let sent = api
+            .send_with_headers(
+                Method::POST,
+                &format!("ingest/{sid}/replay"),
+                Some(payload.to_string()),
+                Duration::from_secs(10),
+                &[("authorization", &auth)],
+            )
+            .await?;
         env.is("the segment is stored", sent.code() == 200, || sent.problem());
         let stored: Value = sent.decode()?;
         let session = stored["session_id"].as_str().unwrap_or_default().to_owned();
-        let view = api.get(&format!("projects/{project}/observability/replays?id={session}")).await?;
+        let view =
+            api.get(&format!("projects/{project}/observability/replays?id={session}")).await?;
         let view: Value = view.decode()?;
         let text = view["events"].to_string();
-        env.is("typed input is masked in storage", !text.contains("sekrit-typed") && !text.contains("also typed"), || text.clone());
+        env.is(
+            "typed input is masked in storage",
+            !text.contains("sekrit-typed") && !text.contains("also typed"),
+            || text.clone(),
+        );
         env.is("page text survives for playback", text.contains("hello shopper"), || text);
         Ok(())
     })

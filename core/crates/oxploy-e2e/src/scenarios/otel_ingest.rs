@@ -54,15 +54,49 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }]
         });
         let auth = format!("Bearer {key}");
-        let sent = api.send_with_headers(Method::POST, &format!("ingest/{sid}/v1/traces"), Some(trace.to_string()), Duration::from_secs(10), &[("authorization", &auth)]).await?;
+        let sent = api
+            .send_with_headers(
+                Method::POST,
+                &format!("ingest/{sid}/v1/traces"),
+                Some(trace.to_string()),
+                Duration::from_secs(10),
+                &[("authorization", &auth)],
+            )
+            .await?;
         env.is("the trace is stored", sent.code() == 200, || sent.problem());
         let view = api.get(&format!("projects/{project}/observability/traces?trace_id=t1")).await?;
         let view: Value = view.decode()?;
-        env.is("the trace reads back end to end, GenAI flagged", view["spans"].as_array().is_some_and(|s| s.len() == 2) && view["spans"][1]["is_genai"] == true, || format!("{view}"));
-        let refused = api.send_with_headers(Method::POST, &format!("ingest/{sid}/v1/traces"), Some(trace.to_string()), Duration::from_secs(10), &[("authorization", "Bearer oxp_wrong")]).await?;
+        env.is(
+            "the trace reads back end to end, GenAI flagged",
+            view["spans"].as_array().is_some_and(|s| s.len() == 2)
+                && view["spans"][1]["is_genai"] == true,
+            || format!("{view}"),
+        );
+        let refused = api
+            .send_with_headers(
+                Method::POST,
+                &format!("ingest/{sid}/v1/traces"),
+                Some(trace.to_string()),
+                Duration::from_secs(10),
+                &[("authorization", "Bearer oxp_wrong")],
+            )
+            .await?;
         env.eq("a wrong ingest key is refused", &refused.code(), &401);
-        let _ = api.put(&format!("projects/{project}/observability"), json!({ "monthly_budget_bytes": 10 })).await?;
-        let over = api.send_with_headers(Method::POST, &format!("ingest/{sid}/v1/traces"), Some(trace.to_string()), Duration::from_secs(10), &[("authorization", &auth)]).await?;
+        let _ = api
+            .put(
+                &format!("projects/{project}/observability"),
+                json!({ "monthly_budget_bytes": 10 }),
+            )
+            .await?;
+        let over = api
+            .send_with_headers(
+                Method::POST,
+                &format!("ingest/{sid}/v1/traces"),
+                Some(trace.to_string()),
+                Duration::from_secs(10),
+                &[("authorization", &auth)],
+            )
+            .await?;
         env.eq("ingest over the budget is refused", &over.code(), &429);
         Ok(())
     })

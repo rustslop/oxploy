@@ -20,12 +20,13 @@ use axum::http::HeaderMap;
 use oxploy_domain::observability as obs;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::{
-    alarm, analytics_event, cron_monitor, error_alert_rule, error_event, error_group, obs_dashboard,
-    obs_settings, otel_log, otel_metric, otel_span, project, revenue_event, session_replay,
-    status_incident, status_page, uptime_monitor, obs_request_log,
+    alarm, analytics_event, cron_monitor, error_alert_rule, error_event, error_group,
+    obs_dashboard, obs_request_log, obs_settings, otel_log, otel_metric, otel_span, project,
+    revenue_event, session_replay, status_incident, status_page, uptime_monitor,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, QuerySelect,
+    Set,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -46,9 +47,7 @@ fn now() -> OffsetDateTime {
 }
 
 fn ts(value: OffsetDateTime) -> String {
-    value
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_default()
+    value.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
 }
 
 fn ts_opt(value: Option<OffsetDateTime>) -> Value {
@@ -188,12 +187,7 @@ pub(crate) async fn authenticate_ingest(
         .await?
         .ok_or(ApiError::Unauthorized)?;
     let mut candidates: Vec<String> = Vec::new();
-    let header = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned)
-    };
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
     if let Some(auth) = header("authorization") {
         if let Some(key) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
             candidates.push(key.trim().to_owned());
@@ -215,14 +209,8 @@ pub(crate) async fn authenticate_ingest(
     if let Some(key) = extra_key.filter(|k| !k.is_empty()) {
         candidates.push(key.to_owned());
     }
-    let ok = candidates
-        .iter()
-        .any(|c| obs::sha256_hex(c) == row.ingest_key_hash);
-    if ok {
-        Ok(row)
-    } else {
-        Err(ApiError::Unauthorized)
-    }
+    let ok = candidates.iter().any(|c| obs::sha256_hex(c) == row.ingest_key_hash);
+    if ok { Ok(row) } else { Err(ApiError::Unauthorized) }
 }
 
 /// Charge one ingest against the project's monthly byte budget, refusing
@@ -392,29 +380,59 @@ pub async fn update_settings(
                 ));
             }
             Some(
-                crate::crypto::encrypt_value(state.encryption_key.as_deref(), secret)
-                    .map_err(|_| ApiError::Internal("could not seal the webhook secret".to_owned()))?,
+                crate::crypto::encrypt_value(state.encryption_key.as_deref(), secret).map_err(
+                    |_| ApiError::Internal("could not seal the webhook secret".to_owned()),
+                )?,
             )
         }
     };
     let mut active: obs_settings::ActiveModel = row.clone().into();
-    if let Some(v) = body.enabled { active.enabled = Set(v); }
-    if let Some(v) = body.otel_enabled { active.otel_enabled = Set(v); }
-    if let Some(v) = body.analytics_enabled { active.analytics_enabled = Set(v); }
-    if let Some(v) = body.error_tracking_enabled { active.error_tracking_enabled = Set(v); }
-    if let Some(v) = body.replay_enabled { active.replay_enabled = Set(v); }
-    if let Some(v) = body.revenue_enabled { active.revenue_enabled = Set(v); }
-    if let Some(v) = body.log_search_enabled { active.log_search_enabled = Set(v); }
-    if let Some(v) = body.monthly_budget_bytes { active.monthly_budget_bytes = Set(v); }
-    if let Some(v) = body.retention_days { active.retention_days = Set(v); }
-    if let Some(v) = body.replay_retention_days { active.replay_retention_days = Set(v); }
-    if let Some(v) = body.mask_replay { active.mask_replay = Set(v); }
-    if let Some(v) = body.hash_ips { active.hash_ips = Set(v); }
-    if let Some(v) = body.filter_bots { active.filter_bots = Set(v); }
+    if let Some(v) = body.enabled {
+        active.enabled = Set(v);
+    }
+    if let Some(v) = body.otel_enabled {
+        active.otel_enabled = Set(v);
+    }
+    if let Some(v) = body.analytics_enabled {
+        active.analytics_enabled = Set(v);
+    }
+    if let Some(v) = body.error_tracking_enabled {
+        active.error_tracking_enabled = Set(v);
+    }
+    if let Some(v) = body.replay_enabled {
+        active.replay_enabled = Set(v);
+    }
+    if let Some(v) = body.revenue_enabled {
+        active.revenue_enabled = Set(v);
+    }
+    if let Some(v) = body.log_search_enabled {
+        active.log_search_enabled = Set(v);
+    }
+    if let Some(v) = body.monthly_budget_bytes {
+        active.monthly_budget_bytes = Set(v);
+    }
+    if let Some(v) = body.retention_days {
+        active.retention_days = Set(v);
+    }
+    if let Some(v) = body.replay_retention_days {
+        active.replay_retention_days = Set(v);
+    }
+    if let Some(v) = body.mask_replay {
+        active.mask_replay = Set(v);
+    }
+    if let Some(v) = body.hash_ips {
+        active.hash_ips = Set(v);
+    }
+    if let Some(v) = body.filter_bots {
+        active.filter_bots = Set(v);
+    }
     if let Some(v) = &body.revenue_provider {
         let provider = v.trim().to_ascii_lowercase();
         if !matches!(provider.as_str(), "stripe" | "paddle" | "generic") {
-            return Err(refused("revenue_provider", "must be stripe, paddle or generic".to_owned()));
+            return Err(refused(
+                "revenue_provider",
+                "must be stripe, paddle or generic".to_owned(),
+            ));
         }
         active.revenue_provider = Set(provider);
     }
@@ -490,7 +508,9 @@ pub async fn traces(
             })
         })
         .collect();
-    traces.sort_by_key(|t| std::cmp::Reverse(t.get("start_unix_nano").and_then(Value::as_i64).unwrap_or(0)));
+    traces.sort_by_key(|t| {
+        std::cmp::Reverse(t.get("start_unix_nano").and_then(Value::as_i64).unwrap_or(0))
+    });
     traces.truncate(limit);
     Ok(Json(json!({ "traces": traces })))
 }
@@ -587,14 +607,8 @@ pub async fn logs(
         .await?;
     let matches = |row: &otel_log::Model| {
         (needle.is_empty() || row.body.to_ascii_lowercase().contains(&needle))
-            && query
-                .severity
-                .as_deref()
-                .is_none_or(|s| row.severity_text.eq_ignore_ascii_case(s))
-            && query
-                .service
-                .as_deref()
-                .is_none_or(|s| row.service_name.as_deref() == Some(s))
+            && query.severity.as_deref().is_none_or(|s| row.severity_text.eq_ignore_ascii_case(s))
+            && query.service.as_deref().is_none_or(|s| row.service_name.as_deref() == Some(s))
     };
     let mut entries: Vec<Value> = Vec::new();
     if query.context.unwrap_or(false) && !needle.is_empty() {
@@ -966,10 +980,8 @@ pub async fn analytics_report(
         .limit(20000)
         .all(&state.db)
         .await?;
-    let kept: Vec<&analytics_event::Model> = rows
-        .iter()
-        .filter(|r| !(settings.filter_bots && r.is_bot))
-        .collect();
+    let kept: Vec<&analytics_event::Model> =
+        rows.iter().filter(|r| !(settings.filter_bots && r.is_bot)).collect();
     let report = query.report.as_deref().unwrap_or("summary");
     if report == "performance" {
         let mut series: BTreeMap<String, Vec<f64>> = BTreeMap::new();
@@ -987,10 +999,7 @@ pub async fn analytics_report(
             .map(|(name, mut values)| {
                 values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                 let avg = values.iter().sum::<f64>() / values.len().max(1) as f64;
-                let p75 = values
-                    .get((values.len() * 3) / 4)
-                    .copied()
-                    .unwrap_or(0.0);
+                let p75 = values.get((values.len() * 3) / 4).copied().unwrap_or(0.0);
                 json!({ "name": name, "count": values.len(), "average": avg, "p75": p75 })
             })
             .collect();
@@ -1006,22 +1015,19 @@ pub async fn analytics_report(
             .filter(|s| !s.is_empty())
             .collect();
         if steps.len() < 2 {
-            return Err(refused("steps", "a funnel needs at least two comma-separated steps".to_owned()));
+            return Err(refused(
+                "steps",
+                "a funnel needs at least two comma-separated steps".to_owned(),
+            ));
         }
         // One sequence per visitor, in time order; a step matches an
         // event name or a page path.
         let mut sequences_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for row in &kept {
-            let label = row
-                .event_name
-                .clone()
-                .or_else(|| row.page_path.clone())
-                .unwrap_or_default();
+            let label =
+                row.event_name.clone().or_else(|| row.page_path.clone()).unwrap_or_default();
             if !label.is_empty() {
-                sequences_map
-                    .entry(row.visitor_hash.clone())
-                    .or_default()
-                    .push(label);
+                sequences_map.entry(row.visitor_hash.clone()).or_default().push(label);
             }
         }
         let sequences: Vec<Vec<String>> = sequences_map.into_values().collect();
@@ -1041,11 +1047,10 @@ pub async fn analytics_report(
             .collect();
         return Ok(Json(json!({ "report": "funnel", "days": days, "steps": funnel_steps })));
     }
-    let visitors: std::collections::BTreeSet<&str> = kept.iter().map(|r| r.visitor_hash.as_str()).collect();
-    let sessions: std::collections::BTreeSet<&str> = kept
-        .iter()
-        .filter_map(|r| r.session_hash.as_deref())
-        .collect();
+    let visitors: std::collections::BTreeSet<&str> =
+        kept.iter().map(|r| r.visitor_hash.as_str()).collect();
+    let sessions: std::collections::BTreeSet<&str> =
+        kept.iter().filter_map(|r| r.session_hash.as_deref()).collect();
     let pageviews = kept.iter().filter(|r| r.kind == "pageview").count();
     let bots = rows.iter().filter(|r| r.is_bot).count();
     Ok(Json(json!({
@@ -1186,8 +1191,12 @@ pub struct CreateMonitorRequest {
     pub timeout_secs: i32,
 }
 
-fn sixty() -> i32 { 60 }
-fn ten() -> i32 { 10 }
+fn sixty() -> i32 {
+    60
+}
+fn ten() -> i32 {
+    10
+}
 
 /// `POST /projects/{id}/observability/monitors`.
 #[instrument(skip_all)]
@@ -1283,10 +1292,18 @@ pub async fn update_monitor(
         }
     }
     let mut active: uptime_monitor::ActiveModel = row.into();
-    if let Some(v) = body.name { active.name = Set(v); }
-    if let Some(v) = body.url { active.url = Set(v); }
-    if let Some(v) = body.enabled { active.enabled = Set(v); }
-    if let Some(v) = body.interval_secs { active.interval_secs = Set(v.max(10)); }
+    if let Some(v) = body.name {
+        active.name = Set(v);
+    }
+    if let Some(v) = body.url {
+        active.url = Set(v);
+    }
+    if let Some(v) = body.enabled {
+        active.enabled = Set(v);
+    }
+    if let Some(v) = body.interval_secs {
+        active.interval_secs = Set(v.max(10));
+    }
     active.updated_at = Set(now());
     let saved = active.update(&state.db).await?;
     Ok(Json(monitor_view(&saved)))
@@ -1319,7 +1336,9 @@ pub async fn check_monitor(
     let proj = project_for(&auth, &state, &id, Action::Execute).await?;
     let settings = require_settings(&state, &proj).await?;
     let row = monitor_of(&state, &settings, &mid).await?;
-    let check = oxploy_jobs::observability::check_monitor(&state.db, &settings, &row).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let check = oxploy_jobs::observability::check_monitor(&state.db, &settings, &row)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(json!({
         "ok": check.ok, "status_code": check.status_code,
         "latency_ms": check.latency_ms, "error": check.error,
@@ -1615,11 +1634,7 @@ pub(crate) async fn public_status_value(
     let monitor_ids: Vec<String> = page
         .monitor_ids
         .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        })
+        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
         .unwrap_or_default();
     let monitors = if monitor_ids.is_empty() {
         Vec::new()
@@ -1629,7 +1644,9 @@ pub(crate) async fn public_status_value(
             .all(&state.db)
             .await?
     };
-    let fractions = oxploy_jobs::observability::uptime_fractions(&state.db, &monitor_ids).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    let fractions = oxploy_jobs::observability::uptime_fractions(&state.db, &monitor_ids)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
     let monitor_views: Vec<Value> = monitors
         .iter()
         .map(|m| {
@@ -1640,13 +1657,14 @@ pub(crate) async fn public_status_value(
             })
         })
         .collect();
-    let overall = if monitor_views.iter().any(|m| m.get("status").and_then(Value::as_str) == Some("down")) {
-        "outage"
-    } else if monitor_views.is_empty() {
-        "unknown"
-    } else {
-        "operational"
-    };
+    let overall =
+        if monitor_views.iter().any(|m| m.get("status").and_then(Value::as_str) == Some("down")) {
+            "outage"
+        } else if monitor_views.is_empty() {
+            "unknown"
+        } else {
+            "operational"
+        };
     let incidents = status_incident::Entity::find()
         .filter(status_incident::Column::PageId.eq(page.id.clone()))
         .order_by_desc(status_incident::Column::CreatedAt)
@@ -1695,11 +1713,21 @@ pub async fn update_status_page(
     let settings = require_settings(&state, &proj).await?;
     let row = page_of(&state, &settings, &pid).await?;
     let mut active: status_page::ActiveModel = row.into();
-    if let Some(v) = body.title { active.title = Set(v); }
-    if let Some(v) = body.description { active.description = Set(Some(v)); }
-    if let Some(v) = body.domain { active.domain = Set(Some(v)); }
-    if let Some(v) = body.published { active.published = Set(v); }
-    if let Some(v) = body.monitor_ids { active.monitor_ids = Set(json!(v)); }
+    if let Some(v) = body.title {
+        active.title = Set(v);
+    }
+    if let Some(v) = body.description {
+        active.description = Set(Some(v));
+    }
+    if let Some(v) = body.domain {
+        active.domain = Set(Some(v));
+    }
+    if let Some(v) = body.published {
+        active.published = Set(v);
+    }
+    if let Some(v) = body.monitor_ids {
+        active.monitor_ids = Set(json!(v));
+    }
     active.updated_at = Set(now());
     let saved = active.update(&state.db).await?;
     Ok(Json(page_view(&saved)))
@@ -1796,7 +1824,10 @@ pub async fn update_incident(
     }
     let status = body.status.clone().unwrap_or_else(|| row.status.clone());
     if !matches!(status.as_str(), "investigating" | "identified" | "monitoring" | "resolved") {
-        return Err(refused("status", "must be investigating, identified, monitoring or resolved".to_owned()));
+        return Err(refused(
+            "status",
+            "must be investigating, identified, monitoring or resolved".to_owned(),
+        ));
     }
     let at = now();
     let mut updates = row.updates.as_array().cloned().unwrap_or_default();
@@ -1892,9 +1923,7 @@ pub async fn request_report(
         .await?;
     let mut by_route: BTreeMap<(String, String), (usize, usize, i64)> = BTreeMap::new();
     for row in &rows {
-        let entry = by_route
-            .entry((row.method.clone(), row.route.clone()))
-            .or_default();
+        let entry = by_route.entry((row.method.clone(), row.route.clone())).or_default();
         entry.0 += 1;
         if row.status_code >= 400 {
             entry.1 += 1;
@@ -1931,14 +1960,29 @@ mod tests {
     fn settings_view_never_carries_a_hash() {
         let at = OffsetDateTime::UNIX_EPOCH;
         let row = obs_settings::Model {
-            id: "s1".into(), project_id: "p1".into(), organization_id: "o1".into(),
-            enabled: true, otel_enabled: true, analytics_enabled: false,
-            error_tracking_enabled: false, replay_enabled: false, revenue_enabled: false,
-            log_search_enabled: false, ingest_key_hash: "deadbeef".into(),
-            revenue_secret_hash: None, revenue_provider: "stripe".into(),
-            monthly_budget_bytes: 10, ingest_bytes_month: 0, dropped_events: 0,
-            retention_days: 30, replay_retention_days: 7, mask_replay: true,
-            hash_ips: true, filter_bots: true, created_at: at, updated_at: at,
+            id: "s1".into(),
+            project_id: "p1".into(),
+            organization_id: "o1".into(),
+            enabled: true,
+            otel_enabled: true,
+            analytics_enabled: false,
+            error_tracking_enabled: false,
+            replay_enabled: false,
+            revenue_enabled: false,
+            log_search_enabled: false,
+            ingest_key_hash: "deadbeef".into(),
+            revenue_secret_hash: None,
+            revenue_provider: "stripe".into(),
+            monthly_budget_bytes: 10,
+            ingest_bytes_month: 0,
+            dropped_events: 0,
+            retention_days: 30,
+            replay_retention_days: 7,
+            mask_replay: true,
+            hash_ips: true,
+            filter_bots: true,
+            created_at: at,
+            updated_at: at,
         };
         let view = settings_view(&row, None);
         assert!(view.get("ingest_key_hash").is_none());

@@ -40,7 +40,7 @@ use tracing::{instrument, warn};
 use ulid::Ulid;
 
 use super::observability::{
-    authenticate_ingest, attrs_value, charge_budget, client_ip, public_status_value,
+    attrs_value, authenticate_ingest, charge_budget, client_ip, public_status_value,
 };
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -202,7 +202,13 @@ pub async fn otlp_ingest(
         return Err(ApiError::NotFound("unknown OTLP signal".to_owned()));
     }
     let settings = authenticate_ingest(&state, &sid, &headers, query.key.as_deref()).await?;
-    let settings = charge_budget(&state, &settings, u64::try_from(body.len()).unwrap_or(0), settings.otel_enabled).await?;
+    let settings = charge_budget(
+        &state,
+        &settings,
+        u64::try_from(body.len()).unwrap_or(0),
+        settings.otel_enabled,
+    )
+    .await?;
     let is_proto = content_type(&headers).contains("protobuf") || !body.starts_with(b"{");
     let stored = match signal.as_str() {
         "traces" => {
@@ -237,16 +243,11 @@ pub async fn otlp_ingest(
 
 fn sentry_frames(event: &Value) -> Vec<String> {
     let mut frames: Vec<String> = Vec::new();
-    let values = event
-        .get("exception")
-        .and_then(|e| e.get("values"))
-        .and_then(Value::as_array);
+    let values = event.get("exception").and_then(|e| e.get("values")).and_then(Value::as_array);
     if let Some(values) = values {
         if let Some(last) = values.last() {
-            if let Some(ary) = last
-                .get("stacktrace")
-                .and_then(|s| s.get("frames"))
-                .and_then(Value::as_array)
+            if let Some(ary) =
+                last.get("stacktrace").and_then(|s| s.get("frames")).and_then(Value::as_array)
             {
                 for frame in ary {
                     let file = frame.get("filename").and_then(Value::as_str).unwrap_or_default();
@@ -258,10 +259,8 @@ fn sentry_frames(event: &Value) -> Vec<String> {
         }
     }
     if frames.is_empty() {
-        if let Some(ary) = event
-            .get("stacktrace")
-            .and_then(|s| s.get("frames"))
-            .and_then(Value::as_array)
+        if let Some(ary) =
+            event.get("stacktrace").and_then(|s| s.get("frames")).and_then(Value::as_array)
         {
             for frame in ary {
                 let file = frame.get("filename").and_then(Value::as_str).unwrap_or_default();
@@ -332,7 +331,9 @@ async fn process_sentry_event(
     let title = if !exc_type.is_empty() || !exc_value.is_empty() {
         let mut t = exc_type.clone();
         if !exc_value.is_empty() {
-            if !t.is_empty() { t.push_str(": "); }
+            if !t.is_empty() {
+                t.push_str(": ");
+            }
             t.push_str(&exc_value);
         }
         t
@@ -341,27 +342,11 @@ async fn process_sentry_event(
     } else if !logentry.is_empty() {
         logentry.clone()
     } else {
-        event
-            .get("culprit")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown error")
-            .to_owned()
+        event.get("culprit").and_then(Value::as_str).unwrap_or("unknown error").to_owned()
     };
-    let culprit = event
-        .get("culprit")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let level = event
-        .get("level")
-        .and_then(Value::as_str)
-        .unwrap_or("error")
-        .to_owned();
-    let platform = event
-        .get("platform")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
+    let culprit = event.get("culprit").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let level = event.get("level").and_then(Value::as_str).unwrap_or("error").to_owned();
+    let platform = event.get("platform").and_then(Value::as_str).unwrap_or_default().to_owned();
     let frames = sentry_frames(event);
     let top_frames: Vec<String> = frames.iter().rev().take(5).cloned().collect();
     let fingerprint = obs::error_fingerprint(&exc_type, &title, &culprit, &top_frames);
@@ -370,11 +355,8 @@ async fn process_sentry_event(
         .get("fingerprint")
         .and_then(Value::as_array)
         .map(|parts| {
-            let joined: Vec<String> = parts
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
+            let joined: Vec<String> =
+                parts.iter().filter_map(Value::as_str).map(str::to_owned).collect();
             obs::sha256_hex(&joined.join("\u{1f}"))
         })
         .unwrap_or(fingerprint);
@@ -448,7 +430,11 @@ async fn process_sentry_event(
         title: Set(obs::redact_text(&title)),
         culprit: Set(culprit),
         exception_type: Set(if exc_type.is_empty() { None } else { Some(exc_type) }),
-        exception_value: Set(if exc_value.is_empty() { None } else { Some(obs::redact_text(&exc_value)) }),
+        exception_value: Set(if exc_value.is_empty() {
+            None
+        } else {
+            Some(obs::redact_text(&exc_value))
+        }),
         message: Set(if message.is_empty() { None } else { Some(obs::redact_text(&message)) }),
         stacktrace: Set(stacktrace),
         tags: Set(tags),
@@ -456,7 +442,9 @@ async fn process_sentry_event(
     }
     .insert(&state.db)
     .await?;
-    if let Err(e) = oxploy_jobs::observability::evaluate_error_rules(&state.db, settings, &group).await {
+    if let Err(e) =
+        oxploy_jobs::observability::evaluate_error_rules(&state.db, settings, &group).await
+    {
         warn!(error = %e, group_id = %group.id, "error alert rules not evaluated");
     }
     Ok(row.sentry_event_id)
@@ -475,10 +463,7 @@ async fn insert_transaction_spans(
         .unwrap_or_default()
         .replace('-', "");
     let start = tx.get("start_timestamp").and_then(Value::as_f64).unwrap_or(0.0);
-    let service = tx
-        .get("transaction")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let service = tx.get("transaction").and_then(Value::as_str).map(str::to_owned);
     let mut spans = Vec::new();
     if let Some(ary) = tx.get("spans").and_then(Value::as_array) {
         for span in ary {
@@ -594,7 +579,6 @@ pub async fn sentry_store(
     Ok(Json(json!({ "id": id })))
 }
 
-
 /// `POST /api/{sid}/envelope/`: the canonical Sentry envelope path an
 /// unmodified SDK builds from a DSN (`http://key@host/api/v1/api/{sid}`).
 /// Same handler, DSN-shaped route.
@@ -646,17 +630,10 @@ pub async fn analytics_collect(
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let payload = json_body(&body)?;
-    let body_key = payload
-        .get("key")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let settings = authenticate_ingest(
-        &state,
-        &sid,
-        &headers,
-        body_key.as_deref().or(query.key.as_deref()),
-    )
-    .await?;
+    let body_key = payload.get("key").and_then(Value::as_str).map(str::to_owned);
+    let settings =
+        authenticate_ingest(&state, &sid, &headers, body_key.as_deref().or(query.key.as_deref()))
+            .await?;
     let settings = charge_budget(
         &state,
         &settings,
@@ -664,22 +641,18 @@ pub async fn analytics_collect(
         settings.analytics_enabled,
     )
     .await?;
-    let kind = payload
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("pageview")
-        .to_owned();
+    let kind = payload.get("type").and_then(Value::as_str).unwrap_or("pageview").to_owned();
     let kind = match kind.as_str() {
         "pageview" | "custom" | "performance" | "event" => {
-            if kind == "event" { "custom".to_owned() } else { kind }
+            if kind == "event" {
+                "custom".to_owned()
+            } else {
+                kind
+            }
         }
         _ => "custom".to_owned(),
     };
-    let ua = headers
-        .get("user-agent")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .to_owned();
+    let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
     let ip = client_ip(&headers);
     let day = now()
         .format(&time::format_description::well_known::Rfc3339)
@@ -695,13 +668,7 @@ pub async fn analytics_collect(
         .map(|s| obs::sha256_hex(&format!("{}:{s}", settings.id)));
     let (browser, os_name, device) = obs::parse_user_agent(&ua);
     let referrer = payload.get("referrer").and_then(Value::as_str).unwrap_or_default();
-    let utm = |key: &str| {
-        payload
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
+    let utm = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
     let metrics = match payload.get("metrics") {
         Some(Value::Object(obj)) => {
             let mut kept = serde_json::Map::new();
@@ -805,13 +772,15 @@ pub async fn analytics_script(
         ));
     }
     let replay = if settings.replay_enabled { REPLAY_SNIPPET } else { "" };
-    let script = ANALYTICS_SCRIPT
-        .replace("__REPLAY__", replay)
-        .replace("var cfg=window.__oxp||{};", &format!("var cfg={{\"key\":\"{}\",\"base\":\"/api/v1/ingest/{}\"}};", query.key.clone().unwrap_or_default(), sid));
-    Ok((
-        [(axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
-        script,
-    )
+    let script = ANALYTICS_SCRIPT.replace("__REPLAY__", replay).replace(
+        "var cfg=window.__oxp||{};",
+        &format!(
+            "var cfg={{\"key\":\"{}\",\"base\":\"/api/v1/ingest/{}\"}};",
+            query.key.clone().unwrap_or_default(),
+            sid
+        ),
+    );
+    Ok(([(axum::http::header::CONTENT_TYPE, "application/javascript; charset=utf-8")], script)
         .into_response())
 }
 
@@ -827,9 +796,7 @@ pub async fn replay_ingest(
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     if body.len() > 1_000_000 {
-        return Err(ApiError::PayloadTooLarge(
-            "one replay segment is at most 1 MiB".to_owned(),
-        ));
+        return Err(ApiError::PayloadTooLarge("one replay segment is at most 1 MiB".to_owned()));
     }
     let settings = authenticate_ingest(&state, &sid, &headers, query.key.as_deref()).await?;
     let settings = charge_budget(
@@ -861,7 +828,8 @@ pub async fn replay_ingest(
         obs::mask_replay_events(&mut events);
     }
     let count = events.as_array().map_or(0, Vec::len) as i32;
-    let size = i64::try_from(serde_json::to_vec(&events).map_or(0, |v| v.len())).unwrap_or(i64::MAX);
+    let size =
+        i64::try_from(serde_json::to_vec(&events).map_or(0, |v| v.len())).unwrap_or(i64::MAX);
     let session_key = obs::sha256_hex(&format!("{}:{session_raw}", settings.id));
     let at = now();
     let row = session_replay::ActiveModel {
@@ -938,10 +906,7 @@ pub async fn agent_logs(
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let mut attributes = entry
-            .get("attributes")
-            .cloned()
-            .unwrap_or_else(|| json!({}));
+        let mut attributes = entry.get("attributes").cloned().unwrap_or_else(|| json!({}));
         if !attributes.is_object() {
             attributes = json!({});
         }
@@ -955,7 +920,8 @@ pub async fn agent_logs(
             severity_number: entry
                 .get("severity_number")
                 .and_then(Value::as_i64)
-                .unwrap_or_else(|| i64::from(severity_number(&severity_text))) as i32,
+                .unwrap_or_else(|| i64::from(severity_number(&severity_text)))
+                as i32,
             severity_text,
             body: text,
             attributes: Vec::new(),
@@ -970,10 +936,7 @@ pub async fn agent_logs(
         // Attributes ride along on the stored JSON, not the typed vec.
         if let Some(last) = logs.last_mut() {
             if let Some(obj) = attributes.as_object() {
-                last.attributes = obj
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
+                last.attributes = obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             }
         }
     }
@@ -1058,17 +1021,16 @@ pub async fn request_logs_ingest(
                 .and_then(Value::as_i64)
                 .unwrap_or(0) as i32),
             ip_hash: Set(ip_hash),
-            request_at: Set(entry.get("timestamp").and_then(Value::as_i64).map(|sec| {
-                OffsetDateTime::from_unix_timestamp(sec).unwrap_or(at)
-            })),
+            request_at: Set(entry
+                .get("timestamp")
+                .and_then(Value::as_i64)
+                .map(|sec| OffsetDateTime::from_unix_timestamp(sec).unwrap_or(at))),
             created_at: Set(at),
         });
     }
     let count = models.len() as u64;
     for chunk in models.chunks(500) {
-        obs_request_log::Entity::insert_many(chunk.iter().cloned())
-            .exec(&state.db)
-            .await?;
+        obs_request_log::Entity::insert_many(chunk.iter().cloned()).exec(&state.db).await?;
     }
     Ok(Json(json!({ "stored": count })))
 }
@@ -1099,7 +1061,8 @@ pub async fn cron_checkin(
     active.last_status = Set("ok".to_owned());
     active.updated_at = Set(at);
     active.update(&state.db).await?;
-    let _ = oxploy_jobs::observability::resolve_alarm(&state.db, &settings.id, "cron", &row.id).await;
+    let _ =
+        oxploy_jobs::observability::resolve_alarm(&state.db, &settings.id, "cron", &row.id).await;
     Ok(Json(json!({
         "ok": true, "slug": slug,
         "last_checkin_at": at
@@ -1197,13 +1160,8 @@ pub async fn revenue_webhook(
         .ok_or_else(|| ApiError::Forbidden("no revenue webhook secret is set".to_owned()))?;
     let secret = crate::crypto::decrypt_value(state.encryption_key.as_deref(), &sealed)
         .map_err(|_| ApiError::Internal("webhook secret could not be read".to_owned()))?;
-    let header = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_owned()
-    };
+    let header =
+        |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
     let valid = match provider.as_str() {
         "stripe" => verify_stripe(&secret, &header("stripe-signature"), &body),
         "paddle" => verify_paddle(&secret, &header("paddle-signature"), &body),
@@ -1224,7 +1182,8 @@ pub async fn revenue_webhook(
     if event_id.is_empty() {
         return Err(ApiError::BadRequest("provider event id is required".to_owned()));
     }
-    let _charged = charge_budget(&state, &settings, u64::try_from(body.len()).unwrap_or(0), true).await?;
+    let _charged =
+        charge_budget(&state, &settings, u64::try_from(body.len()).unwrap_or(0), true).await?;
     if let Some(existing) = revenue_event::Entity::find()
         .filter(revenue_event::Column::SettingsId.eq(sid.clone()))
         .filter(revenue_event::Column::Provider.eq(provider.clone()))
@@ -1257,14 +1216,20 @@ pub async fn revenue_webhook(
     Ok(Json(json!({ "counted": true, "id": row.id })))
 }
 
-fn parse_revenue(provider: &str, payload: &Value) -> (String, String, i64, String, Option<String>, OffsetDateTime) {
+fn parse_revenue(
+    provider: &str,
+    payload: &Value,
+) -> (String, String, i64, String, Option<String>, OffsetDateTime) {
     let at = now();
     if provider == "stripe" {
         let event_id = payload.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
         let typ = payload.get("type").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let obj = payload.get("data").and_then(|d| d.get("object")).cloned().unwrap_or_else(|| json!({}));
+        let obj =
+            payload.get("data").and_then(|d| d.get("object")).cloned().unwrap_or_else(|| json!({}));
         let mut amount = amount_of(&obj);
-        let kind = if typ.contains("refund") || obj.get("refunded").and_then(Value::as_bool).unwrap_or(false) {
+        let kind = if typ.contains("refund")
+            || obj.get("refunded").and_then(Value::as_bool).unwrap_or(false)
+        {
             amount = -amount.abs();
             "refund".to_owned()
         } else if typ.contains("subscription") {
@@ -1272,15 +1237,9 @@ fn parse_revenue(provider: &str, payload: &Value) -> (String, String, i64, Strin
         } else {
             "payment".to_owned()
         };
-        let currency = obj
-            .get("currency")
-            .and_then(Value::as_str)
-            .unwrap_or("usd")
-            .to_ascii_lowercase();
-        let customer = obj
-            .get("customer")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let currency =
+            obj.get("currency").and_then(Value::as_str).unwrap_or("usd").to_ascii_lowercase();
+        let customer = obj.get("customer").and_then(Value::as_str).map(str::to_owned);
         let occurred = payload
             .get("created")
             .and_then(Value::as_i64)
@@ -1289,21 +1248,12 @@ fn parse_revenue(provider: &str, payload: &Value) -> (String, String, i64, Strin
         return (event_id, kind, amount, currency, customer, occurred);
     }
     if provider == "paddle" {
-        let event_id = payload
-            .get("event_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
+        let event_id =
+            payload.get("event_id").and_then(Value::as_str).unwrap_or_default().to_owned();
         let data = payload.get("data").cloned().unwrap_or_else(|| json!({}));
-        let currency = data
-            .get("currency_code")
-            .and_then(Value::as_str)
-            .unwrap_or("usd")
-            .to_ascii_lowercase();
-        let customer = data
-            .get("customer_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let currency =
+            data.get("currency_code").and_then(Value::as_str).unwrap_or("usd").to_ascii_lowercase();
+        let customer = data.get("customer_id").and_then(Value::as_str).map(str::to_owned);
         return (event_id, "payment".to_owned(), amount_of(&data), currency, customer, at);
     }
     let event_id = payload
@@ -1318,15 +1268,9 @@ fn parse_revenue(provider: &str, payload: &Value) -> (String, String, i64, Strin
         .and_then(Value::as_str)
         .unwrap_or("payment")
         .to_owned();
-    let currency = payload
-        .get("currency")
-        .and_then(Value::as_str)
-        .unwrap_or("usd")
-        .to_ascii_lowercase();
-    let customer = payload
-        .get("customer")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let currency =
+        payload.get("currency").and_then(Value::as_str).unwrap_or("usd").to_ascii_lowercase();
+    let customer = payload.get("customer").and_then(Value::as_str).map(str::to_owned);
     let occurred = payload
         .get("occurred_at")
         .and_then(Value::as_i64)
@@ -1336,10 +1280,7 @@ fn parse_revenue(provider: &str, payload: &Value) -> (String, String, i64, Strin
 }
 
 fn html_escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 /// `GET /status/{slug}`: the public status page. No login; an
@@ -1360,17 +1301,11 @@ pub async fn public_status(
         return Err(ApiError::NotFound("status page not found".to_owned()));
     }
     let value = public_status_value(&state, &page).await?;
-    let accept = headers
-        .get("accept")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
+    let accept = headers.get("accept").and_then(|v| v.to_str().ok()).unwrap_or_default();
     if accept.contains("text/html") {
-        let title = html_escape(
-            value.get("title").and_then(Value::as_str).unwrap_or("Status"),
-        );
-        let overall = html_escape(
-            value.get("overall_status").and_then(Value::as_str).unwrap_or("unknown"),
-        );
+        let title = html_escape(value.get("title").and_then(Value::as_str).unwrap_or("Status"));
+        let overall =
+            html_escape(value.get("overall_status").and_then(Value::as_str).unwrap_or("unknown"));
         let mut monitors_html = String::new();
         if let Some(monitors) = value.get("monitors").and_then(Value::as_array) {
             for m in monitors {
@@ -1426,7 +1361,8 @@ mod tests {
         let text = "{\"sent_at\":\"2026-12-16T00:00:00Z\"}\n{\"type\":\"event\",\"length\":10}\n{\"event_id\":\"abc\"}\n";
         let mut lines = text.lines();
         assert!(lines.next().is_some());
-        let header: Value = serde_json::from_str(lines.next().unwrap_or_default()).unwrap_or(Value::Null);
+        let header: Value =
+            serde_json::from_str(lines.next().unwrap_or_default()).unwrap_or(Value::Null);
         assert_eq!(header["type"], json!("event"));
     }
 }

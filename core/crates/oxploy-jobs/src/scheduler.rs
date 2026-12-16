@@ -618,7 +618,10 @@ impl JobScheduler {
             })
         })
         .map_err(|e| JobError::Other(format!("failed to build observability cron: {e}")))?;
-        self.inner.add(job).await.map_err(|e| JobError::Other(format!("failed to add observability cron: {e}")))?;
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add observability cron: {e}")))?;
         info!("registered observability cron ({})", crate::observability::TICK_CRON);
         Ok(())
     }

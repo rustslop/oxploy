@@ -123,9 +123,25 @@ pub fn within_budget(used: i64, budget: i64, incoming: i64) -> bool {
 
 /// Patterns a user agent carries when it is not a person.
 const BOT_MARKERS: &[&str] = &[
-    "bot", "crawler", "spider", "curl/", "wget", "python-requests", "python-urllib",
-    "go-http-client", "java/", "okhttp", "headlesschrome", "phantomjs", "scrapy",
-    "masscan", "nmap", "zgrab", "semrush", "ahrefs", "mj12bot",
+    "bot",
+    "crawler",
+    "spider",
+    "curl/",
+    "wget",
+    "python-requests",
+    "python-urllib",
+    "go-http-client",
+    "java/",
+    "okhttp",
+    "headlesschrome",
+    "phantomjs",
+    "scrapy",
+    "masscan",
+    "nmap",
+    "zgrab",
+    "semrush",
+    "ahrefs",
+    "mj12bot",
 ];
 
 /// Whether the user agent reads as generated (bot) traffic. Generated
@@ -208,7 +224,9 @@ pub fn traffic_source(referrer: &str, utm_source: &str, utm_medium: &str) -> Str
             return name.to_owned();
         }
     }
-    if utm_medium.trim().eq_ignore_ascii_case("cpc") || utm_medium.trim().eq_ignore_ascii_case("ppc") {
+    if utm_medium.trim().eq_ignore_ascii_case("cpc")
+        || utm_medium.trim().eq_ignore_ascii_case("ppc")
+    {
         return format!("{host} (paid)");
     }
     host
@@ -245,7 +263,12 @@ pub fn normalize_message(message: &str) -> String {
 
 /// Fingerprint an error from its exception type, normalised message,
 /// culprit and top stack frames: identical failures land in one group.
-pub fn error_fingerprint(exception_type: &str, message: &str, culprit: &str, frames: &[String]) -> String {
+pub fn error_fingerprint(
+    exception_type: &str,
+    message: &str,
+    culprit: &str,
+    frames: &[String],
+) -> String {
     let top: Vec<String> = frames.iter().take(5).cloned().collect();
     sha256_hex(&format!(
         "{}\u{1f}{}\u{1f}{}\u{1f}{}",
@@ -265,12 +288,18 @@ fn secret_assignment() -> &'static regex::Regex {
 
 fn bearer_token() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"(?i)\bbearer\s+[A-Za-z0-9._~+/\-=]+").unwrap_or_else(|_| regex::Regex::new("$^").expect("never matches")))
+    RE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\bbearer\s+[A-Za-z0-9._~+/\-=]+")
+            .unwrap_or_else(|_| regex::Regex::new("$^").expect("never matches"))
+    })
 }
 
 fn card_number() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"\b(?:\d[ -]?){13,19}\b").unwrap_or_else(|_| regex::Regex::new("$^").expect("never matches")))
+    RE.get_or_init(|| {
+        regex::Regex::new(r"\b(?:\d[ -]?){13,19}\b")
+            .unwrap_or_else(|_| regex::Regex::new("$^").expect("never matches"))
+    })
 }
 
 /// Mask secrets in a log line or error text before it is stored or shown:
@@ -286,14 +315,33 @@ pub fn redact_text(text: &str) -> String {
 
 /// Keys whose values session replay never stores.
 const REPLAY_SENSITIVE_KEYS: &[&str] = &[
-    "password", "passwd", "secret", "token", "api_key", "apikey", "authorization",
-    "cookie", "session", "card", "card_number", "cardnumber", "cvv", "cvc", "ssn",
-    "credit_card", "creditcard",
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "authorization",
+    "cookie",
+    "session",
+    "card",
+    "card_number",
+    "cardnumber",
+    "cvv",
+    "cvc",
+    "ssn",
+    "credit_card",
+    "creditcard",
 ];
 
 fn input_value() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r#"(?i)\bvalue\s*=\s*"[^"]*"|\bvalue\s*=\s*'[^']*'|\bvalue\s*=\s*[^\s>]+"#).unwrap_or_else(|_| regex::Regex::new("$^").expect("never matches")))
+    RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)\bvalue\s*=\s*"[^"]*"|\bvalue\s*=\s*'[^']*'|\bvalue\s*=\s*[^\s>]+"#,
+        )
+        .unwrap_or_else(|_| regex::Regex::new("$^").expect("never matches"))
+    })
 }
 
 fn mask_string(value: &str) -> String {
@@ -321,11 +369,8 @@ pub fn mask_replay_events(events: &mut Value) {
 fn walk_replay(node: &mut Value) {
     match node {
         Value::Object(map) => {
-            let tag = map
-                .get("tagName")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_ascii_uppercase();
+            let tag =
+                map.get("tagName").and_then(Value::as_str).unwrap_or_default().to_ascii_uppercase();
             let is_form = matches!(tag.as_str(), "INPUT" | "TEXTAREA" | "SELECT");
             let source = map.get("source").and_then(Value::as_u64);
             let mut keys: Vec<String> = map.keys().cloned().collect();
@@ -395,12 +440,7 @@ pub fn funnel_counts(sequences: &[Vec<String>], steps: &[String]) -> Vec<usize> 
     steps
         .iter()
         .enumerate()
-        .map(|(depth, _)| {
-            sequences
-                .iter()
-                .filter(|seq| reaches(seq, &steps[..=depth]))
-                .count()
-        })
+        .map(|(depth, _)| sequences.iter().filter(|seq| reaches(seq, &steps[..=depth])).count())
         .collect()
 }
 
@@ -429,9 +469,7 @@ pub fn is_valid_slug(slug: &str) -> bool {
 pub fn validate_outbound_url(raw: &str) -> Result<(), String> {
     use std::net::IpAddr;
     let url = raw.trim();
-    let (scheme, rest) = url
-        .split_once("://")
-        .ok_or_else(|| "it is not a URL".to_owned())?;
+    let (scheme, rest) = url.split_once("://").ok_or_else(|| "it is not a URL".to_owned())?;
     if !matches!(scheme, "http" | "https") {
         return Err("only http and https URLs can be checked".to_owned());
     }
@@ -449,9 +487,7 @@ pub fn validate_outbound_url(raw: &str) -> Result<(), String> {
         let refused = match ip {
             IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4.is_multicast(),
             IpAddr::V6(v6) => {
-                v6.is_unspecified()
-                    || v6.is_multicast()
-                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+                v6.is_unspecified() || v6.is_multicast() || (v6.segments()[0] & 0xffc0) == 0xfe80
             }
         };
         if refused {
@@ -466,9 +502,7 @@ pub fn validate_outbound_url(raw: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 fn resource_service(value: &Value) -> Option<String> {
-    let attrs = value
-        .get("resource")
-        .and_then(|r| r.get("attributes"))?;
+    let attrs = value.get("resource").and_then(|r| r.get("attributes"))?;
     let list = attrs.as_array()?;
     for item in list {
         if item.get("key").and_then(Value::as_str) == Some("service.name") {
@@ -495,7 +529,9 @@ fn json_any(value: &Value) -> Value {
     if let Some(d) = value.get("doubleValue") {
         return d.clone();
     }
-    if let Some(arr) = value.get("arrayValue").and_then(|a| a.get("values")).and_then(Value::as_array) {
+    if let Some(arr) =
+        value.get("arrayValue").and_then(|a| a.get("values")).and_then(Value::as_array)
+    {
         return Value::Array(arr.iter().map(json_any).collect());
     }
     value.clone()
@@ -505,10 +541,8 @@ fn proto_attrs(list: Option<&Vec<Value>>) -> Attrs {
     let mut out = Vec::new();
     if let Some(items) = list {
         for item in items {
-            if let (Some(k), Some(v)) = (
-                item.get("key").and_then(Value::as_str),
-                item.get("value"),
-            ) {
+            if let (Some(k), Some(v)) = (item.get("key").and_then(Value::as_str), item.get("value"))
+            {
                 out.push((k.to_owned(), json_any(v)));
             }
         }
@@ -540,13 +574,18 @@ pub fn spans_from_json(body: &Value) -> Vec<SpanIn> {
                 continue;
             };
             for span in spans {
-                let attrs = proto_attrs(
-                    span.get("attributes")
-                        .and_then(Value::as_array),
-                );
+                let attrs = proto_attrs(span.get("attributes").and_then(Value::as_array));
                 out.push(SpanIn {
-                    trace_id: span.get("traceId").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                    span_id: span.get("spanId").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                    trace_id: span
+                        .get("traceId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    span_id: span
+                        .get("spanId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
                     parent_span_id: span
                         .get("parentSpanId")
                         .and_then(Value::as_str)
@@ -586,8 +625,10 @@ pub fn metrics_from_json(body: &Value) -> Vec<MetricIn> {
                 continue;
             };
             for metric in metrics {
-                let name = metric.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
-                let unit = metric.get("unit").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let name =
+                    metric.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let unit =
+                    metric.get("unit").and_then(Value::as_str).unwrap_or_default().to_owned();
                 for (kind, key) in [
                     ("gauge", "gauge"),
                     ("sum", "sum"),
@@ -595,10 +636,8 @@ pub fn metrics_from_json(body: &Value) -> Vec<MetricIn> {
                     ("exponentialHistogram", "exponentialHistogram"),
                     ("summary", "summary"),
                 ] {
-                    let Some(points) = metric
-                        .get(key)
-                        .and_then(|m| m.get("dataPoints"))
-                        .and_then(Value::as_array)
+                    let Some(points) =
+                        metric.get(key).and_then(|m| m.get("dataPoints")).and_then(Value::as_array)
                     else {
                         continue;
                     };
@@ -652,7 +691,10 @@ pub fn logs_from_json(body: &Value) -> Vec<LogIn> {
                 };
                 out.push(LogIn {
                     timestamp_unix_nano: nano_of(record, "timeUnixNano"),
-                    severity_number: record.get("severityNumber").and_then(Value::as_i64).unwrap_or(0) as i32,
+                    severity_number: record
+                        .get("severityNumber")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0) as i32,
                     severity_text: record
                         .get("severityText")
                         .and_then(Value::as_str)
@@ -722,7 +764,10 @@ fn parse_fields(bytes: &[u8]) -> Vec<(u32, Wire)> {
             }
             1 => {
                 let Some(raw) = bytes.get(at..at + 8) else { break };
-                out.push((field, Wire::Fixed64(u64::from_le_bytes(raw.try_into().unwrap_or_default()))));
+                out.push((
+                    field,
+                    Wire::Fixed64(u64::from_le_bytes(raw.try_into().unwrap_or_default())),
+                ));
                 at += 8;
             }
             2 => {
@@ -734,7 +779,10 @@ fn parse_fields(bytes: &[u8]) -> Vec<(u32, Wire)> {
             }
             5 => {
                 let Some(raw) = bytes.get(at..at + 4) else { break };
-                out.push((field, Wire::Fixed32(u32::from_le_bytes(raw.try_into().unwrap_or_default()))));
+                out.push((
+                    field,
+                    Wire::Fixed32(u32::from_le_bytes(raw.try_into().unwrap_or_default())),
+                ));
                 at += 4;
             }
             _ => break,
@@ -748,27 +796,33 @@ fn fields_of<'a>(fields: &'a [(u32, Wire)], number: u32) -> impl Iterator<Item =
 }
 
 fn first_str(fields: &[(u32, Wire)], number: u32) -> String {
-    fields_of(fields, number).find_map(|w| match w {
-        Wire::Len(b) => String::from_utf8(b.clone()).ok(),
-        _ => None,
-    }).unwrap_or_default()
+    fields_of(fields, number)
+        .find_map(|w| match w {
+            Wire::Len(b) => String::from_utf8(b.clone()).ok(),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 fn first_varint(fields: &[(u32, Wire)], number: u32) -> u64 {
-    fields_of(fields, number).find_map(|w| match w {
-        Wire::Varint(v) => Some(*v),
-        Wire::Fixed32(v) => Some(u64::from(*v)),
-        Wire::Fixed64(v) => Some(*v),
-        Wire::Len(_) => None,
-    }).unwrap_or(0)
+    fields_of(fields, number)
+        .find_map(|w| match w {
+            Wire::Varint(v) => Some(*v),
+            Wire::Fixed32(v) => Some(u64::from(*v)),
+            Wire::Fixed64(v) => Some(*v),
+            Wire::Len(_) => None,
+        })
+        .unwrap_or(0)
 }
 
 fn first_fixed64(fields: &[(u32, Wire)], number: u32) -> u64 {
-    fields_of(fields, number).find_map(|w| match w {
-        Wire::Fixed64(v) => Some(*v),
-        Wire::Varint(v) => Some(*v),
-        _ => None,
-    }).unwrap_or(0)
+    fields_of(fields, number)
+        .find_map(|w| match w {
+            Wire::Fixed64(v) => Some(*v),
+            Wire::Varint(v) => Some(*v),
+            _ => None,
+        })
+        .unwrap_or(0)
 }
 
 fn sub_fields(wire: &Wire) -> Vec<(u32, Wire)> {
@@ -801,10 +855,12 @@ fn any_value(fields: &[(u32, Wire)]) -> Value {
     }
     for wire in fields_of(fields, 5) {
         let inner = sub_fields(wire);
-        let items: Vec<Value> = fields_of(&inner, 1).map(|w| match w {
-            Wire::Len(b) => any_value(&parse_fields(b)),
-            _ => Value::Null,
-        }).collect();
+        let items: Vec<Value> = fields_of(&inner, 1)
+            .map(|w| match w {
+                Wire::Len(b) => any_value(&parse_fields(b)),
+                _ => Value::Null,
+            })
+            .collect();
         return Value::Array(items);
     }
     for wire in fields_of(fields, 6) {
@@ -858,10 +914,7 @@ pub fn spans_from_proto(bytes: &[u8]) -> Vec<SpanIn> {
     for group_wire in fields_of(&parse_fields(bytes), 1) {
         let group = sub_fields(group_wire);
         let attrs = resource_attrs(&group);
-        let service = attrs
-            .get("service.name")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let service = attrs.get("service.name").and_then(Value::as_str).map(str::to_owned);
         for scope_wire in fields_of(&group, 2) {
             let scope = sub_fields(scope_wire);
             for span_wire in fields_of(&scope, 2) {
@@ -887,7 +940,14 @@ pub fn spans_from_proto(bytes: &[u8]) -> Vec<SpanIn> {
     out
 }
 
-fn number_point(fields: &[(u32, Wire)], name: &str, unit: &str, kind: &str, service: &Option<String>, out: &mut Vec<MetricIn>) {
+fn number_point(
+    fields: &[(u32, Wire)],
+    name: &str,
+    unit: &str,
+    kind: &str,
+    service: &Option<String>,
+    out: &mut Vec<MetricIn>,
+) {
     let mut value = 0.0f64;
     for wire in fields_of(fields, 4) {
         if let Wire::Fixed64(v) = wire {
@@ -917,17 +977,20 @@ pub fn metrics_from_proto(bytes: &[u8]) -> Vec<MetricIn> {
     for group_wire in fields_of(&parse_fields(bytes), 1) {
         let group = sub_fields(group_wire);
         let attrs = resource_attrs(&group);
-        let service = attrs
-            .get("service.name")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let service = attrs.get("service.name").and_then(Value::as_str).map(str::to_owned);
         for scope_wire in fields_of(&group, 2) {
             let scope = sub_fields(scope_wire);
             for metric_wire in fields_of(&scope, 2) {
                 let metric = sub_fields(metric_wire);
                 let name = first_str(&metric, 1);
                 let unit = first_str(&metric, 3);
-                for (kind, field) in [("gauge", 5), ("sum", 7), ("histogram", 9), ("exponential_histogram", 10), ("summary", 11)] {
+                for (kind, field) in [
+                    ("gauge", 5),
+                    ("sum", 7),
+                    ("histogram", 9),
+                    ("exponential_histogram", 10),
+                    ("summary", 11),
+                ] {
                     for data_wire in fields_of(&metric, field) {
                         let data = sub_fields(data_wire);
                         for point_wire in fields_of(&data, 1) {
@@ -946,7 +1009,10 @@ pub fn metrics_from_proto(bytes: &[u8]) -> Vec<MetricIn> {
                                     timestamp_unix_nano: first_fixed64(&point, 3) as i64,
                                     value: sum.unwrap_or(0.0),
                                     count: Some(first_fixed64(&point, 4) as i64),
-                                    attributes: kv_attrs(&point, if kind == "histogram" { 9 } else { 7 }),
+                                    attributes: kv_attrs(
+                                        &point,
+                                        if kind == "histogram" { 9 } else { 7 },
+                                    ),
                                     service_name: service.clone(),
                                 });
                             }
@@ -965,17 +1031,13 @@ pub fn logs_from_proto(bytes: &[u8]) -> Vec<LogIn> {
     for group_wire in fields_of(&parse_fields(bytes), 1) {
         let group = sub_fields(group_wire);
         let attrs = resource_attrs(&group);
-        let service = attrs
-            .get("service.name")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let service = attrs.get("service.name").and_then(Value::as_str).map(str::to_owned);
         for scope_wire in fields_of(&group, 2) {
             let scope = sub_fields(scope_wire);
             for record_wire in fields_of(&scope, 2) {
                 let record = sub_fields(record_wire);
-                let body_value = fields_of(&record, 5)
-                    .next()
-                    .map_or(Value::Null, |w| any_value(&sub_fields(w)));
+                let body_value =
+                    fields_of(&record, 5).next().map_or(Value::Null, |w| any_value(&sub_fields(w)));
                 let body_text = match &body_value {
                     Value::String(s) => s.clone(),
                     Value::Null => String::new(),
@@ -1017,7 +1079,8 @@ mod tests {
         assert!(is_bot_user_agent("Mozilla/5.0 (compatible; Googlebot/2.1)"));
         assert!(is_bot_user_agent("curl/8.0"));
         assert!(!is_bot_user_agent("Mozilla/5.0 Chrome/120.0 Safari/537.36"));
-        let (browser, os, device) = parse_user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) Mobile Safari");
+        let (browser, os, device) =
+            parse_user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) Mobile Safari");
         assert_eq!(browser, "safari");
         assert_eq!(os, "ios");
         assert_eq!(device, "mobile");
@@ -1034,17 +1097,35 @@ mod tests {
     #[test]
     fn fingerprints_group_the_same_failure_with_different_values() {
         let frames = vec!["app.py:42".to_owned()];
-        let one = error_fingerprint("ValueError", "user 42 at 10.0.0.1 failed 3 times", "app.py", &frames);
-        let two = error_fingerprint("ValueError", "user 99 at 10.0.0.2 failed 7 times", "app.py", &frames);
+        let one = error_fingerprint(
+            "ValueError",
+            "user 42 at 10.0.0.1 failed 3 times",
+            "app.py",
+            &frames,
+        );
+        let two = error_fingerprint(
+            "ValueError",
+            "user 99 at 10.0.0.2 failed 7 times",
+            "app.py",
+            &frames,
+        );
         assert_eq!(one, two);
-        let other = error_fingerprint("KeyError", "user 42 at 10.0.0.1 failed 3 times", "app.py", &frames);
+        let other =
+            error_fingerprint("KeyError", "user 42 at 10.0.0.1 failed 3 times", "app.py", &frames);
         assert_ne!(one, other);
     }
 
     #[test]
     fn redaction_masks_secrets_bearers_and_cards_but_keeps_the_line() {
-        let out = redact_text("login password=hunter2 token: abc123 Bearer eyJ.foo.bar card 4111 1111 1111 1111 ok");
-        assert!(!out.contains("hunter2") && !out.contains("abc123") && !out.contains("eyJ.foo.bar") && !out.contains("4111"));
+        let out = redact_text(
+            "login password=hunter2 token: abc123 Bearer eyJ.foo.bar card 4111 1111 1111 1111 ok",
+        );
+        assert!(
+            !out.contains("hunter2")
+                && !out.contains("abc123")
+                && !out.contains("eyJ.foo.bar")
+                && !out.contains("4111")
+        );
         assert!(out.contains("login") && out.contains("ok"));
     }
 

@@ -62,9 +62,9 @@ pub mod mount;
 pub mod network;
 pub mod notification;
 pub mod notification_alerts;
+pub mod oauth_settings;
 pub mod observability;
 pub mod observability_ingest;
-pub mod oauth_settings;
 pub mod organization;
 pub mod overview;
 pub mod panel_domain;
@@ -266,7 +266,6 @@ fn build_health_routes(rate_limit: bool) -> Router<AppState> {
     );
     routes.layer(tower_governor::GovernorLayer::new(governor_conf))
 }
-
 
 /// Public observability ingest (P23): OTLP, Sentry, analytics, replay,
 /// agent logs, request lines, cron check-ins and revenue webhooks, under
@@ -567,34 +566,83 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // settings and keys, explorers, errors, analytics, replay, monitors,
         // alarms, status pages, revenue and request analytics, plus the
         // public ingest surface SDKs and scripts send to.
-        .route("/projects/{id}/observability", get(observability::get_settings).put(observability::update_settings))
+        .route(
+            "/projects/{id}/observability",
+            get(observability::get_settings).put(observability::update_settings),
+        )
         .route("/projects/{id}/observability/traces", get(observability::traces))
         .route("/projects/{id}/observability/metrics", get(observability::metrics))
         .route("/projects/{id}/observability/logs", get(observability::logs))
-        .route("/projects/{id}/observability/dashboards", get(observability::list_dashboards).post(observability::create_dashboard))
-        .route("/projects/{id}/observability/dashboards/{did}", delete(observability::delete_dashboard))
+        .route(
+            "/projects/{id}/observability/dashboards",
+            get(observability::list_dashboards).post(observability::create_dashboard),
+        )
+        .route(
+            "/projects/{id}/observability/dashboards/{did}",
+            delete(observability::delete_dashboard),
+        )
         .route("/projects/{id}/observability/errors", get(observability::errors))
-        .route("/projects/{id}/observability/errors/{gid}", patch(observability::update_error_group))
-        .route("/projects/{id}/observability/error-alerts", get(observability::list_error_rules).post(observability::create_error_rule))
-        .route("/projects/{id}/observability/error-alerts/{rid}", delete(observability::delete_error_rule))
+        .route(
+            "/projects/{id}/observability/errors/{gid}",
+            patch(observability::update_error_group),
+        )
+        .route(
+            "/projects/{id}/observability/error-alerts",
+            get(observability::list_error_rules).post(observability::create_error_rule),
+        )
+        .route(
+            "/projects/{id}/observability/error-alerts/{rid}",
+            delete(observability::delete_error_rule),
+        )
         .route("/projects/{id}/observability/analytics", get(observability::analytics_report))
         .route("/projects/{id}/observability/replays", get(observability::replays))
-        .route("/projects/{id}/observability/monitors", get(observability::list_monitors).post(observability::create_monitor))
-        .route("/projects/{id}/observability/monitors/{mid}", patch(observability::update_monitor).delete(observability::delete_monitor))
-        .route("/projects/{id}/observability/monitors/{mid}/check", post(observability::check_monitor))
-        .route("/projects/{id}/observability/cron-monitors", get(observability::list_cron_monitors).post(observability::create_cron_monitor))
-        .route("/projects/{id}/observability/cron-monitors/{cid}", delete(observability::delete_cron_monitor))
+        .route(
+            "/projects/{id}/observability/monitors",
+            get(observability::list_monitors).post(observability::create_monitor),
+        )
+        .route(
+            "/projects/{id}/observability/monitors/{mid}",
+            patch(observability::update_monitor).delete(observability::delete_monitor),
+        )
+        .route(
+            "/projects/{id}/observability/monitors/{mid}/check",
+            post(observability::check_monitor),
+        )
+        .route(
+            "/projects/{id}/observability/cron-monitors",
+            get(observability::list_cron_monitors).post(observability::create_cron_monitor),
+        )
+        .route(
+            "/projects/{id}/observability/cron-monitors/{cid}",
+            delete(observability::delete_cron_monitor),
+        )
         .route("/projects/{id}/observability/alarms", get(observability::list_alarms))
-        .route("/projects/{id}/observability/alarms/{aid}/silence", post(observability::silence_alarm))
-        .route("/projects/{id}/observability/status-pages", get(observability::list_status_pages).post(observability::create_status_page))
-        .route("/projects/{id}/observability/status-pages/{pid}", get(observability::get_status_page).patch(observability::update_status_page).delete(observability::delete_status_page))
-        .route("/projects/{id}/observability/status-pages/{pid}/incidents", post(observability::create_incident))
-        .route("/projects/{id}/observability/status-pages/{pid}/incidents/{iid}", patch(observability::update_incident))
+        .route(
+            "/projects/{id}/observability/alarms/{aid}/silence",
+            post(observability::silence_alarm),
+        )
+        .route(
+            "/projects/{id}/observability/status-pages",
+            get(observability::list_status_pages).post(observability::create_status_page),
+        )
+        .route(
+            "/projects/{id}/observability/status-pages/{pid}",
+            get(observability::get_status_page)
+                .patch(observability::update_status_page)
+                .delete(observability::delete_status_page),
+        )
+        .route(
+            "/projects/{id}/observability/status-pages/{pid}/incidents",
+            post(observability::create_incident),
+        )
+        .route(
+            "/projects/{id}/observability/status-pages/{pid}/incidents/{iid}",
+            patch(observability::update_incident),
+        )
         .route("/projects/{id}/observability/revenue", get(observability::revenue_report))
         .route("/projects/{id}/observability/requests", get(observability::request_report))
         .route("/status/{slug}", get(observability_ingest::public_status))
         .merge(observability_ingest_routes(state))
-
         .route("/servers/{id}/security", get(server::security))
         .route("/servers/public-ip", get(server::public_ip))
         .route("/servers/{id}/build", post(server::build_servers))

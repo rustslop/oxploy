@@ -48,22 +48,49 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             {"body": "login failed password=hunter2", "severity": "ERROR", "service": "api"},
             {"body": "started ok", "severity": "INFO", "service": "api"}
         ]});
-        let sent = api.send_with_headers(Method::POST, &format!("ingest/{sid}/logs"), Some(logs.to_string()), Duration::from_secs(10), &[("authorization", &auth)]).await?;
+        let sent = api
+            .send_with_headers(
+                Method::POST,
+                &format!("ingest/{sid}/logs"),
+                Some(logs.to_string()),
+                Duration::from_secs(10),
+                &[("authorization", &auth)],
+            )
+            .await?;
         env.is("the logs are stored", sent.code() == 200, || sent.problem());
         let found = api.get(&format!("projects/{project}/observability/logs?q=login")).await?;
         let found: Value = found.decode()?;
         let text = found.to_string();
-        env.is("the line is searchable with its secret masked", text.contains("login failed") && !text.contains("hunter2"), || text);
+        env.is(
+            "the line is searchable with its secret masked",
+            text.contains("login failed") && !text.contains("hunter2"),
+            || text,
+        );
         let reqs = json!({ "entries": [
             {"method": "GET", "path": "/users/42", "status": 200, "latency_ms": 12},
             {"method": "GET", "path": "/users/99", "status": 500, "latency_ms": 30}
         ]});
-        let sent = api.send_with_headers(Method::POST, &format!("ingest/{sid}/request-logs"), Some(reqs.to_string()), Duration::from_secs(10), &[("authorization", &auth)]).await?;
+        let sent = api
+            .send_with_headers(
+                Method::POST,
+                &format!("ingest/{sid}/request-logs"),
+                Some(reqs.to_string()),
+                Duration::from_secs(10),
+                &[("authorization", &auth)],
+            )
+            .await?;
         env.is("the request lines are stored", sent.code() == 200, || sent.problem());
         let report = api.get(&format!("projects/{project}/observability/requests")).await?;
         let report: Value = report.decode()?;
         let routes = report["stats_by_route"].as_array().cloned().unwrap_or_default();
-        env.is("requests group by folded route", routes.len() == 1 && routes[0]["route"] == "/users/:id" && routes[0]["count"] == 2 && routes[0]["errors"] == 1, || format!("{report}"));
+        env.is(
+            "requests group by folded route",
+            routes.len() == 1
+                && routes[0]["route"] == "/users/:id"
+                && routes[0]["count"] == 2
+                && routes[0]["errors"] == 1,
+            || format!("{report}"),
+        );
         Ok(())
     })
 }

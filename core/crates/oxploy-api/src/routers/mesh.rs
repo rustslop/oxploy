@@ -18,7 +18,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::{application, server, wireguard_mesh};
 use oxploy_infra::db::services::core::{find_server_by_id, generate_id};
 use oxploy_infra::server::mesh as mesh_ops;
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QuerySelect, Set};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 

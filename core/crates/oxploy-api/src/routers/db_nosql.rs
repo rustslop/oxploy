@@ -312,8 +312,7 @@ pub async fn list_documents<S: EngineStore>(
     let skip = (page - 1).saturating_mul(page_size);
     let started = Instant::now();
     let script = format!(
-        "const c = db.getSiblingDB({}).getCollection({}); const oxCount = c.countDocuments(); const oxDocs = c.find().skip({skip}).limit({page_size}).toArray(); print("OXCOUNT:" + JSON.stringify(oxCount)); print("OXDOCS:" + JSON.stringify(oxDocs));
-",
+        "const c = db.getSiblingDB({}).getCollection({}); const oxCount = c.countDocuments(); const oxDocs = c.find().skip({skip}).limit({page_size}).toArray(); print(\"OXCOUNT:\" + JSON.stringify(oxCount)); print(\"OXDOCS:\" + JSON.stringify(oxDocs));\n",
         js_string(&database),
         js_string(&collection)
     );
@@ -345,7 +344,9 @@ pub async fn list_documents<S: EngineStore>(
     for line in text.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("OXCOUNT:") {
-            count = serde_json::from_str::<i64>(rest.trim()).ok().or_else(|| rest.trim().parse::<i64>().ok());
+            count = serde_json::from_str::<i64>(rest.trim())
+                .ok()
+                .or_else(|| rest.trim().parse::<i64>().ok());
         } else if let Some(rest) = trimmed.strip_prefix("OXDOCS:") {
             documents = serde_json::from_str::<serde_json::Value>(rest.trim())
                 .unwrap_or(serde_json::Value::Null);

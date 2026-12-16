@@ -57,8 +57,97 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         }
         env.eq("an unauthenticated request is sent to sign in (401)", &anon.unwrap_or(0), &401);
 
-        env.section("A user outside the allow-list gets 403; inside, the app answers");
+        env.section("Panel gate: full return trip (entry -> gate-return -> handoff)");
+        fn enc(s: &str) -> String {
+            let mut out = String::with_capacity(s.len());
+            for b in s.bytes() {
+                match b {
+                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                        out.push(b as char)
+                    }
+                    _ => out.push_str(&format!("%{b:02X}")),
+                }
+            }
+            out
+        }
+        let rd = format!("http://{}/hello", app.host());
+        let entry = edge_proxy_request(
+            env,
+            "GET",
+            &app.host(),
+            &format!("/.oxploy/api/v1/edge/entry?rd={}", enc(&rd)),
+            &[],
+            &[],
+            None,
+        )
+        .await?;
+        env.is(
+            "entry redirects to panel login carrying gate-return",
+            entry.status == 302
+                && entry.location.contains("gate-return")
+                && entry.location.contains("next="),
+            || format!("status {} location {}", entry.status, entry.location),
+        );
+
+        // Simulate the browser: after panel login the session cookie exists on
+        // the panel origin, so gate-return mints a handoff token for the app.
         let session = api.cookie_header().unwrap_or_default();
+        let gate_return_path =
+            format!("/api/v1/edge/gate-return?rd={}&app={}", enc(&rd), enc(&app.id));
+        let panel_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| Failure::new(e.to_string()))?;
+        let returned = panel_client
+            .get(format!("{}{}", env.url().trim_end_matches('/'), gate_return_path))
+            .header(reqwest::header::COOKIE, session.as_str())
+            .send()
+            .await
+            .map_err(|e| Failure::new(format!("gate-return request failed: {e}")))?;
+        let returned_status = returned.status().as_u16();
+        let returned_loc = returned
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        env.is(
+            "gate-return redirects to the app-host handoff",
+            returned_status == 302
+                && returned_loc.contains("/.oxploy/api/v1/edge/gate-handoff?token="),
+            || format!("status {returned_status} location {returned_loc}"),
+        );
+
+        // Follow the handoff on the app host through the proxy: plants gate cookie.
+        let handoff_path = returned_loc
+            .split_once("://")
+            .and_then(|(_, rest)| rest.split_once('/').map(|(_, p)| format!("/{p}")))
+            .unwrap_or_default();
+        let handoff =
+            edge_proxy_request(env, "GET", &app.host(), &handoff_path, &[], &[], None).await?;
+        env.is(
+            "gate-handoff redirects to the app and sets the gate cookie",
+            handoff.status == 302
+                && handoff.location.contains("/hello")
+                && handoff.set_cookies.iter().any(|c| c.starts_with("oxploy_edge_gate=")),
+            || {
+                format!(
+                    "status {} location {} cookies {:?}",
+                    handoff.status, handoff.location, handoff.set_cookies
+                )
+            },
+        );
+        let gate_cookie: Vec<String> = handoff
+            .set_cookies
+            .iter()
+            .filter(|c| c.starts_with("oxploy_edge_gate="))
+            .cloned()
+            .collect();
+        let reached =
+            edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &gate_cookie, None).await?;
+        env.eq("the gate cookie grants access to the app", &reached.status, &200);
+
+        env.section("A user outside the allow-list gets 403; inside, the app answers");
         let outside = edge_proxy_request(
             env,
             "GET",

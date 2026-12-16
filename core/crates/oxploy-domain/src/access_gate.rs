@@ -34,7 +34,7 @@ impl GateMode {
 
     /// Parse a wire name.
     #[must_use]
-    pub fn parse(value: &str) -> Option<GateMode> {
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "panel" => Some(Self::Panel),
             "cloudflare_access" => Some(Self::CloudflareAccess),

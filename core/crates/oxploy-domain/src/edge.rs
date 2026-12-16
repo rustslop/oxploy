@@ -83,7 +83,7 @@ pub enum Field {
 
 impl Field {
     /// Every field, for docs and tests.
-    pub const ALL: [Field; 15] = [
+    pub const ALL: [Self; 15] = [
         Self::Ip,
         Self::Country,
         Self::Continent,
@@ -307,8 +307,8 @@ impl Expression {
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
-            Expression::Condition(c) => &c.id,
-            Expression::Group(g) => &g.id,
+            Self::Condition(c) => &c.id,
+            Self::Group(g) => &g.id,
         }
     }
 }
@@ -425,7 +425,7 @@ impl Mode {
 
     /// Parse a wire name.
     #[must_use]
-    pub fn parse(value: &str) -> Option<Mode> {
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "enforce" => Some(Self::Enforce),
             "log_only" => Some(Self::LogOnly),
@@ -465,10 +465,10 @@ pub struct RuleIssue {
 
 impl RuleIssue {
     fn all(message: impl Into<String>) -> Self {
-        RuleIssue { node_id: String::new(), message: message.into() }
+        Self { node_id: String::new(), message: message.into() }
     }
     fn at(node_id: &str, message: impl Into<String>) -> Self {
-        RuleIssue { node_id: node_id.to_owned(), message: message.into() }
+        Self { node_id: node_id.to_owned(), message: message.into() }
     }
 }
 
@@ -593,7 +593,7 @@ fn validate_condition(c: &Condition, issues: &mut Vec<RuleIssue>) {
                 if regex_pattern(v, c.case_insensitive || c.field.always_case_insensitive())
                     .is_err() =>
             {
-                at(issues, format!("'{v}' is not a valid regex"))
+                at(issues, format!("'{v}' is not a valid regex"));
             }
             _ => {}
         }
@@ -805,8 +805,8 @@ pub struct GeoTable {
 impl GeoTable {
     /// Parse the CSV text of a GeoIP file.
     #[must_use]
-    pub fn parse_csv(text: &str) -> GeoTable {
-        let mut table = GeoTable::default();
+    pub fn parse_csv(text: &str) -> Self {
+        let mut table = Self::default();
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
@@ -907,14 +907,14 @@ impl RequestView {
         headers: BTreeMap<String, String>,
         cookies: BTreeMap<String, String>,
         client_ip: Option<IpAddr>,
-    ) -> RequestView {
+    ) -> Self {
         let (raw_path, raw_query) = match raw_uri.split_once('?') {
             Some((p, q)) => (p.to_owned(), q.to_owned()),
             None => (raw_uri.to_owned(), String::new()),
         };
         let query =
             if query.is_empty() && !raw_query.is_empty() { parse_query(&raw_query) } else { query };
-        RequestView {
+        Self {
             host: host.trim().to_ascii_lowercase(),
             path: normalize_path(&raw_path),
             raw_path,
@@ -1132,12 +1132,12 @@ impl Program {
     /// # Errors
     ///
     /// The validation issues of the rule.
-    pub fn compile(rule: RuleDefinition) -> Result<Program, Vec<RuleIssue>> {
+    pub fn compile(rule: RuleDefinition) -> Result<Self, Vec<RuleIssue>> {
         let issues = validate_rule(&rule.name, &rule.expression, &rule.action);
         if !issues.is_empty() {
             return Err(issues);
         }
-        Ok(Program { root: compile_group(&rule.expression), rule })
+        Ok(Self { root: compile_group(&rule.expression), rule })
     }
 
     /// The rule this program runs.
@@ -1151,10 +1151,7 @@ impl Program {
     /// matches rules that apply to all).
     #[must_use]
     pub fn applies_to(&self, environment_id: Option<&str>) -> bool {
-        match &self.rule.environment_id {
-            None => true,
-            Some(env) => environment_id == Some(env.as_str()),
-        }
+        self.rule.environment_id.as_ref().is_none_or(|env| environment_id == Some(env.as_str()))
     }
 }
 
@@ -1207,10 +1204,9 @@ fn test_condition(compiled: &CompiledCondition, req: &RequestView) -> bool {
     match c.op {
         Operator::Exists => present.is_some(),
         Operator::NotExists => present.is_none(),
-        Operator::InCidr => match req.client_ip {
-            Some(ip) => compiled.cidrs.iter().any(|(net, prefix)| ip_in_cidr(ip, *net, *prefix)),
-            None => false,
-        },
+        Operator::InCidr => req.client_ip.is_some_and(|ip| {
+            compiled.cidrs.iter().any(|(net, prefix)| ip_in_cidr(ip, *net, *prefix))
+        }),
         Operator::Regex | Operator::Glob => match (present.as_deref(), &compiled.regex) {
             (Some(v), Some(re)) => re.is_match(v),
             _ => false,
@@ -1423,7 +1419,7 @@ pub fn describe_rule(rule: &RuleDefinition) -> String {
 mod tests {
     use super::*;
 
-    fn req() -> RequestView {
+    fn req() -> Self {
         let mut headers = BTreeMap::new();
         headers.insert("User-Agent".to_owned(), "Mozilla/5.0".to_owned());
         headers.insert("X-Flag".to_owned(), "on".to_owned());

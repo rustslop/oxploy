@@ -38,7 +38,7 @@ impl DeliveryProfile {
 
     /// Parse a wire name.
     #[must_use]
-    pub fn parse(value: &str) -> Option<DeliveryProfile> {
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "direct" => Some(Self::Direct),
             "tunnel" => Some(Self::Tunnel),
@@ -76,7 +76,7 @@ impl ConnectorKind {
 
     /// Parse a wire name.
     #[must_use]
-    pub fn parse(value: &str) -> Option<ConnectorKind> {
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "cloudflare_tunnel" => Some(Self::CloudflareTunnel),
             "tailscale" => Some(Self::Tailscale),

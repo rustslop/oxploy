@@ -82,6 +82,7 @@ async fn start_smtp_sink() -> Result<(SocketAddr, Arc<Mutex<Vec<String>>>), Fail
     Ok((addr, messages))
 }
 
+/// Run the transactional email scenario (P24.S01).
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
@@ -149,7 +150,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("message sent", status == "sent", || format!("{sent}"));
 
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        let captured = messages.lock().map(|m| m.clone()).unwrap_or_default();
+        let captured = messages.lock().map_or_default(|m| m.clone());
         let all = captured.join("\n---\n");
         env.is("DKIM-Signature present", all.contains("DKIM-Signature:"), || all.clone());
         env.is("DKIM-Signature looks valid", all.contains("v=DKIM1"), || all.clone());
@@ -173,7 +174,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .decode()
             .map_err(|e| env.abort(format!("send2: {e}")))?;
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        let captured2 = messages.lock().map(|m| m.clone()).unwrap_or_default();
+        let captured2 = messages.lock().map_or_default(|m| m.clone());
         let all2 = captured2.join("\n---\n");
         env.is("tracking pixel present when enabled", all2.contains("/track/open/"), || {
             all2.clone()

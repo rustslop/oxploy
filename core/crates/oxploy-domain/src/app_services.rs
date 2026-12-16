@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+use base64::Engine as _;
 use rand::Rng;
 use regex::Regex;
 use serde::{Deserialize, Serialize};

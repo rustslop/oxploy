@@ -32,6 +32,7 @@ async fn sdk(
     .await
 }
 
+/// Run the feature flags/SDK scenario (P24.S03).
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;

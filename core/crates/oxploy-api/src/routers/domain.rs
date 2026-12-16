@@ -54,6 +54,13 @@ pub struct DomainResponse {
     /// Whether the domain is the primary one of its application, to which
     /// every other domain of it sends its requests (DOM-018).
     pub is_primary: bool,
+    /// How traffic reaches the app (P25.S04): `direct`, `tunnel` or
+    /// `connector`.
+    pub delivery_profile: String,
+    /// The connector kind for the `connector` profile.
+    pub delivery_connector: Option<String>,
+    /// The upstream URL of a `custom` connector.
+    pub delivery_upstream: Option<String>,
     /// True when the change cannot be applied to the live proxy without a
     /// redeploy (compose-owned domains are routed via deploy-time labels).
     pub requires_redeploy: bool,
@@ -91,6 +98,9 @@ impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
             certificate_type: format!("{:?}", m.certificate_type).to_lowercase(),
             certificate_id: m.certificate_id,
             is_primary: m.is_primary,
+            delivery_profile: m.delivery_profile,
+            delivery_connector: m.delivery_connector,
+            delivery_upstream: m.delivery_upstream,
             requires_redeploy: m.compose_id.is_some(),
             dns_check: None,
             managed_dns: None,

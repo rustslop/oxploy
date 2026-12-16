@@ -107,6 +107,21 @@ fn token(payload: &str, key: &[u8]) -> String {
     format!("{}.{}", URL_SAFE_NO_PAD.encode(payload.as_bytes()), sign(key, payload))
 }
 
+/// Sign an arbitrary payload (the gate cookie and handoff token of
+/// P25.S03 ride on the same HMAC as the shield tokens).
+#[must_use]
+pub fn issue_signed(key: &[u8], payload: &str) -> String {
+    token(payload, key)
+}
+
+/// Verify a signed payload and return it, or `None` when the signature
+/// does not match or the token is malformed.
+#[must_use]
+pub fn verify_signed(key: &[u8], signed_token: &str) -> Option<String> {
+    let (payload, signature) = split_token(signed_token).ok()?;
+    verify_signature(key, &payload, &signature).then_some(payload)
+}
+
 fn split_token(token: &str) -> Result<(String, String), ShieldError> {
     let (payload_b64, signature) = token.split_once('.').ok_or(ShieldError::Malformed)?;
     let payload = URL_SAFE_NO_PAD
@@ -156,6 +171,19 @@ pub fn challenge_difficulty(challenge: &str) -> Option<u8> {
     let _ = parts.next()?;
     let _ = parts.next()?;
     parts.next()?.parse().ok()
+}
+
+/// The scope named in an (unverified) challenge token, for routing a
+/// solve to the right project before verification. `None` when the
+/// token is not a challenge token.
+#[must_use]
+pub fn challenge_scope(challenge: &str) -> Option<String> {
+    let (payload, _) = split_token(challenge).ok()?;
+    let mut parts = payload.split('|');
+    if parts.next()? != "v1" {
+        return None;
+    }
+    parts.next().map(ToOwned::to_owned)
 }
 
 /// Leading zero bits of a 32-byte hash.

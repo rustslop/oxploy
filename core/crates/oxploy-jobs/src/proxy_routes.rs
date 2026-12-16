@@ -13,8 +13,8 @@ use oxploy_domain::RuntimeTarget;
 use oxploy_domain::constants::DEFAULT_WILDCARD_DOMAIN;
 use oxploy_infra::db::entities::enums::CertificateType;
 use oxploy_infra::db::entities::{
-    application, domain, forward_auth_settings, network, redirect, security, server,
-    server_traffic, web_server_settings,
+    access_gate, application, domain, edge_rule, edge_settings, forward_auth_settings, network,
+    redirect, security, server, server_traffic, web_server_settings,
 };
 use oxploy_infra::db::services::core::find_application_by_id;
 use oxploy_infra::db::services::core::find_web_server_settings;
@@ -27,7 +27,7 @@ use oxploy_proxy::{
     ProxyWwwRedirect, ReverseProxy,
 };
 use oxploy_traefik::TraefikProxy;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
 use tracing::{instrument, warn};
 
 /// What went wrong while writing or reloading an application's routes.
@@ -194,6 +194,7 @@ pub fn routes_from_rows(
                 custom_cert_resolver: d.custom_cert_resolver.clone(),
                 extra_middlewares: parse_middleware_names(d.middlewares.as_ref()),
                 forward_auth: d.forward_auth_enabled,
+                edge_forward_auth: false,
                 primary: d.is_primary,
             })
             .collect(),
@@ -221,6 +222,7 @@ pub fn routes_from_rows(
             .collect(),
         options: options.clone(),
         forward_auth: None,
+        edge_forward_auth: None,
         access_log: false,
     }
 }
@@ -256,6 +258,72 @@ pub async fn forward_auth_service(
         );
         service
     }))
+}
+
+/// The panel edge endpoint a route asks (P25.S01, O-8), when the
+/// application's project has edge configuration: an enabled rule, edge
+/// settings with attack mode, signatures or the asset cache on, or an
+/// enabled access gate on the application. `None` when it has none, and
+/// the routes carry no edge hook.
+///
+/// The sign-in (entry) URL is the public panel URL
+/// (`OXPLOY_PUBLIC_URL`) plus the entry path, when one is configured;
+/// without one Caddy serves the entry on the application's own host
+/// (see the Caddy renderer) and Traefik answers carry the page.
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] when the rows cannot be read.
+pub async fn edge_forward_auth_service(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> Result<Option<ProxyForwardAuth>, ProxyError> {
+    let load = |e: sea_orm::DbErr| ProxyError::InvalidConfig(format!("edge configuration: {e}"));
+    let Some(app) = find_application_by_id(db, application_id).await.map_err(load)? else {
+        return Ok(None);
+    };
+    let project_id = oxploy_infra::db::entities::environment::Entity::find_by_id(
+        app.environment_id.clone(),
+    )
+    .one(db)
+    .await
+    .map_err(load)?
+    .map(|env| env.project_id);
+    let Some(project_id) = project_id else { return Ok(None) };
+    let has_rules = edge_rule::Entity::find()
+        .filter(edge_rule::Column::ProjectId.eq(project_id.clone()))
+        .filter(edge_rule::Column::Enabled.eq(true))
+        .count(db)
+        .await
+        .map_err(load)?
+        > 0;
+    let settings_on = edge_settings::Entity::find()
+        .filter(edge_settings::Column::ProjectId.eq(project_id))
+        .all(db)
+        .await
+        .map_err(load)?
+        .iter()
+        .any(|s| {
+            s.attack_mode_enabled || s.signature_mode != "off" || s.cache_enabled
+        });
+    let gate_on = access_gate::Entity::find()
+        .filter(access_gate::Column::ApplicationId.eq(application_id.to_owned()))
+        .filter(access_gate::Column::Enabled.eq(true))
+        .count(db)
+        .await
+        .map_err(load)?
+        > 0;
+    if !(has_rules || settings_on || gate_on) {
+        return Ok(None);
+    }
+    let mut service = ProxyForwardAuth::edge_panel();
+    if let Ok(public) = std::env::var("OXPLOY_PUBLIC_URL") {
+        let public = public.trim().trim_end_matches('/');
+        if !public.is_empty() {
+            service.sign_in_url = format!("{public}{}", oxploy_proxy::EDGE_ENTRY_PATH);
+        }
+    }
+    Ok(Some(service))
 }
 
 /// Whether the sites of a server are written with their `log` directive where
@@ -311,6 +379,7 @@ pub async fn forward_auth_routes(
             custom_cert_resolver: settings.custom_cert_resolver.clone(),
             extra_middlewares: Vec::new(),
             forward_auth: false,
+            edge_forward_auth: false,
             primary: false,
         }],
         disabled_hosts: Vec::new(),
@@ -318,6 +387,7 @@ pub async fn forward_auth_routes(
         basic_auth: Vec::new(),
         options: ProxyAppOptions::default(),
         forward_auth: None,
+        edge_forward_auth: None,
         access_log: access_log_on(db, server_id).await,
     }
 }
@@ -509,6 +579,12 @@ pub async fn application_routes(
         &options,
     );
     routes.forward_auth = forward_auth_service(db, server_id).await?;
+    routes.edge_forward_auth = edge_forward_auth_service(db, application_id).await?;
+    if routes.edge_forward_auth.is_some() {
+        for route in &mut routes.routes {
+            route.edge_forward_auth = true;
+        }
+    }
     routes.access_log = access_log_on(db, server_id).await;
     Ok(routes)
 }
@@ -574,6 +650,7 @@ pub fn preview_routes(
             custom_cert_resolver: None,
             extra_middlewares: Vec::new(),
             forward_auth: false,
+            edge_forward_auth: false,
             primary: false,
         }],
         disabled_hosts: Vec::new(),
@@ -581,6 +658,7 @@ pub fn preview_routes(
         basic_auth: Vec::new(),
         options: ProxyAppOptions::default(),
         forward_auth: None,
+        edge_forward_auth: None,
         access_log: false,
     }
 }
@@ -760,6 +838,7 @@ pub fn panel_routes(serving: &PanelServing) -> ProxyAppRoutes {
                 custom_cert_resolver: None,
                 extra_middlewares: Vec::new(),
                 forward_auth: false,
+                edge_forward_auth: false,
                 primary: false,
             })
             .collect(),
@@ -768,6 +847,7 @@ pub fn panel_routes(serving: &PanelServing) -> ProxyAppRoutes {
         basic_auth: Vec::new(),
         options: ProxyAppOptions::default(),
         forward_auth: None,
+        edge_forward_auth: None,
         access_log: false,
     }
 }

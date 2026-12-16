@@ -21,6 +21,7 @@ pub mod db_import;
 pub mod db_tls;
 pub mod dependencies;
 pub mod deploy;
+pub mod edge_cache;
 mod deploy_hooks;
 pub mod digest;
 pub mod dns_check;

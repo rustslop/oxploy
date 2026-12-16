@@ -25,12 +25,12 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 604 | 508 | 22 | 74 | 84% |
+| **All reference features** | 604 | 519 | 27 | 58 | 86% |
 | Dokploy | 314 | 300 | 9 | 5 | 96% |
 | Coolify | 344 | 327 | 10 | 7 | 95% |
 | Komodo | 84 | 70 | 1 | 13 | 83% |
 | Pier | 108 | 90 | 1 | 17 | 83% |
-| Temps | 129 | 72 | 9 | 48 | 56% |
+| Temps | 129 | 83 | 14 | 32 | 64% |
 | Ployer | 38 | 38 | 0 | 0 | 100% |
 | Oxploy engineering (O) | 317 | 306 | 8 | 3 | 97% |
 
@@ -63,14 +63,14 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 0 | 0 | 11 | 0% | 45 | P18 |
 | P21 | [Agents, mesh and federation](plans/21-mesh-federation.md) | 7 | 13 | 0 | 0 | 13 | 0% | 84 | P18 |
 | P22 | [Developer tools](plans/22-developer-tools.md) | 6 | 12 | 0 | 0 | 12 | 0% | 57 | P18 |
-| P23 | [Application observability](plans/23-app-observability.md) | 7 | 16 | 0 | 0 | 16 | 0% | 65 | P18 |
+| P23 | [Application observability](plans/23-app-observability.md) | 7 | 16 | 11 | 5 | 0 | 69% | 31 | P18 |
 | P24 | [Application services](plans/24-app-services.md) | 3 | 6 | 0 | 0 | 6 | 0% | 19 | P18, P23 |
 | P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 0 | 9 | 0 | 0% | 27 | P18 |
 | P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 0 | 0 | 9 | 0% | 61 | P18, P23 |
 
 Reference units mapped: **2017 of 2017** (708 Dokploy procedures; 311 Coolify route groups, actions, jobs and models; 341 Komodo API requests; 296 Pier routes and modules; 302 Temps crates and route groups; 59 Ployer routes and services). 67 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 51 engineer-days. After 1.0 (P19 to P26): 386 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 51 engineer-days. After 1.0 (P19 to P26): 352 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

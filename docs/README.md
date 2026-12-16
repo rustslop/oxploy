@@ -25,12 +25,12 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 604 | 535 | 62 | 7 | 89% |
-| Dokploy | 314 | 300 | 11 | 3 | 96% |
+| **All reference features** | 604 | 553 | 44 | 7 | 92% |
+| Dokploy | 314 | 301 | 10 | 3 | 96% |
 | Coolify | 344 | 328 | 10 | 6 | 95% |
-| Komodo | 84 | 73 | 11 | 0 | 87% |
-| Pier | 108 | 95 | 11 | 2 | 88% |
-| Temps | 129 | 93 | 36 | 0 | 72% |
+| Komodo | 84 | 79 | 5 | 0 | 94% |
+| Pier | 108 | 97 | 9 | 2 | 90% |
+| Temps | 129 | 106 | 23 | 0 | 82% |
 | Ployer | 38 | 38 | 0 | 0 | 100% |
 | Oxploy engineering (O) | 317 | 306 | 8 | 3 | 97% |
 
@@ -60,17 +60,17 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 34 | 52 | 40 | 12 | 0 | 77% | 22 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
 | P18 | [Release 1.0](plans/18-release.md) | 10 | 10 | 9 | 0 | 1 | 90% | 3 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
-| P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 3 | 8 | 0 | 27% | 42 | P18 |
-| P21 | [Agents, mesh and federation](plans/21-mesh-federation.md) | 7 | 13 | 0 | 13 | 0 | 0% | 84 | P18 |
+| P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 7 | 4 | 0 | 64% | 31 | P18 |
+| P21 | [Agents, mesh and federation](plans/21-mesh-federation.md) | 7 | 13 | 2 | 11 | 0 | 15% | 69 | P18 |
 | P22 | [Developer tools](plans/22-developer-tools.md) | 6 | 12 | 8 | 4 | 0 | 67% | 31 | P18 |
-| P23 | [Application observability](plans/23-app-observability.md) | 7 | 16 | 11 | 5 | 0 | 69% | 31 | P18 |
+| P23 | [Application observability](plans/23-app-observability.md) | 7 | 16 | 13 | 3 | 0 | 81% | 15 | P18 |
 | P24 | [Application services](plans/24-app-services.md) | 3 | 6 | 3 | 3 | 0 | 50% | 19 | P18, P23 |
-| P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 0 | 9 | 0 | 0% | 27 | P18 |
-| P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 2 | 7 | 0 | 22% | 53 | P18, P23 |
+| P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 6 | 3 | 0 | 67% | 16 | P18 |
+| P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 6 | 3 | 0 | 67% | 30 | P18, P23 |
 
 Reference units mapped: **2017 of 2017** (708 Dokploy procedures; 311 Coolify route groups, actions, jobs and models; 341 Komodo API requests; 296 Pier routes and modules; 302 Temps crates and route groups; 59 Ployer routes and services). 67 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 51 engineer-days. After 1.0 (P19 to P26): 315 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 51 engineer-days. After 1.0 (P19 to P26): 239 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 

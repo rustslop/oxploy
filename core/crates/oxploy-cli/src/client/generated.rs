@@ -1882,6 +1882,13 @@ pub mod schemas {
         pub confirm_name: String,
     }
 
+    #[doc = "Request body for deleting a rule."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct DeleteRuleRequest {
+        #[doc = "Must be `true`."]
+        pub confirm: bool,
+    }
+
     #[doc = "Request body for `DELETE /terminals/{id}`."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct DeleteTerminalRequest {
@@ -2444,6 +2451,15 @@ pub mod schemas {
         pub is_default: bool,
         pub name: String,
         pub project_id: String,
+    }
+
+    #[doc = "Request body of the dry run."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct EvaluateRequest {
+        #[doc = "Narrow to one environment; absent evaluates every rule."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub environment_id: Option<String>,
+        pub sample: SampleRequest,
     }
 
     #[doc = "Event choices when creating a channel. A field left out stays on."]
@@ -4840,6 +4856,13 @@ pub mod schemas {
         pub confirm: bool,
     }
 
+    #[doc = "Request body for removing a gate."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct RemoveGateRequest {
+        #[doc = "Must be `true`: removing the gate opens the application."]
+        pub confirm: bool,
+    }
+
     #[doc = "Request body for removing an image."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct RemoveImageRequest {
@@ -5034,6 +5057,29 @@ pub mod schemas {
         pub data: String,
     }
 
+    #[doc = "Request body of a rule create/update."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct RuleRequest {
+        #[doc = "What a match does, tagged by `type`."]
+        pub action: serde_json::Value,
+        #[doc = "Whether the rule runs."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub enabled: Option<bool>,
+        #[doc = "The environment the rule applies to; `null`/absent for every environment of the project."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub environment_id: Option<String>,
+        #[doc = "The match expression (a root group), in the domain wire format."]
+        pub expression: serde_json::Value,
+        #[doc = "`enforce` or `log_only`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub mode: Option<String>,
+        #[doc = "The rule name (shown in the UI and the description)."]
+        pub name: String,
+        #[doc = "Evaluation order (lower first); appended at the end when absent."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub position: Option<i64>,
+    }
+
     #[doc = "What a one-off run of a service is asked to run (CMP-019)."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct RunServiceRequest {
@@ -5067,6 +5113,44 @@ pub mod schemas {
         #[doc = "Base64-encoded SAML 2.0 `<samlp:Response>` XML."]
         #[serde(rename = "SAMLResponse")]
         pub saml_response: String,
+    }
+
+    #[doc = "One name/value pair of a dry-run sample."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SamplePair {
+        pub name: String,
+        pub value: String,
+    }
+
+    #[doc = "A sample request for the dry run."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SampleRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub asn: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub bot_class: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub client_ip: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub continent: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cookies: Option<Vec<SamplePair>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub country: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub headers: Option<Vec<SamplePair>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub host: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub hosting_provider: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub ja4: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub method: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub path: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub query: Option<Vec<SamplePair>>,
     }
 
     #[doc = "Request body for replacing an organization's custom AI providers."]
@@ -5650,6 +5734,18 @@ pub mod schemas {
         pub webhook_url: String,
     }
 
+    #[doc = "Request body of `POST /edge/challenge/solve`."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SolveRequest {
+        #[doc = "Where to go next (the answer names a same-host target)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub rd: Option<String>,
+        #[doc = "The grinding nonce that solves it."]
+        pub solution: i64,
+        #[doc = "The challenge token."]
+        pub token: String,
+    }
+
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct SshKeyResponse {
         pub created_at: String,
@@ -6184,6 +6280,19 @@ pub mod schemas {
         #[doc = "Whether that release is later than the one running."]
         #[serde(rename = "updateAvailable")]
         pub update_available: bool,
+    }
+
+    #[doc = "Request body of a delivery update."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct UpdateDeliveryRequest {
+        #[doc = "`cloudflare_tunnel`, `tailscale`, `ngrok` or `custom`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub connector: Option<String>,
+        #[doc = "`direct`, `tunnel` or `connector`."]
+        pub profile: String,
+        #[doc = "The upstream URL for a `custom` connector."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub upstream: Option<String>,
     }
 
     #[doc = "Request body for updating a server's deployment queue length limit."]
@@ -6721,6 +6830,27 @@ pub mod schemas {
         pub group_ids: Option<Vec<String>>,
     }
 
+    #[doc = "Request body of a settings update (every field optional)."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct UpdateSettingsRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub attack_difficulty: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub attack_mode_enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cache_enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cache_ttl_secs: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub fail_open: Option<bool>,
+        #[doc = "GeoIP CSV path the country rules read (`\"\"` clears it)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub geoip_path: Option<String>,
+        #[doc = "`off`, `log_only` or `block`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub signature_mode: Option<String>,
+    }
+
     #[doc = "Request body for updating an SSH key entry."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct UpdateSshKeyRequest {
@@ -7000,6 +7130,31 @@ pub mod schemas {
         pub server_id: Option<String>,
     }
 
+    #[doc = "Request body of a gate upsert."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct UpsertGateRequest {
+        #[doc = "Allowed emails or `*@domain` patterns."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub allow_emails: Option<Vec<String>>,
+        #[doc = "Allowed group names."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub allow_groups: Option<Vec<String>>,
+        #[doc = "The `aud` a valid Access JWT must carry (cloudflare_access)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub audience: Option<String>,
+        #[doc = "Whether the gate runs."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub enabled: Option<bool>,
+        #[doc = "`panel` or `cloudflare_access`."]
+        pub mode: String,
+        #[doc = "Panel SSO provider slug (panel mode, optional)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub provider_id: Option<String>,
+        #[doc = "Cloudflare team domain (cloudflare_access mode)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub team_domain: Option<String>,
+    }
+
     #[doc = "Admin request body for creating or updating one OAuth provider's settings. Omitted fields preserve their stored value; sending an empty string clears an optional string field (including `client_secret`)."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct UpsertOAuthProviderRequest {
@@ -7039,6 +7194,14 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub last_name: Option<String>,
         pub two_factor_enabled: bool,
+    }
+
+    #[doc = "Request body of the validate preview."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ValidateRuleRequest {
+        pub action: serde_json::Value,
+        pub expression: serde_json::Value,
+        pub name: String,
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -8041,6 +8204,110 @@ pub mod operations {
         const METHOD: Method = Method::Delete;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/applications/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetApplicationsByIdAccessGate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetApplicationsByIdAccessGateParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /applications/{id}/access-gate` `GET /applications/{id}/access-gate`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetApplicationsByIdAccessGate;
+    impl Operation for GetApplicationsByIdAccessGate {
+        type Params = GetApplicationsByIdAccessGateParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/access-gate";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PutApplicationsByIdAccessGate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PutApplicationsByIdAccessGateParams {
+        pub id: String,
+    }
+
+    #[doc = "`PUT /applications/{id}/access-gate` `PUT /applications/{id}/access-gate`: create or replace the gate, then re-write the application's routes so the edge hook appears."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PutApplicationsByIdAccessGate;
+    impl Operation for PutApplicationsByIdAccessGate {
+        type Params = PutApplicationsByIdAccessGateParams;
+        type Query = ();
+        type Body = schemas::UpsertGateRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Put;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/access-gate";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteApplicationsByIdAccessGate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteApplicationsByIdAccessGateParams {
+        pub id: String,
+    }
+
+    #[doc = "`DELETE /applications/{id}/access-gate` `DELETE /applications/{id}/access-gate`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteApplicationsByIdAccessGate;
+    impl Operation for DeleteApplicationsByIdAccessGate {
+        type Params = DeleteApplicationsByIdAccessGateParams;
+        type Query = ();
+        type Body = schemas::RemoveGateRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/access-gate";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostApplicationsByIdAccessGateSignOut`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApplicationsByIdAccessGateSignOutParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /applications/{id}/access-gate/sign-out` `POST /applications/{id}/access-gate/sign-out`: the sign-out URLs."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostApplicationsByIdAccessGateSignOut;
+    impl Operation for PostApplicationsByIdAccessGateSignOut {
+        type Params = PostApplicationsByIdAccessGateSignOutParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/access-gate/sign-out";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
@@ -17962,6 +18229,58 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetDomainsByIdDelivery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDomainsByIdDeliveryParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /domains/{id}/delivery` `GET /domains/{id}/delivery`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDomainsByIdDelivery;
+    impl Operation for GetDomainsByIdDelivery {
+        type Params = GetDomainsByIdDeliveryParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/domains/{id}/delivery";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PutDomainsByIdDelivery`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PutDomainsByIdDeliveryParams {
+        pub id: String,
+    }
+
+    #[doc = "`PUT /domains/{id}/delivery` `PUT /domains/{id}/delivery`: store the profile and run its check. The tunnel profile refuses (`422`) while the server runs no tunnel connector, so a domain is never_pointed into the dark."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PutDomainsByIdDelivery;
+    impl Operation for PutDomainsByIdDelivery {
+        type Params = PutDomainsByIdDeliveryParams;
+        type Query = ();
+        type Body = schemas::UpdateDeliveryRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Put;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/domains/{id}/delivery";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetDomainsByIdDomainConnect`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetDomainsByIdDomainConnectParams {
@@ -18909,6 +19228,182 @@ pub mod operations {
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/dragonfly/{id}/users/{name}/privileges";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The query of `GetEdgeChallenge`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetEdgeChallengeQuery {
+        #[doc = "The protected application host"]
+        pub host: String,
+    }
+
+    #[doc = "`GET /edge/challenge` Issue a challenge for API clients and scripts (P25.S02): the browser page embeds the same token; either way the solve endpoint is the only way to a clearance cookie."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetEdgeChallenge;
+    impl Operation for GetEdgeChallenge {
+        type Params = ();
+        type Query = GetEdgeChallengeQuery;
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/edge/challenge";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
+        }
+    }
+
+    #[doc = "`POST /edge/challenge/solve` Redeem a solved challenge (P25.S02): verify signature, binding, expiry and work, then set the clearance cookie."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostEdgeChallengeSolve;
+    impl Operation for PostEdgeChallengeSolve {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::SolveRequest;
+        type Ok = ();
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/edge/challenge/solve";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
+        }
+    }
+
+    /// The query of `GetEdgeEntry`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetEdgeEntryQuery {
+        #[doc = "Where to go once in"]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub rd: Option<String>,
+        #[doc = "The application host"]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub host: Option<String>,
+    }
+
+    #[doc = "`GET /edge/entry` The entry (P25.S02/S03): serves the proof-of-work page when attack mode asks, sends anonymous visitors to sign in (panel login or Cloudflare Access), and everyone else on to `rd`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetEdgeEntry;
+    impl Operation for GetEdgeEntry {
+        type Params = ();
+        type Query = GetEdgeEntryQuery;
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/edge/entry";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
+        }
+    }
+
+    /// The query of `GetEdgeGateHandoff`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetEdgeGateHandoffQuery {
+        #[doc = "The handoff token"]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub token: Option<String>,
+        #[doc = "Where to go once in"]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub rd: Option<String>,
+    }
+
+    #[doc = "`GET /edge/gate-handoff` The handoff landing on the application's origin (P25.S03): verify the token, plant the gate cookie, and send the visitor on to `rd`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetEdgeGateHandoff;
+    impl Operation for GetEdgeGateHandoff {
+        type Params = ();
+        type Query = GetEdgeGateHandoffQuery;
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/edge/gate-handoff";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
+        }
+    }
+
+    /// The query of `GetEdgeGateReturn`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetEdgeGateReturnQuery {
+        #[doc = "Where to go once in"]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub rd: Option<String>,
+        #[doc = "The gated application"]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub app: Option<String>,
+    }
+
+    #[doc = "`GET /edge/gate-return` After the panel sign-in (P25.S03): the panel session is present on this (panel) origin, so check the allow-list and mint the handoff token that plants the gate cookie on the application's origin."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetEdgeGateReturn;
+    impl Operation for GetEdgeGateReturn {
+        type Params = ();
+        type Query = GetEdgeGateReturnQuery;
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/edge/gate-return";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
+        }
+    }
+
+    /// The query of `GetEdgeGateSignOut`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetEdgeGateSignOutQuery {
+        #[doc = "Where to go after signing out"]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub rd: Option<String>,
+    }
+
+    #[doc = "`GET /edge/gate-sign-out` Sign out of the gated app on this origin (P25.S03)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetEdgeGateSignOut;
+    impl Operation for GetEdgeGateSignOut {
+        type Params = ();
+        type Query = GetEdgeGateSignOutQuery;
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/edge/gate-sign-out";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
+        }
+    }
+
+    #[doc = "`GET /edge/signatures` `GET /edge/signatures`: the known-exploit catalogue (EDG-004)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetEdgeSignatures;
+    impl Operation for GetEdgeSignatures {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/edge/signatures";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
@@ -30618,6 +31113,295 @@ pub mod operations {
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/projects/{id}/duplicate";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdEdgeCachePurge`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdEdgeCachePurgeParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/edge-cache/purge` `POST /projects/{id}/edge-cache/purge`: bump the project's cache version (new cache answers carry it, so caches keying on it drop the old assets) and record the purge."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdEdgeCachePurge;
+    impl Operation for PostProjectsByIdEdgeCachePurge {
+        type Params = PostProjectsByIdEdgeCachePurgeParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/edge-cache/purge";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdEdgeHits`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdEdgeHitsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/edge-hits` `GET /projects/{id}/edge-hits`: recent recorded matches, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdEdgeHits;
+    impl Operation for GetProjectsByIdEdgeHits {
+        type Params = GetProjectsByIdEdgeHitsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/edge-hits";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdEdgeRules`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdEdgeRulesParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/edge-rules` `GET /projects/{id}/edge-rules`: the project's rules in evaluation order, each with its plain-English description."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdEdgeRules;
+    impl Operation for GetProjectsByIdEdgeRules {
+        type Params = GetProjectsByIdEdgeRulesParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/edge-rules";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdEdgeRules`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdEdgeRulesParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/edge-rules` `POST /projects/{id}/edge-rules`: create a rule. A bad rule is a `422` with the issues by node id, never a stored mistake."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdEdgeRules;
+    impl Operation for PostProjectsByIdEdgeRules {
+        type Params = PostProjectsByIdEdgeRulesParams;
+        type Query = ();
+        type Body = schemas::RuleRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/edge-rules";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdEdgeRulesEvaluate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdEdgeRulesEvaluateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/edge-rules/evaluate` `POST /projects/{id}/edge-rules/evaluate`: the dry run. It calls the same evaluator the forward-auth hook calls, over the stored rules, so the answer it gives is the answer the proxy will act on."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdEdgeRulesEvaluate;
+    impl Operation for PostProjectsByIdEdgeRulesEvaluate {
+        type Params = PostProjectsByIdEdgeRulesEvaluateParams;
+        type Query = ();
+        type Body = schemas::EvaluateRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/edge-rules/evaluate";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdEdgeRulesValidate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdEdgeRulesValidateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/edge-rules/validate` `POST /projects/{id}/edge-rules/validate`: the issues a rule would get, without storing it (the form's live feedback)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdEdgeRulesValidate;
+    impl Operation for PostProjectsByIdEdgeRulesValidate {
+        type Params = PostProjectsByIdEdgeRulesValidateParams;
+        type Query = ();
+        type Body = schemas::ValidateRuleRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/edge-rules/validate";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdEdgeRulesByRuleId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdEdgeRulesByRuleIdParams {
+        pub id: String,
+        pub rule_id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/edge-rules/{rule_id}` `GET /projects/{id}/edge-rules/{rule_id}`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdEdgeRulesByRuleId;
+    impl Operation for GetProjectsByIdEdgeRulesByRuleId {
+        type Params = GetProjectsByIdEdgeRulesByRuleIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/edge-rules/{rule_id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PatchProjectsByIdEdgeRulesByRuleId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchProjectsByIdEdgeRulesByRuleIdParams {
+        pub id: String,
+        pub rule_id: String,
+    }
+
+    #[doc = "`PATCH /projects/{id}/edge-rules/{rule_id}` `PATCH /projects/{id}/edge-rules/{rule_id}`: the merged rule is validated as a whole, so a bad edit is a `422` and nothing changes."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PatchProjectsByIdEdgeRulesByRuleId;
+    impl Operation for PatchProjectsByIdEdgeRulesByRuleId {
+        type Params = PatchProjectsByIdEdgeRulesByRuleIdParams;
+        type Query = ();
+        type Body = schemas::RuleRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Patch;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/edge-rules/{rule_id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteProjectsByIdEdgeRulesByRuleId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteProjectsByIdEdgeRulesByRuleIdParams {
+        pub id: String,
+        pub rule_id: String,
+    }
+
+    #[doc = "`DELETE /projects/{id}/edge-rules/{rule_id}` `DELETE /projects/{id}/edge-rules/{rule_id}`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteProjectsByIdEdgeRulesByRuleId;
+    impl Operation for DeleteProjectsByIdEdgeRulesByRuleId {
+        type Params = DeleteProjectsByIdEdgeRulesByRuleIdParams;
+        type Query = ();
+        type Body = schemas::DeleteRuleRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/edge-rules/{rule_id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdEdgeSettings`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdEdgeSettingsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/edge-settings` `GET /projects/{id}/edge-settings`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdEdgeSettings;
+    impl Operation for GetProjectsByIdEdgeSettings {
+        type Params = GetProjectsByIdEdgeSettingsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/edge-settings";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PutProjectsByIdEdgeSettings`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PutProjectsByIdEdgeSettingsParams {
+        pub id: String,
+    }
+
+    #[doc = "`PUT /projects/{id}/edge-settings` `PUT /projects/{id}/edge-settings`."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PutProjectsByIdEdgeSettings;
+    impl Operation for PutProjectsByIdEdgeSettings {
+        type Params = PutProjectsByIdEdgeSettingsParams;
+        type Query = ();
+        type Body = schemas::UpdateSettingsRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Put;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/edge-settings";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
             serde_json::from_slice(body)
         }
     }

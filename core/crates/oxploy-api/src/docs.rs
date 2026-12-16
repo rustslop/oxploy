@@ -1266,6 +1266,7 @@ use crate::state::AppState;
         crate::routers::ai_agents::get_run,
         crate::routers::ai_agents::create_mcp_server,
         crate::routers::ai_agents::list_mcp_servers,
+        crate::routers::ai_agents::invoke_mcp_tool,
         crate::routers::sandboxes::create_sandbox,
         crate::routers::sandboxes::list_sandboxes,
         crate::routers::sandboxes::get_sandbox,

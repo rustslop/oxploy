@@ -1791,6 +1791,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/projects/{id}/ai-agents/mcp-servers",
             get(ai_agents::list_mcp_servers).post(ai_agents::create_mcp_server),
         )
+        .route(
+            "/projects/{id}/ai-agents/mcp-servers/{server_id}/invoke",
+            post(ai_agents::invoke_mcp_tool),
+        )
         // Sandboxes (P26 AIX-004/005/006)
         .route(
             "/projects/{id}/sandboxes",

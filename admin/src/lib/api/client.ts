@@ -5208,6 +5208,228 @@ export const terminalsApi = {
 		}),
 };
 
+// ── Automation (P20) ─────────────────────────────────────────────────
+
+export interface AutomationProcedure {
+	id: string;
+	name: string;
+	description?: string | null;
+	stages: unknown;
+	enabled: boolean;
+	organization_id?: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface AutomationAction {
+	id: string;
+	name: string;
+	description?: string | null;
+	runtime: string;
+	script: string;
+	image?: string | null;
+	timeout_secs: number;
+	memory_limit?: string | null;
+	cpu_limit?: string | null;
+	network: string;
+	enabled: boolean;
+	owner_user_id: string;
+	organization_id?: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface AutomationRun {
+	id: string;
+	kind: string;
+	procedure_id?: string | null;
+	action_id?: string | null;
+	repo_id?: string | null;
+	sync_id?: string | null;
+	job_id?: string | null;
+	status: string;
+	stage_results: unknown;
+	output?: string | null;
+	error?: string | null;
+	actor_user_id?: string | null;
+	started_at?: string | null;
+	finished_at?: string | null;
+	created_at: string;
+}
+
+export interface AutomationSchedule {
+	id: string;
+	name: string;
+	target_type: string;
+	target_id: string;
+	expression: string;
+	cron_expression: string;
+	timezone: string;
+	enabled: boolean;
+	last_run_at?: string | null;
+	next_run_at?: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface AutomationRepo {
+	id: string;
+	name: string;
+	server_id?: string | null;
+	git_url: string;
+	branch?: string | null;
+	repo_path?: string | null;
+	script: string;
+	enabled: boolean;
+	last_run_at?: string | null;
+	organization_id?: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface AutomationSync {
+	id: string;
+	name: string;
+	source_type: string;
+	git_url?: string | null;
+	branch?: string | null;
+	repo_path?: string | null;
+	server_id?: string | null;
+	toml_text?: string | null;
+	auto_apply: boolean;
+	delete_enabled: boolean;
+	pending_diff: unknown;
+	last_applied_at?: string | null;
+	organization_id?: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface AutomationWebhook {
+	id: string;
+	name: string;
+	target_type: string;
+	target_id: string;
+	branch_filter?: string | null;
+	enabled: boolean;
+	trigger_path: string;
+	organization_id?: string | null;
+	created_at: string;
+	updated_at: string;
+	secret?: string | null;
+}
+
+export interface AutomationRunAccepted {
+	run_id: string;
+	job_id: string;
+	status: string;
+}
+
+export const automationApi = {
+	listProcedures: () => apiFetchList<AutomationProcedure>("/automation/procedures"),
+	createProcedure: (body: { name: string; description?: string; stages: unknown[][]; enabled?: boolean }) =>
+		apiFetch<AutomationProcedure>("/automation/procedures", { method: "POST", body: JSON.stringify(body) }),
+	deleteProcedure: (id: string) => apiFetchRaw(`/automation/procedures/${id}`, { method: "DELETE" }),
+	runProcedure: (id: string) =>
+		apiFetch<AutomationRunAccepted>(`/automation/procedures/${id}/run`, { method: "POST" }),
+
+	listActions: () => apiFetchList<AutomationAction>("/automation/actions"),
+	createAction: (body: {
+		name: string;
+		description?: string;
+		runtime?: string;
+		script: string;
+		image?: string;
+		timeout_secs?: number;
+		memory_limit?: string;
+		cpu_limit?: string;
+		enabled?: boolean;
+	}) => apiFetch<AutomationAction>("/automation/actions", { method: "POST", body: JSON.stringify(body) }),
+	deleteAction: (id: string) => apiFetchRaw(`/automation/actions/${id}`, { method: "DELETE" }),
+	runAction: (id: string) =>
+		apiFetch<AutomationRunAccepted>(`/automation/actions/${id}/run`, { method: "POST" }),
+
+	listRuns: () => apiFetchList<AutomationRun>("/automation/runs"),
+	getRun: (id: string) => apiFetch<AutomationRun>(`/automation/runs/${id}`),
+	cancelRun: (id: string) => apiFetch<AutomationRun>(`/automation/runs/${id}/cancel`, { method: "POST" }),
+
+	batchPreview: (body: { kind: string; pattern: string }) =>
+		apiFetch<{ matches: { id: string; name: string; app_name: string }[] }>("/automation/batch/preview", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+	batchRun: (body: { kind: string; pattern: string }) =>
+		apiFetch<AutomationRunAccepted>("/automation/batch/run", { method: "POST", body: JSON.stringify(body) }),
+
+	listSchedules: () => apiFetchList<AutomationSchedule>("/automation/schedules"),
+	createSchedule: (body: {
+		name: string;
+		target_type: string;
+		target_id: string;
+		expression: string;
+		timezone?: string;
+		enabled?: boolean;
+	}) => apiFetch<AutomationSchedule>("/automation/schedules", { method: "POST", body: JSON.stringify(body) }),
+	deleteSchedule: (id: string) => apiFetchRaw(`/automation/schedules/${id}`, { method: "DELETE" }),
+
+	listRepos: () => apiFetchList<AutomationRepo>("/automation/repos"),
+	createRepo: (body: {
+		name: string;
+		server_id?: string;
+		git_url: string;
+		branch?: string;
+		repo_path?: string;
+		script: string;
+		enabled?: boolean;
+	}) => apiFetch<AutomationRepo>("/automation/repos", { method: "POST", body: JSON.stringify(body) }),
+	deleteRepo: (id: string) => apiFetchRaw(`/automation/repos/${id}`, { method: "DELETE" }),
+	runRepo: (id: string) => apiFetch<AutomationRunAccepted>(`/automation/repos/${id}/run`, { method: "POST" }),
+
+	listSyncs: () => apiFetchList<AutomationSync>("/automation/syncs"),
+	createSync: (body: {
+		name: string;
+		source_type: string;
+		git_url?: string;
+		branch?: string;
+		repo_path?: string;
+		server_id?: string;
+		toml_text?: string;
+		auto_apply?: boolean;
+		delete_enabled?: boolean;
+	}) => apiFetch<AutomationSync>("/automation/syncs", { method: "POST", body: JSON.stringify(body) }),
+	deleteSync: (id: string) => apiFetchRaw(`/automation/syncs/${id}`, { method: "DELETE" }),
+	previewSync: (id: string) =>
+		apiFetch<{ diff: unknown; applied: boolean }>(`/automation/syncs/${id}/preview`, { method: "POST" }),
+	applySync: (id: string) =>
+		apiFetch<{ applied: unknown }>(`/automation/syncs/${id}/apply`, { method: "POST" }),
+	commitBackSync: (id: string) =>
+		apiFetch<{ commit: string }>(`/automation/syncs/${id}/commit-back`, { method: "POST" }),
+	runSync: (id: string) => apiFetch<AutomationRunAccepted>(`/automation/syncs/${id}/run`, { method: "POST" }),
+
+	listWebhooks: () => apiFetchList<AutomationWebhook>("/automation/webhooks"),
+	createWebhook: (body: {
+		name: string;
+		target_type: string;
+		target_id: string;
+		branch_filter?: string;
+		secret?: string;
+	}) => apiFetch<AutomationWebhook>("/automation/webhooks", { method: "POST", body: JSON.stringify(body) }),
+	deleteWebhook: (id: string) => apiFetchRaw(`/automation/webhooks/${id}`, { method: "DELETE" }),
+
+	exportConfig: (body: { all?: boolean; organization_id?: string; resources?: { type: string; id: string }[] }) =>
+		apiFetch<{ version: number; toml: string; resources: number }>("/config/export", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+	importConfig: (body: { toml: string; organization_id?: string }) =>
+		apiFetch<{ applied: unknown }>("/config/import", { method: "POST", body: JSON.stringify(body) }),
+	copyConfig: (body: { resource_type: string; id: string; name?: string }) =>
+		apiFetch<{ id: string; name: string; type: string }>("/config/copy", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+};
+
 /** One edge rule (P25.S01): expression and action are the domain wire format as JSON. */
 export interface EdgeRule {
 	id: string;

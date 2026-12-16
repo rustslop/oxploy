@@ -1,6 +1,16 @@
 //! SeaORM entity definitions for all database tables.
 
+pub mod agent_onboarding_key;
+pub mod app_scale_config;
+pub mod cluster_enrollment_token;
+pub mod database_cluster;
+pub mod database_cluster_member;
 pub mod enums;
+pub mod federation_grant;
+pub mod federation_peer;
+pub mod network_policy;
+pub mod service_placement;
+pub mod wireguard_mesh;
 
 pub mod access_gate;
 pub mod account;
@@ -20,6 +30,12 @@ pub mod application_health_monitor;
 pub mod application_health_result;
 pub mod application_server;
 pub mod audit_log;
+pub mod automation_action;
+pub mod automation_procedure;
+pub mod automation_repo;
+pub mod automation_run;
+pub mod automation_schedule;
+pub mod automation_webhook;
 pub mod backup;
 pub mod backup_execution;
 pub mod bitbucket;
@@ -106,6 +122,7 @@ pub mod redis;
 pub mod registry;
 pub mod resend;
 pub mod resource_status;
+pub mod resource_sync;
 pub mod resource_transfer;
 pub mod revenue_event;
 pub mod rollback;

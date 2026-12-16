@@ -25,6 +25,7 @@ account.refresh_token	public	never written with a value: the only write sets NUL
 account.refresh_token_expires_at	public	when a token ends, not the token
 account.resetPasswordExpiresAt	public	when a token ends, not the token
 account.resetPasswordToken	hashed	a SHA-256 hash of the token is stored: routers/auth.rs:850 (oxploy-auth/src/reset.rs:38)
+agent_onboarding_key.token_hash	hashed	a SHA-256 hash of the single-use onboarding key is stored: routers/agent_transport.rs (issue_onboarding_key)
 ai.api_key	encrypted	opened with the data key when it is used: routers/ai.rs:705
 apikey.key	hashed	a SHA-256 hash of the key is stored: routers/api_key.rs:226 and :238
 application.build_secrets	encrypted	sealed whole with the data key before it is stored: sealed_build_secrets at routers/application.rs:1867 (written at :2152, :3035, :4818); opened with decrypt_stored before parsing at oxploy-jobs/src/build.rs:375
@@ -37,6 +38,7 @@ application.manualWebhookSecretSoftServe	encrypted	sealed with the data key befo
 application.preview_build_secrets	public	never written with a value: the only write sets NULL at create (oxploy-infra/src/db/services/core.rs:411) and no other write or read names it
 application.preview_env	encrypted	every value sealed as KEY=enc:... before it is stored: sealed_export_text at oxploy-infra/src/db/services/env_var.rs:285 (routers/env_vars.rs:406); opened by env_var::variables (oxploy-infra/src/db/services/env_var.rs:190)
 application.refresh_token	hashed	a hash of the token is stored: routers/application.rs:5352 and :5377
+automation_webhook.secret_encrypted	encrypted	sealed with the data key before it is stored: routers/automation.rs create_webhook (crypto::encrypt_value); opened with crypto::decrypt_value to verify a delivery signature in trigger_webhook
 backup_execution.file_key	public	the name (s3_key) of the object a run uploaded, not a credential: oxploy-jobs/src/queue.rs:1593
 bitbucket.api_token	encrypted	sealed with the data key before it is stored: routers/git_provider_account.rs:540 (seal at :337)
 bitbucket.app_password	encrypted	sealed with the data key before it is stored: routers/git_provider_account.rs:544 (seal at :337)
@@ -47,6 +49,7 @@ ci_token.tokenHash	hashed	a SHA-256 hash of the token is stored: routers/ci_toke
 cli_login_request.api_key_id	reference	the id of an api key row
 cloud_provider_token.cloudProviderTokenId	reference	the id of a token row
 cloud_provider_token.token	encrypted	sealed with the data key before it is stored: routers/cloud.rs:246 and :364
+cluster_enrollment_token.token_hash	hashed	a SHA-256 hash of the enrollment token is stored: routers/placement.rs (issue_enrollment_token)
 compose.env	encrypted	every value sealed as KEY=enc:... before it is stored: sealed_env_text at routers/compose.rs:1775 over sealed_export_text (oxploy-infra/src/db/services/env_var.rs:285), template envs sealed at routers/compose.rs:4698; opened by reveal_env at routers/compose.rs:1732 and decrypt_env_values at oxploy-jobs/src/compose_builder.rs:256
 compose.refresh_token	hashed	a hash of the token is stored: routers/compose.rs:3160 and :3186
 compose_service_database.databasePassword	encrypted	sealed with the data key before it is stored: routers/compose_databases.rs:139 and :336
@@ -59,6 +62,8 @@ engine_database.env	encrypted	every extra value sealed as KEY=enc:... before it 
 env_var.key	public	the name of a variable
 env_var.value	encrypted	sealed per record before it is stored: oxploy-infra/src/db/services/env_var.rs:244 (seal at :102); stored as it is where there is no key
 environment.env	public	never written with a value: writes are the empty string at create and a copy on duplicate (oxploy-infra/src/db/services/core.rs:283 and :333); no route sets it
+federation_grant.token_hash	hashed	a SHA-256 hash of the grant token is stored: routers/federation.rs (create_grant)
+federation_peer.grant_token	encrypted	sealed with the data key where one is configured (routers/federation.rs create_peer), opened when used (peer_token); never returned by the API
 gitea.client_secret	encrypted	sealed before it is stored: routers/git_provider_account.rs:510
 github.github_client_secret	encrypted	sealed before the write of :248: routers/github_manifest.rs:466
 github.github_private_key	encrypted	sealed before the write of :249: routers/github_manifest.rs:466 and routers/git_provider_account.rs:607
@@ -96,6 +101,7 @@ server.agentTokenHash	hashed	a SHA-256 hash of the agent token is stored: oxploy
 server.agentTokenIssuedAt	public	when a token was issued, not the token
 server.cloudProviderTokenId	reference	the id of a token row
 server.cloudflare_tunnel_token	encrypted	sealed with the data key before it is stored: routers/cloudflare_tunnel.rs:526 and :588 (written at :362)
+server.mesh_public_key	public	the half of a WireGuard key pair that is meant to be shared
 server_certificate.private_key	encrypted	sealed with the data key before it is stored: oxploy-infra/src/server/ca.rs:383
 server_import.privateKey	encrypted	sealed with the data key before it is stored: oxploy-infra/src/server/transfer.rs:762 (seal at :246)
 session.token	hashed	a SHA-256 hash of the session token is stored: routers/admin.rs:82

@@ -76,6 +76,7 @@
 		"/dashboard/observability": lazy(() => import("./lib/pages/Observability.svelte")),
 		"/dashboard/app-services": lazy(() => import("./lib/pages/AppServices.svelte")),
 		"/dashboard/schedules": lazy(() => import("./lib/pages/Schedules.svelte")),
+		"/dashboard/automation": lazy(() => import("./lib/pages/Automation.svelte")),
 		"/dashboard/swarm": lazy(() => import("./lib/pages/Swarm.svelte")),
 		"/dashboard/access-logs": lazy(() => import("./lib/pages/AccessLogs.svelte")),
 		"/dashboard/requests": lazy(() => import("./lib/pages/Requests.svelte")),
@@ -90,6 +91,7 @@
 		),
 		"/dashboard/settings/profile": lazy(() => import("./lib/pages/settings/Profile.svelte")),
 		"/dashboard/settings/servers": lazy(() => import("./lib/pages/settings/Servers.svelte")),
+		"/dashboard/settings/mesh": lazy(() => import("./lib/pages/settings/Mesh.svelte")),
 		"/dashboard/settings/users": lazy(() => import("./lib/pages/settings/Users.svelte")),
 		"/dashboard/settings/authentication": lazy(() =>
 			import("./lib/pages/settings/Authentication.svelte"),

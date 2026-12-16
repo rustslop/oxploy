@@ -1590,6 +1590,13 @@ pub async fn create_server(
         agent_version: Set(None),
         log_drain: Set(None),
         telemetry_provider_ids: Set(None),
+        transport: Set(oxploy_domain::mesh::TransportKind::Ssh.as_str().to_owned()),
+        transport_connected_at: Set(None),
+        mesh_ip: Set(None),
+        mesh_public_key: Set(None),
+        mesh_enabled: Set(false),
+        is_worker: Set(false),
+        worker_enrolled_at: Set(None),
     };
 
     model.insert(db).await

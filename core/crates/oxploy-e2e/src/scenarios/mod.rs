@@ -86,9 +86,11 @@ pub mod domain_custom_plain_http;
 pub mod domain_options;
 pub mod domain_routing_options;
 pub mod domain_toggle;
+pub mod edge_cache;
 pub mod edge_rules;
 pub mod emergency_export;
 pub mod env_flags;
+pub mod federation;
 pub mod forward_auth;
 pub mod general_webhooks;
 pub mod git_options;
@@ -96,7 +98,9 @@ pub mod global_variables;
 pub mod jump_host;
 pub mod log_drains;
 pub mod log_search;
+pub mod multi_node_placement;
 pub mod network_isolation;
+pub mod network_policy;
 pub mod notification_on_deploy;
 pub mod otel_ingest;
 pub mod panel_metrics;
@@ -104,6 +108,7 @@ pub mod panel_routes;
 pub mod password_health;
 pub mod patch_workflow;
 pub mod pause_unpause;
+pub mod postgres_failover;
 pub mod postgres_pitr;
 pub mod procedures;
 pub mod provision_matrix;
@@ -124,6 +129,7 @@ pub mod resource_sync;
 pub mod restart_loop;
 pub mod restore_plan;
 pub mod saml_keycloak;
+pub mod scale_to_zero;
 pub mod schedule_history;
 pub mod scripted_actions;
 pub mod sentry_ingest;
@@ -144,6 +150,7 @@ pub mod template_coolify_uptime_kuma;
 pub mod traefik_discovery;
 pub mod traffic_trusted_proxies;
 pub mod two_node_agent_metrics;
+pub mod two_node_agent_transport;
 pub mod two_node_app_deploy;
 pub mod two_node_backup_restore;
 pub mod two_node_build_server;
@@ -162,6 +169,7 @@ pub mod volume_backup_restore;
 pub mod volume_backup_schedule;
 pub mod web_analytics;
 pub mod webserver_restore_logs;
+pub mod wireguard_mesh;
 
 pub mod app_build_options;
 pub mod app_github_deploy;
@@ -1114,6 +1122,46 @@ pub fn all() -> Vec<Scenario> {
             "A down monitor alarms and shows as an outage on the public page, recovery resolves both, and a late cron alerts then resolves on check-in",
             uptime_status_page::run,
         ),
+        Scenario::two_nodes(
+            "two_node_agent_transport",
+            "P21.S01: onboarding, an outbound agent connection carrying operations, loud failure when it drops, rotation ending the old token",
+            two_node_agent_transport::run,
+        ),
+        Scenario::two_nodes(
+            "wireguard_mesh",
+            "P21.S02: mesh preflight names what is missing, enable allocates addresses and keys or stops explaining why, disable removes every config",
+            wireguard_mesh::run,
+        ),
+        Scenario::runnable(
+            "federation",
+            "P21.S03: a scoped grant reads and deploys through the federation agent, revocation stops it at once, a tampered promotion bundle is refused",
+            federation::run,
+        ),
+        Scenario::two_nodes(
+            "multi_node_placement",
+            "P21.S04: replicas planned over chosen Standalone nodes, applied with a mesh load balancer, removed whole",
+            multi_node_placement::run,
+        ),
+        Scenario::two_nodes(
+            "network_policy",
+            "P21.S05: allow and deny rules enforced on the node, the test endpoint explains each flow, removing the deny restores access",
+            network_policy::run,
+        ),
+        Scenario::two_nodes(
+            "scale_to_zero",
+            "P21.S06: an idle app stops, the next request through the activator wakes it and succeeds",
+            scale_to_zero::run,
+        ),
+        Scenario::two_nodes(
+            "edge_cache",
+            "P21.S06: a cached static asset is served while the origin is down",
+            edge_cache::run,
+        ),
+        Scenario::two_nodes(
+            "postgres_failover",
+            "P21.S07: a two-node Postgres cluster registers Experimental, reports live members, refuses a bad failover target unchanged",
+            postgres_failover::run,
+        ),
     ]
 }
 
@@ -1349,6 +1397,14 @@ mod tests {
         expected.push("session_replay");
         expected.push("log_search");
         expected.push("uptime_status_page");
+        expected.push("two_node_agent_transport");
+        expected.push("wireguard_mesh");
+        expected.push("federation");
+        expected.push("multi_node_placement");
+        expected.push("network_policy");
+        expected.push("scale_to_zero");
+        expected.push("edge_cache");
+        expected.push("postgres_failover");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

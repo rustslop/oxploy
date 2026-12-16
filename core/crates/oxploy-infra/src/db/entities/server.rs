@@ -164,6 +164,20 @@ pub struct Model {
     /// empty where it sends to none.
     #[sea_orm(column_name = "telemetryProviderIds")]
     pub telemetry_provider_ids: Option<Json>,
+    /// Transport reaching this server: ssh (D-04) or agent (P21.S01).
+    pub transport: String,
+    /// When the agent transport last connected, in seconds since the epoch.
+    pub transport_connected_at: Option<i64>,
+    /// WireGuard mesh address of this server (P21.S02).
+    pub mesh_ip: Option<String>,
+    /// WireGuard public key of this server the mesh knows (P21.S02).
+    pub mesh_public_key: Option<String>,
+    /// Whether the WireGuard mesh interface is up on this server (P21.S02).
+    pub mesh_enabled: bool,
+    /// Whether this server enrolled as a worker node (P21.S04).
+    pub is_worker: bool,
+    /// When this server enrolled as a worker.
+    pub worker_enrolled_at: Option<i64>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

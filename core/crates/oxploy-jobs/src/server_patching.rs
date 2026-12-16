@@ -500,7 +500,7 @@ pub async fn check_pass(db: &DatabaseConnection) {
     };
     let mut changed = 0usize;
     for server in &servers {
-        if check_one(db, server).await {
+        if Box::pin(check_one(db, server)).await {
             changed += 1;
         }
     }

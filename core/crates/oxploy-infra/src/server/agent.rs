@@ -339,6 +339,10 @@ fn environment(config: &AgentConfig) -> HashMap<String, String> {
         ("OXPLOY_AGENT_SERVER_ID".to_owned(), config.server_id.clone()),
         ("OXPLOY_AGENT_TOKEN".to_owned(), config.token.clone()),
         ("OXPLOY_AGENT_INTERVAL_SECS".to_owned(), config.interval_secs.to_string()),
+        // The outbound transport (P21.S01): the agent dials the panel and
+        // holds the connection for exec/file/Docker frames. Harmless on a
+        // metrics-only server: the panel routes by the server's transport.
+        ("OXPLOY_AGENT_TRANSPORT".to_owned(), "agent".to_owned()),
         ("OXPLOY_AGENT_BUFFER_DIR".to_owned(), BUFFER_DIR.to_owned()),
     ])
 }

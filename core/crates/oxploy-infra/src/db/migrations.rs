@@ -133,6 +133,7 @@ mod m20261216_000002_add_observability_alarm_flag;
 mod m20261216_000003_add_automation_job_kinds;
 mod m20261216_000004_create_automation_tables;
 mod m20261216_000005_add_automation_action_network;
+mod m20261216_000006_create_mesh_federation;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -267,6 +268,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261216_000003_add_automation_job_kinds::Migration),
             Box::new(m20261216_000004_create_automation_tables::Migration),
             Box::new(m20261216_000005_add_automation_action_network::Migration),
+            Box::new(m20261216_000006_create_mesh_federation::Migration),
         ]
     }
 }

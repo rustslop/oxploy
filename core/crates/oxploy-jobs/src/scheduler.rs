@@ -247,6 +247,11 @@ impl JobScheduler {
         if let Err(e) = self.register_observability_cron().await {
             warn!(error = %e, "failed to register observability cron");
         }
+        // Scale-to-zero tick (P21.S06): every minute, stop applications idle
+        // past their timeout. Not tracked in job_ids, like the sampler.
+        if let Err(e) = self.register_scale_to_zero_cron().await {
+            warn!(error = %e, "failed to register scale-to-zero tick cron");
+        }
 
         // What a GitHub App may do (GIT-016): every few hours, on every
         // account that is for an App. Not tracked in `job_ids` either, so no
@@ -404,7 +409,7 @@ impl JobScheduler {
 
         let job = Job::new_async(crate::server_patching::CHECK_CRON, move |_uuid, _l| {
             let db = db.clone();
-            Box::pin(async move { crate::server_patching::check_pass(&db).await })
+            Box::pin(async move { Box::pin(crate::server_patching::check_pass(&db)).await })
         })
         .map_err(|e| {
             JobError::Other(format!("failed to build the server patch check cron: {e}"))
@@ -429,7 +434,7 @@ impl JobScheduler {
 
         let job = Job::new_async(crate::cloud_provision::STATUS_CRON, move |_uuid, _l| {
             let db = db.clone();
-            Box::pin(async move { crate::cloud_provision::status_pass(&db).await })
+            Box::pin(async move { Box::pin(crate::cloud_provision::status_pass(&db)).await })
         })
         .map_err(|e| JobError::Other(format!("failed to build cloud server status cron: {e}")))?;
 
@@ -564,6 +569,27 @@ impl JobScheduler {
             "registered API token expiry check cron ({})",
             crate::token_expiry::TOKEN_EXPIRY_CHECK_CRON
         );
+        Ok(())
+    }
+
+    /// The scale-to-zero tick (P21.S06): every minute.
+    #[instrument(skip(self))]
+    pub async fn register_scale_to_zero_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+        let job = Job::new_async("0 * * * * *", move |_uuid, _l| {
+            let db = db.clone();
+            Box::pin(async move {
+                let stopped = Box::pin(crate::scale_to_zero::run_tick(&db)).await;
+                if stopped > 0 {
+                    info!(stopped, "scale-to-zero stopped idle applications");
+                }
+            })
+        })
+        .map_err(|e| JobError::Other(format!("failed to build scale-to-zero cron: {e}")))?;
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add scale-to-zero cron: {e}")))?;
         Ok(())
     }
 

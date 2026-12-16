@@ -90,6 +90,7 @@
 		),
 		"/dashboard/settings/profile": lazy(() => import("./lib/pages/settings/Profile.svelte")),
 		"/dashboard/settings/servers": lazy(() => import("./lib/pages/settings/Servers.svelte")),
+		"/dashboard/settings/mesh": lazy(() => import("./lib/pages/settings/Mesh.svelte")),
 		"/dashboard/settings/users": lazy(() => import("./lib/pages/settings/Users.svelte")),
 		"/dashboard/settings/authentication": lazy(() =>
 			import("./lib/pages/settings/Authentication.svelte"),

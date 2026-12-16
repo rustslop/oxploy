@@ -34,6 +34,7 @@ pub struct CacheEntry {
 #[derive(Debug, Default)]
 struct AppState {
     awake: bool,
+    waking: bool,
     last_request_at: Option<i64>,
     waiting: usize,
     cache: HashMap<String, CacheEntry>,
@@ -114,12 +115,34 @@ impl ActivatorRegistry {
         false
     }
 
+    /// Claim the wake of a sleeping service: true for the first caller,
+    /// false while another request is already waking it.
+    pub fn try_begin_wake(&self, application_id: &str) -> bool {
+        let mut apps = lock(&self.apps);
+        let state = apps.entry(application_id.to_owned()).or_default();
+        if state.waking {
+            return false;
+        }
+        state.waking = true;
+        true
+    }
+
+    /// Give up a wake claim without marking the service awake (wake failed).
+    pub fn end_wake(&self, application_id: &str) {
+        let mut apps = lock(&self.apps);
+        if let Some(state) = apps.get_mut(application_id) {
+            state.waking = false;
+        }
+        drop(apps);
+    }
+
     /// Mark a service awake: note the request, release every waiter.
     pub fn mark_awake(&self, application_id: &str, now: i64) {
         {
             let mut apps = lock(&self.apps);
             let state = apps.entry(application_id.to_owned()).or_default();
             state.awake = true;
+            state.waking = false;
             state.last_request_at = Some(now);
             drop(apps);
         }

@@ -464,36 +464,52 @@ async fn handle_socket(socket: WebSocket, state: AppState, server_id: String) {
     if let Err(e) = note_connected(&state.db, &server_id, connected_at).await {
         tracing::warn!(server_id, error = %e, "the agent connection time could not be recorded");
     }
-    let writer = tokio::spawn(async move {
-        while let Some(frame) = panel_rx.recv().await {
-            let Ok(text) = serde_json::to_string(&frame) else { continue };
-            if sender.send(Message::Text(text.into())).await.is_err() {
-                break;
-            }
-        }
-    });
-    while let Some(message) = receiver.next().await {
-        match message {
-            Ok(Message::Text(text)) => match serde_json::from_str::<AgentFrame>(&text) {
-                Ok(frame) => {
-                    if matches!(frame, AgentFrame::Ping) {
-                        let _ = panel_tx.try_send(AgentFrame::Pong);
+    // One loop for both directions, no detached task: frames the panel
+    // sends (panel_rx) go out, frames the agent sends are dispatched.
+    // Cancellation safety: mpsc::Receiver::recv and Stream::next are
+    // cancel-safe here (a message is only consumed once polled ready, and
+    // the underlying tungstenite stream buffers partial reads internally).
+    loop {
+        tokio::select! {
+            frame = panel_rx.recv() => {
+                match frame {
+                    Some(frame) => {
+                        let Ok(text) = serde_json::to_string(&frame) else { continue };
+                        if sender.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
                     }
-                    hub.dispatch(&server_id, frame);
+                    None => break,
                 }
-                Err(e) => {
-                    tracing::warn!(server_id, error = %e, "an agent sent a frame this panel cannot read");
-                    break;
-                }
-            },
-            Ok(Message::Ping(data)) => {
-                let _ = panel_tx.try_send(AgentFrame::Pong);
-                let _ = data;
             }
-            Ok(Message::Close(_)) | Err(_) => break,
-            Ok(_) => {}
+            message = receiver.next() => {
+                match message {
+                    Some(Ok(Message::Text(text))) => {
+                        match serde_json::from_str::<AgentFrame>(&text) {
+                            Ok(frame) => {
+                                if matches!(frame, AgentFrame::Ping)
+                                    && sender.send(Message::Pong(Vec::new().into())).await.is_err()
+                                {
+                                    break;
+                                }
+                                hub.dispatch(&server_id, frame);
+                            }
+                            Err(e) => {
+                                tracing::warn!(server_id, error = %e, "an agent sent a frame this panel cannot read");
+                                break;
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Ping(_data))) => {
+                        if sender.send(Message::Pong(Vec::new().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(_)) => {}
+                }
+            }
         }
     }
-    writer.abort();
     hub.unregister(&server_id);
 }

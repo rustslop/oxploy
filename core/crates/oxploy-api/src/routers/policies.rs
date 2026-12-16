@@ -717,20 +717,25 @@ async fn proxy_inner(
             }
             oxploy_domain::mesh::ActivatorAdmission::ProxyNow => {}
             oxploy_domain::mesh::ActivatorAdmission::Hold => {
-                let wake_state = state.clone();
-                let wake_app_row = app.clone();
-                let wake_origin = origin.clone();
                 let timeout = Duration::from_secs(
                     u64::try_from(config.wake_timeout_secs.max(1)).unwrap_or(30),
                 );
-                tokio::spawn(async move {
-                    if wake_app(&wake_state, &wake_app_row).await.is_ok()
-                        && await_origin(&wake_origin, timeout).await
-                    {
-                        ActivatorRegistry::shared().mark_awake(&wake_app_row.application_id, now());
+                // The first waiting request wakes the service itself; the
+                // rest wait for its mark_awake. No detached task: a wake
+                // lost to a panel restart must not strand the claim, and
+                // try_begin_wake is cleared by mark_awake/end_wake.
+                let woke = if registry.try_begin_wake(&app.application_id) {
+                    let woke =
+                        wake_app(state, &app).await.is_ok() && await_origin(&origin, timeout).await;
+                    if woke {
+                        registry.mark_awake(&app.application_id, now());
+                    } else {
+                        registry.end_wake(&app.application_id);
                     }
-                });
-                let woke = registry.wait_for_wake(&app.application_id, timeout).await;
+                    woke
+                } else {
+                    registry.wait_for_wake(&app.application_id, timeout).await
+                };
                 registry.release_wait(&app.application_id);
                 if !woke && !registry.is_awake(&app.application_id) {
                     let mut response = problem_json(

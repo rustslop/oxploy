@@ -166,6 +166,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
     }
     entity_columns!(
         account::Entity,
+        agent_onboarding_key::Entity,
         ai::Entity,
         alert_history::Entity,
         api_key::Entity,
@@ -173,6 +174,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         application_health_monitor::Entity,
         application_health_result::Entity,
         application_server::Entity,
+        app_scale_config::Entity,
         audit_log::Entity,
         backup::Entity,
         backup_execution::Entity,
@@ -182,6 +184,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         certificate::Entity,
         ci_token::Entity,
         cli_login_request::Entity,
+        cluster_enrollment_token::Entity,
         cloud_builder_instance::Entity,
         cloud_init_script::Entity,
         cloud_provider_token::Entity,
@@ -191,6 +194,8 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         cron_entry::Entity,
         custom_notification::Entity,
         custom_role::Entity,
+        database_cluster::Entity,
+        database_cluster_member::Entity,
         deployment::Entity,
         destination::Entity,
         discord::Entity,
@@ -202,6 +207,8 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         engine_database::Entity,
         env_var::Entity,
         environment::Entity,
+        federation_grant::Entity,
+        federation_peer::Entity,
         forward_auth_settings::Entity,
         git_provider::Entity,
         gitea::Entity,
@@ -223,6 +230,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         mount::Entity,
         mysql::Entity,
         network::Entity,
+        network_policy::Entity,
         notification::Entity,
         notification_digest_settings::Entity,
         notification_route::Entity,
@@ -263,6 +271,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         server_traffic::Entity,
         server_transfer::Entity,
         service_dependency::Entity,
+        service_placement::Entity,
         service_user::Entity,
         session::Entity,
         setup_token::Entity,
@@ -286,6 +295,7 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         volume_backup_hold::Entity,
         web_server_settings::Entity,
         webhook_delivery::Entity,
+        wireguard_mesh::Entity,
     );
 
     let live = live_columns(db).await;

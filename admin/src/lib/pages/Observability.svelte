@@ -103,7 +103,8 @@
 		},
 	);
 
-	const traceColumns: Column<ObsTraceRow>[] = [
+	type TraceRow = ObsTraceRow & { id: string };
+	const traceColumns: Column<TraceRow>[] = [
 		{ label: "Name", value: (r) => r.name },
 		{ label: "Service", value: (r) => r.service_name },
 		{ label: "Spans", value: (r) => r.span_count },
@@ -234,7 +235,7 @@
 
 			<section class="flex flex-col gap-2">
 				<h2 class="text-lg font-semibold">Traces</h2>
-				<ResourceTable columns={traceColumns} rows={tracesQuery.data?.traces ?? null} loading={tracesQuery.isLoading} error={tracesQuery.error} emptyText="No traces yet. Send one with an OpenTelemetry SDK." onRetry={() => tracesQuery.refetch()} />
+				<ResourceTable columns={traceColumns} rows={tracesQuery.data ? tracesQuery.data.traces.map((t) => ({ ...t, id: t.trace_id })) : null} loading={tracesQuery.isLoading} error={tracesQuery.error} emptyText="No traces yet. Send one with an OpenTelemetry SDK." onRetry={() => tracesQuery.refetch()} />
 			</section>
 
 			<section class="flex flex-col gap-2">

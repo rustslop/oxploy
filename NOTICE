@@ -461,6 +461,25 @@ is included. The database editors, the npm registry, the credential
 shape detection and the post-deploy screenshot are Oxploy's own work;
 the npm registry follows the public npm registry API, what the data
 editors must never do (run KEYS, echo a credential) follows the plan.
+Application observability (core/crates/oxploy-domain/src/observability.rs,
+core/crates/oxploy-api/src/routers/observability.rs,
+core/crates/oxploy-api/src/routers/observability_ingest.rs and
+core/crates/oxploy-jobs/src/observability.rs) takes its subjects and
+shapes from Temps (https://github.com/gotempsh/temps,
+crates/temps-otel, crates/temps-error-tracking,
+crates/temps-analytics, crates/temps-analytics-events,
+crates/temps-analytics-funnels, crates/temps-analytics-performance,
+crates/temps-analytics-session-replay, crates/temps-alarms,
+crates/temps-status-page, crates/temps-monitoring and
+crates/temps-log-aggregator), Copyright Temps Contributors, licensed
+under the MIT or the Apache License, Version 2.0: OTLP ingest with
+per-project keys, Sentry-compatible error ingest grouped by
+fingerprint, cookieless web analytics with funnels and Core Web
+Vitals, masked session replay, central log search, uptime and cron
+monitors with alarms and public status pages, and revenue tracking
+from verified payment webhooks. No code was taken; the behaviour was
+read and rebuilt against Oxploy's own project model, and the OTLP
+wire layout follows the upstream OpenTelemetry specification.
 The edge rules of P25 (core/crates/oxploy-domain/src/edge.rs and the
 edge routers of oxploy-api) follow the wire format and behaviour of
 Temps' project edge rules (https://github.com/gotempsh/temps,

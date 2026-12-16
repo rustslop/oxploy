@@ -52,6 +52,7 @@
 
 pub mod access_gate;
 pub mod agent;
+pub mod automation;
 pub mod build_options;
 pub mod build_preset;
 pub mod build_resource;
@@ -77,7 +78,9 @@ pub mod health_check;
 pub mod id;
 pub mod image_update;
 pub mod managed_dns;
+pub mod mesh;
 pub mod oauth;
+pub mod observability;
 pub mod panel_domain;
 pub mod path;
 pub mod permission_resolver;

@@ -4,6 +4,10 @@
 
 pub mod acme;
 pub mod app_health;
+pub mod automation;
+pub mod automation_config;
+pub mod automation_schedule;
+pub mod automation_sync;
 pub mod backup;
 pub mod backup_safety;
 pub mod build;
@@ -31,6 +35,7 @@ pub mod github_app;
 mod instance;
 pub mod job;
 pub mod monitoring;
+pub mod observability;
 pub mod preset;
 pub mod proxy_ops;
 pub mod proxy_reconcile;
@@ -43,6 +48,7 @@ pub mod redact;
 pub mod restore;
 pub mod restore_plan;
 pub mod rollback;
+pub mod scale_to_zero;
 pub mod schedule_history;
 pub mod scheduler;
 pub mod secrets;

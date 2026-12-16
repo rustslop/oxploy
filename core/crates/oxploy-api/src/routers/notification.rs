@@ -117,6 +117,8 @@ pub struct NotificationResponse {
     pub version_mismatch: bool,
     /// Scheduled weekly summary digest (NTF-030).
     pub weekly_digest: bool,
+    /// An application-observability alarm fired or resolved (APM-015).
+    pub observability_alarm: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -154,6 +156,7 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             swarm_unhealthy: m.swarm_unhealthy,
             version_mismatch: m.version_mismatch,
             weekly_digest: m.weekly_digest,
+            observability_alarm: m.observability_alarm,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -316,6 +319,10 @@ pub struct CreateNotificationRequest {
     #[garde(skip)]
     /// Scheduled weekly summary digest (NTF-030).
     pub weekly_digest: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// An application-observability alarm fired or resolved (APM-015).
+    pub observability_alarm: bool,
 }
 
 /// New channels get every event. A channel that silently receives nothing is a
@@ -380,6 +387,8 @@ pub struct EventFlags {
     pub version_mismatch: Option<bool>,
     /// Scheduled weekly summary digest (NTF-030).
     pub weekly_digest: Option<bool>,
+    /// An application-observability alarm fired or resolved (APM-015).
+    pub observability_alarm: Option<bool>,
 }
 
 /// Apply the event choices a channel was created with.
@@ -467,6 +476,9 @@ async fn apply_event_flags(
     if let Some(v) = events.weekly_digest {
         active.weekly_digest = sea_orm::Set(v);
     }
+    if let Some(v) = events.observability_alarm {
+        active.observability_alarm = sea_orm::Set(v);
+    }
     Ok(sea_orm::ActiveModelTrait::update(active, &state.db).await?)
 }
 
@@ -552,6 +564,7 @@ pub async fn create_notification(
             swarm_unhealthy: Set(body.swarm_unhealthy),
             version_mismatch: Set(body.version_mismatch),
             weekly_digest: Set(body.weekly_digest),
+            observability_alarm: Set(body.observability_alarm),
             notification_type: Set(notification_type),
             created_at: Set(now.clone()),
             updated_at: Set(now),
@@ -649,6 +662,8 @@ pub struct UpdateNotificationRequest {
     pub version_mismatch: Option<bool>,
     /// Scheduled weekly summary digest (NTF-030).
     pub weekly_digest: Option<bool>,
+    /// An application-observability alarm fired or resolved (APM-015).
+    pub observability_alarm: Option<bool>,
 }
 
 /// Update a notification by ID.
@@ -755,6 +770,9 @@ pub async fn update_notification(
     }
     if let Some(weekly_digest) = body.weekly_digest {
         active.weekly_digest = Set(weekly_digest);
+    }
+    if let Some(observability_alarm) = body.observability_alarm {
+        active.observability_alarm = Set(observability_alarm);
     }
 
     let updated = oxploy_infra::db::services::infra::update_notification(&state.db, active).await?;
@@ -3347,6 +3365,7 @@ mod tests {
             swarm_unhealthy: false,
             version_mismatch: false,
             weekly_digest: false,
+            observability_alarm: false,
             created_at: "2025-06-15T10:00:00Z".into(),
             updated_at: "2025-06-15T12:00:00Z".into(),
         };
@@ -3403,6 +3422,7 @@ mod tests {
             swarm_unhealthy: false,
             version_mismatch: false,
             weekly_digest: false,
+            observability_alarm: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };

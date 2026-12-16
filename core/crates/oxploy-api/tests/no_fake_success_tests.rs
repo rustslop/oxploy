@@ -435,6 +435,13 @@ async fn insert_server(state: &AppState, id: &str, ip: &str, port: i32, org: &st
         agent_version: Set(None),
         log_drain: Set(None),
         telemetry_provider_ids: Set(None),
+        transport: Set("ssh".to_string()),
+        transport_connected_at: Set(None),
+        mesh_ip: Set(None),
+        mesh_public_key: Set(None),
+        mesh_enabled: Set(false),
+        is_worker: Set(false),
+        worker_enrolled_at: Set(None),
     };
     srv.insert(&state.db).await.unwrap();
 }

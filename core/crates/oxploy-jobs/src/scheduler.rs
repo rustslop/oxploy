@@ -190,6 +190,24 @@ impl JobScheduler {
             Err(e) => warn!(error = %e, "failed to register scheduled backups"),
         }
 
+        // Automation schedules (P20.S03): one every-minute tick fires what
+        // is due (each schedule's own timezone decides), and the runs
+        // missed while the panel was off are told of, not replayed.
+        match self.register_automation_tick_cron().await {
+            Ok(()) => info!("registered automation schedule tick"),
+            Err(e) => warn!(error = %e, "failed to register automation schedule tick"),
+        }
+        match crate::automation_schedule::catch_up(&self.db, Utc::now()).await {
+            Ok(missed) if !missed.is_empty() => {
+                warn!(
+                    missed = missed.len(),
+                    "automation schedules missed runs while the panel was off; told of, not replayed"
+                );
+            }
+            Ok(_) => {}
+            Err(e) => warn!(error = %e, "automation schedule catch-up failed"),
+        }
+
         // Volume backups (P08.S08): their rows carry their own cron too.
         match self.register_volume_backup_crons_inner().await {
             Ok(n) => info!(volume_backup_crons = n, "registered scheduled volume backups"),
@@ -224,6 +242,15 @@ impl JobScheduler {
         // each application that has a policy and is due.
         if let Err(e) = self.register_app_health_cron().await {
             warn!(error = %e, "failed to register application health monitor cron");
+        }
+
+        if let Err(e) = self.register_observability_cron().await {
+            warn!(error = %e, "failed to register observability cron");
+        }
+        // Scale-to-zero tick (P21.S06): every minute, stop applications idle
+        // past their timeout. Not tracked in job_ids, like the sampler.
+        if let Err(e) = self.register_scale_to_zero_cron().await {
+            warn!(error = %e, "failed to register scale-to-zero tick cron");
         }
 
         // What a GitHub App may do (GIT-016): every few hours, on every
@@ -288,6 +315,33 @@ impl JobScheduler {
         }
 
         Ok(count)
+    }
+
+    /// Register the every-minute tick that fires due automation schedules
+    /// (P20.S03). The tick reads the schedules from the database each time,
+    /// so creating, updating or deleting one needs no live re-registration:
+    /// due-ness is computed in the schedule's own timezone by
+    /// [`crate::automation_schedule::tick`].
+    #[instrument(skip(self))]
+    pub async fn register_automation_tick_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+        let data_dir = self.data_dir.clone();
+        let job = Job::new_async("0 * * * * *", move |_uuid, _l| {
+            let db = db.clone();
+            let data_dir = data_dir.clone();
+            Box::pin(async move {
+                if let Err(e) = crate::automation_schedule::tick(&db, &data_dir, Utc::now()).await {
+                    warn!(error = %e, "the automation schedule tick failed");
+                }
+            })
+        })
+        .map_err(|e| {
+            JobError::Other(format!("failed to build automation schedule tick cron: {e}"))
+        })?;
+        self.inner.add(job).await.map_err(|e| {
+            JobError::Other(format!("failed to add automation schedule tick cron: {e}"))
+        })?;
+        Ok(())
     }
 
     /// Register the permissions sync of the GitHub Apps, on
@@ -355,7 +409,7 @@ impl JobScheduler {
 
         let job = Job::new_async(crate::server_patching::CHECK_CRON, move |_uuid, _l| {
             let db = db.clone();
-            Box::pin(async move { crate::server_patching::check_pass(&db).await })
+            Box::pin(async move { Box::pin(crate::server_patching::check_pass(&db)).await })
         })
         .map_err(|e| {
             JobError::Other(format!("failed to build the server patch check cron: {e}"))
@@ -380,7 +434,7 @@ impl JobScheduler {
 
         let job = Job::new_async(crate::cloud_provision::STATUS_CRON, move |_uuid, _l| {
             let db = db.clone();
-            Box::pin(async move { crate::cloud_provision::status_pass(&db).await })
+            Box::pin(async move { Box::pin(crate::cloud_provision::status_pass(&db)).await })
         })
         .map_err(|e| JobError::Other(format!("failed to build cloud server status cron: {e}")))?;
 
@@ -518,6 +572,27 @@ impl JobScheduler {
         Ok(())
     }
 
+    /// The scale-to-zero tick (P21.S06): every minute.
+    #[instrument(skip(self))]
+    pub async fn register_scale_to_zero_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+        let job = Job::new_async("0 * * * * *", move |_uuid, _l| {
+            let db = db.clone();
+            Box::pin(async move {
+                let stopped = Box::pin(crate::scale_to_zero::run_tick(&db)).await;
+                if stopped > 0 {
+                    info!(stopped, "scale-to-zero stopped idle applications");
+                }
+            })
+        })
+        .map_err(|e| JobError::Other(format!("failed to build scale-to-zero cron: {e}")))?;
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add scale-to-zero cron: {e}")))?;
+        Ok(())
+    }
+
     /// Register the live status poller, every [`crate::reconcile::POLL_INTERVAL`].
     ///
     /// Brings each application's, compose's and database's status up to date
@@ -596,6 +671,29 @@ impl JobScheduler {
             .await
             .map_err(|e| JobError::Other(format!("failed to add traffic analytics cron: {e}")))?;
         info!("registered traffic analytics collector cron ({})", crate::traffic::COLLECT_CRON);
+        Ok(())
+    }
+
+    /// Register the application-observability tick (P23): uptime checks,
+    /// cron check-in judgement, error rules, retention, alarms.
+    #[instrument(skip(self))]
+    pub async fn register_observability_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+        let job = Job::new_async(crate::observability::TICK_CRON, move |_uuid, _l| {
+            let db = db.clone();
+            Box::pin(async move {
+                match crate::observability::tick(&db).await {
+                    Ok(_) => {}
+                    Err(e) => warn!(error = %e, "observability tick failed"),
+                }
+            })
+        })
+        .map_err(|e| JobError::Other(format!("failed to build observability cron: {e}")))?;
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add observability cron: {e}")))?;
+        info!("registered observability cron ({})", crate::observability::TICK_CRON);
         Ok(())
     }
 

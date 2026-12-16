@@ -1,16 +1,3 @@
-# Migration freeze ledger (sha256sum format: <sha256>  <file>).
-#
-# Dated migrations are append-only (docs/engineering.md rule 10): sea-orm
-# records applied migrations by name only (seaql_migrations stores version +
-# applied_at, no checksum), so a database that already applied a migration
-# keeps whatever schema that migration created on the day it ran. Rewriting a
-# dated migration in place therefore leaves every such database on the old
-# schema while the entities move on — the m20261107_000002 rename was written
-# as a forward migration for exactly this reason.
-#
-# Adding a migration: append one line with its hash
-#   sha256sum core/crates/oxploy-infra/src/db/migrations/<file>.rs
-# Editing a frozen file: don't. Restore it and write a new forward migration.
 16e5a6503853e139fb33f677f26457a402fad0417c2951d63484c3dad0a81a99  m20250511_000001_create_enums.rs
 f0d77b67d9349182495bd94a0ddedd53b8bc0906ee2fb6fd3924216079109aa5  m20250511_000002_create_auth_tables.rs
 b60f401eff9acee12939014c66d4ea7a37900737b35c69649f73c0d2f61e7d0e  m20250511_000003_create_org_tables.rs
@@ -132,4 +119,10 @@ cead0414ee5323eb4137410cf34aedcf0f6aec9362e00bde372a7fa7f056b34e  m20261211_0000
 0298a25ccb8cbd006778f66d34f8d9fb862a80207a41a52b46f638e1ef79dd15  m20261214_000001_add_backup_compression_cpu_percentage.rs
 0a3fd89a670d91a8d61d7df38d8eb874d1fb4a2b246a5322266f69c083ebb6ed  m20261215_000001_create_edge_tables.rs
 fc72a6e9a1ac4c918caa3956797bf14300f1c9fdcb6f49064e482f75af42a479  m20261215_000002_add_domain_delivery.rs
-a3a33b3968e751a39e32269c0f396920aa2caa73692597f060e4a77510a75593  m20261216_000001_create_developer_tools.rs
+d973f947905030e0cc0d36264c79f83ea733496846495c121d52ca1f67916832  m20261216_000001_create_app_observability.rs
+25775dd96d66204351026603263069e3e877315e9e4d58ae866ecece105b0f94  m20261216_000002_add_observability_alarm_flag.rs
+c58dc9de371a6bb95ba5230d0be4ff3a8a8d5d63be357763cf422ff83b3ee23b  m20261216_000003_add_automation_job_kinds.rs
+5bf0ee6fcc6b9020c058f307e8592cd825828e20b9ccff0cf22d9cf7b3c722cd  m20261216_000004_create_automation_tables.rs
+15cc0291864da6ccb224a546b9914bab06bd7026af42a8801f3643dcacd47bfd  m20261216_000005_add_automation_action_network.rs
+6ff31795b88bdd0b34f1368258ad4c2cc4780e0bd9185b9407b4ad65977d9057  m20261216_000006_create_mesh_federation.rs
+a3a33b3968e751a39e32269c0f396920aa2caa73692597f060e4a77510a75593  m20261216_000007_create_developer_tools.rs

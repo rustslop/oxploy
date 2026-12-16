@@ -76,6 +76,9 @@ pub struct Model {
     /// Scheduled weekly summary digest (NTF-030). Off until a channel turns it
     /// on.
     pub weekly_digest: bool,
+    /// An application-observability alarm fired or resolved (APM-015,
+    /// P23.S06). Off until a channel turns it on.
+    pub observability_alarm: bool,
     pub notification_type: NotificationType,
     pub created_at: String,
     #[sea_orm(column_name = "updatedAt")]

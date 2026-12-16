@@ -2086,6 +2086,13 @@ mod tests {
             agent_version: None,
             log_drain: None,
             telemetry_provider_ids: None,
+            transport: "ssh".to_string(),
+            transport_connected_at: None,
+            mesh_ip: None,
+            mesh_public_key: None,
+            mesh_enabled: false,
+            is_worker: false,
+            worker_enrolled_at: None,
         }
     }
 

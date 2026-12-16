@@ -201,8 +201,8 @@ pub(crate) async fn authenticate_ingest(
     if let Some(sentry) = header("x-sentry-auth") {
         for part in sentry.split(',') {
             let part = part.trim();
-            if let Some(key) = part.strip_prefix("sentry_key=") {
-                candidates.push(key.trim().to_owned());
+            if let Some(at) = part.find("sentry_key=") {
+                candidates.push(part[at + "sentry_key=".len()..].trim().to_owned());
             }
         }
     }

@@ -56,8 +56,15 @@
 	// ---------------------------------------------------------------------------
 
 	// Where a sign-in goes: the page asked for with `?next=`, when it is a page of this app.
+	// The access-gate return (P25.S03) is the one panel API path allowed:
+	// it mints the gate handoff and sends the visitor back to the app, so
+	// it takes a full navigation, not an SPA push.
 	function whereTo(): string {
 		const next = new URLSearchParams(router.querystring).get("next");
+		if (next && next.startsWith("/api/v1/edge/gate-return")) {
+			window.location.assign(next);
+			return "/dashboard";
+		}
 		return next && next.startsWith("/") && !next.startsWith("//") ? next : "/dashboard";
 	}
 

@@ -25,6 +25,7 @@ mod deploy_hooks;
 pub mod devtools;
 pub mod digest;
 pub mod dns_check;
+pub mod edge_cache;
 pub mod git_token;
 pub mod github_app;
 mod instance;

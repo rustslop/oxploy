@@ -1,0 +1,187 @@
+//! Edge rules (P25.S01, EDG-001/EDG-002).
+//!
+//! A bad rule is a 422; a good rule blocks through the live proxy
+//! exactly as the dry run predicts; the signature table blocks in block
+//! mode and logs-and-allows in log-only mode.
+
+use futures_util::future::BoxFuture;
+use serde_json::json;
+
+use super::steps::{WHOAMI, create_domain_raw, deploy, edge_proxy_request, image_app};
+use crate::Failure;
+use crate::env::Env;
+
+/// The scenario.
+pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
+    Box::pin(async move {
+        let api = env.api()?;
+        let project = api.create_project("edgerules").await?;
+        let app = image_app(env, &api, &project.id, "edgeapp", WHOAMI).await?;
+        env.section("Deploy the app and give it a domain");
+        let status = deploy(env, &api, &app).await?;
+        env.eq("app deploys", status.as_str(), "done");
+        let _ = env.wait_service(&app.service(), "1/1", 30).await?;
+        let domain = create_domain_raw(
+            &api,
+            json!({
+                "host": app.host(),
+                "https": false,
+                "port": 80,
+                "certificate_type": "none",
+                "application_id": app.id,
+            }),
+        )
+        .await?;
+        env.is("the domain is accepted", (200..300).contains(&domain.code()), || domain.problem());
+
+        env.section("A bad rule is refused");
+        let bad = api
+            .post(
+                &format!("projects/{}/edge-rules", project.id),
+                json!({
+                    "name": "bad cidr",
+                    "expression": {"id":"root","combinator":"all","children":[
+                        {"kind":"condition","id":"c1","field":"ip","op":"in_cidr","values":["999.0.0.0/24"]}
+                    ]},
+                    "action": {"type":"block","status":403},
+                }),
+            )
+            .await?;
+        env.eq("a bad CIDR answers 422", &bad.code(), &422);
+
+        env.section("A rule blocks live, as the dry run predicts");
+        let created = api
+            .post(
+                &format!("projects/{}/edge-rules", project.id),
+                json!({
+                    "name": "no admin path",
+                    "expression": {"id":"root","combinator":"all","children":[
+                        {"kind":"condition","id":"c1","field":"path","op":"starts_with","values":["/admin"]}
+                    ]},
+                    "action": {"type":"block","status":403,"body":"Nope."},
+                }),
+            )
+            .await?;
+        env.is("the rule is created", (200..300).contains(&created.code()), || created.problem());
+        let dry_blocked = api
+            .post(
+                &format!("projects/{}/edge-rules/evaluate", project.id),
+                json!({"sample": {"host": app.host(), "path": "/admin/panel", "method": "GET"}}),
+            )
+            .await?;
+        env.is(
+            "dry run blocks /admin",
+            dry_blocked.body.contains("\"Block\"") || dry_blocked.body.contains("\"block\""),
+            || dry_blocked.problem(),
+        );
+        let dry_allowed = api
+            .post(
+                &format!("projects/{}/edge-rules/evaluate", project.id),
+                json!({"sample": {"host": app.host(), "path": "/hello", "method": "GET"}}),
+            )
+            .await?;
+        env.is(
+            "dry run allows /hello",
+            dry_allowed.body.contains("\"Allow\"") || dry_allowed.body.contains("\"allow\""),
+            || dry_allowed.problem(),
+        );
+
+        env.section("The proxy enforces the same decisions");
+        let mut blocked = false;
+        let mut allowed = false;
+        let mut last_admin = String::new();
+        let mut last_hello = String::new();
+        for _ in 0..15 {
+            let admin =
+                edge_proxy_request(env, "GET", &app.host(), "/admin", &[], &[], None).await?;
+            blocked = admin.status == 403 && admin.body.contains("Nope");
+            last_admin =
+                format!("{} {}", admin.status, admin.body.chars().take(120).collect::<String>());
+            let hello =
+                edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
+            allowed = hello.status == 200;
+            last_hello =
+                format!("{} {}", hello.status, hello.body.chars().take(120).collect::<String>());
+            if blocked && allowed {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        env.is("GET /admin is blocked by the rule", blocked, || last_admin.clone());
+        env.is("GET /hello reaches the app", allowed, || last_hello.clone());
+
+        env.section("Country rules evaluate (GeoIP facts)");
+        let country_rule = api
+            .post(
+                &format!("projects/{}/edge-rules", project.id),
+                json!({
+                    "name": "no NL",
+                    "expression": {"id":"root","combinator":"all","children":[
+                        {"kind":"condition","id":"c1","field":"country","op":"in","values":["NL"]}
+                    ]},
+                    "action": {"type":"block","status":451},
+                }),
+            )
+            .await?;
+        env.is("the country rule is created", (200..300).contains(&country_rule.code()), || {
+            country_rule.problem()
+        });
+        let dry_country = api
+            .post(
+                &format!("projects/{}/edge-rules/evaluate", project.id),
+                json!({"sample": {"host": app.host(), "path": "/hello", "method": "GET", "country": "nl"}}),
+            )
+            .await?;
+        env.is("dry run blocks a NL visitor", dry_country.body.contains("451"), || {
+            dry_country.problem()
+        });
+
+        env.section("Signatures block, then log");
+        let settings = api
+            .put(
+                &format!("projects/{}/edge-settings", project.id),
+                json!({"signature_mode": "block"}),
+            )
+            .await?;
+        env.is("signature mode is block", (200..300).contains(&settings.code()), || {
+            settings.problem()
+        });
+        let mut sig_blocked = false;
+        for _ in 0..15 {
+            let probe =
+                edge_proxy_request(env, "GET", &app.host(), "/.env", &[], &[], None).await?;
+            sig_blocked = probe.status == 403;
+            if sig_blocked {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        env.is("GET /.env is blocked by signature", sig_blocked, || "want a 403".to_owned());
+        let settings = api
+            .put(
+                &format!("projects/{}/edge-settings", project.id),
+                json!({"signature_mode": "log_only"}),
+            )
+            .await?;
+        env.is("signature mode is log_only", (200..300).contains(&settings.code()), || {
+            settings.problem()
+        });
+        let mut logged = false;
+        for _ in 0..15 {
+            let probe =
+                edge_proxy_request(env, "GET", &app.host(), "/.env", &[], &[], None).await?;
+            if probe.status == 200 {
+                let hits = api.get(&format!("projects/{}/edge-hits?limit=30", project.id)).await?;
+                logged = hits.body.contains("env-file");
+                if logged {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        env.is("log-only logs the probe and allows it", logged, || {
+            "want a recorded env-file hit".to_owned()
+        });
+        Ok(())
+    })
+}

@@ -5086,3 +5086,156 @@ export const terminalsApi = {
 			body: JSON.stringify(body),
 		}),
 };
+
+/** One edge rule (P25.S01): expression and action are the domain wire format as JSON. */
+export interface EdgeRule {
+	id: string;
+	project_id: string;
+	environment_id: string | null;
+	name: string;
+	enabled: boolean;
+	mode: string;
+	expression: unknown;
+	action: unknown;
+	description: string;
+	position: number;
+	created_at: string;
+	updated_at: string;
+}
+
+/** Per-project edge settings (P25.S01–S04). */
+export interface EdgeSettings {
+	fail_open: boolean;
+	attack_mode_enabled: boolean;
+	attack_difficulty: number;
+	signature_mode: string;
+	geoip_path: string | null;
+	cache_enabled: boolean;
+	cache_ttl_secs: number;
+	cache_version: number;
+}
+
+/** One recorded edge hit (P25.S01/S02). */
+export interface EdgeHit {
+	id: string;
+	application_id: string | null;
+	kind: string;
+	name: string;
+	host: string | null;
+	path: string | null;
+	client_ip: string | null;
+	decision: string;
+	created_at: string;
+}
+
+/** The access gate of an application (P25.S03). */
+export interface AccessGate {
+	configured: boolean;
+	application_id: string;
+	enabled: boolean;
+	mode: string | null;
+	provider_id: string | null;
+	team_domain: string | null;
+	audience: string | null;
+	allow_emails: string[];
+	allow_groups: string[];
+}
+
+/** A domain's delivery profile and its check (P25.S04). */
+export interface Delivery {
+	domain_id: string;
+	host: string;
+	profile: string;
+	connector: string | null;
+	upstream: string | null;
+	check_status: string;
+	check_detail: string;
+}
+
+export interface EdgeRuleBody {
+	name: string;
+	environment_id?: string | null;
+	enabled?: boolean;
+	mode?: string;
+	expression: unknown;
+	action: unknown;
+	position?: number;
+}
+
+export const edgeApi = {
+	listRules: (projectId: string) => apiFetch<EdgeRule[]>(`/projects/${projectId}/edge-rules`),
+
+	createRule: (projectId: string, body: EdgeRuleBody) =>
+		apiFetch<EdgeRule>(`/projects/${projectId}/edge-rules`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	updateRule: (projectId: string, ruleId: string, body: EdgeRuleBody) =>
+		apiFetch<EdgeRule>(`/projects/${projectId}/edge-rules/${ruleId}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	deleteRule: (projectId: string, ruleId: string) =>
+		apiFetch<void>(`/projects/${projectId}/edge-rules/${ruleId}`, {
+			method: "DELETE",
+			body: JSON.stringify({ confirm: true }),
+		}),
+
+	evaluate: (projectId: string, body: { sample: unknown; environment_id?: string }) =>
+		apiFetch<Record<string, unknown>>(`/projects/${projectId}/edge-rules/evaluate`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	validate: (projectId: string, body: { name: string; expression: unknown; action: unknown }) =>
+		apiFetch<Record<string, unknown>>(`/projects/${projectId}/edge-rules/validate`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	getSettings: (projectId: string) => apiFetch<EdgeSettings>(`/projects/${projectId}/edge-settings`),
+
+	updateSettings: (projectId: string, body: Partial<EdgeSettings>) =>
+		apiFetch<EdgeSettings>(`/projects/${projectId}/edge-settings`, {
+			method: "PUT",
+			body: JSON.stringify(body),
+		}),
+
+	hits: (projectId: string) => apiFetch<EdgeHit[]>(`/projects/${projectId}/edge-hits?limit=30`),
+
+	purgeCache: (projectId: string) =>
+		apiFetch<{ cache_version: number; purged_at: string }>(`/projects/${projectId}/edge-cache/purge`, {
+			method: "POST",
+		}),
+
+	signatures: () => apiFetch<Record<string, unknown>>("/edge/signatures"),
+
+	getGate: (applicationId: string) => apiFetch<AccessGate>(`/applications/${applicationId}/access-gate`),
+
+	putGate: (applicationId: string, body: Record<string, unknown>) =>
+		apiFetch<AccessGate>(`/applications/${applicationId}/access-gate`, {
+			method: "PUT",
+			body: JSON.stringify(body),
+		}),
+
+	removeGate: (applicationId: string) =>
+		apiFetch<AccessGate>(`/applications/${applicationId}/access-gate`, {
+			method: "DELETE",
+			body: JSON.stringify({ confirm: true }),
+		}),
+
+	gateSignOut: (applicationId: string) =>
+		apiFetch<Record<string, unknown>>(`/applications/${applicationId}/access-gate/sign-out`, {
+			method: "POST",
+		}),
+
+	getDelivery: (domainId: string) => apiFetch<Delivery>(`/domains/${domainId}/delivery`),
+
+	updateDelivery: (domainId: string, body: { profile: string; connector?: string | null; upstream?: string | null }) =>
+		apiFetch<Delivery>(`/domains/${domainId}/delivery`, {
+			method: "PUT",
+			body: JSON.stringify(body),
+		}),
+};

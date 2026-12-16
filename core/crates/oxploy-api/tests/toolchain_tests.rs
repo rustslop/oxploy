@@ -2028,7 +2028,7 @@ fn the_walk_reads_the_crate_root_and_a_test_module_the_tree_carries() {
     assert_eq!(
         read,
         vec![(
-            1629,
+            1636,
             ["clippy::unwrap_used", "clippy::expect_used", "clippy::items_after_statements"]
                 .map(str::to_string)
                 .to_vec()

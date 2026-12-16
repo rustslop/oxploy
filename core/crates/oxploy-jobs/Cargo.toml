@@ -37,6 +37,7 @@ chrono = { workspace = true }
 futures = { workspace = true }
 sha2 = { workspace = true }
 uuid = { workspace = true }
+ulid = { workspace = true }
 nix = { version = "0.31", default-features = false, features = ["signal"] }
 
 [dev-dependencies]

@@ -444,6 +444,10 @@ async fn process_sentry_event(
         warn!(error = %e, group_id = %group.id, "error alert rules not evaluated");
     }
     // AIX-003: automatic error-ingestion -> workflow trigger (best-effort).
+    eprintln!(
+        "DEBUG_INGEST_HOOK project_id={} event_id={}",
+        settings.project_id, row.sentry_event_id
+    );
     let trigger_event = serde_json::json!({
         "kind": "error_group",
         "error_group_id": group.id,

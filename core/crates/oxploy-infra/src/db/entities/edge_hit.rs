@@ -1,7 +1,9 @@
-//! Edge hits (P25.S01/S02/S04): one row per recorded match — a log-only
-//! rule, a signature in log-only mode, a challenge issued, a gate
-//! denial, or a cache purge. Written best-effort by the forward-auth
-//! hook; the hook's answer never waits on this table.
+//! Edge hits (P25.S01/S02/S04).
+//!
+//! One row per recorded match — a log-only rule, a signature in log-only
+//! mode, a challenge issued, a gate denial, or a cache purge. Written
+//! best-effort by the forward-auth hook; the hook's answer never waits
+//! on this table.
 
 #![allow(missing_docs)]
 
@@ -27,6 +29,8 @@ pub struct Model {
     pub created_at: String,
 }
 
+// The table has no foreign key, so no relation; `DeriveRelation` still needs the enum.
+#[allow(clippy::empty_enums)]
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {}
 

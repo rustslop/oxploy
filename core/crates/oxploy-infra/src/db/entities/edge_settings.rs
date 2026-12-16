@@ -1,7 +1,9 @@
-//! Per-project edge settings (P25.S01–S04): what the forward-auth hook
-//! does when the rule service cannot decide, whether attack mode runs,
-//! how signatures are treated, which GeoIP file country lookups read,
-//! and the asset-cache switch with its purge version.
+//! Per-project edge settings (P25.S01–S04).
+//!
+//! What the forward-auth hook does when the rule service cannot decide,
+//! whether attack mode runs, how signatures are treated, which GeoIP
+//! file country lookups read, and the asset-cache switch with its purge
+//! version.
 
 #![allow(missing_docs)]
 

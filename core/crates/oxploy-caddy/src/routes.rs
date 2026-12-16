@@ -440,7 +440,7 @@ fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, P
         let auth = routes
             .edge_forward_auth
             .as_ref()
-            .ok_or_else(|| ProxyError::Unsupported("edge_forward_auth", ProxyType::Caddy))?;
+            .ok_or(ProxyError::Unsupported("edge_forward_auth", ProxyType::Caddy))?;
         // The edge entry (P25.S02/S03) on this very host, proxied to the
         // panel: Caddy cannot show the auth answer's body, so a 401 goes
         // to the entry page, which serves the challenge or sign-in.
@@ -522,7 +522,7 @@ fn render_edge_entry(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
     out.push_str("\t\t\t@oxploy_edge_entry path /.oxploy/*\n");
     out.push_str("\t\t\thandle @oxploy_edge_entry {\n");
     let _ = writeln!(out, "\t\t\t\turi strip_prefix {}", token("/.oxploy")?);
-    let _ = writeln!(out, "\t\t\t\treverse_proxy {} {{", token(&upstream)?);
+    let _ = writeln!(out, "\t\t\t\treverse_proxy {} {{", token(upstream)?);
     out.push_str("\t\t\t\theader_up Host {host}\n");
     out.push_str("\t		}\n");
     out.push_str("\t		}\n");

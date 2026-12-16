@@ -1,7 +1,8 @@
-//! Access gates (P25.S03, EDG-005/EDG-006): a sign-in put in front of one
-//! application, by panel session (which includes the panel's OIDC/SSO
-//! providers) or by Cloudflare Access JWT, with an allow-list of emails
-//! and groups. One row per application.
+//! Access gates (P25.S03, EDG-005/EDG-006).
+//!
+//! A sign-in put in front of one application, by panel session (which
+//! includes the panel's OIDC/SSO providers) or by Cloudflare Access JWT,
+//! with an allow-list of emails and groups. One row per application.
 
 #![allow(missing_docs)]
 

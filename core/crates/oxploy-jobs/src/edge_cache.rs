@@ -27,7 +27,7 @@ pub async fn purge_after_deploy<C: ConnectionTrait>(
     else {
         return Ok(());
     };
-    let Some(application_id) = deployment.application_id else { return Ok(()) };
+    let Some(application_id) = deployment.application_id.clone() else { return Ok(()) };
     let Some(app) = application::Entity::find_by_id(application_id).one(db).await? else {
         return Ok(());
     };

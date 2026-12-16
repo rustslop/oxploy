@@ -1089,11 +1089,19 @@ async fn run_in_container(
     api_url: Option<&str>,
     cancel: &CancelScope,
 ) -> JobResult<ScriptOutcome> {
+    // A host-network container shares the server's loopback, where
+    // `host.docker.internal` does not point; it reaches the panel at
+    // 127.0.0.1 instead.
     let api_url: String = api_url
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .or_else(|| std::env::var("OXPLOY_API_URL").ok().filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "http://host.docker.internal:3000".to_owned());
+    let api_url = if action.network.trim() == "host" {
+        api_url.replace("host.docker.internal", "127.0.0.1")
+    } else {
+        api_url
+    };
     let runtime = if action.runtime.trim().is_empty() { "python" } else { action.runtime.trim() };
     let image = action
         .image

@@ -1457,6 +1457,9 @@ mod tests {
             forward_auth_enabled: false,
             is_primary: false,
             certificate_id: None,
+            delivery_profile: "direct".to_owned(),
+            delivery_connector: None,
+            delivery_upstream: None,
         }
     }
 

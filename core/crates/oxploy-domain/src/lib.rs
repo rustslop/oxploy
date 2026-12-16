@@ -42,9 +42,15 @@
 //! - [`dns_check`] - The DNS pre-check of a domain before a certificate is asked for it
 //! - [`managed_dns`] - Managed DNS records: hosts, record types, zones and outcomes
 //! - [`agent`] - What the metrics agent pushes to the panel: readings of a host and of its containers
+//! - [`edge`] - Edge rules: the pure evaluator, validation, plain-English description and GeoIP table (P25)
+//! - [`shield`] - Signed proof-of-work challenges and clearance tokens for attack mode (P25.S02)
+//! - [`signatures`] - The known-exploit signature catalogue (P25.S02)
+//! - [`access_gate`] - Access-gate allow-list decisions (P25.S03)
+//! - [`delivery`] - Delivery profiles per domain: direct, tunnel, connector (P25.S04)
 
 #![warn(missing_docs)]
 
+pub mod access_gate;
 pub mod agent;
 pub mod automation;
 pub mod build_options;
@@ -57,8 +63,10 @@ pub mod command;
 pub mod compose;
 pub mod constants;
 pub mod container_options;
+pub mod delivery;
 pub mod deploy_hooks;
 pub mod dns_check;
+pub mod edge;
 pub mod entity;
 pub mod env;
 pub mod env_example;
@@ -78,6 +86,8 @@ pub mod preview;
 pub mod rollback;
 pub mod scim;
 pub mod service_dependency;
+pub mod shield;
+pub mod signatures;
 pub mod sso;
 pub mod status;
 pub mod step_up;

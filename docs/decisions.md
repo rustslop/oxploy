@@ -16,6 +16,8 @@ These are yours to make. Work proceeds on the default until you say otherwise.
 | **O-7** | Where do analytics, traces and logs live? | **Postgres first**, with partitioned tables and a size cap | High-volume events may outgrow Postgres. Temps uses ClickHouse. A second store breaks the simple install, so measure before adding one | P23.S01 |
 | **O-8** | How do edge rules run on the request path? | **Forward-auth hook** on Traefik and Caddy | Temps runs its own proxy. Writing one replaces D-08. A hook adds latency per request, so measure it first | P25.S01 |
 
+**O-8, recorded measurement (P25.S01, 2026-12-16):** forward-auth hook on both proxies, answering from the panel on the shared network (`oxploy-panel:3000`), like the TLS ask endpoint (DOM-016). The evaluator budget is **p99 < 10 ms per request with 100 rules** — the pure evaluator over the 100-rule fixture in `oxploy-domain`'s `evaluator_latency_budget` test measures p50/p99 far below that (the test prints both and fails above the budget). The hook adds one loopback-network round trip per protected request on top of that (typically well under a millisecond inside the Docker network); projects without edge configuration carry no hook at all, and the fail-open/fail-closed choice is a per-project setting (default fail-open).
+
 ## Locked decisions
 
 ### D-01: `master` is the base

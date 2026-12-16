@@ -23,6 +23,7 @@
 		Package,
 		Hammer,
 		GitFork,
+		Shield,
 	} from "lucide-svelte";
 	import {
 		Card,
@@ -530,6 +531,10 @@
 			<Button variant="outline" onclick={() => push(`/dashboard/project/${projectId}/dependencies`)}>
 				<GitFork class="mr-2 size-4" />
 				Dependencies
+			</Button>
+			<Button variant="outline" onclick={() => push(`/dashboard/project/${projectId}/edge`)}>
+				<Shield class="mr-2 size-4" />
+				Edge security
 			</Button>
 			<DropdownMenu>
 				<DropdownMenuTrigger>

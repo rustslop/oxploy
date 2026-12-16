@@ -83,20 +83,45 @@ test("Branding uploads and removes a logo, and a reset restores the panel look",
 
 	await page.getByRole("button", { name: "Remove logo" }).click();
 	await expect(page.getByAltText("Logo as uploaded")).toBeHidden({ timeout: 30_000 });
-	await expect.poll(async () => (await publicBranding()).logo_url).toBeNull();
+	// The public read is governor-limited and answers error bodies while
+	// limited, so the polls that read it get a rate-limit window to outlast.
+	await expect
+		.poll(async () => (await publicBranding()).logo_url, { timeout: 60_000 })
+		.toBeNull();
 
 	await page.getByLabel("Name", { exact: true }).fill("E2E Panel");
 	await page.getByRole("button", { name: "Save branding" }).click();
 	await expect(page.getByText("E2E Panel").first()).toBeVisible({ timeout: 30_000 });
-	await expect.poll(async () => (await publicBranding()).app_name).toBe("E2E Panel");
+	await expect
+		.poll(async () => (await publicBranding()).app_name, { timeout: 60_000 })
+		.toBe("E2E Panel");
 
 	await page.getByRole("button", { name: "Reset all branding" }).click();
 	await page.getByLabel("Type reset to confirm").fill("reset");
 	await page.getByRole("button", { name: "Reset branding" }).click();
-	await expect.poll(async () => (await publicBranding()).app_name, { timeout: 30_000 }).toBe("Oxploy");
-	const reset = await publicBranding();
-	expect(reset.logo_url).toBeNull();
-	expect(reset.configured).toBe(false);
+	// The reset end-state on the authenticated read (the same stored
+	// settings the public read serves, without that route's governor): the
+	// default name, no logo, nothing configured. A healthy read is required
+	// in the same response, so an error answer cannot pass for a reset.
+	await expect
+		.poll(
+			async () => {
+				const answer = await page.request.get(`${stack.url}/api/v1/whitelabel`, {
+					timeout: 10_000,
+				});
+				const branding = (await answer.json().catch(() => null)) as
+					| { app_name?: string; logo_url?: string | null; configured?: boolean }
+					| null;
+				return (
+					answer.ok() &&
+					branding?.app_name === "Oxploy" &&
+					(branding.logo_url ?? null) === null &&
+					(branding.configured ?? false) === false
+				);
+			},
+			{ timeout: 30_000 },
+		)
+		.toBe(true);
 });
 
 // P17.S27: the panel is moved to a domain through POST /settings/panel-domain and its

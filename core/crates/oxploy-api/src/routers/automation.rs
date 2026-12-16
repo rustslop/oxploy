@@ -286,6 +286,7 @@ pub struct ActionResponse {
     pub timeout_secs: i32,
     pub memory_limit: Option<String>,
     pub cpu_limit: Option<String>,
+    pub network: String,
     pub enabled: bool,
     pub owner_user_id: String,
     pub organization_id: Option<String>,
@@ -305,6 +306,7 @@ impl From<automation_action::Model> for ActionResponse {
             timeout_secs: m.timeout_secs,
             memory_limit: m.memory_limit,
             cpu_limit: m.cpu_limit,
+            network: m.network,
             enabled: m.enabled,
             owner_user_id: m.owner_user_id,
             organization_id: m.organization_id,
@@ -334,6 +336,8 @@ pub struct CreateActionRequest {
     pub memory_limit: Option<String>,
     #[garde(length(max = 32))]
     pub cpu_limit: Option<String>,
+    #[garde(length(max = 16))]
+    pub network: Option<String>,
     #[garde(skip)]
     pub enabled: Option<bool>,
 }
@@ -358,6 +362,8 @@ pub struct UpdateActionRequest {
     pub memory_limit: Option<String>,
     #[garde(length(max = 32))]
     pub cpu_limit: Option<String>,
+    #[garde(length(max = 16))]
+    pub network: Option<String>,
     #[garde(skip)]
     pub enabled: Option<bool>,
 }
@@ -367,6 +373,16 @@ fn parse_stages(value: &serde_json::Value) -> Result<Vec<Vec<ProcedureStep>>, Ap
         .map_err(|e| validation("stages", format!("stages are not readable: {e}")))?;
     validate_stages(&stages).map_err(|e| validation("stages", e))?;
     Ok(stages)
+}
+
+fn check_network(raw: Option<&str>) -> Result<String, ApiError> {
+    match raw.unwrap_or("bridge") {
+        "bridge" | "host" => Ok(raw.unwrap_or("bridge").to_owned()),
+        other => Err(validation(
+            "network",
+            format!("unknown container network '{other}' (expected bridge or host)"),
+        )),
+    }
 }
 
 fn check_runtime(raw: Option<&str>) -> Result<String, ApiError> {
@@ -419,6 +435,7 @@ pub async fn create_action(
     auth.require_permission(Action::Create, ResourceType::Automation)?;
     body.validate()?;
     let runtime = check_runtime(body.runtime.as_deref())?;
+    let network = check_network(body.network.as_deref())?;
     let org = org_of(&auth, &state, None).await;
     let now = OffsetDateTime::now_utc();
     let model = automation_action::Entity::insert(automation_action::ActiveModel {
@@ -433,6 +450,7 @@ pub async fn create_action(
         timeout_secs: Set(body.timeout_secs.unwrap_or(300)),
         memory_limit: Set(body.memory_limit),
         cpu_limit: Set(body.cpu_limit),
+        network: Set(network),
         enabled: Set(body.enabled.unwrap_or(true)),
         created_at: Set(now),
         updated_at: Set(now),
@@ -480,6 +498,9 @@ pub async fn update_action(
     if let Some(runtime) = body.runtime.as_deref() {
         check_runtime(Some(runtime))?;
     }
+    if let Some(network) = body.network.as_deref() {
+        check_network(Some(network))?;
+    }
     let model = automation_action::Entity::find_by_id(id.clone())
         .one(&state.db)
         .await?
@@ -508,6 +529,9 @@ pub async fn update_action(
     }
     if let Some(v) = body.cpu_limit {
         active.cpu_limit = Set(Some(v));
+    }
+    if let Some(v) = body.network {
+        active.network = Set(v);
     }
     if let Some(v) = body.enabled {
         active.enabled = Set(v);

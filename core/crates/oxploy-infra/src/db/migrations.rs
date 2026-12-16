@@ -128,6 +128,7 @@ mod m20261211_000001_drop_server_certificate_server_fk;
 mod m20261214_000001_add_backup_compression_cpu_percentage;
 mod m20261216_000001_add_automation_job_kinds;
 mod m20261216_000002_create_automation_tables;
+mod m20261216_000003_add_automation_action_network;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -257,6 +258,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261214_000001_add_backup_compression_cpu_percentage::Migration),
             Box::new(m20261216_000001_add_automation_job_kinds::Migration),
             Box::new(m20261216_000002_create_automation_tables::Migration),
+            Box::new(m20261216_000003_add_automation_action_network::Migration),
         ]
     }
 }

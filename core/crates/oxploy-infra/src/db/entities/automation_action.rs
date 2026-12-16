@@ -22,6 +22,9 @@ pub struct Model {
     pub memory_limit: Option<String>,
     /// Docker CPU limit as a decimal string (e.g. `0.5`); `None` uses the job default.
     pub cpu_limit: Option<String>,
+    /// Container network: `bridge` (default) or `host` (shares the server's
+    /// network namespace, so a loopback panel is reachable).
+    pub network: String,
     pub enabled: bool,
     pub created_at: TimeDateTimeWithTimeZone,
     pub updated_at: TimeDateTimeWithTimeZone,

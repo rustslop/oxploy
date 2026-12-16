@@ -1131,6 +1131,11 @@ async fn run_in_container(
         attach_stderr: Some(true),
         tty: Some(false),
         host_config: Some(bollard::models::HostConfig {
+            network_mode: Some(if action.network.trim() == "host" {
+                "host".to_owned()
+            } else {
+                "bridge".to_owned()
+            }),
             memory: Some(memory),
             nano_cpus: Some(nano_cpus),
             pids_limit: Some(128),

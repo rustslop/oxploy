@@ -5110,6 +5110,7 @@ export interface AutomationAction {
 	timeout_secs: number;
 	memory_limit?: string | null;
 	cpu_limit?: string | null;
+	network: string;
 	enabled: boolean;
 	owner_user_id: string;
 	organization_id?: string | null;

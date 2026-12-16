@@ -194,7 +194,7 @@ async fn serve(mut stream: TcpStream, hits: Arc<Mutex<Vec<Recorded>>>) -> Result
             + "data: [DONE]\n\n";
         ("200 OK", "text/event-stream", sse)
     } else if path.ends_with("/chat/completions") {
-        ("200 OK", "application/json", json!({"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens\":2,"total_tokens\":5}}).to_string())
+        ("200 OK", "application/json", json!({"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}).to_string())
     } else if path.ends_with("/embeddings") {
         ("200 OK", "application/json", json!({"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2]}],"usage":{"prompt_tokens":2,"total_tokens":2}}).to_string())
     } else {

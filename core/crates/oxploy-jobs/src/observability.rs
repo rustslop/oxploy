@@ -538,7 +538,6 @@ pub async fn tick(db: &DatabaseConnection) -> JobResult<TickReport> {
     Ok(report)
 }
 
-#[allow(clippy::cast_precision_loss)] // check counts are small; the fraction is a display value
 /// A map of monitor id to its last-24h uptime fraction, for status pages:
 /// checks that answered divided by checks made. A monitor with no checks
 /// in the window is absent from the map.
@@ -566,7 +565,11 @@ pub async fn uptime_fractions(
     }
     for (id, (ok, total)) in totals {
         if total > 0 {
-            out.insert(id, ok as f64 / total as f64);
+            out.insert(
+                id,
+                f64::from(u32::try_from(ok).unwrap_or(u32::MAX))
+                    / f64::from(u32::try_from(total).unwrap_or(u32::MAX)),
+            );
         }
     }
     Ok(out)

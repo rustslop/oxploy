@@ -35,6 +35,7 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
+use std::fmt::Write as _;
 use time::OffsetDateTime;
 use tracing::{instrument, warn};
 use ulid::Ulid;
@@ -241,36 +242,35 @@ pub async fn otlp_ingest(
     })))
 }
 
+fn frames_of(ary: &[Value]) -> Vec<String> {
+    ary.iter()
+        .map(|frame| {
+            let file = frame.get("filename").and_then(Value::as_str).unwrap_or_default();
+            let func = frame.get("function").and_then(Value::as_str).unwrap_or_default();
+            let line = frame.get("lineno").and_then(Value::as_u64).unwrap_or(0);
+            format!("{file}:{func}:{line}")
+        })
+        .collect()
+}
+
 fn sentry_frames(event: &Value) -> Vec<String> {
-    let mut frames: Vec<String> = Vec::new();
-    let values = event.get("exception").and_then(|e| e.get("values")).and_then(Value::as_array);
-    if let Some(values) = values {
-        if let Some(last) = values.last() {
-            if let Some(ary) =
-                last.get("stacktrace").and_then(|s| s.get("frames")).and_then(Value::as_array)
-            {
-                for frame in ary {
-                    let file = frame.get("filename").and_then(Value::as_str).unwrap_or_default();
-                    let func = frame.get("function").and_then(Value::as_str).unwrap_or_default();
-                    let line = frame.get("lineno").and_then(Value::as_u64).unwrap_or(0);
-                    frames.push(format!("{file}:{func}:{line}"));
-                }
-            }
-        }
+    let from_exception = event
+        .get("exception")
+        .and_then(|e| e.get("values"))
+        .and_then(Value::as_array)
+        .and_then(|values| values.last().cloned())
+        .and_then(|last| {
+            last.get("stacktrace").and_then(|s| s.get("frames")).and_then(Value::as_array).cloned()
+        })
+        .map_or_else(Vec::new, |ary| frames_of(&ary));
+    if !from_exception.is_empty() {
+        return from_exception;
     }
-    if frames.is_empty() {
-        if let Some(ary) =
-            event.get("stacktrace").and_then(|s| s.get("frames")).and_then(Value::as_array)
-        {
-            for frame in ary {
-                let file = frame.get("filename").and_then(Value::as_str).unwrap_or_default();
-                let func = frame.get("function").and_then(Value::as_str).unwrap_or_default();
-                let line = frame.get("lineno").and_then(Value::as_u64).unwrap_or(0);
-                frames.push(format!("{file}:{func}:{line}"));
-            }
-        }
-    }
-    frames
+    event
+        .get("stacktrace")
+        .and_then(|s| s.get("frames"))
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |ary| frames_of(ary))
 }
 
 /// Store one Sentry-shaped event: deduplicate by event id, group by
@@ -351,15 +351,12 @@ async fn process_sentry_event(
     let top_frames: Vec<String> = frames.iter().rev().take(5).cloned().collect();
     let fingerprint = obs::error_fingerprint(&exc_type, &title, &culprit, &top_frames);
     // An explicit Sentry fingerprint wins over the computed one.
-    let fingerprint = event
-        .get("fingerprint")
-        .and_then(Value::as_array)
-        .map(|parts| {
+    let fingerprint =
+        event.get("fingerprint").and_then(Value::as_array).map_or(fingerprint, |parts| {
             let joined: Vec<String> =
                 parts.iter().filter_map(Value::as_str).map(str::to_owned).collect();
             obs::sha256_hex(&joined.join("\u{1f}"))
-        })
-        .unwrap_or(fingerprint);
+        });
     let at = now();
     let group = match error_group::Entity::find()
         .filter(error_group::Column::SettingsId.eq(settings.id.clone()))
@@ -401,12 +398,11 @@ async fn process_sentry_event(
         Some(Value::Array(pairs)) => {
             let mut map = serde_json::Map::new();
             for pair in pairs {
-                if let Some(arr) = pair.as_array() {
-                    if arr.len() >= 2 {
-                        if let (Some(k), Some(v)) = (arr[0].as_str(), arr[1].as_str()) {
-                            map.insert(k.to_owned(), json!(v));
-                        }
-                    }
+                if let Some(arr) = pair.as_array()
+                    && arr.len() >= 2
+                    && let (Some(k), Some(v)) = (arr[0].as_str(), arr[1].as_str())
+                {
+                    map.insert(k.to_owned(), json!(v));
                 }
             }
             Value::Object(map)
@@ -618,8 +614,9 @@ fn page_path_of(body: &Value) -> Option<String> {
 }
 
 /// `POST /ingest/{sid}/analytics/collect`: one pageview, custom event or
-/// performance entry from the script (or any client that speaks the same
-/// JSON). Cookieless: the visitor is a daily hash of address and agent.
+/// performance entry from the script.
+///
+/// Cookieless: the visitor is a daily hash of address and agent.
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/ingest/{sid}/analytics/collect", operation_id = "observability_analytics_collect", tag = "observability", params(("sid" = String, Path)), request_body = Object, responses((status = 200, body = Object)))]
 pub async fn analytics_collect(
@@ -753,6 +750,7 @@ if(navigator.sendBeacon)navigator.sendBeacon(base+"/replay",new Blob([b],{type:"
 }catch(e){}})();"#;
 
 /// `GET /ingest/{sid}/analytics.js?key=…`: the embeddable script.
+///
 /// Pageviews, Core Web Vitals, `window.__oxpTrack`, and (where the
 /// project turned replay on) a snapshot recorder. The key rides in the
 /// page because a public script's key is public by design; it can only
@@ -827,7 +825,7 @@ pub async fn replay_ingest(
     if settings.mask_replay {
         obs::mask_replay_events(&mut events);
     }
-    let count = events.as_array().map_or(0, Vec::len) as i32;
+    let count = i32::try_from(events.as_array().map_or(0, Vec::len)).unwrap_or(i32::MAX);
     let size =
         i64::try_from(serde_json::to_vec(&events).map_or(0, |v| v.len())).unwrap_or(i64::MAX);
     let session_key = obs::sha256_hex(&format!("{}:{session_raw}", settings.id));
@@ -934,10 +932,10 @@ pub async fn agent_logs(
                 .map(str::to_owned),
         });
         // Attributes ride along on the stored JSON, not the typed vec.
-        if let Some(last) = logs.last_mut() {
-            if let Some(obj) = attributes.as_object() {
-                last.attributes = obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            }
+        if let Some(last) = logs.last_mut()
+            && let Some(obj) = attributes.as_object()
+        {
+            last.attributes = obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         }
     }
     let stored = insert_logs(&state, &settings, logs).await?;
@@ -985,8 +983,7 @@ pub async fn request_logs_ingest(
         let route = entry
             .get("route")
             .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| obs::normalize_route(&path));
+            .map_or_else(|| obs::normalize_route(&path), str::to_owned);
         let ip_hash = entry
             .get("ip")
             .or_else(|| entry.get("client_ip"))
@@ -1071,10 +1068,10 @@ pub async fn cron_checkin(
     })))
 }
 
-fn hmac_hex(secret: &str, data: &[u8]) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac takes any key");
+fn hmac_hex(secret: &str, data: &[u8]) -> Option<String> {
+    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).ok()?;
     mac.update(data);
-    hex::encode(mac.finalize().into_bytes())
+    Some(hex::encode(mac.finalize().into_bytes()))
 }
 
 fn verify_stripe(secret: &str, signature_header: &str, body: &[u8]) -> bool {
@@ -1094,7 +1091,7 @@ fn verify_stripe(secret: &str, signature_header: &str, body: &[u8]) -> bool {
         return false;
     }
     let signed = format!("{t}.{}", String::from_utf8_lossy(body));
-    let expected = hmac_hex(secret, signed.as_bytes());
+    let Some(expected) = hmac_hex(secret, signed.as_bytes()) else { return false };
     signatures.iter().any(|s| *s == expected)
 }
 
@@ -1103,7 +1100,8 @@ fn verify_generic(secret: &str, signature_header: &str, body: &[u8]) -> bool {
     if signature_header.contains("h1=") {
         return verify_paddle(secret, signature_header, body);
     }
-    signature_header.trim().eq_ignore_ascii_case(&hmac_hex(secret, body))
+    hmac_hex(secret, body)
+        .is_some_and(|expected| signature_header.trim().eq_ignore_ascii_case(&expected))
 }
 
 fn verify_paddle(secret: &str, signature_header: &str, body: &[u8]) -> bool {
@@ -1119,7 +1117,7 @@ fn verify_paddle(secret: &str, signature_header: &str, body: &[u8]) -> bool {
     }
     let (Some(ts), Some(h1)) = (ts, h1) else { return false };
     let signed = format!("{ts}:{}", String::from_utf8_lossy(body));
-    hmac_hex(secret, signed.as_bytes()).eq_ignore_ascii_case(&h1)
+    hmac_hex(secret, signed.as_bytes()).is_some_and(|expected| expected.eq_ignore_ascii_case(&h1))
 }
 
 fn amount_of(obj: &Value) -> i64 {
@@ -1133,6 +1131,7 @@ fn amount_of(obj: &Value) -> i64 {
 }
 
 /// `POST /ingest/{sid}/revenue/{provider}`: a payment-provider webhook.
+///
 /// The signature is the credential (Stripe `t=…,v1=…`, Paddle
 /// `ts=…;h1=…`, or a bare hex HMAC for generic senders), a bad one gets
 /// 401, and a replayed provider event id is counted once. Only
@@ -1311,7 +1310,7 @@ pub async fn public_status(
             for m in monitors {
                 let name = html_escape(m.get("name").and_then(Value::as_str).unwrap_or_default());
                 let st = html_escape(m.get("status").and_then(Value::as_str).unwrap_or("unknown"));
-                monitors_html.push_str(&format!("<li>{name}: {st}</li>"));
+                let _ = write!(monitors_html, "<li>{name}: {st}</li>");
             }
         }
         let html = format!(
@@ -1332,7 +1331,7 @@ mod tests {
         let body = br#"{\"id\":\"evt_1\"}"#;
         let t = now().unix_timestamp();
         let signed = format!("{t}.{}", String::from_utf8_lossy(body));
-        let sig = hmac_hex(secret, signed.as_bytes());
+        let sig = hmac_hex(secret, signed.as_bytes()).unwrap_or_default();
         let header = format!("t={t},v1={sig}");
         assert!(verify_stripe(secret, &header, body));
         assert!(!verify_stripe(secret, &header, br#"{"id":"evt_2"}"#));
@@ -1345,7 +1344,7 @@ mod tests {
     fn generic_signature_and_revenue_parse() {
         let secret = "s3cr3t";
         let body = br#"{"event_id":"e1","amount_cents":2500,"currency":"EUR"}"#;
-        assert!(verify_generic(secret, &hmac_hex(secret, body), body));
+        assert!(verify_generic(secret, &hmac_hex(secret, body).unwrap_or_default(), body));
         assert!(!verify_generic(secret, "00", body));
         let payload: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let (id, kind, amount, currency, _, _) = parse_revenue("generic", &payload);

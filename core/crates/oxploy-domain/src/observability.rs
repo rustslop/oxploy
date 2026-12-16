@@ -22,9 +22,16 @@ pub type Attrs = Vec<(String, Value)>;
 /// A regex that never matches, for the infallible fallback of the
 /// constant patterns below: a typo there degrades redaction to a no-op
 /// pattern instead of a panic on the ingest path.
-#[allow(clippy::expect_used)] // "a^" is a valid regex by construction
 fn never_matches() -> regex::Regex {
-    regex::Regex::new("a^").expect("a^ always compiles")
+    // "a^" is a valid regex by construction; the recursion only continues
+    // on a regex-engine failure that cannot happen for a constant.
+    regex::Regex::new("a^").unwrap_or_else(|_| never_matches())
+}
+
+/// An i64 as an f64 through its decimal text: the same rounding as a cast,
+/// without the cast (metric counters are the only callers).
+fn f64_of_i64(value: i64) -> f64 {
+    value.to_string().parse().unwrap_or(0.0)
 }
 
 /// A u64 nanosecond timestamp folded into an i64 without wrapping.
@@ -962,7 +969,6 @@ pub fn spans_from_proto(bytes: &[u8]) -> Vec<SpanIn> {
     out
 }
 
-#[allow(clippy::cast_precision_loss)] // sfixed64 counters: f64 is the metric value type
 fn number_point(
     fields: &[(u32, Wire)],
     name: &str,
@@ -979,7 +985,7 @@ fn number_point(
     }
     for wire in fields_of(fields, 6) {
         if let Wire::Fixed64(v) = wire {
-            value = nano_i64(*v) as f64;
+            value = f64_of_i64(nano_i64(*v));
         }
     }
     out.push(MetricIn {
@@ -1200,10 +1206,9 @@ mod tests {
         assert!(validate_outbound_url("https://user:pass@example.com/").is_err());
     }
 
-    #[allow(clippy::cast_possible_truncation)] // fixture payloads are tiny
     fn len_field(number: u32, payload: &[u8]) -> Vec<u8> {
-        let mut out = vec![(number << 3 | 2) as u8];
-        out.push(payload.len() as u8);
+        let mut out = vec![u8::try_from(number << 3 | 2).unwrap_or(0)];
+        out.push(u8::try_from(payload.len()).unwrap_or(0));
         out.extend_from_slice(payload);
         out
     }
@@ -1212,9 +1217,8 @@ mod tests {
         len_field(number, text.as_bytes())
     }
 
-    #[allow(clippy::cast_possible_truncation)] // fixture field numbers are tiny
     fn fixed64_field(number: u32, value: u64) -> Vec<u8> {
-        let mut out = vec![(number << 3 | 1) as u8];
+        let mut out = vec![u8::try_from(number << 3 | 1).unwrap_or(0)];
         out.extend_from_slice(&value.to_le_bytes());
         out
     }

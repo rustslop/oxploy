@@ -1,7 +1,8 @@
-//! Application observability (P23): per-project settings and keys, the
-//! trace/metrics/log explorers, error groups, web analytics, session
-//! replay, uptime and cron monitors, alarms, status pages, revenue and
-//! request analytics.
+//! Application observability (P23).
+//!
+//! Per-project settings and keys, the trace/metrics/log explorers, error
+//! groups, web analytics, session replay, uptime and cron monitors,
+//! alarms, status pages, revenue and request analytics.
 //!
 //! Management routes are session/token authenticated and scoped to a
 //! project the caller can access, following the project handlers. Public
@@ -48,6 +49,12 @@ fn now() -> OffsetDateTime {
 
 fn ts(value: OffsetDateTime) -> String {
     value.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+}
+
+/// A count as an f64 through u32 (counts here are far below u32::MAX in
+/// practice; the fold saturates instead of wrapping or losing the lint).
+fn f64_of(count: usize) -> f64 {
+    f64::from(u32::try_from(count).unwrap_or(u32::MAX))
 }
 
 fn ts_opt(value: Option<OffsetDateTime>) -> Value {
@@ -188,10 +195,10 @@ pub(crate) async fn authenticate_ingest(
         .ok_or(ApiError::Unauthorized)?;
     let mut candidates: Vec<String> = Vec::new();
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
-    if let Some(auth) = header("authorization") {
-        if let Some(key) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer ")) {
-            candidates.push(key.trim().to_owned());
-        }
+    if let Some(auth) = header("authorization")
+        && let Some(key) = auth.strip_prefix("Bearer ").or_else(|| auth.strip_prefix("bearer "))
+    {
+        candidates.push(key.trim().to_owned());
     }
     for name in ["x-oxploy-key", "x-api-key"] {
         if let Some(v) = header(name) {
@@ -350,25 +357,23 @@ pub async fn update_settings(
 ) -> Result<Json<Value>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let (row, created_key) = get_or_create_settings(&state, &proj).await?;
-    if let Some(days) = body.retention_days {
-        if !(1..=3650).contains(&days) {
-            return Err(refused("retention_days", "must be between 1 and 3650".to_owned()));
-        }
+    if let Some(days) = body.retention_days
+        && !(1..=3650).contains(&days)
+    {
+        return Err(refused("retention_days", "must be between 1 and 3650".to_owned()));
     }
-    if let Some(days) = body.replay_retention_days {
-        if !(1..=365).contains(&days) {
-            return Err(refused("replay_retention_days", "must be between 1 and 365".to_owned()));
-        }
+    if let Some(days) = body.replay_retention_days
+        && !(1..=365).contains(&days)
+    {
+        return Err(refused("replay_retention_days", "must be between 1 and 365".to_owned()));
     }
-    if let Some(budget) = body.monthly_budget_bytes {
-        if budget < 0 {
-            return Err(refused("monthly_budget_bytes", "must not be negative".to_owned()));
-        }
+    if let Some(budget) = body.monthly_budget_bytes
+        && budget < 0
+    {
+        return Err(refused("monthly_budget_bytes", "must not be negative".to_owned()));
     }
-    let mut fresh_key = created_key;
-    if body.rotate_key.unwrap_or(false) {
-        fresh_key = Some(obs::new_ingest_key());
-    }
+    let fresh_key =
+        if body.rotate_key.unwrap_or(false) { Some(obs::new_ingest_key()) } else { created_key };
     let revenue_sealed = match &body.revenue_secret {
         None => None,
         Some(secret) if secret.is_empty() => None,
@@ -998,7 +1003,7 @@ pub async fn analytics_report(
             .into_iter()
             .map(|(name, mut values)| {
                 values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                let avg = values.iter().sum::<f64>() / values.len().max(1) as f64;
+                let avg = values.iter().sum::<f64>() / f64_of(values.len().max(1));
                 let p75 = values.get((values.len() * 3) / 4).copied().unwrap_or(0.0);
                 json!({ "name": name, "count": values.len(), "average": avg, "p75": p75 })
             })
@@ -1040,7 +1045,7 @@ pub async fn analytics_report(
                 let pct = if counts.first().copied().unwrap_or(0) == 0 {
                     0.0
                 } else {
-                    count as f64 / counts[0] as f64 * 100.0
+                    f64_of(count) / f64_of(counts[0]) * 100.0
                 };
                 json!({ "step": step, "visitors": count, "percent_of_first": pct })
             })
@@ -1286,10 +1291,10 @@ pub async fn update_monitor(
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let settings = require_settings(&state, &proj).await?;
     let row = monitor_of(&state, &settings, &mid).await?;
-    if let Some(url) = &body.url {
-        if let Err(why) = obs::validate_outbound_url(url) {
-            return Err(refused("url", why));
-        }
+    if let Some(url) = &body.url
+        && let Err(why) = obs::validate_outbound_url(url)
+    {
+        return Err(refused("url", why));
     }
     let mut active: uptime_monitor::ActiveModel = row.into();
     if let Some(v) = body.name {
@@ -1631,11 +1636,9 @@ pub(crate) async fn public_status_value(
     state: &AppState,
     page: &status_page::Model,
 ) -> Result<Value, ApiError> {
-    let monitor_ids: Vec<String> = page
-        .monitor_ids
-        .as_array()
-        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-        .unwrap_or_default();
+    let monitor_ids: Vec<String> = page.monitor_ids.as_array().map_or_else(Vec::new, |arr| {
+        arr.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
+    });
     let monitors = if monitor_ids.is_empty() {
         Vec::new()
     } else {
@@ -1839,10 +1842,10 @@ pub async fn update_incident(
     let mut active: status_incident::ActiveModel = row.into();
     active.status = Set(status.clone());
     active.updates = Set(Value::Array(updates));
-    if let Some(text) = &body.body {
-        if !text.is_empty() {
-            active.body = Set(text.clone());
-        }
+    if let Some(text) = &body.body
+        && !text.is_empty()
+    {
+        active.body = Set(text.clone());
     }
     if status == "resolved" {
         active.resolved_at = Set(Some(at));
@@ -1935,7 +1938,7 @@ pub async fn request_report(
         .map(|((method, route), (count, errors, latency_sum))| {
             json!({
                 "method": method, "route": route, "count": count, "errors": errors,
-                "avg_latency_ms": if count == 0 { 0 } else { latency_sum / count as i64 },
+                "avg_latency_ms": if count == 0 { 0 } else { latency_sum / i64::try_from(count).unwrap_or(1) },
             })
         })
         .collect();

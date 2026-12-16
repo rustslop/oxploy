@@ -679,8 +679,17 @@ async fn registry_any(
     match (method, rest.as_slice()) {
         (Method::GET, []) => get_packument(&state, &headers, &session.0, &package, &base).await,
         (Method::PUT, []) => publish(&state, &headers, &session.0, &package, &body).await,
+        (Method::PUT, [rev_tag, _]) if rev_tag == "-rev" => {
+            publish(&state, &headers, &session.0, &package, &body).await
+        }
         (Method::POST, []) => deprecate(&state, &headers, &session.0, &package, &body).await,
         (Method::DELETE, []) => unpublish_package(&state, &headers, &session.0, &package).await,
+        (Method::DELETE, [rev_tag, _]) if rev_tag == "-rev" => {
+            unpublish_package(&state, &headers, &session.0, &package).await
+        }
+        (Method::DELETE, [version, rev_tag, _]) if rev_tag == "-rev" => {
+            unpublish_version(&state, &headers, &session.0, &package, version).await
+        }
         (Method::GET, [only]) if only == "-" => {
             npm_error(axum::http::StatusCode::NOT_FOUND, "package not found")
         }

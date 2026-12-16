@@ -5,8 +5,6 @@
 //! file country lookups read, and the asset-cache switch with its purge
 //! version.
 
-#![allow(missing_docs)]
-
 use sea_orm::entity::prelude::*;
 
 /// Edge settings of a project (one row per project).
@@ -14,7 +12,9 @@ use sea_orm::entity::prelude::*;
 #[sea_orm(table_name = "edge_settings")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
+    /// The edge settings id.
     pub edge_settings_id: String,
+    /// The project id.
     pub project_id: String,
     /// When the rule service cannot decide: allow (`true`, the default)
     /// or block (`false`). P25.S01 acceptance.
@@ -35,10 +35,13 @@ pub struct Model {
     /// answer carries it as `X-Oxploy-Cache-Version`, so a purge is
     /// visible to caches that key on it.
     pub cache_version: i64,
+    /// The created at.
     pub created_at: String,
+    /// The updated at.
     pub updated_at: String,
 }
 
+/// Relations of the entity.
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
     #[sea_orm(

@@ -4,8 +4,6 @@
 //! includes the panel's OIDC/SSO providers) or by Cloudflare Access JWT,
 //! with an allow-list of emails and groups. One row per application.
 
-#![allow(missing_docs)]
-
 use sea_orm::entity::prelude::*;
 
 /// The access gate of an application.
@@ -13,8 +11,11 @@ use sea_orm::entity::prelude::*;
 #[sea_orm(table_name = "access_gate")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
+    /// The access gate id.
     pub access_gate_id: String,
+    /// The application id.
     pub application_id: String,
+    /// The enabled.
     pub enabled: bool,
     /// `panel` or `cloudflare_access`.
     pub mode: String,
@@ -32,10 +33,13 @@ pub struct Model {
     pub allow_emails: Json,
     /// Allowed group names. JSON array of strings.
     pub allow_groups: Json,
+    /// The created at.
     pub created_at: String,
+    /// The updated at.
     pub updated_at: String,
 }
 
+/// Relations of the entity.
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
     #[sea_orm(

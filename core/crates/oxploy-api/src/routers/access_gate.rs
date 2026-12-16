@@ -9,8 +9,6 @@
 //! against the team domain's JWKS, audience pinned). Either way the
 //! allow-list of emails and groups decides who passes.
 
-#![allow(missing_docs)]
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -36,14 +34,23 @@ use crate::state::AppState;
 /// (with nulls) when the application has no gate row yet.
 #[derive(Debug, Serialize)]
 pub struct GateResponse {
+    /// The configured.
     pub configured: bool,
+    /// The application id.
     pub application_id: String,
+    /// The enabled.
     pub enabled: bool,
+    /// The mode.
     pub mode: Option<String>,
+    /// The provider id.
     pub provider_id: Option<String>,
+    /// The team domain.
     pub team_domain: Option<String>,
+    /// The audience.
     pub audience: Option<String>,
+    /// The allow emails.
     pub allow_emails: Vec<String>,
+    /// The allow groups.
     pub allow_groups: Vec<String>,
 }
 
@@ -127,23 +134,29 @@ pub async fn get_gate(
 pub struct UpsertGateRequest {
     /// Whether the gate runs.
     #[serde(default = "default_true")]
+    /// The enabled.
     pub enabled: bool,
     /// `panel` or `cloudflare_access`.
     pub mode: String,
     /// Panel SSO provider slug (panel mode, optional).
     #[serde(default)]
+    /// The provider id.
     pub provider_id: Option<String>,
     /// Cloudflare team domain (cloudflare_access mode).
     #[serde(default)]
+    /// The team domain.
     pub team_domain: Option<String>,
     /// The `aud` a valid Access JWT must carry (cloudflare_access).
     #[serde(default)]
+    /// The audience.
     pub audience: Option<String>,
     /// Allowed emails or `*@domain` patterns.
     #[serde(default)]
+    /// The allow emails.
     pub allow_emails: Vec<String>,
     /// Allowed group names.
     #[serde(default)]
+    /// The allow groups.
     pub allow_groups: Vec<String>,
 }
 

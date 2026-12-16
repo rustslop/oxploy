@@ -2,8 +2,6 @@
 //! match expression and action as JSON in the domain wire format
 //! (`oxploy_domain::edge`).
 
-#![allow(missing_docs)]
-
 use sea_orm::entity::prelude::*;
 
 /// An edge rule.
@@ -11,11 +9,15 @@ use sea_orm::entity::prelude::*;
 #[sea_orm(table_name = "edge_rule")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
+    /// The edge rule id.
     pub edge_rule_id: String,
+    /// The project id.
     pub project_id: String,
     /// The environment the rule applies to; `None` for every environment.
     pub environment_id: Option<String>,
+    /// The name.
     pub name: String,
+    /// The enabled.
     pub enabled: bool,
     /// `enforce` or `log_only`.
     pub mode: String,
@@ -25,10 +27,13 @@ pub struct Model {
     pub action: Json,
     /// Evaluation order within the project (lower runs first).
     pub position: i32,
+    /// The created at.
     pub created_at: String,
+    /// The updated at.
     pub updated_at: String,
 }
 
+/// Relations of the entity.
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
     #[sea_orm(

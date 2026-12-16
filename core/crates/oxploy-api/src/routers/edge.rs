@@ -19,8 +19,6 @@
 //! The decision order and answers live in [`decide_edge`], pure over the
 //! loaded configuration, so the dry-run and live paths cannot drift.
 
-#![allow(missing_docs)]
-
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
@@ -74,13 +72,21 @@ const HANDOFF_TTL_SECS: u64 = 120;
 /// project has no settings row yet).
 #[derive(Debug, Clone)]
 pub struct SettingsView {
+    /// The fail open.
     pub fail_open: bool,
+    /// The attack mode enabled.
     pub attack_mode_enabled: bool,
+    /// The attack difficulty.
     pub attack_difficulty: i32,
+    /// The signature mode.
     pub signature_mode: String,
+    /// The geoip path.
     pub geoip_path: Option<String>,
+    /// The cache enabled.
     pub cache_enabled: bool,
+    /// The cache ttl secs.
     pub cache_ttl_secs: i32,
+    /// The cache version.
     pub cache_version: i64,
 }
 
@@ -115,11 +121,17 @@ fn settings_view(row: Option<&edge_settings::Model>) -> SettingsView {
 /// The access gate of an application as the hook reads it.
 #[derive(Debug, Clone)]
 pub struct GateView {
+    /// The mode.
     pub mode: GateMode,
+    /// The provider id.
     pub provider_id: Option<String>,
+    /// The team domain.
     pub team_domain: Option<String>,
+    /// The audience.
     pub audience: Option<String>,
+    /// The allow emails.
     pub allow_emails: Vec<String>,
+    /// The allow groups.
     pub allow_groups: Vec<String>,
 }
 
@@ -143,19 +155,28 @@ fn string_list(value: &serde_json::Value) -> Vec<String> {
 /// Everything the hook needs for one host, loaded from the rows.
 #[derive(Debug, Clone)]
 pub struct LoadedEdge {
+    /// The project id.
     pub project_id: String,
+    /// The environment id.
     pub environment_id: String,
+    /// The application id.
     pub application_id: Option<String>,
+    /// The settings.
     pub settings: SettingsView,
+    /// The rules.
     pub rules: Vec<RuleDefinition>,
+    /// The gate.
     pub gate: Option<GateView>,
 }
 
 /// A match worth recording in `edge_hit`.
 #[derive(Debug, Clone)]
 pub struct HitRecord {
+    /// The kind.
     pub kind: String,
+    /// The name.
     pub name: String,
+    /// The decision.
     pub decision: String,
 }
 
@@ -177,16 +198,22 @@ pub enum GateOutcome {
 /// the visitor identity).
 #[derive(Debug, Clone)]
 pub struct ChallengePage {
+    /// The html.
     pub html: String,
 }
 
 /// What the hook answers.
 #[derive(Debug, Clone)]
 pub struct EdgeOutcome {
+    /// The status.
     pub status: u16,
+    /// The headers.
     pub headers: Vec<(String, String)>,
+    /// The body.
     pub body: String,
+    /// The decision.
     pub decision: String,
+    /// The hits.
     pub hits: Vec<HitRecord>,
 }
 
@@ -424,9 +451,13 @@ fn host_only(host: &str) -> String {
 /// A host resolved to its project (and app, when it has one).
 #[derive(Debug, Clone)]
 pub struct ResolvedHost {
+    /// The domain host.
     pub domain_host: String,
+    /// The application id.
     pub application_id: Option<String>,
+    /// The project id.
     pub project_id: String,
+    /// The environment id.
     pub environment_id: String,
 }
 
@@ -1531,17 +1562,29 @@ pub async fn challenge_solve(
 /// A rule as the API returns it, with its plain-English description.
 #[derive(Debug, Serialize)]
 pub struct RuleResponse {
+    /// The id.
     pub id: String,
+    /// The project id.
     pub project_id: String,
+    /// The environment id.
     pub environment_id: Option<String>,
+    /// The name.
     pub name: String,
+    /// The enabled.
     pub enabled: bool,
+    /// The mode.
     pub mode: String,
+    /// The expression.
     pub expression: serde_json::Value,
+    /// The action.
     pub action: serde_json::Value,
+    /// The description.
     pub description: String,
+    /// The position.
     pub position: i32,
+    /// The created at.
     pub created_at: String,
+    /// The updated at.
     pub updated_at: String,
 }
 
@@ -1618,21 +1661,27 @@ pub struct RuleRequest {
     /// The environment the rule applies to; `null`/absent for every
     /// environment of the project.
     #[serde(default)]
+    /// The environment id.
     pub environment_id: Option<String>,
     /// Whether the rule runs.
     #[serde(default)]
+    /// The enabled.
     pub enabled: Option<bool>,
     /// `enforce` or `log_only`.
     #[serde(default)]
+    /// The mode.
     pub mode: Option<String>,
     /// The match expression (a root group), in the domain wire format.
     #[schema(value_type = Object)]
+    /// The expression.
     pub expression: serde_json::Value,
     /// What a match does, tagged by `type`.
     #[schema(value_type = Object)]
+    /// The action.
     pub action: serde_json::Value,
     /// Evaluation order (lower first); appended at the end when absent.
     #[serde(default)]
+    /// The position.
     pub position: Option<i32>,
 }
 
@@ -1858,7 +1907,9 @@ pub async fn delete_rule(
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::ToSchema)]
 pub struct SamplePair {
+    /// The name.
     pub name: String,
+    /// The value.
     pub value: String,
 }
 
@@ -1867,18 +1918,31 @@ pub struct SamplePair {
 #[serde(deny_unknown_fields, default)]
 #[derive(utoipa::ToSchema)]
 pub struct SampleRequest {
+    /// The host.
     pub host: Option<String>,
+    /// The path.
     pub path: Option<String>,
+    /// The method.
     pub method: Option<String>,
+    /// The query.
     pub query: Vec<SamplePair>,
+    /// The headers.
     pub headers: Vec<SamplePair>,
+    /// The cookies.
     pub cookies: Vec<SamplePair>,
+    /// The client ip.
     pub client_ip: Option<String>,
+    /// The country.
     pub country: Option<String>,
+    /// The continent.
     pub continent: Option<String>,
+    /// The asn.
     pub asn: Option<String>,
+    /// The hosting provider.
     pub hosting_provider: Option<bool>,
+    /// The ja4.
     pub ja4: Option<String>,
+    /// The bot class.
     pub bot_class: Option<String>,
 }
 
@@ -1887,9 +1951,11 @@ pub struct SampleRequest {
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::ToSchema)]
 pub struct EvaluateRequest {
+    /// The sample.
     pub sample: SampleRequest,
     /// Narrow to one environment; absent evaluates every rule.
     #[serde(default)]
+    /// The environment id.
     pub environment_id: Option<String>,
 }
 
@@ -1962,10 +2028,13 @@ pub async fn evaluate_rules_endpoint(
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::ToSchema)]
 pub struct ValidateRuleRequest {
+    /// The name.
     pub name: String,
     #[schema(value_type = Object)]
+    /// The expression.
     pub expression: serde_json::Value,
     #[schema(value_type = Object)]
+    /// The action.
     pub action: serde_json::Value,
 }
 
@@ -2000,13 +2069,21 @@ pub async fn validate_rule_endpoint(
 /// Edge settings as the API returns them.
 #[derive(Debug, Serialize)]
 pub struct SettingsResponse {
+    /// The fail open.
     pub fail_open: bool,
+    /// The attack mode enabled.
     pub attack_mode_enabled: bool,
+    /// The attack difficulty.
     pub attack_difficulty: i32,
+    /// The signature mode.
     pub signature_mode: String,
+    /// The geoip path.
     pub geoip_path: Option<String>,
+    /// The cache enabled.
     pub cache_enabled: bool,
+    /// The cache ttl secs.
     pub cache_ttl_secs: i32,
+    /// The cache version.
     pub cache_version: i64,
 }
 
@@ -2051,20 +2128,27 @@ pub async fn get_settings(
 #[derive(utoipa::ToSchema)]
 pub struct UpdateSettingsRequest {
     #[serde(default)]
+    /// The fail open.
     pub fail_open: Option<bool>,
     #[serde(default)]
+    /// The attack mode enabled.
     pub attack_mode_enabled: Option<bool>,
     #[serde(default)]
+    /// The attack difficulty.
     pub attack_difficulty: Option<i32>,
     /// `off`, `log_only` or `block`.
     #[serde(default)]
+    /// The signature mode.
     pub signature_mode: Option<String>,
     /// GeoIP CSV path the country rules read (`""` clears it).
     #[serde(default)]
+    /// The geoip path.
     pub geoip_path: Option<String>,
     #[serde(default)]
+    /// The cache enabled.
     pub cache_enabled: Option<bool>,
     #[serde(default)]
+    /// The cache ttl secs.
     pub cache_ttl_secs: Option<i32>,
 }
 
@@ -2144,20 +2228,30 @@ pub async fn update_settings(
 /// Query of `GET /projects/{id}/edge-hits`.
 #[derive(Debug, Deserialize)]
 pub struct HitsQuery {
+    /// The limit.
     pub limit: Option<u64>,
 }
 
 /// One recorded edge hit.
 #[derive(Debug, Serialize)]
 pub struct HitResponse {
+    /// The id.
     pub id: String,
+    /// The application id.
     pub application_id: Option<String>,
+    /// The kind.
     pub kind: String,
+    /// The name.
     pub name: String,
+    /// The host.
     pub host: Option<String>,
+    /// The path.
     pub path: Option<String>,
+    /// The client ip.
     pub client_ip: Option<String>,
+    /// The decision.
     pub decision: String,
+    /// The created at.
     pub created_at: String,
 }
 

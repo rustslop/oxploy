@@ -11,8 +11,6 @@
 //! the outside half (DNS resolves here, the tunnel connector runs, the
 //! custom upstream answers) is in place.
 
-#![allow(missing_docs)]
-
 use axum::{
     Json,
     extract::{Path, State},
@@ -31,7 +29,9 @@ use crate::state::AppState;
 /// A domain's delivery profile, its check, and what the check found.
 #[derive(Debug, Serialize)]
 pub struct DeliveryResponse {
+    /// The domain id.
     pub domain_id: String,
+    /// The host.
     pub host: String,
     /// `direct`, `tunnel` or `connector`.
     pub profile: String,
@@ -245,9 +245,11 @@ pub struct UpdateDeliveryRequest {
     pub profile: String,
     /// `cloudflare_tunnel`, `tailscale`, `ngrok` or `custom`.
     #[serde(default)]
+    /// The connector.
     pub connector: Option<String>,
     /// The upstream URL for a `custom` connector.
     #[serde(default)]
+    /// The upstream.
     pub upstream: Option<String>,
 }
 

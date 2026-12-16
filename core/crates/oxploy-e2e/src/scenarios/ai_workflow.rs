@@ -44,8 +44,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("Budget enforcement");
         let tight_wf = api.post(&format!("projects/{project_id}/ai-agents/workflows"), json!({"name":"tight","trigger_kind":"manual","budget_cents":1,"tool_allowlist":["open_pr"]})).await?;
         let tight_wf_json: Value = tight_wf.decode()?;
-        let tight_wf_id =
-            env.need("tight_wf id", tight_wf_json.get("id").and_then(Value::as_str).map(str::to_owned))?;
+        let tight_wf_id = env.need(
+            "tight_wf id",
+            tight_wf_json.get("id").and_then(Value::as_str).map(str::to_owned),
+        )?;
         let tight_run = api
             .post(
                 &format!("projects/{project_id}/ai-agents/workflows/{tight_wf_id}/runs"),
@@ -62,8 +64,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("Allowlist denies tool");
         let deny_wf = api.post(&format!("projects/{project_id}/ai-agents/workflows"), json!({"name":"deny","trigger_kind":"manual","budget_cents":100,"tool_allowlist":["read_logs"]})).await?;
         let deny_wf_json: Value = deny_wf.decode()?;
-        let deny_wf_id =
-            env.need("deny_wf id", deny_wf_json.get("id").and_then(Value::as_str).map(str::to_owned))?;
+        let deny_wf_id = env.need(
+            "deny_wf id",
+            deny_wf_json.get("id").and_then(Value::as_str).map(str::to_owned),
+        )?;
         let deny_run = api
             .post(
                 &format!("projects/{project_id}/ai-agents/workflows/{deny_wf_id}/runs"),

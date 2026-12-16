@@ -69,6 +69,7 @@
 | UI-048 | The Secrets page created providers in a nonexistent organization | O | ✅ |   Found in CI run 49455528098: creating a vault provider from the Secrets page answered 500 (`An unexpected error occurred`, hidden in the dialog until this batch made it show the refusal), because the page hardcoded organization_id `default` and `vault_provider.organization_id` is a foreign key to organizations, which no install has under that id. The page now sends the caller's real organization (the DNS page got the same correction in the same commit, its create form not driven here). Verified 2026-12-15 in CI (run [49470454127](https://github.com/hmziqagent/oxploy/actions/runs/49470454127), 54 passed in 3.4m): `variables.spec.ts` makes a provider on the Secrets page against a fake Vault, tests it connected, links and imports from it, which is this row's acceptance. | — |
 | UI-049 | A proxy switch is shadowed by the install's OXPLOY_PROXY | O | 🟡 | Found live in the browser stack: the local proxy choice was read from the OXPLOY_PROXY env var before the web_server_settings row, so a switch the Proxy page stored in the row never took effect on later reads while the install env named Traefik. The row now wins where both name a proxy, and the env only fills a fresh install that has no row yet. Browser verification is the Proxy page switch spec, pending its run. | P17.S31 |
 | UI-050 | The connection read of a local database answers 400, so its Connection String card never renders | O | 🟡 | Found live in the browser stack: the connection handler let the CA lookup fail the whole read for a database on the local host, which has no CA by construction, so the General tab showed no connection string at all, TLS on or off. The read now answers its URLs with no CA to offer in that case, and only the CA download itself refuses. Browser verification is the database TLS spec, pending its run. | P17.S32 |
+| UI-051 | Dropping a granted database user fails in the server | O | 🟡 | Found live in the browser stack: dropping a user made and granted from the Databases tab ran a bare DROP ROLE, which PostgreSQL refuses while the user holds grants or owned objects in any database, so the dialog stayed open with the server's refusal. The drop now runs DROP OWNED BY in every database of the server before the role goes, and the db_admin scenario drops its granted user the same way. Browser verification is the database spec, pending its run. | P17.S34 |
 
 ## Steps
 
@@ -344,6 +345,14 @@
 - **Depends on:** P17.S05
 - **Do:** In the database connection handler (core/crates/oxploy-api/src/routers/database.rs), treat a CA the database cannot offer (a local database has none, a server without one made yet answers NotFound) as no CA to download instead of failing the whole read; the CA download route keeps refusing. No new dependencies.
 - **Acceptance:** A database on this host shows its connection string and TLS mode on its page, with `sslmode=require` in the string once TLS is saved and deployed.
+- **Verify:** `cd admin && bunx playwright test databases`
+- **Implemented:** 2026-12-15. The change is in; browser verification pending.
+- **Size:** S
+### P17.S34 — Drop a granted user by making over nothing to it first
+- **Features:** UI-051
+- **Depends on:** P17.S32
+- **Do:** In `drop_user` (core/crates/oxploy-api/src/routers/database_admin.rs), for PostgreSQL run `DROP OWNED BY` for the user in every database of the server before the `DROP ROLE`, so grants and owned objects no longer refuse the drop. Extend the db_admin scenario to drop its granted user and prove she reaches nothing. No new dependencies.
+- **Acceptance:** A user granted on a logical database is dropped from that database's page, and can no longer sign in to it.
 - **Verify:** `cd admin && bunx playwright test databases`
 - **Implemented:** 2026-12-15. The change is in; browser verification pending.
 - **Size:** S

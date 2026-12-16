@@ -1570,6 +1570,25 @@ impl ApiClient {
         .await
     }
 
+    /// `POST /{kind}/{id}/users/{username}/drop`: drop a user (P07.S07).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn drop_database_user(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        username: &str,
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/users/{username}/drop", kind.as_str()),
+            json!({ "confirm_drop": true }),
+        )
+        .await
+    }
+
     /// `GET /{kind}/{id}/query-stats` (P07.S07).
     ///
     /// # Errors

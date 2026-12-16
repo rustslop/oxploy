@@ -844,7 +844,19 @@ pub async fn drop_user<S: EngineStore>(
             "{name} is the user of this service: change its password instead"
         )));
     }
-    admin.run(&[drop_user_statements(family, &name)]).await?;
+    // A role PostgreSQL will not drop while it holds grants or owned objects in any
+    // database: DROP OWNED BY removes both, database by database, before the role goes.
+    let mut statements = Vec::new();
+    if matches!(family, Family::Postgres) {
+        for database in admin.database_names().await? {
+            statements.push(Statement {
+                database: database.into(),
+                sql: format!("DROP OWNED BY {}", family.quote(&name)),
+            });
+        }
+    }
+    statements.push(drop_user_statements(family, &name));
+    admin.run(&statements).await?;
     tracing::info!(container = %item.app_name, engine = engine.slug(), "a user was dropped");
     Ok(Json(serde_json::json!({"ok": true})))
 }

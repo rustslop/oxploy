@@ -176,6 +176,16 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// attribute) landed on top of P16's three. 578 after the P14 merge the
 /// same day: P14's cleanup removed net eight redundant test allowances.
 ///
+/// 581 -> 593 (P22): +6 file-level missing_docs allowances in the six new
+/// developer-tools routers (db_browser, db_nosql, devtools, npm_registry,
+/// plugins, project_groups), the same per-file pattern the database
+/// routers carry; +4 too_many_arguments allowances on the data-editor
+/// run helpers, whose argument lists are the run context (state, client,
+/// row, engine, database, caller, statement, start); and +2 test-only
+/// unwrap allowances (the oxploy-domain devtools tests and the
+/// oxploy-import crate root under cfg(test)), the repo-standard test form.
+/// No production lint beyond those is silenced.
+///
 /// `docs/plans/` states this value in rows of its own, and
 /// `the_plan_states_the_allowance_baseline_the_guard_holds` holds the two
 /// together: a commit that moves this constant updates the plan's statements
@@ -183,7 +193,7 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 // 581 (master 578 +3): the three P09 test binaries (managed_dns,
 // cloudflare_tunnel, proxy_switch) carry the identity suites' crate-root
 // allowance each, like every other API wire suite.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 581;
+const ALLOW_ATTRIBUTE_BASELINE: usize = 593;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:

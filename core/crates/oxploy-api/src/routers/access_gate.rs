@@ -48,11 +48,9 @@ pub struct GateResponse {
 }
 
 fn string_list(value: &serde_json::Value) -> Vec<String> {
-    value
-        .as_array()
-        .map_or_default(|items| {
-            items.iter().filter_map(|item| item.as_str().map(ToOwned::to_owned)).collect()
-        })
+    value.as_array().map_or_default(|items| {
+        items.iter().filter_map(|item| item.as_str().map(ToOwned::to_owned)).collect()
+    })
 }
 
 fn gate_response(application_id: &str, row: Option<&access_gate::Model>) -> GateResponse {

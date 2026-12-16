@@ -4,13 +4,24 @@ import { open, stack } from "./stack";
 test("observability page shows an ingested trace, metrics and logs", async ({ page }) => {
 	test.setTimeout(180_000);
 
+	// The ready line carries the project's name; resolve its id through the API.
+	const projects = await page.request.get(`${stack.url}/api/v1/projects`);
+	const projectBody = (await projects.json()) as
+		| { data?: { id: string; name: string }[] }
+		| { id: string; name: string }[];
+	const project = (Array.isArray(projectBody) ? projectBody : (projectBody.data ?? [])).find(
+		(entry) => entry.name === stack.project,
+	);
+	expect(project, "the stack's project is listed").toBeTruthy();
+	const projectId = project!.id;
+
 	// Enable observability on the stack project and ingest a real OTLP-shaped trace.
 	const settings = await page.request.get(
-		stack.url + "/api/v1/projects/" + stack.project + "/observability",
+		`${stack.url}/api/v1/projects/${projectId}/observability`,
 	);
 	expect(settings.ok(), await settings.text()).toBe(true);
 	const enabled = await page.request.put(
-		stack.url + "/api/v1/projects/" + stack.project + "/observability",
+		`${stack.url}/api/v1/projects/${projectId}/observability`,
 		{
 			data: {
 				enabled: true,
@@ -80,6 +91,8 @@ test("observability page shows an ingested trace, metrics and logs", async ({ pa
 	await expect(page.getByRole("heading", { name: "Observability", exact: true })).toBeVisible({
 		timeout: 30_000,
 	});
+	// The page defaults to its first project; pick the stack project whose data was ingested above.
+	await page.getByLabel("Project").selectOption(projectId);
 
 	// Traces explorer shows the ingested trace and its GenAI flag.
 	await expect(page.getByText("GET /checkout", { exact: true }).first()).toBeVisible({

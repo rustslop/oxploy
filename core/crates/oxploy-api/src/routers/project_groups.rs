@@ -121,6 +121,7 @@ pub struct CreateGroupRequest {
 #[utoipa::path(
     post,
     path = "/projects/{id}/project-groups",
+    params(("id" = String, Path)),
     operation_id = "project_groups_create",
     tag = "project",
     request_body = Object,
@@ -170,6 +171,7 @@ pub async fn create_group(
 #[utoipa::path(
     get,
     path = "/projects/{id}/project-groups",
+    params(("id" = String, Path)),
     operation_id = "project_groups_list",
     tag = "project",
     responses((status = OK, body = Vec<GroupResponse>)),
@@ -195,6 +197,7 @@ pub async fn list_groups(
 #[utoipa::path(
     get,
     path = "/project-groups/{id}",
+    params(("id" = String, Path)),
     operation_id = "project_groups_get",
     tag = "project",
     responses((status = OK, body = GroupResponse)),
@@ -223,6 +226,7 @@ pub struct UpdateGroupRequest {
 #[utoipa::path(
     patch,
     path = "/project-groups/{id}",
+    params(("id" = String, Path)),
     operation_id = "project_groups_update",
     tag = "project",
     request_body = Object,
@@ -261,6 +265,7 @@ pub async fn update_group(
 #[utoipa::path(
     delete,
     path = "/project-groups/{id}",
+    params(("id" = String, Path)),
     operation_id = "project_groups_delete",
     tag = "project",
     responses((status = OK, body = Object)),
@@ -312,6 +317,7 @@ pub struct MemberResponse {
 #[utoipa::path(
     post,
     path = "/project-groups/{id}/members",
+    params(("id" = String, Path)),
     operation_id = "project_groups_add_member",
     tag = "project",
     request_body = Object,
@@ -394,6 +400,7 @@ pub async fn add_member(
 #[utoipa::path(
     delete,
     path = "/project-groups/{id}/members/{application_id}",
+    params(("id" = String, Path), ("application_id" = String, Path)),
     operation_id = "project_groups_remove_member",
     tag = "project",
     responses((status = OK, body = Object)),
@@ -419,6 +426,7 @@ pub async fn remove_member(
 #[utoipa::path(
     get,
     path = "/project-groups/{id}/members",
+    params(("id" = String, Path)),
     operation_id = "project_groups_list_members",
     tag = "project",
     responses((status = OK, body = Vec<MemberResponse>)),
@@ -480,6 +488,7 @@ fn var_response(record: &env_var::EnvVarRecord, masked: bool) -> GroupVarRespons
 #[utoipa::path(
     get,
     path = "/project-groups/{id}/env-vars",
+    params(("id" = String, Path)),
     operation_id = "project_groups_list_vars",
     tag = "project",
     responses((status = OK, body = Vec<GroupVarResponse>)),
@@ -532,6 +541,7 @@ pub struct BulkGroupVarsRequest {
 #[utoipa::path(
     put,
     path = "/project-groups/{id}/env-vars",
+    params(("id" = String, Path)),
     operation_id = "project_groups_replace_vars",
     tag = "project",
     request_body = Object,

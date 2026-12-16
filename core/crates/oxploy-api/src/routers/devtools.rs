@@ -79,6 +79,7 @@ pub struct ScanRequest {
 #[utoipa::path(
     post,
     path = "/applications/{id}/scans",
+    params(("id" = String, Path)),
     operation_id = "devtools_scan_application",
     tag = "application",
     request_body = Object,
@@ -127,6 +128,7 @@ pub async fn scan_application(
 #[utoipa::path(
     get,
     path = "/applications/{id}/scans",
+    params(("id" = String, Path)),
     operation_id = "devtools_list_application_scans",
     tag = "application",
     responses((status = OK, body = Vec<ScanResponse>)),
@@ -152,6 +154,7 @@ pub async fn list_application_scans(
 #[utoipa::path(
     get,
     path = "/deployments/{id}/scans",
+    params(("id" = String, Path)),
     operation_id = "devtools_list_deployment_scans",
     tag = "deployment",
     responses((status = OK, body = Vec<ScanResponse>)),
@@ -200,6 +203,7 @@ async fn load_deployment(state: &AppState, id: &str) -> Result<deployment::Model
 #[utoipa::path(
     post,
     path = "/deployments/{id}/screenshot",
+    params(("id" = String, Path)),
     operation_id = "devtools_capture_screenshot",
     tag = "deployment",
     request_body = Object,
@@ -267,6 +271,7 @@ pub async fn capture_screenshot_handler(
 #[utoipa::path(
     get,
     path = "/deployments/{id}/screenshot",
+    params(("id" = String, Path)),
     operation_id = "devtools_get_screenshot",
     tag = "deployment",
     responses((status = OK, body = Object)),
@@ -515,6 +520,7 @@ pub async fn scan_credentials(
 #[utoipa::path(
     get,
     path = "/credential-checks/{resource_type}/{resource_id}",
+    params(("resource_type" = String, Path), ("resource_id" = String, Path)),
     operation_id = "devtools_list_credentials",
     tag = "application",
     responses((status = OK, body = Vec<CredentialResponse>)),
@@ -589,6 +595,7 @@ async fn verify_value(kind: &str, value: &str) -> (String, String) {
 #[utoipa::path(
     post,
     path = "/credential-checks/{id}/verify",
+    params(("id" = String, Path)),
     operation_id = "devtools_verify_credential",
     tag = "application",
     responses((status = OK, body = CredentialResponse)),

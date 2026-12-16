@@ -258,6 +258,7 @@ pub async fn list_plugins(
 #[utoipa::path(
     get,
     path = "/plugins/{id}",
+    params(("id" = String, Path)),
     operation_id = "plugins_get",
     tag = "settings",
     responses((status = OK, body = PluginResponse)),
@@ -289,6 +290,7 @@ pub struct UpdatePluginRequest {
 #[utoipa::path(
     patch,
     path = "/plugins/{id}",
+    params(("id" = String, Path)),
     operation_id = "plugins_update",
     tag = "settings",
     request_body = Object,
@@ -352,6 +354,7 @@ fn stop_running(name: &str) -> Option<Running> {
 #[utoipa::path(
     delete,
     path = "/plugins/{id}",
+    params(("id" = String, Path)),
     operation_id = "plugins_delete",
     tag = "settings",
     responses((status = OK, body = Object)),
@@ -395,6 +398,7 @@ async fn set_status(
 #[utoipa::path(
     post,
     path = "/plugins/{id}/start",
+    params(("id" = String, Path)),
     operation_id = "plugins_start",
     tag = "settings",
     responses((status = OK, body = PluginResponse)),
@@ -501,6 +505,7 @@ pub async fn start_plugin(
 #[utoipa::path(
     post,
     path = "/plugins/{id}/stop",
+    params(("id" = String, Path)),
     operation_id = "plugins_stop",
     tag = "settings",
     responses((status = OK, body = PluginResponse)),

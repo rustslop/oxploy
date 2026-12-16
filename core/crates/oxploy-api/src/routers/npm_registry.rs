@@ -1401,6 +1401,7 @@ pub async fn create_token(
 #[utoipa::path(
     delete,
     path = "/npm/tokens/{id}",
+    params(("id" = String, Path)),
     operation_id = "npm_revoke_token",
     tag = "imports",
     responses((status = OK, body = Object)),

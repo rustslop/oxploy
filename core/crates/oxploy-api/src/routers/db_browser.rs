@@ -420,6 +420,7 @@ async fn open_editor<S: EngineStore>(
 #[utoipa::path(
     get,
     path = "/postgres/{id}/browser/schemas",
+    params(("id" = String, Path)),
     operation_id = "db_browser_list_schemas",
     tag = "database",
     responses((status = OK, body = Vec<SchemaTable>)),
@@ -475,6 +476,7 @@ fn duration_ms(started: Instant) -> i32 {
 #[utoipa::path(
     get,
     path = "/postgres/{id}/browser/table",
+    params(("id" = String, Path)),
     operation_id = "db_browser_table_structure",
     tag = "database",
     responses((status = OK, body = Vec<ColumnResponse>)),
@@ -652,6 +654,7 @@ fn affected_from_tag(output: &str) -> Option<i64> {
 #[utoipa::path(
     get,
     path = "/postgres/{id}/browser/rows",
+    params(("id" = String, Path)),
     operation_id = "db_browser_table_rows",
     tag = "database",
     responses((status = OK, body = TableResponse)),
@@ -825,6 +828,7 @@ async fn finish_write(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/browser/rows/update",
+    params(("id" = String, Path)),
     operation_id = "db_browser_update_row",
     tag = "database",
     request_body = Object,
@@ -864,6 +868,7 @@ pub async fn update_row<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/browser/rows/insert",
+    params(("id" = String, Path)),
     operation_id = "db_browser_insert_row",
     tag = "database",
     request_body = Object,
@@ -903,6 +908,7 @@ pub async fn insert_row<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/browser/rows/delete",
+    params(("id" = String, Path)),
     operation_id = "db_browser_delete_row",
     tag = "database",
     request_body = Object,
@@ -957,6 +963,7 @@ pub async fn delete_row<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/browser/query",
+    params(("id" = String, Path)),
     operation_id = "db_browser_run_query",
     tag = "database",
     request_body = Object,
@@ -1032,6 +1039,7 @@ pub async fn run_query<S: EngineStore>(
 #[utoipa::path(
     get,
     path = "/postgres/{id}/browser/query-log",
+    params(("id" = String, Path)),
     operation_id = "db_browser_query_log",
     tag = "database",
     responses((status = OK, body = Vec<QueryLogEntry>)),

@@ -219,6 +219,7 @@ async fn open_mongo<S: EngineStore>(
 #[utoipa::path(
     get,
     path = "/postgres/{id}/mongo/collections",
+    params(("id" = String, Path)),
     operation_id = "db_nosql_list_collections",
     tag = "database",
     responses((status = OK, body = Vec<String>)),
@@ -290,6 +291,7 @@ pub async fn list_collections<S: EngineStore>(
 #[utoipa::path(
     get,
     path = "/postgres/{id}/mongo/documents",
+    params(("id" = String, Path)),
     operation_id = "db_nosql_list_documents",
     tag = "database",
     responses((status = OK, body = Object)),
@@ -384,6 +386,7 @@ pub async fn list_documents<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/mongo/run",
+    params(("id" = String, Path)),
     operation_id = "db_nosql_run_mongo",
     tag = "database",
     request_body = Object,
@@ -599,6 +602,7 @@ pub struct RedisRunResponse {
 #[utoipa::path(
     get,
     path = "/postgres/{id}/redis/keys",
+    params(("id" = String, Path)),
     operation_id = "db_nosql_scan_keys",
     tag = "database",
     responses((status = OK, body = Object)),
@@ -710,6 +714,7 @@ fn words_of(parts: &[&str]) -> Vec<String> {
 #[utoipa::path(
     get,
     path = "/postgres/{id}/redis/keys/{key}",
+    params(("id" = String, Path), ("key" = String, Path)),
     operation_id = "db_nosql_key_detail",
     tag = "database",
     responses((status = OK, body = Object)),
@@ -816,6 +821,7 @@ pub async fn key_detail<S: EngineStore>(
 #[utoipa::path(
     post,
     path = "/postgres/{id}/redis/run",
+    params(("id" = String, Path)),
     operation_id = "db_nosql_run_redis",
     tag = "database",
     request_body = Object,
@@ -941,6 +947,7 @@ pub async fn run_redis_command<S: EngineStore>(
 #[utoipa::path(
     get,
     path = "/postgres/{id}/redis/monitor",
+    params(("id" = String, Path)),
     operation_id = "db_nosql_redis_monitor",
     tag = "database",
     responses((status = OK, body = Object)),

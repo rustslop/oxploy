@@ -2342,6 +2342,17 @@ export interface components {
 			/** Role for the invitee; defaults to the organization's `default_role`. */
 			"role"?: string | null;
 		};
+		"InvokeMcpToolRequest": {
+			/** Tool arguments passed through to the MCP server. */
+			"arguments"?: unknown;
+			/** Tool name to invoke. */
+			"tool": string;
+		};
+		"InvokeMcpToolResponse": {
+			"ok": boolean;
+			"result": unknown;
+			"tool": string;
+		};
 		"IpamConfigEntry": {
 			/** Its gateway. */
 			"gateway"?: string | null;
@@ -6830,6 +6841,7 @@ export const operations: Record<string, Operation> = {
 	"patch /projects/{id}": { request: "UpdateProjectRequest", response: "ProjectResponse" },
 	"get /projects/{id}/ai-agents/mcp-servers": { request: null, response: "McpServerResponse[]" },
 	"post /projects/{id}/ai-agents/mcp-servers": { request: "CreateMcpServerRequest", response: "McpServerResponse" },
+	"post /projects/{id}/ai-agents/mcp-servers/{server_id}/invoke": { request: "InvokeMcpToolRequest", response: "InvokeMcpToolResponse" },
 	"get /projects/{id}/ai-agents/runs/{run_id}": { request: null, response: "WorkflowRunResponse" },
 	"get /projects/{id}/ai-agents/workflows": { request: null, response: "WorkflowResponse[]" },
 	"post /projects/{id}/ai-agents/workflows": { request: "CreateWorkflowRequest", response: "WorkflowResponse" },

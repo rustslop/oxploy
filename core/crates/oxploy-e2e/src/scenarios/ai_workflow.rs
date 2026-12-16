@@ -272,8 +272,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let invoke_json: Value = invoke.decode()?;
         env.eq(
             "mcp proxy ok",
-            invoke_json.get("ok").and_then(Value::as_bool).unwrap_or(false),
-            true,
+            &invoke_json.get("ok").and_then(Value::as_bool).unwrap_or(false),
+            &true,
         );
         env.eq(
             "mcp proxied tool name",

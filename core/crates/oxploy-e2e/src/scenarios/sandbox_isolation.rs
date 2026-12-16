@@ -109,8 +109,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let access_json: Value = access.decode()?;
         env.eq(
             "preview access ok",
-            access_json.get("ok").and_then(Value::as_bool).unwrap_or(false),
-            true,
+            &access_json.get("ok").and_then(Value::as_bool).unwrap_or(false),
+            &true,
         );
         env.eq(
             "preview bound sandbox",

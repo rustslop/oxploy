@@ -102,7 +102,7 @@ pub fn is_due(schedule: &automation_schedule::Model, now: DateTime<Utc>) -> bool
     if now.signed_duration_since(due) > DUE_WINDOW {
         return false;
     }
-    schedule.last_run_at.as_ref().map_or(true, |last| due > from_offset(*last))
+    schedule.last_run_at.as_ref().is_none_or(|last| due > from_offset(*last))
 }
 
 /// Queue what a schedule fires for. Returns the queue job id.
@@ -204,8 +204,7 @@ pub async fn catch_up(db: &DatabaseConnection, now: DateTime<Utc>) -> JobResult<
         if whole.signed_duration_since(due) > TimeDelta::hours(24) {
             continue;
         }
-        let accounted =
-            schedule.last_run_at.as_ref().map_or(false, |last| from_offset(*last) >= due);
+        let accounted = schedule.last_run_at.as_ref().is_some_and(|last| from_offset(*last) >= due);
         if accounted {
             continue;
         }

@@ -948,7 +948,7 @@ pub async fn export_entry(
 fn in_org(lineage: &Option<Lineage>, organization_id: &Option<String>) -> bool {
     organization_id
         .as_ref()
-        .map_or(true, |want| lineage.as_ref().is_some_and(|l| &l.organization_id == want))
+        .is_none_or(|want| lineage.as_ref().is_some_and(|l| &l.organization_id == want))
 }
 
 /// Every resource (optionally scoped to one organization) as export entries, dependency-ordered.

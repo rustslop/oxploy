@@ -572,6 +572,16 @@ fn check_one_statement(sql: &str) -> Result<String, ApiError> {
     Ok(sql.trim().to_owned())
 }
 
+/// Whether a failing command failed because the server's own 15-second
+/// statement timeout fired (PostgreSQL SQLSTATE 57014 / MySQL 3024).
+fn timed_out_output(output: &ExecResult) -> bool {
+    let text = format!("{} {}", output.stdout, output.stderr).to_ascii_lowercase();
+    text.contains("statement timeout")
+        || text.contains("maximum statement execution time")
+        || text.contains("maximum execution time exceeded")
+        || text.contains("query execution was interrupted")
+}
+
 /// Run a read through the client of its family and parse the printed
 /// table: CSV for PostgreSQL, batch TSV for MySQL, one row past the cap.
 async fn run_read(
@@ -594,6 +604,9 @@ async fn run_read(
         ExecOutcome::Timeout => Err(ExecOutcome::Timeout),
         ExecOutcome::Done(output) => {
             if output.exit_code != 0 {
+                if timed_out_output(&output) {
+                    return Err(ExecOutcome::Timeout);
+                }
                 return Err(ExecOutcome::Done(output));
             }
             let text = output.stdout;
@@ -622,6 +635,9 @@ async fn run_write(
         ExecOutcome::Timeout => Err(ExecOutcome::Timeout),
         ExecOutcome::Done(output) => {
             if output.exit_code != 0 {
+                if timed_out_output(&output) {
+                    return Err(ExecOutcome::Timeout);
+                }
                 return Err(ExecOutcome::Done(output));
             }
             let text = output.stdout;

@@ -699,7 +699,7 @@ async fn send_email_inner(
             send_via_smtp(row, &state, &from_email, &to, &final_bytes).await
         }
         svc::EmailProvider::Ses => {
-            // SES: for now attempt SMTP-style send is not possible; return a clear error if not configured.
+            // SES creds configured: SES API sending is not wired in this build; return a clear error.
             // Minimal SES support: use SES SMTP endpoint is common, but we model it as provider.
             // If SES creds are configured, we report not-yet-wired in this build to avoid fake success.
             Err("SES API sending is not configured on this build; use SMTP provider or configure SES SMTP".to_owned())
@@ -1054,7 +1054,8 @@ pub async fn sdk_kv_put(
         .filter(app_kv_entry::Column::Key.eq(key.clone()))
         .one(&state.db)
         .await?;
-    let old_size = existing.as_ref().map_or(0_i64, |e| i64::try_from(e.value.len()).unwrap_or(i64::MAX));
+    let old_size =
+        existing.as_ref().map_or(0_i64, |e| i64::try_from(e.value.len()).unwrap_or(i64::MAX));
     let new_used = row.kv_used_bytes - old_size + value_bytes;
     if new_used > row.kv_quota_bytes {
         return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("kv")));
@@ -1154,7 +1155,8 @@ pub async fn sdk_kv_incr(
     let new_val = current.saturating_add(by);
     let value_str = new_val.to_string();
     let value_bytes = i64::try_from(value_str.len()).unwrap_or(i64::MAX);
-    let old_size = existing.as_ref().map_or(0_i64, |e| i64::try_from(e.value.len()).unwrap_or(i64::MAX));
+    let old_size =
+        existing.as_ref().map_or(0_i64, |e| i64::try_from(e.value.len()).unwrap_or(i64::MAX));
     let new_used = row.kv_used_bytes - old_size + value_bytes;
     if new_used > row.kv_quota_bytes {
         return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("kv")));

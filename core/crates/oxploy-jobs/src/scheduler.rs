@@ -356,6 +356,7 @@ impl JobScheduler {
     /// row, and tells the channels of a change. Not tracked in `job_ids`, so no
     /// sweep or remove path touches it.
     #[instrument(skip(self))]
+    #[allow(clippy::large_futures)]
     pub async fn register_server_patching_cron(&self) -> Result<(), JobError> {
         let db = self.db.clone();
 
@@ -381,6 +382,7 @@ impl JobScheduler {
     /// answer on the row. Not tracked in `job_ids`, so no sweep or remove path
     /// touches it.
     #[instrument(skip(self))]
+    #[allow(clippy::large_futures)]
     pub async fn register_cloud_status_cron(&self) -> Result<(), JobError> {
         let db = self.db.clone();
 
@@ -524,11 +526,8 @@ impl JobScheduler {
         Ok(())
     }
 
-    /// Register the live status poller, every [`crate::reconcile::POLL_INTERVAL`].
-    ///
-    /// Brings each application's, compose's and database's status up to date
-
     /// The scale-to-zero tick (P21.S06): every minute.
+    #[allow(clippy::large_futures)]
     #[instrument(skip(self))]
     pub async fn register_scale_to_zero_cron(&self) -> Result<(), JobError> {
         let db = self.db.clone();
@@ -549,6 +548,9 @@ impl JobScheduler {
         Ok(())
     }
 
+    /// Register the live status poller, every [`crate::reconcile::POLL_INTERVAL`].
+    ///
+    /// Brings each application's, compose's and database's status up to date
     /// from what runs, tells the channels of each change, and stops what
     /// reached the restart limit (RUN-032, RUN-033).
     #[instrument(skip(self))]

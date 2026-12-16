@@ -70,8 +70,9 @@ async fn server_of(state: &AppState, id: &str) -> Result<server::Model, ApiError
 /// Query of the agent connect endpoint.
 #[derive(Debug, Deserialize)]
 pub struct ConnectQuery {
-    /// The server the agent runs for.
-    pub server_id: String,
+    /// The server the agent runs for. Optional in the shape so the token
+    /// gate answers 401 (not a 400 about the query) to an anonymous dial.
+    pub server_id: Option<String>,
 }
 
 /// What a transport status answer says.
@@ -407,18 +408,18 @@ pub async fn connect(
     Query(query): Query<ConnectQuery>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let authorized = match presented_token(&headers) {
-        Some(token) => {
-            oxploy_infra::server::agent::server_for_token(&state.db, &query.server_id, token)
-                .await?
+    let server_id = query.server_id.clone().filter(|s| !s.trim().is_empty());
+    let authorized = match (presented_token(&headers), server_id.as_deref()) {
+        (Some(token), Some(server_id)) => {
+            oxploy_infra::server::agent::server_for_token(&state.db, server_id, token).await?
         }
-        None => None,
+        _ => None,
     };
     let Some(_server_row) = authorized else {
-        tracing::warn!(server_id = %query.server_id, "an agent tried to connect without the token of its server");
+        tracing::warn!(server_id = %server_id.as_deref().unwrap_or("?"), "an agent tried to connect without the token of its server");
         return Err(ApiError::Unauthorized);
     };
-    let server_id = query.server_id.clone();
+    let server_id = server_id.unwrap_or_default();
     Ok(ws
         .max_message_size(16 * 1024 * 1024)
         .max_frame_size(16 * 1024 * 1024)

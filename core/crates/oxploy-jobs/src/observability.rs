@@ -83,9 +83,8 @@ pub fn monitor_due(
     interval_secs: i32,
     now: OffsetDateTime,
 ) -> bool {
-    last_checked_at.map_or(true, |last| {
-        now >= last + Duration::seconds(i64::from(interval_secs.max(10)))
-    })
+    last_checked_at
+        .map_or(true, |last| now >= last + Duration::seconds(i64::from(interval_secs.max(10))))
 }
 
 fn alarm_message(

@@ -315,8 +315,7 @@ fn bearer_token() -> &'static regex::Regex {
 fn card_number() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        regex::Regex::new(r"\b(?:\d[ -]?){13,19}\b")
-            .unwrap_or_else(|_| never_matches())
+        regex::Regex::new(r"\b(?:\d[ -]?){13,19}\b").unwrap_or_else(|_| never_matches())
     })
 }
 
@@ -614,7 +613,8 @@ pub fn spans_from_json(body: &Value) -> Vec<SpanIn> {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned),
                     name: span.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                    kind: i32::try_from(span.get("kind").and_then(Value::as_i64).unwrap_or(0)).unwrap_or(0),
+                    kind: i32::try_from(span.get("kind").and_then(Value::as_i64).unwrap_or(0))
+                        .unwrap_or(0),
                     start_unix_nano: nano_of(span, "startTimeUnixNano"),
                     end_unix_nano: nano_of(span, "endTimeUnixNano"),
                     attributes: attrs,
@@ -716,10 +716,7 @@ pub fn logs_from_json(body: &Value) -> Vec<LogIn> {
                 out.push(LogIn {
                     timestamp_unix_nano: nano_of(record, "timeUnixNano"),
                     severity_number: i32::try_from(
-                        record
-                            .get("severityNumber")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(0),
+                        record.get("severityNumber").and_then(Value::as_i64).unwrap_or(0),
                     )
                     .unwrap_or(0),
                     severity_text: record

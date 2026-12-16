@@ -520,6 +520,9 @@ const PUBLIC_ROUTES: &[&str] = &[
     "/invitations/{token}",
     "/whitelabel/logo",
     "/whitelabel/favicon",
+    // Public by design (APM-013): a published status page needs no login;
+    // an unpublished or unknown slug answers the same 404.
+    "/status/{slug}",
 ];
 
 #[tokio::test]

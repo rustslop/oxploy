@@ -84,6 +84,9 @@ pub struct AppState {
     /// Where DNS provider calls go instead of the Cloudflare API
     /// (`OXPLOY_DNS_API_BASE`), for a stand-in provider in tests.
     dns_api_base: Option<String>,
+    /// Where SES API calls go instead of AWS SES (`OXPLOY_SES_API_BASE`), for a
+    /// local fake SES endpoint in tests.
+    ses_api_base: Option<String>,
     /// Domain Connect settings resolved at startup from
     /// `OXPLOY_DOMAIN_CONNECT_*`, or set for a test: `None` when not
     /// configured, `Err` with the reason when set up wrong.

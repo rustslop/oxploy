@@ -137,6 +137,7 @@ mod m20261216_000006_create_mesh_federation;
 mod m20261216_000007_create_developer_tools;
 mod m20261216_000008_create_ai_gateway_sandboxes;
 mod m20261216_000009_create_app_services;
+mod m20261217_000001_add_app_service_email_dns_provider;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -275,6 +276,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261216_000007_create_developer_tools::Migration),
             Box::new(m20261216_000008_create_ai_gateway_sandboxes::Migration),
             Box::new(m20261216_000009_create_app_services::Migration),
+            Box::new(m20261217_000001_add_app_service_email_dns_provider::Migration),
         ]
     }
 }

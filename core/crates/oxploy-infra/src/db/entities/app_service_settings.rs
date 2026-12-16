@@ -75,6 +75,8 @@ pub struct Model {
     pub dkim_private_key_encrypted: String,
     #[sea_orm(column_name = "dkim_public_key_b64")]
     pub dkim_public_key_b64: String,
+    #[sea_orm(column_name = "email_dns_provider_id")]
+    pub email_dns_provider_id: Option<String>,
     #[sea_orm(column_name = "tracking_enabled")]
     pub tracking_enabled: bool,
     #[sea_orm(column_name = "created_at")]

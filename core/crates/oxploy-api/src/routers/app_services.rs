@@ -132,6 +132,7 @@ async fn get_or_create_settings(
         dkim_selector: Set(String::new()),
         dkim_private_key_encrypted: Set(String::new()),
         dkim_public_key_b64: Set(String::new()),
+        email_dns_provider_id: Set(None),
         tracking_enabled: Set(false),
         created_at: Set(at),
         updated_at: Set(at),
@@ -177,6 +178,7 @@ fn settings_view(row: &app_service_settings::Model, fresh_token: Option<&str>) -
         "dkim_selector": row.dkim_selector,
         "dkim_public_key_b64": row.dkim_public_key_b64,
         "dkim_private_key_configured": !row.dkim_private_key_encrypted.is_empty(),
+        "email_dns_provider_id": row.email_dns_provider_id,
         "tracking_enabled": row.tracking_enabled,
         "created_at": ts(row.created_at),
         "updated_at": ts(row.updated_at),
@@ -300,6 +302,7 @@ pub struct UpdateSettingsBody {
     pub from_name: Option<String>,
     pub email_domain: Option<String>,
     pub dkim_selector: Option<String>,
+    pub email_dns_provider_id: Option<Option<String>>,
     pub tracking_enabled: Option<bool>,
     pub rotate_token: Option<bool>,
 }
@@ -432,6 +435,9 @@ pub async fn update_settings(
         }
         active.dkim_selector = Set(t);
     }
+    if let Some(v) = body.email_dns_provider_id {
+        active.email_dns_provider_id = Set(v.filter(|s| !s.trim().is_empty()));
+    }
     if let Some(v) = body.tracking_enabled {
         active.tracking_enabled = Set(v);
     }
@@ -445,7 +451,34 @@ pub async fn update_settings(
     };
     active.updated_at = Set(now());
     let row = active.update(&state.db).await?;
-    Ok(Json(settings_view(&row, fresh_token.as_deref())))
+
+    // Auto-create/update DKIM DNS TXT record via P09 when a provider is linked and DKIM is configured.
+    let mut dns_record = None;
+    let provider_link_touched = body.email_dns_provider_id.is_some();
+    if provider_link_touched
+        && let Some(provider_id) = row.email_dns_provider_id.as_deref()
+        && !row.email_domain.is_empty()
+        && !row.dkim_selector.is_empty()
+        && !row.dkim_public_key_b64.is_empty()
+    {
+        let dns_value = svc::dkim_txt_value(&row.dkim_public_key_b64);
+        dns_record = Some(
+            crate::routers::managed_dns::ensure_dkim_txt_record(
+                &state,
+                provider_id,
+                &row.email_domain,
+                &row.dkim_selector,
+                &dns_value,
+            )
+            .await?,
+        );
+    }
+
+    let mut view = settings_view(&row, fresh_token.as_deref());
+    if let Some(rec) = dns_record {
+        view["dkim_dns_record"] = rec;
+    }
+    Ok(Json(view))
 }
 
 /// POST /projects/{id}/services/email/dkim/generate
@@ -475,6 +508,7 @@ pub async fn generate_dkim(
     let selector =
         if row.dkim_selector.is_empty() { "oxploy".to_owned() } else { row.dkim_selector.clone() };
     let domain = row.email_domain.clone();
+    let dns_provider_id = row.email_dns_provider_id.clone();
     let dns_name =
         if domain.is_empty() { String::new() } else { svc::dkim_record_name(&selector, &domain) };
     let dns_value = svc::dkim_txt_value(&public_b64);
@@ -486,11 +520,32 @@ pub async fn generate_dkim(
     }
     active.updated_at = Set(now());
     let row = active.update(&state.db).await?;
+
+    let dns_record = if !domain.is_empty() {
+        if let Some(provider_id) = dns_provider_id.as_deref() {
+            Some(
+                crate::routers::managed_dns::ensure_dkim_txt_record(
+                    &state,
+                    provider_id,
+                    &domain,
+                    &selector,
+                    &dns_value,
+                )
+                .await?,
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     Ok(Json(json!({
         "selector": selector,
         "dns_name": dns_name,
         "dns_value": dns_value,
         "dkim_public_key_b64": public_b64,
+        "dns_record": dns_record,
         "settings": settings_view(&row, None),
     })))
 }
@@ -688,16 +743,13 @@ async fn send_email_inner(
         }
     }
 
-    // Send via SMTP
+    // Send via configured provider.
     let send_result: Result<String, String> = match svc::EmailProvider::parse(&row.email_provider)
         .unwrap_or(svc::EmailProvider::Smtp)
     {
         svc::EmailProvider::Smtp => send_via_smtp(row, state, &from_email, &to, &final_bytes).await,
         svc::EmailProvider::Ses => {
-            // SES creds configured: SES API sending is not wired in this build; return a clear error.
-            // Minimal SES support: use SES SMTP endpoint is common, but we model it as provider.
-            // If SES creds are configured, we report not-yet-wired in this build to avoid fake success.
-            Err("SES API sending is not configured on this build; use SMTP provider or configure SES SMTP".to_owned())
+            send_via_ses(row, state, &from_email, &to, &final_bytes).await
         }
     };
 
@@ -731,6 +783,149 @@ async fn send_email_inner(
     .await;
 
     Ok(Json(message_view(&message_row)))
+}
+
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+    use hmac::{Hmac, Mac};
+    type HmacSha256 = Hmac<sha2::Sha256>;
+    let mut mac = HmacSha256::new_from_slice(key).expect("hmac accepts any key length");
+    mac.update(data);
+    mac.finalize().into_bytes().to_vec()
+}
+
+fn sha256_hex_bytes(data: &[u8]) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(data))
+}
+
+fn ses_signing_key(secret: &str, date_stamp: &str, region: &str, service: &str) -> Vec<u8> {
+    let k_date = hmac_sha256(format!("AWS4{secret}").as_bytes(), date_stamp.as_bytes());
+    let k_region = hmac_sha256(&k_date, region.as_bytes());
+    let k_service = hmac_sha256(&k_region, service.as_bytes());
+    hmac_sha256(&k_service, b"aws4_request")
+}
+
+fn url_host_and_path(base: &str, path: &str) -> Result<(String, String, String), String> {
+    // returns (host_header, canonical_uri, full_url)
+    let base = base.trim_end_matches('/');
+    let full = format!("{base}{path}");
+    let without_scheme = full
+        .strip_prefix("https://")
+        .or_else(|| full.strip_prefix("http://"))
+        .ok_or_else(|| "SES endpoint must be http(s)".to_owned())?;
+    let (host, rest) = without_scheme
+        .split_once('/')
+        .map(|(h, r)| (h.to_owned(), format!("/{r}")))
+        .unwrap_or_else(|| (without_scheme.to_owned(), "/".to_owned()));
+    Ok((host, rest, full))
+}
+
+async fn send_via_ses(
+    row: &app_service_settings::Model,
+    state: &AppState,
+    from: &str,
+    to: &str,
+    raw: &[u8],
+) -> Result<String, String> {
+    if row.ses_access_key_id.trim().is_empty() {
+        return Err("SES access key id is not configured".to_owned());
+    }
+    if row.ses_secret_key_encrypted.is_empty() {
+        return Err("SES secret access key is not configured".to_owned());
+    }
+    let region = if row.ses_region.trim().is_empty() {
+        "us-east-1".to_owned()
+    } else {
+        row.ses_region.trim().to_owned()
+    };
+    let secret = decrypt_secret(state, &row.ses_secret_key_encrypted)
+        .map_err(|e| format!("ses secret decrypt failed: {e:?}"))?;
+    let base = state
+        .ses_api_base()
+        .unwrap_or_else(|| format!("https://email.{region}.amazonaws.com"));
+    let (host, canonical_uri, endpoint) = url_host_and_path(&base, "/v2/email/outbound-emails")?;
+
+    let payload = serde_json::json!({
+        "FromEmailAddress": from,
+        "Destination": {"ToAddresses": [to]},
+        "Content": {"Raw": {"Data": base64::engine::general_purpose::STANDARD.encode(raw)}}
+    });
+    let body_bytes = serde_json::to_vec(&payload).map_err(|e| format!("ses payload encode: {e}"))?;
+    let payload_hash = sha256_hex_bytes(&body_bytes);
+
+    let now = OffsetDateTime::now_utc();
+    let amz_date = format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second()
+    );
+    let date_stamp = format!(
+        "{:04}{:02}{:02}",
+        now.year(),
+        u8::from(now.month()),
+        now.day()
+    );
+
+    let canonical_headers = format!(
+        "content-type:application/json
+host:{host}
+x-amz-date:{amz_date}
+"
+    );
+    let signed_headers = "content-type;host;x-amz-date";
+    let canonical_request =
+        format!("POST
+{canonical_uri}
+
+{canonical_headers}
+{signed_headers}
+{payload_hash}");
+    let credential_scope = format!("{date_stamp}/{region}/ses/aws4_request");
+    let string_to_sign = format!(
+        "AWS4-HMAC-SHA256
+{amz_date}
+{credential_scope}
+{}",
+        sha256_hex_bytes(canonical_request.as_bytes())
+    );
+    let signing_key = ses_signing_key(&secret, &date_stamp, &region, "ses");
+    let signature = hex::encode(hmac_sha256(&signing_key, string_to_sign.as_bytes()));
+    let authorization = format!(
+        "AWS4-HMAC-SHA256 Credential={}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}",
+        row.ses_access_key_id.trim()
+    );
+
+    let client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .build()
+        .map_err(|e| format!("ses client: {e}"))?;
+    let resp = client
+        .post(&endpoint)
+        .header("content-type", "application/json")
+        .header("host", &host)
+        .header("x-amz-date", &amz_date)
+        .header("authorization", &authorization)
+        .body(body_bytes)
+        .send()
+        .await
+        .map_err(|e| format!("ses send failed: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("ses send failed ({status}): {text}"));
+    }
+    // Try to extract MessageId
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
+        && let Some(id) = v.get("MessageId").and_then(|v| v.as_str())
+    {
+        return Ok(id.to_owned());
+    }
+    Ok("ses-ok".to_owned())
 }
 
 async fn send_via_smtp(

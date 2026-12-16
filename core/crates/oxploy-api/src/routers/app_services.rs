@@ -618,11 +618,7 @@ async fn send_email_inner(
         "<{}.{}@{}>",
         msg_id,
         Ulid::new(),
-        if row.email_domain.is_empty() {
-            "localhost".to_owned()
-        } else {
-            row.email_domain.clone()
-        }
+        if row.email_domain.is_empty() { "localhost".to_owned() } else { row.email_domain.clone() }
     );
 
     let plain_body = if body.text.is_empty() { body.html.clone() } else { body.text.clone() };
@@ -678,8 +674,11 @@ async fn send_email_inner(
         ) {
             Ok(sig_header) => {
                 // Prepend DKIM-Signature header to the raw message
-                let mut with_dkim = format!("DKIM-Signature: {sig_header}
-").into_bytes();
+                let mut with_dkim = format!(
+                    "DKIM-Signature: {sig_header}
+"
+                )
+                .into_bytes();
                 with_dkim.extend_from_slice(&final_bytes);
                 final_bytes = with_dkim;
             }
@@ -693,9 +692,7 @@ async fn send_email_inner(
     let send_result: Result<String, String> = match svc::EmailProvider::parse(&row.email_provider)
         .unwrap_or(svc::EmailProvider::Smtp)
     {
-        svc::EmailProvider::Smtp => {
-            send_via_smtp(row, state, &from_email, &to, &final_bytes).await
-        }
+        svc::EmailProvider::Smtp => send_via_smtp(row, state, &from_email, &to, &final_bytes).await,
         svc::EmailProvider::Ses => {
             // SES creds configured: SES API sending is not wired in this build; return a clear error.
             // Minimal SES support: use SES SMTP endpoint is common, but we model it as provider.

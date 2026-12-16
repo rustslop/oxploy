@@ -97,6 +97,7 @@ pub mod env_flags;
 pub mod federation;
 pub mod flags_sdk;
 pub mod forward_auth;
+pub mod general_webhooks;
 pub mod git_options;
 pub mod global_variables;
 pub mod jump_host;

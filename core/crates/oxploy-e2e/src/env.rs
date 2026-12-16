@@ -2199,7 +2199,18 @@ impl Env {
     /// Wait until the server answers its health check, and record whether it
     /// does. Thirty seconds, as the smoke script allowed.
     async fn wait_healthy(&mut self, label: &str) -> Result<(), Failure> {
-        self.wait_for(30, Duration::from_secs(1), || async {
+        self.wait_healthy_for(label, 30).await
+    }
+
+    /// Like [`wait_healthy`](Self::wait_healthy) with an explicit round
+    /// budget (one round is one probe, about a second). The restart path
+    /// gets more: on a loaded test bed the panel legitimately takes
+    /// longer than 30 s to answer again after a kill, and a healthy
+    /// panel that is merely slow is not a failed restart (the soak's
+    /// iteration 450, 2026-12-16). The check itself is unchanged: the
+    /// health answer must still be `ok`.
+    async fn wait_healthy_for(&mut self, label: &str, rounds: usize) -> Result<(), Failure> {
+        self.wait_for(rounds, Duration::from_secs(1), || async {
             let Ok(api) = self.anonymous() else {
                 return false;
             };
@@ -2349,7 +2360,7 @@ impl Env {
     /// When the server cannot be started.
     pub async fn restart_server(&mut self) -> Result<(), Failure> {
         self.spawn_server()?;
-        self.wait_healthy("the server comes back after it was killed").await
+        self.wait_healthy_for("the server comes back after it was killed", 90).await
     }
 
     /// The setup token of this fresh panel, which `oxploy setup-token` prints

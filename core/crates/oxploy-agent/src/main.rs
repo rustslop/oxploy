@@ -122,7 +122,9 @@ async fn self_enroll(config: &Config) -> Result<String, AgentError> {
 
 /// Self-enroll as a cluster worker using a single-use enrollment token (MSH-007).
 async fn self_enroll_worker(config: &Config) -> Result<(), AgentError> {
-    let Some(token) = config.worker_enroll_token.as_deref() else { return Ok(()); };
+    let Some(token) = config.worker_enroll_token.as_deref() else {
+        return Ok(());
+    };
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()

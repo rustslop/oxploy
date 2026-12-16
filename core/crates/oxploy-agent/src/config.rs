@@ -190,7 +190,8 @@ impl Config {
             }
         };
         if !token.is_empty()
-            && (token.chars().count() > MAX_TOKEN_CHARS || !token.chars().all(|c| c.is_ascii_graphic()))
+            && (token.chars().count() > MAX_TOKEN_CHARS
+                || !token.chars().all(|c| c.is_ascii_graphic()))
         {
             return Err(invalid(
                 "OXPLOY_AGENT_TOKEN",

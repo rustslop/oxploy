@@ -163,7 +163,7 @@ pub async fn create_policy(
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("application {app_id} not found")))?;
         if server_id.is_none() {
-            server_id = app.server_id.clone();
+            server_id.clone_from(&app.server_id);
         }
         application_id = Some(app.application_id);
     }
@@ -577,9 +577,10 @@ async fn stop_app(state: &AppState, app: &application::Model) -> Result<(), ApiE
     outcome
 }
 
-/// POST /applications/{id}/scale-to-zero/tick: stop the application where
-/// it has been idle past its timeout (one tick of the activator; the panel
-/// scheduler runs this for every enabled config on its interval).
+/// POST /applications/{id}/scale-to-zero/tick: stop the application if idle.
+///
+/// One tick of the activator; the panel scheduler runs this for every
+/// enabled config on its interval.
 #[instrument(skip_all, fields(application_id = %id))]
 #[utoipa::path(
     post,
@@ -666,15 +667,13 @@ async fn await_origin(origin: &str, timeout: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let url = format!("http://{origin}/");
-        match client.get(&url).timeout(Duration::from_secs(2)).send().await {
-            Ok(_) => return true,
-            Err(_) => {
-                if tokio::time::Instant::now() >= deadline {
-                    return false;
-                }
-                tokio::time::sleep(Duration::from_millis(400)).await;
-            }
+        if let Ok(_) = client.get(&url).timeout(Duration::from_secs(2)).send().await {
+            return true;
         }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
     }
 }
 
@@ -689,7 +688,7 @@ async fn proxy_inner(
     let app = find_application_by_id(&state.db, application_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {application_id} not found")))?;
-    let row = scale_row(&state, &app.application_id).await?.ok_or_else(|| {
+    let row = scale_row(state, &app.application_id).await?.ok_or_else(|| {
         ApiError::Conflict(
             "scale-to-zero and the edge proxy are not configured for this application".to_owned(),
         )
@@ -747,10 +746,11 @@ async fn proxy_inner(
     }
 
     let cache_key = path_and_query.to_owned();
-    if row.edge_cache_enabled && method == Method::GET {
-        if let Some(entry) = registry.cache_get(&app.application_id, &cache_key, now()) {
-            return Ok(cached_response(&entry, "hit"));
-        }
+    if row.edge_cache_enabled
+        && method == Method::GET
+        && let Some(entry) = registry.cache_get(&app.application_id, &cache_key, now())
+    {
+        return Ok(cached_response(&entry, "hit"));
     }
 
     let url = format!("http://{origin}{path_and_query}");
@@ -803,18 +803,18 @@ async fn proxy_inner(
             let mut response = Response::new(axum::body::Body::from(bytes));
             *response.status_mut() =
                 StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-            if let Some(content_type) = content_type {
-                if let Ok(value) = HeaderValue::from_str(&content_type) {
-                    response.headers_mut().insert("content-type", value);
-                }
+            if let Some(content_type) = content_type.as_deref()
+                && let Ok(value) = HeaderValue::from_str(content_type)
+            {
+                response.headers_mut().insert("content-type", value);
             }
             Ok(response)
         }
         Err(error) => {
-            if row.edge_cache_enabled {
-                if let Some(entry) = registry.cache_get_stale(&app.application_id, &cache_key) {
-                    return Ok(cached_response(&entry, "stale-on-error"));
-                }
+            if row.edge_cache_enabled
+                && let Some(entry) = registry.cache_get_stale(&app.application_id, &cache_key)
+            {
+                return Ok(cached_response(&entry, "stale-on-error"));
             }
             Err(ApiError::Upstream(format!("the origin {origin} could not be reached: {error}")))
         }
@@ -824,10 +824,10 @@ async fn proxy_inner(
 fn cached_response(entry: &CacheEntry, edge: &str) -> Response {
     let mut response = Response::new(axum::body::Body::from(entry.body.clone()));
     *response.status_mut() = StatusCode::from_u16(entry.status).unwrap_or(StatusCode::OK);
-    if let Some(content_type) = entry.content_type.as_deref() {
-        if let Ok(value) = HeaderValue::from_str(content_type) {
-            response.headers_mut().insert("content-type", value);
-        }
+    if let Some(content_type) = entry.content_type.as_deref()
+        && let Ok(value) = HeaderValue::from_str(content_type)
+    {
+        response.headers_mut().insert("content-type", value);
     }
     if let Ok(value) = HeaderValue::from_str(edge) {
         response.headers_mut().insert("x-oxploy-edge", value);

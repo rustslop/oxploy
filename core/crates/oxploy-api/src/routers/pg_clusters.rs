@@ -88,8 +88,7 @@ pub async fn create_cluster(
     auth.require_permission(Action::Create, ResourceType::Database)?;
     let anchor = postgres_of(&state, &body.postgres_id).await?;
     let _ = anchor;
-    let mode =
-        body.failover_mode.as_deref().map(FailoverMode::parse).unwrap_or(FailoverMode::Manual);
+    let mode = body.failover_mode.as_deref().map_or(FailoverMode::Manual, FailoverMode::parse);
     let auto = body.auto_failover_enabled.unwrap_or(false) && mode == FailoverMode::Automatic;
     let primary = postgres_of(&state, &body.primary_database_id).await?;
     let cluster_id = generate_id();
@@ -158,7 +157,7 @@ async fn refresh_member(
     state: &AppState,
     member: &database_cluster_member::Model,
 ) -> Result<PgMember, ApiError> {
-    let (reachable, role, lag) = match postgres_of(&state, &member.database_id).await {
+    let (reachable, role, lag) = match postgres_of(state, &member.database_id).await {
         Ok(pg_row) => {
             let server_id = pg_row.server_id.clone().unwrap_or_else(|| member.server_id.clone());
             match state.resolve_server(Some(&server_id)).await {
@@ -305,10 +304,10 @@ pub async fn setup_replication(
         ApiError::Upstream(format!("the replication role could not be created on the primary: {e}"))
     })?;
     let primary_host = match primary_pg.server_id.as_deref() {
-        Some(server_id) => find_server_by_id(&state.db, server_id)
-            .await?
-            .map(|s: server::Model| s.mesh_ip.clone().unwrap_or(s.ip_address))
-            .unwrap_or_else(|| "127.0.0.1".to_owned()),
+        Some(server_id) => find_server_by_id(&state.db, server_id).await?.map_or_else(
+            || "127.0.0.1".to_owned(),
+            |s: server::Model| s.mesh_ip.clone().unwrap_or(s.ip_address),
+        ),
         None => "127.0.0.1".to_owned(),
     };
     let replica_ctx = state
@@ -352,7 +351,7 @@ async fn execute_failover(
     cluster: &database_cluster::Model,
     target_database_id: &str,
 ) -> Result<serde_json::Value, ApiError> {
-    let rows = members_of(&state, &cluster.id).await?;
+    let rows = members_of(state, &cluster.id).await?;
     let mut live: Vec<PgMember> = Vec::new();
     for row in &rows {
         live.push(refresh_member(state, row).await?);
@@ -416,12 +415,12 @@ async fn execute_failover(
         match postgres_of(state, &old_id).await {
             Ok(old_pg) => {
                 let new_host = match target_pg.server_id.as_deref() {
-                    Some(server_id) => find_server_by_id(&state.db, server_id)
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(|s| s.mesh_ip.clone().unwrap_or(s.ip_address))
-                        .unwrap_or_else(|| "127.0.0.1".to_owned()),
+                    Some(server_id) => {
+                        find_server_by_id(&state.db, server_id).await.ok().flatten().map_or_else(
+                            || "127.0.0.1".to_owned(),
+                            |s| s.mesh_ip.clone().unwrap_or(s.ip_address),
+                        )
+                    }
                     None => "127.0.0.1".to_owned(),
                 };
                 match state.resolve_server(old_pg.server_id.as_deref()).await {
@@ -444,7 +443,7 @@ async fn execute_failover(
                     }
                     Err(e) => {
                         rejoin_warning =
-                            Some(format!("the old primary could not be reached to rejoin: {e}"))
+                            Some(format!("the old primary could not be reached to rejoin: {e}"));
                     }
                 }
                 if rejoined {
@@ -497,25 +496,24 @@ pub async fn failover(
         return Err(refused("confirm", "must be true: read the data-loss risk first (GET the cluster), then confirm the failover".to_owned()));
     }
     let cluster = cluster_of(&state, &id).await?;
-    let target = match body.target_database_id.clone() {
-        Some(target) => target,
-        None => {
-            let rows = members_of(&state, &id).await?;
-            let mut live = Vec::new();
-            for row in &rows {
-                live.push(refresh_member(&state, row).await?);
-            }
-            choose_failover_target(&live).ok_or_else(|| {
-                ApiError::Conflict("no reachable replica can take over".to_owned())
-            })?
+    let target = if let Some(target) = body.target_database_id.clone() {
+        target
+    } else {
+        let rows = members_of(&state, &id).await?;
+        let mut live = Vec::new();
+        for row in &rows {
+            live.push(refresh_member(&state, row).await?);
         }
+        choose_failover_target(&live)
+            .ok_or_else(|| ApiError::Conflict("no reachable replica can take over".to_owned()))?
     };
     Ok(Json(execute_failover(&state, &cluster, &target).await?))
 }
 
-/// POST /database-clusters/{id}/failover/auto-check: act only where the
-/// cluster setting is automatic and the primary is unreachable. Answers
-/// due:false with the reason everywhere else, so a caller can poll safely.
+/// POST /database-clusters/{id}/failover/auto-check: act only where automatic.
+///
+/// Only where the cluster setting is automatic and the primary is
+/// unreachable. Answers due:false with the reason everywhere else.
 #[instrument(skip_all, fields(cluster_id = %id))]
 #[utoipa::path(
     post,

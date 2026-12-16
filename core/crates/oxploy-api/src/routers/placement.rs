@@ -338,28 +338,25 @@ pub async fn put_placement(
         .filter(service_placement::Column::ApplicationId.eq(&app.application_id))
         .one(&state.db)
         .await?;
-    let saved = match existing {
-        Some(row) => {
-            let mut active: service_placement::ActiveModel = row.into();
-            active.servers = Set(assignments);
-            active.desired_replicas = Set(body.desired_replicas);
-            active.strategy = Set(strategy);
-            active.updated_at = Set(now());
-            active.update(&state.db).await?
-        }
-        None => {
-            let row = service_placement::ActiveModel {
-                id: Set(generate_id()),
-                application_id: Set(app.application_id.clone()),
-                service_name: Set(app.app_name.clone()),
-                servers: Set(assignments),
-                desired_replicas: Set(body.desired_replicas),
-                strategy: Set(strategy),
-                created_at: Set(now()),
-                updated_at: Set(now()),
-            };
-            row.insert(&state.db).await?
-        }
+    let saved = if let Some(row) = existing {
+        let mut active: service_placement::ActiveModel = row.into();
+        active.servers = Set(assignments);
+        active.desired_replicas = Set(body.desired_replicas);
+        active.strategy = Set(strategy);
+        active.updated_at = Set(now());
+        active.update(&state.db).await?
+    } else {
+        let row = service_placement::ActiveModel {
+            id: Set(generate_id()),
+            application_id: Set(app.application_id.clone()),
+            service_name: Set(app.app_name.clone()),
+            servers: Set(assignments),
+            desired_replicas: Set(body.desired_replicas),
+            strategy: Set(strategy),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        };
+        row.insert(&state.db).await?
     };
     Ok(Json(serde_json::json!({
         "application_id": saved.application_id,
@@ -595,7 +592,7 @@ pub async fn apply_placement(
             Err(e) => {
                 lb_warning = Some(format!(
                     "the entry server {entry} could not be reached for the load balancer: {e}"
-                ))
+                ));
             }
         }
     }
@@ -668,11 +665,10 @@ pub async fn delete_placement(
     }
     if let Some(entry) =
         app.server_id.clone().or_else(|| assignments.first().map(|a| a.server_id.clone()))
+        && let Ok(ctx) = state.resolve_server(Some(&entry)).await
     {
-        if let Ok(ctx) = state.resolve_server(Some(&entry)).await {
-            let _ = placement::remove_loadbalancer(&ctx, &app.app_name).await;
-            ctx.close().await;
-        }
+        let _ = placement::remove_loadbalancer(&ctx, &app.app_name).await;
+        ctx.close().await;
     }
     let active: service_placement::ActiveModel = row.into();
     active.delete(&state.db).await?;

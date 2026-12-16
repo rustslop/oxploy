@@ -243,7 +243,7 @@ pub async fn enable(
     }
     if !failures.is_empty() {
         return Err(ApiError::Validation {
-            fields: [("mesh".to_owned(), failures)].into_iter().collect(),
+            fields: std::collections::HashMap::from([("mesh".to_owned(), failures)]),
         });
     }
 
@@ -255,33 +255,29 @@ pub async fn enable(
     let mut peers: Vec<MeshPeer> = Vec::new();
     let mut prepared: Vec<(server::Model, Ipv4Addr, String)> = Vec::new();
     for server_row in &servers {
-        let ip = match server_row
+        let parsed_ip = server_row
             .mesh_ip
             .as_deref()
             .and_then(|raw| raw.parse::<Ipv4Addr>().ok())
-            .filter(|ip| is_mesh_ip(*ip))
-        {
-            Some(ip) => ip,
-            None => {
-                let allocated = allocate_mesh_ip(&taken).ok_or_else(|| {
-                    ApiError::Conflict("the mesh address pool is full".to_owned())
-                })?;
-                taken.push(allocated);
-                allocated
-            }
+            .filter(|ip| is_mesh_ip(*ip));
+        let ip = if let Some(ip) = parsed_ip {
+            ip
+        } else {
+            let allocated = allocate_mesh_ip(&taken)
+                .ok_or_else(|| ApiError::Conflict("the mesh address pool is full".to_owned()))?;
+            taken.push(allocated);
+            allocated
         };
-        let public_key =
-            match server_row.mesh_public_key.as_deref().filter(|k| !k.trim().is_empty()) {
-                Some(key) => key.trim().to_owned(),
-                None => {
-                    let ctx = state.resolve_server(Some(&server_row.server_id)).await?;
-                    let made = mesh_ops::ensure_public_key(&ctx).await;
-                    ctx.close().await;
-                    made.map_err(|e| {
-                        ApiError::Upstream(format!("server {}: {e}", server_row.server_id))
-                    })?
-                }
-            };
+        let public_key = if let Some(key) =
+            server_row.mesh_public_key.as_deref().filter(|k| !k.trim().is_empty())
+        {
+            key.trim().to_owned()
+        } else {
+            let ctx = state.resolve_server(Some(&server_row.server_id)).await?;
+            let made = mesh_ops::ensure_public_key(&ctx).await;
+            ctx.close().await;
+            made.map_err(|e| ApiError::Upstream(format!("server {}: {e}", server_row.server_id)))?
+        };
         peers.push(MeshPeer {
             server_id: server_row.server_id.clone(),
             public_key: public_key.clone(),

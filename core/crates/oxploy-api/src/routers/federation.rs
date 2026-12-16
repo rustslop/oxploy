@@ -58,12 +58,9 @@ fn shell_quote(s: &str) -> String {
 }
 
 fn scopes_of(value: &serde_json::Value) -> Vec<FederationScope> {
-    value
-        .as_array()
-        .map(|items| {
-            items.iter().filter_map(|item| item.as_str().and_then(FederationScope::parse)).collect()
-        })
-        .unwrap_or_default()
+    value.as_array().map_or_default(|items| {
+        items.iter().filter_map(|item| item.as_str().and_then(FederationScope::parse)).collect()
+    })
 }
 
 fn scopes_json(scopes: &[FederationScope]) -> serde_json::Value {
@@ -308,9 +305,10 @@ pub async fn sync_peer_endpoint(
     Ok(Json(peer_view(&refreshed)))
 }
 
-/// POST /federation/peers/{id}/{kind}/{external_id}/{action}: act on a
-/// stack of the peer (deploy, stop, restart) or read its logs, under the
-/// grant this panel holds there. Audited here with the signed-in user.
+/// POST /federation/peers/{id}/{kind}/{external_id}/{action}: act on a stack.
+///
+/// Deploy, stop, restart or read its logs, under the grant this panel
+/// holds there. Audited here with the signed-in user.
 #[instrument(skip_all, fields(peer_id = %peer_id, kind = %kind, external_id = %external_id, action = %action))]
 #[utoipa::path(
     post,
@@ -789,11 +787,10 @@ pub struct PromoteBundleRequest {
     pub confirm: bool,
 }
 
-/// POST /servers/{id}/federation/promote-bundle: export this server,
-/// sanitized (no key material, no tokens), signed with this panel's key,
-/// for import into a new panel (MSH-010). The promoted server then runs on
+/// POST /servers/{id}/federation/promote-bundle: export this server (MSH-010).
 ///
-/// its own panel with its apps pointed at it by the import.
+/// The bundle is sanitized (no key material, no tokens) and signed with
+/// this panel's key, for import into a new panel.
 #[instrument(skip_all, fields(server_id = %id))]
 #[utoipa::path(
     post,

@@ -406,7 +406,7 @@ pub async fn connect(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<ConnectQuery>,
-    ws: WebSocketUpgrade,
+    ws: Option<WebSocketUpgrade>,
 ) -> Result<Response, ApiError> {
     let server_id = query.server_id.clone().filter(|s| !s.trim().is_empty());
     let authorized = match (presented_token(&headers), server_id.as_deref()) {
@@ -420,6 +420,9 @@ pub async fn connect(
         return Err(ApiError::Unauthorized);
     };
     let server_id = server_id.unwrap_or_default();
+    let Some(ws) = ws else {
+        return Err(ApiError::BadRequest("a websocket upgrade is required".to_owned()));
+    };
     Ok(ws
         .max_message_size(16 * 1024 * 1024)
         .max_frame_size(16 * 1024 * 1024)

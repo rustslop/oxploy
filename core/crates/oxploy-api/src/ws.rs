@@ -731,9 +731,8 @@ pub async fn terminal_ws(
     );
     check_before_upgrade(&state, &session).await?;
     let connection = TerminalConnection { reauth, session };
-    Ok(ws.on_upgrade(move |socket| async move {
-        let _held_conn_guard = ws_guard;
-        handle_terminal(socket, state, query, connection).await;
+    Ok(ws.on_upgrade(move |socket| {
+        Box::pin(handle_terminal(socket, state, query, connection, ws_guard))
     }))
 }
 
@@ -744,6 +743,7 @@ async fn handle_terminal(
     state: AppState,
     query: TerminalQuery,
     connection: TerminalConnection,
+    _held_conn_guard: WsConnectionGuard,
 ) {
     let cols = query.cols.unwrap_or(80);
     let rows = query.rows.unwrap_or(24);

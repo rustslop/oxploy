@@ -12,6 +12,7 @@
 		observabilityApi,
 		projectsApi,
 		type ObsAlarm,
+		type ObsDashboard,
 		type ObsErrorGroup,
 		type ObsMonitor,
 		type ObsSettings,
@@ -35,6 +36,7 @@
 	const alarmsQuery = useQuery(() => observabilityApi.alarms(projectId));
 	const logsQuery = useQuery(() => observabilityApi.logs(projectId, logQuery));
 	const revenueQuery = useQuery(() => observabilityApi.revenue(projectId));
+	const dashboardsQuery = useQuery(() => observabilityApi.dashboards(projectId));
 
 	let form = $state<ObsSettings | null>(null);
 	$effect(() => {
@@ -42,6 +44,9 @@
 	});
 	let freshKey = $state<string | null>(null);
 	let note = $state<string | null>(null);
+	let dashboardName = $state("");
+	let dashboardDefinition = $state('{ "panels": [] }');
+	let loadedDashboard = $state<ObsDashboard | null>(null);
 
 	const saveMut = useMutation(
 		() => {
@@ -103,6 +108,27 @@
 		},
 	);
 
+	const createDashboardMut = useMutation(
+		() => {
+			let def: Record<string, unknown>;
+			try {
+				def = JSON.parse(dashboardDefinition);
+			} catch {
+				throw new Error("Definition must be valid JSON.");
+			}
+			return observabilityApi.createDashboard(projectId, { name: dashboardName.trim(), definition: def });
+		},
+		{
+			onSuccess: (row) => {
+				note = "Dashboard saved.";
+				loadedDashboard = row;
+				dashboardName = "";
+				dashboardsQuery.refetch();
+			},
+			onError: (e) => (note = e),
+		},
+	);
+
 	type TraceRow = ObsTraceRow & { id: string };
 	const traceColumns: Column<TraceRow>[] = [
 		{ label: "Name", value: (r) => r.name },
@@ -111,6 +137,9 @@
 		{ label: "Duration", value: (r) => `${Math.round(r.duration_ns / 1000)}µs`, class: "font-mono text-xs" },
 		{ label: "Error", value: (r) => (r.has_error ? "yes" : "") },
 		{ label: "AI call", value: (r) => (r.has_genai ? "gen_ai" : "") },
+		{ label: "Model", value: (r) => r.genai_model ?? "" },
+		{ label: "Tokens", value: (r) => (r.genai_total_tokens != null ? String(r.genai_total_tokens) : "") },
+		{ label: "Cost", value: (r) => (r.genai_cost != null ? String(r.genai_cost) : "") },
 	];
 	const errorColumns: Column<ObsErrorGroup>[] = [
 		{ label: "Error", value: (r) => r.title },
@@ -166,7 +195,7 @@
 						{/each}
 					</select>
 				</div>
-				<Button variant="outline" size="sm" onclick={() => { settingsQuery.refetch(); tracesQuery.refetch(); errorsQuery.refetch(); analyticsQuery.refetch(); monitorsQuery.refetch(); alarmsQuery.refetch(); logsQuery.refetch(); revenueQuery.refetch(); }}>
+				<Button variant="outline" size="sm" onclick={() => { settingsQuery.refetch(); tracesQuery.refetch(); errorsQuery.refetch(); analyticsQuery.refetch(); monitorsQuery.refetch(); alarmsQuery.refetch(); logsQuery.refetch(); revenueQuery.refetch(); dashboardsQuery.refetch(); }}>
 					Refresh
 				</Button>
 				{#if note}<span class="text-xs text-muted-foreground">{note}</span>{/if}
@@ -305,6 +334,49 @@
 						</Button>
 					{/snippet}
 				</ResourceTable>
+			</section>
+
+			<section class="flex flex-col gap-2">
+				<h2 class="text-lg font-semibold">Saved dashboards</h2>
+				<div class="flex flex-wrap items-end gap-3">
+					<div class="flex flex-col gap-1">
+						<Label for="obs-dash-name">Name</Label>
+						<Input id="obs-dash-name" bind:value={dashboardName} placeholder="My dashboard" />
+					</div>
+					<div class="flex flex-col gap-1">
+						<Label for="obs-dash-def">Definition (JSON)</Label>
+						<Input id="obs-dash-def" class="w-96 font-mono text-xs" bind:value={dashboardDefinition} />
+					</div>
+					<Button size="sm" onclick={() => createDashboardMut.mutate(undefined)} disabled={createDashboardMut.isPending || !dashboardName.trim()}>
+						Save dashboard
+					</Button>
+				</div>
+				<ResourceTable
+					columns={[
+						{ label: "Name", value: (r: ObsDashboard) => r.name },
+						{ label: "Created", value: (r: ObsDashboard) => r.created_at },
+					]}
+					rows={dashboardsQuery.data?.dashboards ?? null}
+					loading={dashboardsQuery.isLoading}
+					error={dashboardsQuery.error}
+					emptyText="No saved dashboards yet."
+					onRetry={() => dashboardsQuery.refetch()}
+				>
+					{#snippet actions(row: ObsDashboard)}
+						<Button variant="outline" size="sm" onclick={() => { loadedDashboard = row; note = "Dashboard loaded."; }}>
+							Load
+						</Button>
+						<Button variant="outline" size="sm" onclick={() => observabilityApi.deleteDashboard(projectId, row.id).then(() => { if (loadedDashboard?.id === row.id) loadedDashboard = null; dashboardsQuery.refetch(); })}>
+							Delete
+						</Button>
+					{/snippet}
+				</ResourceTable>
+				{#if loadedDashboard}
+					<div class="rounded-lg border p-3 flex flex-col gap-1">
+						<p class="text-sm font-medium">Loaded: {loadedDashboard.name}</p>
+						<pre class="text-xs font-mono whitespace-pre-wrap break-all" data-testid="loaded-dashboard-definition">{JSON.stringify(loadedDashboard.definition, null, 2)}</pre>
+					</div>
+				{/if}
 			</section>
 
 			<section class="flex flex-col gap-2">

@@ -55,6 +55,9 @@ test("observability page shows an ingested trace, metrics and logs", async ({ pa
 								attributes: [
 									{ key: "gen_ai.system", value: { stringValue: "openai" } },
 									{ key: "gen_ai.request.model", value: { stringValue: "gpt-4.1" } },
+									{ key: "gen_ai.usage.input_tokens", value: { intValue: "120" } },
+									{ key: "gen_ai.usage.output_tokens", value: { intValue: "30" } },
+									{ key: "gen_ai.usage.cost", value: { doubleValue: 0.0042 } },
 								],
 								status: { code: 1 },
 							},
@@ -86,9 +89,22 @@ test("observability page shows an ingested trace, metrics and logs", async ({ pa
 		timeout: 30_000,
 	});
 	await expect(page.getByText("gen_ai", { exact: true }).first()).toBeVisible();
+	await expect(page.getByText("gpt-4.1", { exact: true }).first()).toBeVisible();
+	await expect(page.getByText("150", { exact: true }).first()).toBeVisible();
+	await expect(page.getByText("0.0042", { exact: true }).first()).toBeVisible();
 
 	// Logs are searchable in the UI.
 	await page.getByPlaceholder("Search log bodies…").fill("checkout");
 	await page.getByRole("button", { name: "Search" }).click();
 	await expect(page.getByText("checkout started").first()).toBeVisible({ timeout: 30_000 });
+
+	// Saved dashboards: create, list, load (definition visible).
+	await page.locator('#obs-dash-name').fill("AI overview");
+	await page.locator('#obs-dash-def').fill('{ "panels": [{"kind":"traces"}] }');
+	await page.getByRole("button", { name: "Save dashboard" }).click();
+	await expect(page.getByText("Dashboard saved.")).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText("AI overview", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
+	await page.getByRole("button", { name: "Load" }).first().click();
+	await expect(page.getByTestId("loaded-dashboard-definition")).toContainText("traces");
+	await expect(page.getByText("Loaded: AI overview")).toBeVisible();
 });

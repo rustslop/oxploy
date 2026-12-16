@@ -14,6 +14,96 @@ use crate::Failure;
 use crate::env::Env;
 use reqwest::Method;
 
+/// Minimal OTLP/protobuf encoder (no codegen dep): enough to emit one
+/// ExportTraceServiceRequest with a real-SDK-shaped GenAI span. This is the
+/// wire format a real OpenTelemetry SDK sends by default (OTLP/HTTP protobuf).
+fn pb_varint(mut v: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 { out.push(byte); break; } else { out.push(byte | 0x80); }
+    }
+    out
+}
+fn pb_len(field: u32, payload: &[u8]) -> Vec<u8> {
+    let mut out = pb_varint(u64::from(field << 3 | 2));
+    out.extend(pb_varint(payload.len() as u64));
+    out.extend_from_slice(payload);
+    out
+}
+fn pb_str(field: u32, s: &str) -> Vec<u8> { pb_len(field, s.as_bytes()) }
+fn pb_fixed64(field: u32, v: u64) -> Vec<u8> {
+    let mut out = pb_varint(u64::from(field << 3 | 1));
+    out.extend_from_slice(&v.to_le_bytes());
+    out
+}
+fn pb_varint_field(field: u32, v: u64) -> Vec<u8> {
+    let mut out = pb_varint(u64::from(field << 3));
+    out.extend(pb_varint(v));
+    out
+}
+fn pb_double(field: u32, v: f64) -> Vec<u8> {
+    let mut out = pb_varint(u64::from(field << 3 | 1));
+    out.extend_from_slice(&v.to_le_bytes());
+    out
+}
+fn pb_kv_string(key: &str, value: &str) -> Vec<u8> {
+    // KeyValue: key=1, value=2 AnyValue(string_value=1)
+    let anyv = pb_str(1, value);
+    let mut kv = pb_str(1, key);
+    kv.extend(pb_len(2, &anyv));
+    kv
+}
+fn pb_kv_int(key: &str, value: i64) -> Vec<u8> {
+    let anyv = pb_varint_field(3, value as u64);
+    let mut kv = pb_str(1, key);
+    kv.extend(pb_len(2, &anyv));
+    kv
+}
+fn pb_kv_double(key: &str, value: f64) -> Vec<u8> {
+    let anyv = pb_double(4, value);
+    let mut kv = pb_str(1, key);
+    kv.extend(pb_len(2, &anyv));
+    kv
+}
+/// Build an OTLP/protobuf ExportTraceServiceRequest containing one GenAI span.
+fn otlp_protobuf_trace(trace_id_hex: &str, span_id_hex: &str, model: &str) -> Vec<u8> {
+    let trace_id = hex::decode(trace_id_hex).unwrap_or_else(|_| vec![0; 16]);
+    let span_id = hex::decode(span_id_hex).unwrap_or_else(|_| vec![0; 8]);
+    // Span
+    let mut span = Vec::new();
+    span.extend(pb_len(1, &trace_id)); // trace_id
+    span.extend(pb_len(2, &span_id));   // span_id
+    span.extend(pb_str(5, "sdk.chat")); // name
+    span.extend(pb_varint_field(6, 3)); // kind = CLIENT
+    span.extend(pb_fixed64(7, 1_000_000)); // start
+    span.extend(pb_fixed64(8, 5_000_000)); // end
+    // attributes
+    for kv in [
+        pb_kv_string("gen_ai.system", "openai"),
+        pb_kv_string("gen_ai.request.model", model),
+        pb_kv_int("gen_ai.usage.input_tokens", 120),
+        pb_kv_int("gen_ai.usage.output_tokens", 30),
+        pb_kv_double("gen_ai.usage.cost", 0.0042),
+    ] { span.extend(pb_len(9, &kv)); }
+    // status code=1 OK
+    let status = pb_varint_field(3, 1);
+    span.extend(pb_len(15, &status));
+
+    // ScopeSpans { spans=2 }
+    let scope_spans = pb_len(2, &span);
+    // Resource { attributes: service.name }
+    let mut resource = Vec::new();
+    resource.extend(pb_len(1, &pb_kv_string("service.name", "real-otel-sdk-probe")));
+    // ResourceSpans { resource=1, scope_spans=2 }
+    let mut rs = Vec::new();
+    rs.extend(pb_len(1, &resource));
+    rs.extend(pb_len(2, &scope_spans));
+    // ExportTraceServiceRequest { resource_spans=1 }
+    pb_len(1, &rs)
+}
+
 /// Turn observability on for the project with the given flags, returning
 /// the settings id and a fresh ingest key.
 async fn enable(

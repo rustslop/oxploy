@@ -272,12 +272,18 @@ pub(crate) fn attrs_value(attrs: &obs::Attrs) -> Value {
 }
 
 fn span_view(row: &otel_span::Model) -> Value {
+    let genai = obs::genai_info(&obs::attrs_from_value(&row.attributes));
     json!({
         "id": row.id, "trace_id": row.trace_id, "span_id": row.span_id,
         "parent_span_id": row.parent_span_id, "name": row.name, "kind": row.kind,
         "service_name": row.service_name, "start_unix_nano": row.start_unix_nano,
         "end_unix_nano": row.end_unix_nano, "duration_ns": row.duration_ns,
         "status_code": row.status_code, "is_genai": row.is_genai,
+        "genai_model": genai.as_ref().and_then(|g| g.model.clone()),
+        "genai_input_tokens": genai.as_ref().and_then(|g| g.input_tokens),
+        "genai_output_tokens": genai.as_ref().and_then(|g| g.output_tokens),
+        "genai_total_tokens": genai.as_ref().and_then(|g| g.total_tokens),
+        "genai_cost": genai.as_ref().and_then(|g| g.cost),
         "attributes": row.attributes, "ingested_at": ts(row.ingested_at),
     })
 }
@@ -501,6 +507,10 @@ pub async fn traces(
         .map(|(trace_id, members)| {
             let root = members.iter().min_by_key(|s| s.start_unix_nano);
             let end = members.iter().map(|s| s.end_unix_nano).max().unwrap_or(0);
+            let genai = members.iter().find_map(|s| {
+                if !s.is_genai { return None; }
+                obs::genai_info(&obs::attrs_from_value(&s.attributes))
+            });
             json!({
                 "trace_id": trace_id,
                 "span_count": members.len(),
@@ -509,6 +519,11 @@ pub async fn traces(
                 "duration_ns": root.map_or(0, |s| end.saturating_sub(s.start_unix_nano)),
                 "has_error": members.iter().any(|s| s.status_code == 2),
                 "has_genai": members.iter().any(|s| s.is_genai),
+                "genai_model": genai.as_ref().and_then(|g| g.model.clone()),
+                "genai_input_tokens": genai.as_ref().and_then(|g| g.input_tokens),
+                "genai_output_tokens": genai.as_ref().and_then(|g| g.output_tokens),
+                "genai_total_tokens": genai.as_ref().and_then(|g| g.total_tokens),
+                "genai_cost": genai.as_ref().and_then(|g| g.cost),
                 "start_unix_nano": root.map_or(0, |s| s.start_unix_nano),
             })
         })

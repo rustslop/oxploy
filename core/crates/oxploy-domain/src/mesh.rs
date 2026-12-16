@@ -68,7 +68,9 @@ pub const TRANSPORT_PROTOCOL_VERSION: u16 = 1;
 /// Docker chunk cannot grow without bound.
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
-/// One frame on the outbound agent connection. Panel-to-agent frames carry a
+/// One frame on the outbound agent connection.
+///
+/// Panel-to-agent frames carry a
 /// request id; agent-to-panel answers carry the same id. Docker byte streams
 /// ride in DockerData frames keyed by a session id, multiplexed over the same
 /// connection as exec and file operations.
@@ -339,21 +341,24 @@ impl MeshPeer {
     }
 }
 
-/// Render one WireGuard peer snippet. Kept free of private keys by design:
+/// Render one WireGuard peer snippet.
+///
+/// Kept free of private keys by design:
 /// the private key is generated on the server and never leaves it (the
 /// snippet is written to the server, which assembles its own config).
 #[must_use]
 pub fn render_peer_snippet(peer: &MeshPeer, listen_port: u16) -> String {
+    use std::fmt::Write as _;
     let mut out = String::from("[Peer]\n");
-    out.push_str(&format!("PublicKey = {}\n", peer.public_key.trim()));
-    out.push_str(&format!("AllowedIPs = {}\n", peer.allowed_ips()));
+    let _ = write!(out, "PublicKey = {}\n", peer.public_key.trim());
+    let _ = write!(out, "AllowedIPs = {}\n", peer.allowed_ips());
     if let Some(endpoint) = peer.endpoint.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
         let endpoint = if endpoint.contains(':') {
             endpoint.to_owned()
         } else {
             format!("{endpoint}:{listen_port}")
         };
-        out.push_str(&format!("Endpoint = {endpoint}\n"));
+        let _ = write!(out, "Endpoint = {endpoint}\n");
     } else {
         // A node with no reachable endpoint keeps the tunnel up by dialing
         // its peers; without keepalive the NAT mapping dies in silence.
@@ -469,8 +474,9 @@ pub fn hosts_entry(service: &str, ip: Ipv4Addr) -> String {
     format!("{ip} {}\n", service_logical_name(service))
 }
 
-/// The environment variable a deploy injects for a dependency service, and
-/// its value: the logical name, never a node address, so a service keeps
+/// The environment variable a deploy injects for a dependency service.
+///
+/// Its value is the logical name, never a node address, so a service keeps
 /// working when it moves nodes. DB_HOST for a service called db.
 #[must_use]
 pub fn service_env_var(service: &str) -> String {
@@ -560,8 +566,9 @@ impl FederationGrant {
     }
 }
 
-/// How old cached peer data may be before the combined view marks it stale,
-/// in seconds. Five minutes: a sync runs on demand and on a schedule, and
+/// How old cached peer data may be before it is marked stale, in seconds.
+///
+/// Five minutes: a sync runs on demand and on a schedule, and
 /// older than this the panel says so instead of showing old data as fresh.
 pub const FEDERATION_STALE_SECS: i64 = 300;
 
@@ -577,8 +584,9 @@ pub fn peer_is_stale(last_sync_at: Option<i64>, now: i64, stale_after_secs: i64)
 /// The stored value of a promotion bundle version.
 pub const PROMOTION_BUNDLE_VERSION: u16 = 1;
 
-/// A signed bundle that exports one server of a managed node for import into
-/// a new panel (MSH-010). The payload is the server configuration with every
+/// A signed bundle that exports one server for import into a new panel (MSH-010).
+///
+/// The payload is the server configuration with every
 /// secret removed by the exporter; the signature is HMAC-SHA256 over the
 /// canonical payload bytes with the exporting panel's key, so a tampered
 /// bundle is refused at import instead of silently trusted.
@@ -592,7 +600,9 @@ pub struct PromotionBundle {
     pub signature: String,
 }
 
-/// Canonical bytes of a bundle payload: the compact JSON of the value, keys
+/// Canonical bytes of a bundle payload.
+///
+/// The compact JSON of the value, keys
 /// in the order serde_json keeps them (sorted for objects parsed into a
 /// BTreeMap-backed Value on import; the exporter signs what it serializes).
 #[must_use]
@@ -669,7 +679,9 @@ pub struct PlacementAssignment {
     pub replicas: i32,
 }
 
-/// Plan replica placement over the chosen nodes: healthy nodes only, richest
+/// Plan replica placement over the chosen nodes.
+///
+/// Healthy nodes only, richest
 /// weight first, round-robin, respecting capacity. Unhealthy or full nodes
 /// get nothing, and the plan says how many replicas could not be placed by
 /// simply summing to less than desired -- the caller refuses a short plan
@@ -737,8 +749,9 @@ pub struct ReplicaEndpoint {
     pub weight: i32,
 }
 
-/// Pick the next healthy endpoint by weighted round-robin over the healthy
-/// ones. cursor is the caller's rotation counter; unhealthy replicas are
+/// Pick the next healthy endpoint by weighted round-robin.
+///
+/// Only healthy replicas are picked. cursor is the caller's rotation counter; unhealthy replicas are
 /// skipped entirely, which is what sends all traffic to the survivor when a
 /// node stops (the acceptance line of P21.S04).
 #[must_use]
@@ -848,21 +861,20 @@ pub fn netpol_rule_matches(rule: &NetpolRule, flow: &NetpolFlow) -> bool {
     if protocol != "any" && !protocol.is_empty() && protocol != flow.protocol.to_ascii_lowercase() {
         return false;
     }
-    if let Some(port) = rule.port {
-        if port != flow.port {
-            return false;
-        }
+    if let Some(port) = rule.port
+        && port != flow.port
+    {
+        return false;
     }
-    if let Some(source) = rule.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if !address_matches(source, &flow.source) {
-            return false;
-        }
+    if let Some(source) = rule.source.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && !address_matches(source, &flow.source)
+    {
+        return false;
     }
     if let Some(destination) = rule.destination.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && !address_matches(destination, &flow.destination)
     {
-        if !address_matches(destination, &flow.destination) {
-            return false;
-        }
+        return false;
     }
     true
 }
@@ -894,7 +906,9 @@ pub fn address_matches(rule_address: &str, flow_address: &str) -> bool {
     }
 }
 
-/// Decide a flow against a service's rules. Deny rules win over allow rules
+/// Decide a flow against a service's rules.
+///
+/// Deny rules win over allow rules
 /// (a block is explicit), the first matching rule of the winning kind
 /// decides; with no matching rule the default applies: deny when the
 /// service has any rules at all (a policy that exists means default-deny
@@ -961,10 +975,10 @@ pub fn validate_netpol_rule(rule: &NetpolRule) -> Result<(), String> {
         return Err(format!("protocol must be tcp, udp or any: {:?}", rule.protocol));
     }
     for (field, address) in [("source", &rule.source), ("destination", &rule.destination)] {
-        if let Some(address) = address.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
-            if !is_valid_rule_address(address) {
-                return Err(format!("{field} must be an IPv4 address or CIDR: {address:?}"));
-            }
+        if let Some(address) = address.as_deref().map(str::trim).filter(|a| !a.is_empty())
+            && !is_valid_rule_address(address)
+        {
+            return Err(format!("{field} must be an IPv4 address or CIDR: {address:?}"));
         }
     }
     Ok(())
@@ -1028,11 +1042,12 @@ pub fn activator_admit(is_awake: bool, waiting: usize, max_waiting: usize) -> Ac
     ActivatorAdmission::Hold
 }
 
-/// Whether a response may be put in the edge cache: a GET that answered
+/// Whether a response may be put in the edge cache.
+///
+/// A GET that answered
 /// 200, is not marked no-store, and either carries a max-age or is a static
 /// asset by path extension. The cache is deliberately small and honest:
 /// only what this says is ever served from it.
-#[must_use]
 pub fn is_cacheable(method: &str, status: u16, cache_control: Option<&str>, path: &str) -> bool {
     if !method.eq_ignore_ascii_case("get") || status != 200 {
         return false;
@@ -1053,17 +1068,19 @@ pub fn is_cacheable(method: &str, status: u16, cache_control: Option<&str>, path
     .any(|ext| clean.ends_with(ext))
 }
 
-/// How long a cached entry may be served, in seconds: its max-age where the
+/// How long a cached entry may be served, in seconds.
+///
+/// Its max-age where the
 /// origin gave one, else the static default of an hour.
 #[must_use]
 pub fn cache_ttl_secs(cache_control: Option<&str>) -> i64 {
     if let Some(control) = cache_control {
         for part in control.split(',') {
             let part = part.trim().to_ascii_lowercase();
-            if let Some(raw) = part.strip_prefix("max-age=") {
-                if let Ok(value) = raw.trim().trim_matches('"').parse::<i64>() {
-                    return value.max(0);
-                }
+            if let Some(raw) = part.strip_prefix("max-age=")
+                && let Ok(value) = raw.trim().trim_matches('"').parse::<i64>()
+            {
+                return value.max(0);
             }
         }
     }

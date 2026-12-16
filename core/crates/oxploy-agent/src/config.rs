@@ -196,6 +196,15 @@ impl Config {
             number_of("OXPLOY_AGENT_BUFFER_MAX_MB", set("OXPLOY_AGENT_BUFFER_MAX_MB"), 1..=16_384)?
                 .unwrap_or(DEFAULT_BUFFER_MIB);
 
+        let connect_url = set("OXPLOY_AGENT_CONNECT_URL").unwrap_or_else(|| {
+            let ws_scheme = if panel_url.starts_with("https://") { "wss" } else { "ws" };
+            let base = panel_url
+                .strip_prefix("https://")
+                .or_else(|| panel_url.strip_prefix("http://"))
+                .unwrap_or(&panel_url);
+            format!("{ws_scheme}://{base}/api/v1/agent-transport/connect?server_id={server_id}")
+        });
+
         Ok(Self {
             push_url: format!("{panel_url}/api/v1/agent/servers/{server_id}/metrics"),
             panel_url,
@@ -209,14 +218,7 @@ impl Config {
             ca_file: set("OXPLOY_AGENT_CA_FILE").map(PathBuf::from),
             transport_enabled: set("OXPLOY_AGENT_TRANSPORT")
                 .is_some_and(|v| v.eq_ignore_ascii_case("agent")),
-            connect_url: set("OXPLOY_AGENT_CONNECT_URL").unwrap_or_else(|| {
-                let ws_scheme = if panel_url.starts_with("https://") { "wss" } else { "ws" };
-                let base = panel_url
-                    .strip_prefix("https://")
-                    .or_else(|| panel_url.strip_prefix("http://"))
-                    .unwrap_or(&panel_url);
-                format!("{ws_scheme}://{base}/api/v1/agent-transport/connect?server_id={server_id}")
-            }),
+            connect_url,
             docker_socket: set("OXPLOY_AGENT_DOCKER_SOCKET")
                 .map_or_else(|| PathBuf::from("/var/run/docker.sock"), PathBuf::from),
         })

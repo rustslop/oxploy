@@ -33,8 +33,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 "database-clusters",
                 json!({
                     "name": "main-pg",
-                    "postgres_id": primary,
-                    "primary_database_id": primary,
+                    "postgres_id": primary.clone(),
+                    "primary_database_id": primary.clone(),
                     "replica_database_ids": [replica.clone()],
                     "failover_mode": "manual",
                 }),

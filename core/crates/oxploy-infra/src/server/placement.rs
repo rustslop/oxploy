@@ -15,6 +15,7 @@ use tracing::instrument;
 use crate::error::InfraError;
 use crate::process::ProcessExecutor;
 use crate::server::ServerContext;
+use crate::server::context::FileApi;
 
 /// Container name of replica index of an application service.
 #[must_use]

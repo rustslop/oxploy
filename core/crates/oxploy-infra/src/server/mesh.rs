@@ -20,6 +20,7 @@ use tracing::instrument;
 use crate::error::InfraError;
 use crate::process::ProcessExecutor;
 use crate::server::ServerContext;
+use crate::server::context::FileApi;
 
 /// Directory of every mesh file on a server.
 pub const WIREGUARD_DIR: &str = "/etc/wireguard";

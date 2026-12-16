@@ -19,6 +19,10 @@ use crate::server::ServerContext;
 /// PGDATA of the official Postgres image every managed database runs from.
 pub const PGDATA: &str = "/var/lib/postgresql/data";
 
+fn exec_text(result: &crate::docker::ExecResult) -> String {
+    format!("{}{}", result.stdout, result.stderr).trim().to_owned()
+}
+
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -74,10 +78,10 @@ async fn psql(ctx: &ServerContext, container_id: &str, sql: &str) -> Result<Stri
         return Err(InfraError::OperationFailed(format!(
             "psql failed in the Postgres container (exit {}): {}",
             result.exit_code,
-            result.output.trim()
+            exec_text(&result)
         )));
     }
-    Ok(result.output.trim().to_owned())
+    Ok(result.stdout.trim().to_owned())
 }
 
 /// Whether the container runs and its Postgres server answers.
@@ -190,7 +194,7 @@ pub async fn setup_replica(
         return Err(InfraError::OperationFailed(format!(
             "pg_basebackup from {primary_host} failed (exit {}): {}",
             result.exit_code,
-            result.output.trim()
+            exec_text(&result)
         )));
     }
     let start = ctx.executor().exec(&format!("docker restart {}", shell_quote(container))).await;
@@ -280,7 +284,7 @@ pub async fn rejoin_as_replica(
             "pg_rewind against {new_primary_host} failed (exit {}): {}. The old primary \
              stays fenced; rebuild it as a fresh replica instead of rejoining it",
             result.exit_code,
-            result.output.trim()
+            exec_text(&result)
         )));
     }
     let configure = format!(
@@ -294,7 +298,7 @@ pub async fn rejoin_as_replica(
         return Err(InfraError::OperationFailed(format!(
             "the rejoined replica could not be configured (exit {}): {}",
             result.exit_code,
-            result.output.trim()
+            exec_text(&result)
         )));
     }
     let start = ctx.executor().exec(&format!("docker restart {}", shell_quote(container))).await?;

@@ -4,6 +4,10 @@
 
 pub mod acme;
 pub mod app_health;
+pub mod automation;
+pub mod automation_config;
+pub mod automation_schedule;
+pub mod automation_sync;
 pub mod backup;
 pub mod backup_safety;
 pub mod build;

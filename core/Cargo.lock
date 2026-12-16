@@ -4794,6 +4794,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-cron-scheduler",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "ulid",

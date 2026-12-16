@@ -190,6 +190,24 @@ impl JobScheduler {
             Err(e) => warn!(error = %e, "failed to register scheduled backups"),
         }
 
+        // Automation schedules (P20.S03): one every-minute tick fires what
+        // is due (each schedule's own timezone decides), and the runs
+        // missed while the panel was off are told of, not replayed.
+        match self.register_automation_tick_cron().await {
+            Ok(()) => info!("registered automation schedule tick"),
+            Err(e) => warn!(error = %e, "failed to register automation schedule tick"),
+        }
+        match crate::automation_schedule::catch_up(&self.db, Utc::now()).await {
+            Ok(missed) if !missed.is_empty() => {
+                warn!(
+                    missed = missed.len(),
+                    "automation schedules missed runs while the panel was off; told of, not replayed"
+                );
+            }
+            Ok(_) => {}
+            Err(e) => warn!(error = %e, "automation schedule catch-up failed"),
+        }
+
         // Volume backups (P08.S08): their rows carry their own cron too.
         match self.register_volume_backup_crons_inner().await {
             Ok(n) => info!(volume_backup_crons = n, "registered scheduled volume backups"),
@@ -292,6 +310,33 @@ impl JobScheduler {
         }
 
         Ok(count)
+    }
+
+    /// Register the every-minute tick that fires due automation schedules
+    /// (P20.S03). The tick reads the schedules from the database each time,
+    /// so creating, updating or deleting one needs no live re-registration:
+    /// due-ness is computed in the schedule's own timezone by
+    /// [`crate::automation_schedule::tick`].
+    #[instrument(skip(self))]
+    pub async fn register_automation_tick_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+        let data_dir = self.data_dir.clone();
+        let job = Job::new_async("0 * * * * *", move |_uuid, _l| {
+            let db = db.clone();
+            let data_dir = data_dir.clone();
+            Box::pin(async move {
+                if let Err(e) = crate::automation_schedule::tick(&db, &data_dir, Utc::now()).await {
+                    warn!(error = %e, "the automation schedule tick failed");
+                }
+            })
+        })
+        .map_err(|e| {
+            JobError::Other(format!("failed to build automation schedule tick cron: {e}"))
+        })?;
+        self.inner.add(job).await.map_err(|e| {
+            JobError::Other(format!("failed to add automation schedule tick cron: {e}"))
+        })?;
+        Ok(())
     }
 
     /// Register the permissions sync of the GitHub Apps, on

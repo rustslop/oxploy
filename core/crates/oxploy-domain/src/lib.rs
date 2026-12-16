@@ -52,6 +52,7 @@
 
 pub mod access_gate;
 pub mod agent;
+pub mod automation;
 pub mod build_options;
 pub mod build_preset;
 pub mod build_resource;

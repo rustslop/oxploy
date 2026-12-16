@@ -2201,7 +2201,7 @@ mod tests {
     /// recreates the same (non-secret) resources, and no secret value
     /// appears in any export.
     #[tokio::test]
-    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    #[allow(clippy::unwrap_used, clippy::expect_used, clippy::large_futures)]
     async fn toml_roundtrip_export_import_recreates_resources_without_secrets() {
         if oxploy_test_support::skip_without_database().await {
             return;
@@ -2318,7 +2318,7 @@ mod tests {
     /// deletes; applying it makes a second diff empty; a resource not
     /// in the file survives while deletes are off.
     #[tokio::test]
-    #[allow(clippy::unwrap_used, clippy::expect_used)]
+    #[allow(clippy::unwrap_used, clippy::expect_used, clippy::large_futures)]
     async fn sync_diff_apply_then_empty_and_survivor() {
         if oxploy_test_support::skip_without_database().await {
             return;

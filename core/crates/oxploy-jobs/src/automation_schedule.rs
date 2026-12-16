@@ -228,6 +228,7 @@ pub async fn catch_up(db: &DatabaseConnection, now: DateTime<Utc>) -> JobResult<
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
     use chrono::TimeZone;

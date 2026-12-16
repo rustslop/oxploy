@@ -47,6 +47,7 @@ chrono = { workspace = true }
 chrono-tz = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
+uuid = { workspace = true }
 url = { workspace = true }
 tempfile = { workspace = true }
 # The OpenAPI document, built from the annotations on the handlers (P16.S01).

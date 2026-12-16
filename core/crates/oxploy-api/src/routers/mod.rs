@@ -8,6 +8,10 @@ pub mod admin;
 pub mod adopt;
 pub mod agent;
 pub mod ai;
+pub mod ai_agents;
+pub mod ai_assistant;
+pub mod ai_gateway;
+pub mod sandboxes;
 pub mod api_key;
 pub mod app_health;
 pub mod application;
@@ -1565,6 +1569,33 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/admin/users/{id}/force-password-reset", post(admin::force_password_reset))
         .route("/admin/users/{id}/impersonate", post(admin::impersonate_user))
         .route("/admin/impersonation/stop", post(admin::stop_impersonation))
+        // AI gateway (P26 AIX-001)
+        .route("/projects/{id}/ai-gateway/providers", get(ai_gateway::list_providers).post(ai_gateway::create_provider))
+        .route("/projects/{id}/ai-gateway/providers/{provider_id}", delete(ai_gateway::delete_provider))
+        .route("/projects/{id}/ai-gateway/keys", get(ai_gateway::list_keys).post(ai_gateway::create_key))
+        .route("/projects/{id}/ai-gateway/keys/{key_id}", delete(ai_gateway::delete_key))
+        .route("/projects/{id}/ai-gateway/keys/{key_id}/usage", get(ai_gateway::key_usage))
+        .route("/ai-gateway/v1/chat/completions", post(ai_gateway::v1_chat_completions))
+        .route("/ai-gateway/v1/embeddings", post(ai_gateway::v1_embeddings))
+        .route("/ai-gateway/v1/responses", post(ai_gateway::v1_responses))
+        // AI assistant / agents (P26 AIX-002/003/007/008/009)
+        .route("/projects/{id}/ai-assistant/chat", post(ai_assistant::chat))
+        .route("/projects/{id}/ai-assistant/actions", get(ai_assistant::list_actions))
+        .route("/projects/{id}/ai-assistant/actions/{action_id}/approve", post(ai_assistant::approve_action))
+        .route("/projects/{id}/ai-assistant/actions/{action_id}/reject", post(ai_assistant::reject_action))
+        .route("/projects/{id}/ai-assistant/skills", get(ai_assistant::list_skills).put(ai_assistant::upsert_skill))
+        .route("/projects/{id}/ai-assistant/setup", get(ai_assistant::setup_info))
+        .route("/projects/{id}/ai-agents/workflows", get(ai_agents::list_workflows).post(ai_agents::create_workflow))
+        .route("/projects/{id}/ai-agents/workflows/{workflow_id}/runs", get(ai_agents::list_runs).post(ai_agents::run_workflow))
+        .route("/projects/{id}/ai-agents/runs/{run_id}", get(ai_agents::get_run))
+        .route("/projects/{id}/ai-agents/mcp-servers", get(ai_agents::list_mcp_servers).post(ai_agents::create_mcp_server))
+        // Sandboxes (P26 AIX-004/005/006)
+        .route("/projects/{id}/sandboxes", get(sandboxes::list_sandboxes).post(sandboxes::create_sandbox))
+        .route("/projects/{id}/sandboxes/{sandbox_id}", get(sandboxes::get_sandbox))
+        .route("/projects/{id}/sandboxes/{sandbox_id}/exec", post(sandboxes::exec_sandbox))
+        .route("/projects/{id}/sandboxes/{sandbox_id}/stop", post(sandboxes::stop_sandbox))
+        .route("/projects/{id}/sandboxes/{sandbox_id}/preview", post(sandboxes::create_preview))
+        .route("/sandbox-preview/{preview_id}/{token}", get(sandboxes::access_preview))
         // AI
         .route("/ai", get(ai::list_ai).post(ai::create_ai))
         .route("/ai/{id}", get(ai::get_ai).patch(ai::update_ai).delete(ai::delete_ai))

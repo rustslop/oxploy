@@ -74,7 +74,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         let configured = api
             .put(
-                &format!("/applications/{app_id}/scale-to-zero"),
+                &format!("applications/{app_id}/scale-to-zero"),
                 json!({
                     "enabled": true, "idle_timeout_secs": 600, "origin_port": 18080,
                     "edge_cache_enabled": true, "cache_max_bytes": 1048576,
@@ -85,7 +85,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("the edge cache is configured", &configured.code(), &200);
 
         env.section("A static asset is cached at the edge");
-        let first = api.get(&format!("/activator/{app_id}/note.txt")).await?;
+        let first = api.get(&format!("activator/{app_id}/note.txt")).await?;
         env.is(
             "the origin answers the first request",
             first.code() == 200 && first.body.contains("Hostname:"),
@@ -99,7 +99,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .stop_container(&origin_id, Some(stop_options))
             .await
             .map_err(|e| Failure::new(format!("the origin could not be stopped: {e}")))?;
-        let cached = api.get(&format!("/activator/{app_id}/note.txt")).await?;
+        let cached = api.get(&format!("activator/{app_id}/note.txt")).await?;
         env.is(
             "the cached asset is served with the origin down",
             cached.code() == 200 && cached.body.contains("Hostname:"),

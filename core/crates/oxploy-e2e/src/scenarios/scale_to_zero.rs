@@ -74,7 +74,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         let configured = api
             .put(
-                &format!("/applications/{app_id}/scale-to-zero"),
+                &format!("applications/{app_id}/scale-to-zero"),
                 json!({
                     "enabled": true, "idle_timeout_secs": 2, "max_waiting": 4,
                     "wake_timeout_secs": 20, "origin_port": 18080
@@ -101,7 +101,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         env.section("The first request wakes and is answered");
-        let first = api.get(&format!("/activator/{app_id}/")).await?;
+        let first = api.get(&format!("activator/{app_id}/")).await?;
         env.is(
             "the first request through the activator is answered",
             first.code() == 200 && first.body.contains("Hostname:"),
@@ -112,7 +112,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let stopped = env
             .wait_for(30, Duration::from_secs(1), || async {
                 match api
-                    .post(&format!("/applications/{app_id}/scale-to-zero/tick"), json!({}))
+                    .post(&format!("applications/{app_id}/scale-to-zero/tick"), json!({}))
                     .await
                 {
                     Ok(answer) => body_of(&answer.body)["stopped"] == Value::Bool(true),
@@ -123,7 +123,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the idle tick stops the app", stopped, || "it never went idle".to_owned());
 
         env.section("The next request wakes it");
-        let woken = api.get(&format!("/activator/{app_id}/")).await?;
+        let woken = api.get(&format!("activator/{app_id}/")).await?;
         env.is(
             "the request after sleep succeeds after the wake",
             woken.code() == 200 && woken.body.contains("Hostname:"),

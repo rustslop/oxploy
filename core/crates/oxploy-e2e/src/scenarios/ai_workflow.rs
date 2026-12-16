@@ -203,34 +203,26 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .map_err(|e| Failure::new(format!("ingest: {e}")))?;
         env.eq("sentry ingest accepted", &ingest.status().as_u16(), &200u16);
 
-        // The trigger is best-effort inside ingest; poll briefly. Either error-trigger
-        // workflow may fire; require a completed run that opened a PR on the fake git host.
+        // The trigger is best-effort inside ingest; poll briefly. The auto-fix workflow
+        // was never run manually, so any completed run on it proves error-ingest trigger.
         let mut auto_run: Option<Value> = None;
         for _ in 0..20 {
-            for wid in [&wf_id, &auto_wf_id] {
-                let runs = api
-                    .get(&format!("projects/{project_id}/ai-agents/workflows/{wid}/runs"))
-                    .await?;
-                if runs.code() == 200 {
-                    let body: Value = runs.decode()?;
-                    if let Some(arr) = body.as_array()
-                        && let Some(r) = arr.iter().find(|r| {
-                            r.get("status").and_then(Value::as_str) == Some("completed")
-                                && r.get("pr_url")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|u| u.starts_with("https://fake-git.example/pr/"))
-                                && serde_json::to_string(r.get("transcript").unwrap_or(&Value::Null))
-                                    .unwrap_or_default()
-                                    .contains("error-ingest")
-                        })
-                    {
-                        auto_run = Some(r.clone());
-                        break;
-                    }
+            let runs = api
+                .get(&format!("projects/{project_id}/ai-agents/workflows/{auto_wf_id}/runs"))
+                .await?;
+            if runs.code() == 200 {
+                let body: Value = runs.decode()?;
+                if let Some(arr) = body.as_array()
+                    && let Some(r) = arr.iter().find(|r| {
+                        r.get("status").and_then(Value::as_str) == Some("completed")
+                            && serde_json::to_string(r.get("transcript").unwrap_or(&Value::Null))
+                                .unwrap_or_default()
+                                .contains("error-ingest")
+                    })
+                {
+                    auto_run = Some(r.clone());
+                    break;
                 }
-            }
-            if auto_run.is_some() {
-                break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }

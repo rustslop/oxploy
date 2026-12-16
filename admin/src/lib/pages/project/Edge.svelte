@@ -79,7 +79,7 @@
 				rules.refetch();
 			},
 			onError: (error) => {
-				formError = error instanceof Error ? error.message : "The rule was refused";
+				formError = error || "The rule was refused";
 			},
 		},
 	);
@@ -98,7 +98,7 @@
 				dryResult = JSON.stringify(data, null, 2);
 			},
 			onError: (error) => {
-				dryResult = error instanceof Error ? error.message : "The dry run failed";
+				dryResult = error || "The dry run failed";
 			},
 		},
 	);
@@ -240,7 +240,7 @@
 				deliveryText = `${data.check_status}: ${data.check_detail}`;
 			},
 			onError: (error) => {
-				deliveryText = error instanceof Error ? error.message : "The delivery was refused";
+				deliveryText = error || "The delivery was refused";
 			},
 		},
 	);

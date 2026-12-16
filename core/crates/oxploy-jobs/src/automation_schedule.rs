@@ -278,8 +278,7 @@ mod tests {
     /// due instant, not before, and not twice for the same run.
     #[test]
     fn schedule_due_at_controlled_instant() {
-        let at =
-            |h: u32, m: u32, s: u32| Utc.with_ymd_and_hms(2026, 12, 16, h, m, s).expect("instant");
+        let at = |h: u32, m: u32, s: u32| Utc.with_ymd_and_hms(2026, 12, 16, h, m, s).unwrap();
         let schedule = schedule_at("0 3 * * *", None);
         assert!(!is_due(&schedule, at(2, 59, 0)), "03:00 daily is not due at 02:59");
         assert!(is_due(&schedule, at(3, 0, 0)), "due at 03:00");
@@ -289,19 +288,19 @@ mod tests {
         let fired = schedule_at("0 3 * * *", Some(at(3, 0, 0)));
         assert!(!is_due(&fired, at(3, 0, 30)));
         // The next day's run is due again.
-        let next_day = Utc.with_ymd_and_hms(2026, 12, 17, 3, 0, 0).expect("instant");
+        let next_day = Utc.with_ymd_and_hms(2026, 12, 17, 3, 0, 0).unwrap();
         assert!(is_due(&fired, next_day));
 
         // Six hours late is missed, not due (P02.S07: told, not replayed).
         assert!(!is_due(&schedule, at(9, 0, 0)));
 
         let next = next_run(&schedule, at(3, 0, 0)).expect("next run");
-        assert_eq!(next, Utc.with_ymd_and_hms(2026, 12, 17, 3, 0, 0).expect("instant"));
+        assert_eq!(next, Utc.with_ymd_and_hms(2026, 12, 17, 3, 0, 0).unwrap());
     }
 
     /// Database half of the acceptance: `tick` at a controlled instant
     /// queues the target exactly once.
-    #[test]
+    #[tokio::test]
     #[allow(clippy::unwrap_used, clippy::expect_used)]
     async fn schedule_english_tick_fires_once_at_due_instant() {
         use oxploy_infra::db::entities::automation_procedure;
@@ -344,11 +343,11 @@ mod tests {
         .await
         .expect("seed schedule");
 
-        let before = Utc.with_ymd_and_hms(2026, 12, 16, 2, 59, 0).expect("instant");
+        let before = Utc.with_ymd_and_hms(2026, 12, 16, 2, 59, 0).unwrap();
         let fired = tick(&db, "/tmp", before).await.expect("tick before");
         assert!(fired.is_empty(), "nothing fires before 03:00");
 
-        let due = Utc.with_ymd_and_hms(2026, 12, 16, 3, 0, 0).expect("instant");
+        let due = Utc.with_ymd_and_hms(2026, 12, 16, 3, 0, 0).unwrap();
         let fired = tick(&db, "/tmp", due).await.expect("tick at due");
         assert_eq!(fired, vec![schedule_id.to_owned()], "fires at 03:00");
 
@@ -356,7 +355,7 @@ mod tests {
         assert!(again.is_empty(), "the same run does not fire twice");
 
         let jobs =
-            crate::queue::list_jobs(&db, &crate::queue::JobFilter::default()).await.expect("jobs");
+            crate::queue::list_jobs(&db, crate::queue::JobFilter::default()).await.expect("jobs");
         assert_eq!(jobs.len(), 1, "one procedure job was queued");
     }
 }

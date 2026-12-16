@@ -197,9 +197,7 @@ pub fn slugify(name: &str) -> String {
 struct Lineage {
     organization_id: String,
     organization_name: String,
-    project_id: String,
     project_name: String,
-    environment_id: String,
     environment_name: String,
 }
 
@@ -220,9 +218,7 @@ async fn lineage(db: &DatabaseConnection, environment_id: &str) -> Result<Option
         organization_name: org.slug.clone().filter(|s| !s.is_empty()).unwrap_or(org.name.clone()),
         organization_id: org.id,
         project_name: project.name,
-        project_id: project.project_id,
         environment_name: env.name,
-        environment_id: env.environment_id,
     }))
 }
 
@@ -1278,6 +1274,9 @@ fn merge_env(existing: &Option<String>, desired: &str) -> String {
 // Apply (import / sync apply)
 // ---------------------------------------------------------------------------
 
+/// Apply a document: create what is missing and update what differs,
+/// in dependency order. Secret references never overwrite a stored
+/// secret; failures are collected per resource in the report.
 #[instrument(skip(db, doc, opts), fields(resources = doc.resources.len()))]
 pub async fn apply_document(
     db: &DatabaseConnection,

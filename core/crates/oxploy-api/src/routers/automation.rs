@@ -10,8 +10,6 @@
 
 #![allow(missing_docs)]
 
-use std::collections::HashMap;
-
 use axum::{
     Json,
     body::Bytes,
@@ -27,9 +25,7 @@ use oxploy_infra::db::entities::{
     automation_webhook, resource_sync,
 };
 use oxploy_infra::db::services::core::generate_id;
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set,
-};
+use sea_orm::{ActiveModelTrait, EntityTrait, PaginatorTrait, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use tracing::instrument;
@@ -2272,10 +2268,7 @@ mod tests {
             "application recreated: {report:?}"
         );
         let recreated = oxploy_infra::db::entities::application::Entity::find()
-            .filter(ColumnTrait::eq(
-                oxploy_infra::db::entities::application::Column::AppName,
-                "payments",
-            ))
+            .filter(oxploy_infra::db::entities::application::Column::AppName.eq("payments"))
             .one(&db2)
             .await
             .unwrap()

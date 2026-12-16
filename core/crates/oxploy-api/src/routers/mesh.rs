@@ -11,8 +11,8 @@ use std::net::Ipv4Addr;
 use axum::Json;
 use axum::extract::{Path, State};
 use oxploy_domain::mesh::{
-    MESH_LISTEN_PORT, MeshPeer, allocate_mesh_ip, is_mesh_ip, is_service_name,
-    is_valid_service_label, mesh_preflight, preflight_ok, service_logical_name,
+    MESH_LISTEN_PORT, MeshPeer, allocate_mesh_ip, is_mesh_ip, is_valid_service_label,
+    mesh_preflight, preflight_ok, service_logical_name,
 };
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::{application, server, wireguard_mesh};
@@ -480,7 +480,6 @@ pub async fn service_dns_apply(
         if !is_mesh_ip(ip) {
             return Err(refused("mesh_ip", format!("{ip} is not in the mesh pool (10.99.0.0/16)")));
         }
-        let _ = is_service_name(&entry.service, &service_logical_name(&entry.service));
         entries.push((entry.service.clone(), ip));
     }
     let ctx = state.resolve_server(Some(&server_row.server_id)).await?;

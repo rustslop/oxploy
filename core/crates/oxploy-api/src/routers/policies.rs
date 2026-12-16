@@ -31,7 +31,7 @@ use oxploy_infra::process::ProcessExecutor;
 use oxploy_infra::server::activator::{ActivatorRegistry, CacheEntry};
 use oxploy_infra::server::netpol;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tracing::instrument;
 
 use crate::error::ApiError;
@@ -824,7 +824,7 @@ pub async fn proxy_root(
     request: axum::extract::Request,
 ) -> Result<Response, ApiError> {
     let (parts, body) = request.into_parts();
-    let body = Bytes::from_request(body, &parts).await.unwrap_or_default();
+    let body = Bytes::from_request(body, &state).await.unwrap_or_default();
     proxy_inner(&state, &id, parts.method, "/", &parts.headers, body).await
 }
 
@@ -845,7 +845,7 @@ pub async fn proxy_path(
 ) -> Result<Response, ApiError> {
     let (parts, body) = request.into_parts();
     let query = parts.uri.query().map(str::to_owned);
-    let body = Bytes::from_request(body, &parts).await.unwrap_or_default();
+    let body = Bytes::from_request(body, &state).await.unwrap_or_default();
     let path_and_query = query.map_or_else(|| format!("/{path}"), |q| format!("/{path}?{q}"));
     proxy_inner(&state, &id, parts.method, &path_and_query, &parts.headers, body).await
 }

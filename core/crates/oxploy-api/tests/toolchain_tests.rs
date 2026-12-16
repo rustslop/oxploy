@@ -183,7 +183,13 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 // 581 (master 578 +3): the three P09 test binaries (managed_dns,
 // cloudflare_tunnel, proxy_switch) carry the identity suites' crate-root
 // allowance each, like every other API wire suite.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 581;
+// 615 on 2026-12-16 after P20 (automation): the new automation modules
+// carry `large_futures` allowances where a whole config document or a
+// sync is awaited in one future (the same allowance deploy.rs already
+// carries), the new entity files their `#![allow(missing_docs)]`, and
+// the new test modules their unwrap/expect allowances, like every
+// other suite.
+const ALLOW_ATTRIBUTE_BASELINE: usize = 615;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:
@@ -2018,7 +2024,7 @@ fn the_walk_reads_the_crate_root_and_a_test_module_the_tree_carries() {
     assert_eq!(
         read,
         vec![(
-            1629,
+            1633,
             ["clippy::unwrap_used", "clippy::expect_used", "clippy::items_after_statements"]
                 .map(str::to_string)
                 .to_vec()

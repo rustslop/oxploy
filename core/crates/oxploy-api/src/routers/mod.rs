@@ -1898,6 +1898,7 @@ fn build_mesh_public_routes(state: &AppState) -> Router<AppState> {
         .route("/federation/agent/snapshot", get(federation::agent_snapshot))
         .route("/federation/agent/{kind}/{id}/{action}", post(federation::agent_action))
         .route("/activator/{id}", axum::routing::any(policies::proxy_root))
+        .route("/activator/{id}/", axum::routing::any(policies::proxy_root))
         .route("/activator/{id}/{*path}", axum::routing::any(policies::proxy_path))
         .with_state(state.clone())
 }

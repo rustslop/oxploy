@@ -40,6 +40,18 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .map(|application| application.id),
         )?;
 
+        // Placement applies to the Standalone runtime; the harness node
+        // registers as Swarm, so restate it for this scenario's stack.
+        let restated = api
+            .send(
+                reqwest::Method::PATCH,
+                &format!("servers/{}", server.id),
+                Some(json!({ "runtime_target": "standalone" }).to_string()),
+                std::time::Duration::from_secs(30),
+            )
+            .await?;
+        env.eq("node B is restated as a Standalone server", &restated.code(), &200);
+
         env.section("Plan two replicas over chosen nodes");
         let plan = api
             .put(

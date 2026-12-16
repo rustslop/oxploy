@@ -511,7 +511,38 @@ async fn origin_of(
 ) -> Result<String, ApiError> {
     let port = config.origin_port;
     match app.server_id.as_deref() {
-        None => Ok(format!("127.0.0.1:{port}")),
+        None => {
+            // Local app: dial the running task container itself (a Swarm
+            // service publishes no host port; its task IP on the shared
+            // network is what answers). Falls back to loopback where no
+            // container is running right now.
+            if let Ok(ctx) = state.resolve_server(None).await {
+                let swarm_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
+                for candidate in [app.app_name.as_str(), swarm_name.as_str()] {
+                    if let Ok(Some(id)) =
+                        ctx.docker().find_running_container_by_name(candidate).await
+                    {
+                        if let Ok(info) = ctx.docker().inspect_container(&id).await {
+                            let ip = info
+                                .network_settings
+                                .as_ref()
+                                .and_then(|ns| ns.networks.as_ref())
+                                .and_then(|nets| {
+                                    nets.values().find_map(|n| {
+                                        n.ip_address.clone().filter(|s| !s.is_empty())
+                                    })
+                                });
+                            ctx.close().await;
+                            if let Some(ip) = ip {
+                                return Ok(format!("{ip}:{port}"));
+                            }
+                        }
+                    }
+                }
+                ctx.close().await;
+            }
+            Ok(format!("127.0.0.1:{port}"))
+        }
         Some(server_id) => {
             let server_row: server::Model = find_server_by_id(&state.db, server_id)
                 .await?
@@ -700,7 +731,7 @@ async fn proxy_inner(
     }
     let config = config_of(&row);
     let registry = ActivatorRegistry::shared();
-    let origin = origin_of(state, &app, &row).await?;
+    let mut origin = origin_of(state, &app, &row).await?;
 
     // Wake path: hold this request while the service wakes; a flood gets a
     // retryable 503 instead of a hang (the acceptance line of P21.S06).
@@ -725,8 +756,13 @@ async fn proxy_inner(
                 // lost to a panel restart must not strand the claim, and
                 // try_begin_wake is cleared by mark_awake/end_wake.
                 let woke = if registry.try_begin_wake(&app.application_id) {
-                    let woke =
-                        wake_app(state, &app).await.is_ok() && await_origin(&origin, timeout).await;
+                    let started = wake_app(state, &app).await.is_ok();
+                    // The woken task may sit at a new address: resolve again
+                    // before polling and proxying.
+                    if let Ok(fresh) = origin_of(state, &app, &row).await {
+                        origin = fresh;
+                    }
+                    let woke = started && await_origin(&origin, timeout).await;
                     if woke {
                         registry.mark_awake(&app.application_id, now());
                     } else {

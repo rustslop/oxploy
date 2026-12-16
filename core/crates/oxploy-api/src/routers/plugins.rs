@@ -709,6 +709,16 @@ pub struct CallbackMessage {
 }
 
 /// POST /plugins/callback/{name}/log
+#[utoipa::path(
+    post,
+    path = "/plugins/callback/{name}/log",
+    operation_id = "plugins_callback_log",
+    tag = "settings",
+    params(("name" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 async fn callback_log(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -723,6 +733,16 @@ async fn callback_log(
 }
 
 /// POST /plugins/callback/{name}/notify
+#[utoipa::path(
+    post,
+    path = "/plugins/callback/{name}/notify",
+    operation_id = "plugins_callback_notify",
+    tag = "settings",
+    params(("name" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 async fn callback_notify(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -737,6 +757,16 @@ async fn callback_notify(
 }
 
 /// GET /plugins/callback/{name}/config
+#[utoipa::path(
+    get,
+    path = "/plugins/callback/{name}/config",
+    operation_id = "plugins_callback_config",
+    tag = "settings",
+    params(("name" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 async fn callback_config(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -756,6 +786,16 @@ async fn callback_config(
 
 /// POST /plugins/callback/{name}/db: declared permissions exist here, but
 /// the database callback is not built in this build and says so.
+#[utoipa::path(
+    post,
+    path = "/plugins/callback/{name}/db",
+    operation_id = "plugins_callback_db",
+    tag = "settings",
+    params(("name" = String, Path)),
+    request_body = Object,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
 async fn callback_db(
     State(state): State<AppState>,
     headers: HeaderMap,

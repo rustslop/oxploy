@@ -520,7 +520,7 @@ izwG/CWOlALvw/Q3dLx+Dw==
     fn valid_access_jwt_verifies() {
         let jwks: serde_json::Value = serde_json::from_str(TEST_JWKS).expect("jwks parses");
         let now = chrono::Utc::now().timestamp();
-        let token = signed_token("my-audience", "ada@example.com", (now + 300) as u64);
+        let token = signed_token("my-audience", "ada@example.com", (now + 300).cast_unsigned());
         let user = cf_verify_with_jwks(&token, &jwks, "my-audience").expect("verifies");
         assert_eq!(user.email, "ada@example.com");
     }
@@ -528,7 +528,7 @@ izwG/CWOlALvw/Q3dLx+Dw==
     #[test]
     fn forged_and_wrong_audience_jwts_are_refused() {
         let jwks: serde_json::Value = serde_json::from_str(TEST_JWKS).expect("jwks parses");
-        let now = chrono::Utc::now().timestamp() as u64;
+        let now = chrono::Utc::now().timestamp().cast_unsigned();
         // Wrong audience.
         let wrong_aud = signed_token("someone-elses-app", "ada@example.com", now + 300);
         assert!(cf_verify_with_jwks(&wrong_aud, &jwks, "my-audience").is_err());

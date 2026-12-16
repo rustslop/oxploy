@@ -88,6 +88,7 @@ fn parse_scopes(raw: &[String], field: &str) -> Result<Vec<FederationScope>, Api
 }
 
 /// Write one audit row. A failure to audit a federation action is logged by
+///
 /// the returned error propagation at the call site where it matters; here
 /// it is best-effort so a full audit table never blocks a deploy readout.
 async fn audit(
@@ -278,6 +279,7 @@ pub async fn delete_peer(
 
 /// POST /federation/peers/{id}/sync: fetch the peer snapshot now and cache
 /// it. A peer that cannot be reached keeps its last snapshot, records the
+///
 /// error, and is marked stale by age.
 #[instrument(skip_all, fields(peer_id = %id))]
 #[utoipa::path(
@@ -789,6 +791,7 @@ pub struct PromoteBundleRequest {
 /// POST /servers/{id}/federation/promote-bundle: export this server,
 /// sanitized (no key material, no tokens), signed with this panel's key,
 /// for import into a new panel (MSH-010). The promoted server then runs on
+///
 /// its own panel with its apps pointed at it by the import.
 #[instrument(skip_all, fields(server_id = %id))]
 #[utoipa::path(

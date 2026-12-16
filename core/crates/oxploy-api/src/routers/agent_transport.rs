@@ -107,6 +107,7 @@ pub struct SetTransportRequest {
 }
 
 /// POST /servers/{id}/transport: choose how this panel reaches the server.
+///
 /// Switching to agent while its agent is not connected is allowed (the
 /// agent enrolls, then connects); operations fail loudly until it does.
 #[instrument(skip_all, fields(server_id = %id))]
@@ -274,6 +275,7 @@ async fn usable_key(
 
 /// POST /agent-transport/enroll: an agent with a fresh onboarding key trades
 /// it for the long-lived token of its server. The key works exactly once;
+///
 /// a replay is refused. No session: the key is the credential.
 #[instrument(skip_all)]
 #[utoipa::path(
@@ -338,6 +340,7 @@ pub struct RotateAllAnswer {
 
 /// POST /servers/agent/tokens/rotate-all: rotation for one server or all
 /// (MSH-002). Every live agent connection of a rotated server drops at
+///
 /// once, so the old token stops working mid-flight, not at next dial.
 #[instrument(skip_all)]
 #[utoipa::path(
@@ -382,6 +385,7 @@ pub async fn rotate_all_tokens(
 }
 
 /// GET /agent-transport/connect: the WebSocket an agent holds open.
+///
 /// Authenticated with the token of its server (Authorization: Bearer), the
 /// same token metrics pushes use. A revoked or rotated token cannot dial:
 /// the hash on the row no longer matches.

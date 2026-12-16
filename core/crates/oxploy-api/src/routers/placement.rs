@@ -132,6 +132,7 @@ pub struct EnrollWorkerRequest {
 
 /// POST /cluster/enroll: a worker presents its token and becomes a worker
 /// node of this panel. Single-use: the token is spent in the same write
+///
 /// that marks the server, and a replay is refused.
 #[instrument(skip_all, fields(server_id = %body.server_id))]
 #[utoipa::path(

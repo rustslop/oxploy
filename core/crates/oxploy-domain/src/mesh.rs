@@ -241,6 +241,7 @@ pub enum CredentialState {
 }
 
 /// Decide the state of a single-use credential. Used wins over expired: a
+///
 /// key that enrolled a server and then aged out reports Used, so a replay is
 /// recognisable as a replay.
 #[must_use]
@@ -503,6 +504,7 @@ pub fn service_env(service: &str) -> (String, String) {
 // ---------------------------------------------------------------------------
 
 /// What a federated panel may do on another panel. Scopes are granted one
+///
 /// by one and checked at the door; a revoked grant stops everything at once
 /// because the check reads the live row, not a cached copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -948,6 +950,7 @@ pub fn evaluate_netpol(rules: &[NetpolRule], flow: &NetpolFlow) -> NetpolDecisio
 }
 
 /// Whether a rule address is an IP or a CIDR the firewall can take. Names
+///
 /// are refused at write time: a rule that cannot be enforced must not be
 /// storable (P21.S05: rules are checked at write time).
 #[must_use]
@@ -1178,6 +1181,7 @@ pub struct PgMember {
 
 /// The plan of one failover: who promotes, what happens to the old primary,
 /// and what it may cost. Naming the data-loss risk plainly is part of the
+///
 /// step (P21.S07) and of the UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailoverPlan {
@@ -1209,6 +1213,7 @@ pub fn failover_risk_text(estimated_lost_writes: u64) -> String {
 }
 
 /// Plan a manual failover to a chosen replica. Refused (None) when the
+///
 /// target is not a reachable replica: promoting a fenced, unknown or
 /// already-primary member would split the brain.
 #[must_use]

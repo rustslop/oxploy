@@ -186,6 +186,7 @@ pub struct EnableMeshRequest {
 
 /// POST /mesh/enable: allocate addresses, gather public keys, and write
 /// every server's WireGuard config through its ServerContext. A preflight
+///
 /// failure anywhere stops the whole setup with the reasons, and nothing
 /// is written (the acceptance line of P21.S02).
 #[instrument(skip_all)]

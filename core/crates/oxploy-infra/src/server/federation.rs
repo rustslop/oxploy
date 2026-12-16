@@ -110,6 +110,7 @@ impl PeerClient {
 
 /// Sync one peer: fetch its snapshot, cache it on its row with the sync
 /// time, and clear its error. On failure the row keeps its last snapshot
+///
 /// and records why it failed, so the combined view can mark it stale
 /// instead of pretending it is fresh. Returns the snapshot, or the error
 /// after recording it.

@@ -108,21 +108,19 @@ pub async fn replica_healthy(
     Ok(out.exit_code == 0)
 }
 
-/// Render the Traefik file-provider snippet that routes a service name to
-/// its healthy replica endpoints over the mesh (health-based load
-/// balancing is decided by the picker; this is the config of the survivors
-/// at apply time, refreshed on every apply and health tick).
+/// Render the Traefik file-provider snippet for the mesh load balancer.
+///
+/// It routes a service name to its healthy replica endpoints; refreshed on
+/// every apply and health tick.
 #[must_use]
 pub fn render_traefik_loadbalancer(app_name: &str, endpoints: &[ReplicaEndpoint]) -> String {
+    use std::fmt::Write as _;
     let stem = app_name.replace('.', "-");
     let mut out = format!(
         "http:\n  routers:\n    oxploy-{stem}-mesh:\n      entryPoints: [\"web\"]\n      service: \"oxploy-{stem}-mesh\"\n      rule: \"Host(\u{60}{app_name}.mesh.oxploy.internal\u{60})\"\n  services:\n    oxploy-{stem}-mesh:\n      loadBalancer:\n        servers:\n"
     );
     for endpoint in endpoints {
-        out.push_str(&format!(
-            "          - url: \"http://{}:{}\"\n",
-            endpoint.address, endpoint.port
-        ));
+        let _ = writeln!(out, "          - url: \"http://{}:{}\"", endpoint.address, endpoint.port);
     }
     if endpoints.is_empty() {
         out.push_str("          - url: \"http://127.0.0.1:1\"\n");

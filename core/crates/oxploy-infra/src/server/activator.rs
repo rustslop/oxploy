@@ -41,6 +41,7 @@ struct AppState {
 }
 
 /// Live activator state for every application of this panel process.
+///
 /// In-memory by design: it mirrors what the containers are doing right now,
 /// and a panel restart simply re-learns it from the next request.
 #[derive(Debug, Default)]

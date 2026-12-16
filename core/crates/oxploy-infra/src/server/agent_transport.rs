@@ -35,6 +35,7 @@ use crate::process::{ProcessExecutor, ProcessOutput};
 use crate::server::context::FileApi;
 
 /// Default ceiling for one request/response round trip over the agent. Exec
+///
 /// frames carry builds and installs, so this is generous; a silent agent
 /// still fails instead of hanging a deploy forever.
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);

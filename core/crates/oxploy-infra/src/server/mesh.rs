@@ -163,6 +163,7 @@ pub async fn disable(ctx: &ServerContext) -> Result<(), InfraError> {
 
 /// Write service-DNS entries into the managed block of /etc/hosts on this
 /// server: each logical name resolves to the mesh address of its host.
+///
 /// The block is replaced whole, so removing a service removes its name.
 ///
 /// # Errors

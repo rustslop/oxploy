@@ -116,6 +116,7 @@ pub async fn in_recovery(ctx: &ServerContext, container: &str) -> Result<Option<
 
 /// Bytes of WAL this replica still has to replay to catch up to its
 /// primary (its write-loss estimate on promotion). 0 on a primary or a
+///
 /// caught-up replica; u64::MAX where it cannot be measured, so the caller
 /// never reports a comforting zero for an unknown lag.
 ///
@@ -156,10 +157,10 @@ pub async fn ensure_replication_role(
     Ok(())
 }
 
-/// Make the Postgres in this container a streaming replica of the primary
-/// at primary_host: base backup into a clean data directory, standby
-/// signal, restart. This wipes the replica data directory; the caller
-/// confirms that before asking.
+/// Make the Postgres in this container a streaming replica of the primary.
+///
+/// Base backup into a clean data directory, standby signal, restart. This
+/// wipes the replica data directory; the caller confirms that first.
 ///
 /// # Errors
 ///
@@ -228,9 +229,10 @@ pub async fn promote(ctx: &ServerContext, container: &str) -> Result<(), InfraEr
     Ok(())
 }
 
-/// Fence a Postgres off from writes: default_transaction_read_only on,
-/// reloaded. A fenced old primary accepts no writes until it rejoins as a
-/// replica (and the setting is reset there in rejoin_as_replica).
+/// Fence a Postgres off from writes.
+///
+/// default_transaction_read_only on, reloaded. A fenced old primary
+/// accepts no writes until it rejoins as a replica (reset in rejoin).
 ///
 /// # Errors
 ///
@@ -245,10 +247,10 @@ pub async fn fence(ctx: &ServerContext, container: &str) -> Result<(), InfraErro
     Ok(())
 }
 
-/// Rejoin a fenced old primary as a replica of the new primary: reset the
-/// fence, rewind to the new primary, point primary_conninfo at it, and
-/// restart. Until this succeeds the member stays fenced in the panel, so
-/// it never accepts writes as a second primary.
+/// Rejoin a fenced old primary as a replica of the new primary.
+///
+/// Reset the fence, rewind, point primary_conninfo at it, restart. Until
+/// this succeeds the member stays fenced, never a second primary.
 ///
 /// # Errors
 ///
@@ -274,8 +276,7 @@ pub async fn rejoin_as_replica(
          --source-server={conn} --progress",
         pw = shell_quote(password),
         conn = shell_quote(&format!(
-            "host={} port={} user=replicator password={}",
-            new_primary_host, primary_port, password
+            "host={new_primary_host} port={primary_port} user=replicator password={password}"
         )),
     );
     let result = ctx.docker().exec_in_container(&id, "sh", &rewind).await?;

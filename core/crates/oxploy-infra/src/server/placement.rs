@@ -48,6 +48,10 @@ pub async fn ensure_replica(
     spec: &ReplicaSpec,
     index: i32,
 ) -> Result<String, InfraError> {
+    // A plain container create does not pull: pull first so applying a
+    // placement on a fresh node works (the failure this fixes was a 404
+    // No such image from the daemon, mid-apply).
+    ctx.docker().pull_image_blocking(&spec.image).await?;
     let name = replica_container_name(&spec.app_name, index);
     if let Ok(Some(id)) = ctx.docker().find_running_container_by_name(&name).await {
         let _ = ctx.docker().remove_container(&id, true).await;

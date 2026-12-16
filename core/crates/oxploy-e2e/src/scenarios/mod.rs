@@ -1057,12 +1057,12 @@ pub fn all() -> Vec<Scenario> {
             "P21.S05: allow and deny rules enforced on the node, the test endpoint explains each flow, removing the deny restores access",
             network_policy::run,
         ),
-        Scenario::runnable(
+        Scenario::two_nodes(
             "scale_to_zero",
             "P21.S06: an idle app stops, the next request through the activator wakes it and succeeds",
             scale_to_zero::run,
         ),
-        Scenario::runnable(
+        Scenario::two_nodes(
             "edge_cache",
             "P21.S06: a cached static asset is served while the origin is down",
             edge_cache::run,

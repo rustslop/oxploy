@@ -505,7 +505,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, server_id: String) {
                             break;
                         }
                     }
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                     Some(Ok(_)) => {}
                 }
             }

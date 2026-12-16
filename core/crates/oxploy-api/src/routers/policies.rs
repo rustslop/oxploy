@@ -858,7 +858,7 @@ pub async fn proxy_root(
     let method = request.method().clone();
     let headers = request.headers().clone();
     let body = Bytes::from_request(request, &state).await.unwrap_or_default();
-    proxy_inner(&state, &id, method, "/", &headers, body).await
+    Box::pin(proxy_inner(&state, &id, method, "/", &headers, body)).await
 }
 
 /// Any method on /activator/{id}/{*path}: the activator proxy.
@@ -881,5 +881,5 @@ pub async fn proxy_path(
     let query = request.uri().query().map(str::to_owned);
     let body = Bytes::from_request(request, &state).await.unwrap_or_default();
     let path_and_query = query.map_or_else(|| format!("/{path}"), |q| format!("/{path}?{q}"));
-    proxy_inner(&state, &id, method, &path_and_query, &headers, body).await
+    Box::pin(proxy_inner(&state, &id, method, &path_and_query, &headers, body)).await
 }

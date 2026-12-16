@@ -10,7 +10,10 @@ pub mod access_gate;
 pub mod access_log_toggle;
 pub mod acme_management;
 pub mod adopt_container;
+pub mod ai_assistant;
+pub mod ai_gateway;
 pub mod ai_suggest_bundled;
+pub mod ai_workflow;
 pub mod app_bad_healthcheck_keeps_old;
 pub mod app_container_options;
 pub mod app_crash_reports_error;
@@ -129,6 +132,8 @@ pub mod resource_sync;
 pub mod restart_loop;
 pub mod restore_plan;
 pub mod saml_keycloak;
+pub mod sandbox_isolation;
+pub mod sandbox_isolation_firecracker;
 pub mod scale_to_zero;
 pub mod schedule_history;
 pub mod scripted_actions;
@@ -340,6 +345,31 @@ pub fn all() -> Vec<Scenario> {
             "ai_suggest_bundled",
             "Offline AI suggestion deploys the bundled template",
             ai_suggest_bundled::run,
+        ),
+        Scenario::runnable(
+            "ai_gateway",
+            "AI gateway key CRUD and budget/secret contract (P26.S01)",
+            ai_gateway::run,
+        ),
+        Scenario::runnable(
+            "ai_assistant",
+            "AI assistant read-only chat and pending action approval (P26.S02)",
+            ai_assistant::run,
+        ),
+        Scenario::runnable(
+            "ai_workflow",
+            "AI workflow run enforces allowlist/budget and records PR (P26.S03)",
+            ai_workflow::run,
+        ),
+        Scenario::runnable(
+            "sandbox_isolation",
+            "Sandboxes/previews are off by default (P26.S04)",
+            sandbox_isolation::run,
+        ),
+        Scenario::runnable(
+            "sandbox_isolation_firecracker",
+            "Firecracker provider reports missing KVM clearly (P26.S05)",
+            sandbox_isolation_firecracker::run,
         ),
         Scenario::runnable(
             "compose_git_magic",
@@ -1241,6 +1271,11 @@ mod tests {
         expected.push("compose_remote_stop_start");
         expected.push("compose_implicit_volumes");
         expected.push("ai_suggest_bundled");
+        expected.push("ai_gateway");
+        expected.push("ai_assistant");
+        expected.push("ai_workflow");
+        expected.push("sandbox_isolation");
+        expected.push("sandbox_isolation_firecracker");
         expected.push("compose_git_magic");
         expected.push("compose_github_patch_repo");
         expected.push("template_bundled_deploy");

@@ -129,3 +129,8 @@ pushover.api_token	encrypted	sealed with the data key before it is stored: route
 pushover.user_key	encrypted	sealed with the data key before it is stored: routers/notification.rs:2127 and :2624 (seal_credential at :32); opened with secrets::open at oxploy-notifications/src/fanout.rs:387
 resend.api_key	encrypted	sealed with the data key before it is stored: routers/notification.rs:1801 and :2357 (seal_credential at :32); opened with secrets::open at oxploy-notifications/src/fanout.rs:291
 telegram.bot_token	encrypted	sealed with the data key before it is stored: routers/notification.rs:1652 and :2267 (seal_credential at :32); opened with secrets::open at oxploy-notifications/src/fanout.rs:233
+ai_gateway_provider.api_key_encrypted	encrypted	sealed with the data key via encrypt_secret (routers/ai_gateway.rs:127, crypto::encrypt_value) before storage; opened via decrypt_secret at :344; legacy plaintext without enc: prefix passes through
+ai_gateway_usage.prompt_tokens	public	a counted token number, not text
+ai_gateway_usage.completion_tokens	public	a counted token number, not text
+ai_gateway_usage.total_tokens	public	a counted token number, not text
+sandbox_preview.token_hash	hashed	a SHA-256 hash of the random preview token is stored in oxploy-infra/src/db/services/ai_gateway.rs:596

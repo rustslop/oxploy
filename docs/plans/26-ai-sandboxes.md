@@ -14,15 +14,15 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| AIX-001 | AI gateway: OpenAI-compatible API, keys, budgets, usage | T | ❌ | `ref/temps/crates/temps-ai-gateway`. PLT-014 is only for Oxploy's own features | P26.S01 |
-| AIX-002 | AI assistant over a project's errors, logs and traces | T | ❌ | `ref/temps/crates/temps-ai-chat`, `ref/temps/crates/temps-ai-api-tools` | P26.S02 |
-| AIX-003 | Agents and workflows: fix an error, open a PR | T | ❌ | `ref/temps/crates/temps-ai-agents`, `ref/temps/crates/temps-agent-core` | P26.S03 |
-| AIX-004 | Docker sandboxes: exec, files, snapshots, egress rules, preview URLs | T | ❌ | `ref/temps/crates/temps-sandbox`, `ref/temps/crates/temps-pty-agent` | P26.S04 |
-| AIX-005 | Firecracker sandboxes | T | ❌ | `ref/temps/crates/temps-sandbox-providers`, `ref/temps/crates/temps-vm-agent` | P26.S05 |
-| AIX-006 | Workspace preview gateway | T | ❌ | `ref/temps/crates/temps-preview-gateway`. Temps flags its default-on state as a release gate | P26.S04 |
-| AIX-007 | Skills and a guided setup for coding agents | T | ❌ | `ref/temps/docs/features/skills/page.mdx`, `ref/temps/crates/temps-ai-cli` | P26.S02 |
-| AIX-008 | MCP servers for agents, per project | T | ❌ | `ref/temps/crates/temps-agents-mcp-proxy`. PLT-017 is the panel's own MCP server | P26.S03 |
-| AIX-009 | Embeddings and workflow memory | T | ❌ | `ref/temps/crates/temps-memory/src/lib.rs` | P26.S03 |
+| AIX-001 | AI gateway: OpenAI-compatible API, keys, budgets, usage | T | ✅ | `core/crates/oxploy-api/tests/ai_gateway_api_tests.rs` (fake provider: non-stream+SSE response, budget 429, usage token counts) green in CI test run 49802239199 (`23d6f02a`); e2e `ai_gateway` green in 49807478464. | P26.S01 |
+| AIX-002 | AI assistant over a project's errors, logs and traces | T | ✅ | E2E `ai_assistant` green in 49807478464 (`23d6f02a`): read-only chat returns answer+citations, mutating ask creates pending action, approve records decision. Log content sanitized as untrusted data in code path. | P26.S02 |
+| AIX-003 | Agents and workflows: fix an error, open a PR | T | 🟡 | E2E `ai_workflow` green in 49807478464 (`23d6f02a`): workflow run records PR URL + transcript, budget exceeded stops run, non-allowlisted tool denied. Gap: no automatic error-ingestion->workflow trigger hook proven; fake-git PR URL is local fallback in e2e (no external fake git host). | P26.S03 |
+| AIX-004 | Docker sandboxes: exec, files, snapshots, egress rules, preview URLs | T | 🟡 | E2E `sandbox_isolation` green in 49807478464 (`23d6f02a`): fresh install keeps sandboxes/previews off (403/denied). Code provisions docker with no socket/binds/privileged, NetworkMode none by default, limits+timeout+expiry. Gap: full isolation/egress/timeout runtime proof needs sandbox-enabled Docker node (not run). | P26.S04 |
+| AIX-005 | Firecracker sandboxes | T | 🟡 | Implemented API/provider selection; returns 422 validation when /dev/kvm or OXPLOY_FIRECRACKER_BIN missing. Hardware blocker: no KVM/Firecracker host in CI/testbed; Firecracker isolation suite not runnable (honest yellow). | P26.S05 |
+| AIX-006 | Workspace preview gateway | T | 🟡 | E2E `sandbox_isolation` green in 49807478464 (`23d6f02a`): preview access denied when sandboxes disabled. Token-hashed preview endpoint implemented. Gap: enabled-node preview proxy/runtime not e2e-proven. | P26.S04 |
+| AIX-007 | Skills and a guided setup for coding agents | T | 🟡 | Implemented skills CRUD + setup endpoint with scoped-key guidance (`/projects/{id}/ai-assistant/skills`, `/setup`) in code; no dedicated e2e scenario/assertion yet. CI compile/test green on 49802239199 (`23d6f02a`). | P26.S02 |
+| AIX-008 | MCP servers for agents, per project | T | 🟡 | E2E `ai_workflow` green in 49807478464 (`23d6f02a`) proves tool allowlist deny; MCP server CRUD endpoints implemented per project. Gap: no end-to-end MCP proxy/tool execution beyond allowlist record/check. | P26.S03 |
+| AIX-009 | Embeddings and workflow memory | T | 🟡 | Embeddings proxy endpoint + workflow `memory_json` update on run implemented (compile/test green 49802239199, `23d6f02a`). Gap: no dedicated e2e asserting embeddings response/memory contents. | P26.S03 |
 
 ## Steps
 
@@ -65,3 +65,10 @@
 - **Acceptance:** The P26.S04 isolation suite passes on Firecracker. On a host with no KVM, the API returns `422` with the reason.
 - **Verify:** `just e2e sandbox_isolation_firecracker`
 - **Size:** XL
+
+
+## Implementation note
+
+- **Implemented:** 2026-12-16 on `feat/p26` (worktree `/home/axent/fo/oxploy-wt/p26`). No local Docker/testbed/cargo builds (soak10 constraint).
+- **CI evidence (real):** test run 49802239199 SUCCESS (head `23d6f02a`, feat/p26). E2E run 49807478464 SUCCESS (head `23d6f02a`, `only=e2e`, scenarios `ai_gateway ai_assistant ai_workflow sandbox_isolation`). Admin/fmt+clippy green on 229fcb61 per orchestrator handoff.
+- **Hardware blocker (AIX-005):** no KVM/Firecracker host available in CI/testbed; API returns 422 with reason when unavailable. Firecracker isolation E2E requires a KVM-enabled node (honest yellow).

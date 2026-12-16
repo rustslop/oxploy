@@ -191,7 +191,10 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 // P20 adds automation module/test allowances (large_futures in deploy-sized
 // futures, missing_docs on entities, unwrap/expect in tests) on top of the
 // P23 baseline; combined count confirmed by the merged tree.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 616;
+// 635 on 2026-12-16 after merging P26 (AI gateway, assistant, agents,
+// sandboxes): P26 adds missing_docs on its new router/entity modules and
+// too_many_arguments on two infra service functions on top of the P20 tree.
+const ALLOW_ATTRIBUTE_BASELINE: usize = 635;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:

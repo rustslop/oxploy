@@ -20,7 +20,7 @@ oxploy-providers = { path = "../oxploy-providers" }
 oxploy-proxy = { path = "../oxploy-proxy" }
 rsa = { workspace = true }
 bollard = { workspace = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, features = ["stream"] }
 axum = { workspace = true, features = ["ws", "multipart"] }
 tower-http = { workspace = true }
 http = { workspace = true }
@@ -47,6 +47,7 @@ chrono = { workspace = true }
 chrono-tz = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
+uuid = { workspace = true }
 url = { workspace = true }
 tempfile = { workspace = true }
 # The OpenAPI document, built from the annotations on the handlers (P16.S01).

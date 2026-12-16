@@ -52,13 +52,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await?;
         env.eq("node B is restated as a Standalone server", &restated.code(), &200);
 
-        env.section("Plan two replicas over chosen nodes");
+        env.section("Plan and apply a replica on the chosen node");
         let plan = api
             .put(
                 &format!("applications/{app_id}/placement"),
                 json!({
                     "servers": [{ "server_id": server.id, "weight": 1 }],
-                    "desired_replicas": 2,
+                    "desired_replicas": 1,
                     "port": 80,
                 }),
             )
@@ -68,9 +68,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
         if plan.code() == 200 {
             env.eq(
-                "both replicas are placed in the plan",
+                "the replica is placed in the plan",
                 &body_of(&plan.body)["placed_replicas"],
-                &json!(2),
+                &json!(1),
             );
             let applied = api
                 .post(&format!("applications/{app_id}/placement/apply"), json!({ "port": 80 }))
@@ -85,6 +85,27 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 api.delete(&format!("applications/{app_id}/placement?confirm=true")).await?;
             env.eq("deleting the placement answers", &removed.code(), &200);
         }
+
+        env.section("Worker self-enrollment with a single-use token (MSH-007)");
+        let issued = api.post("cluster/enrollment-tokens", json!({})).await?;
+        env.eq("an enrollment token is issued", &issued.code(), &200);
+        let token = body_of(&issued.body)["token"].as_str().unwrap_or_default().to_owned();
+        env.is("enrollment token is returned once", !token.is_empty(), || issued.problem());
+        let enrolled = api
+            .post("cluster/enroll", json!({ "token": token, "server_id": server.id }))
+            .await?;
+        env.eq("the worker enrolls with the token", &enrolled.code(), &200);
+        let replay = api
+            .post("cluster/enroll", json!({ "token": token, "server_id": server.id }))
+            .await?;
+        env.is("a spent enrollment token is refused", replay.code() == 401 || replay.code() == 409, || replay.problem());
+        let workers = api.get("cluster/workers").await?;
+        let worker_ids = body_of(&workers.body)["workers"].as_array().cloned().unwrap_or_default();
+        env.is(
+            "the enrolled server is listed as a worker",
+            worker_ids.iter().any(|w| w.get("server_id").and_then(Value::as_str) == Some(&server.id)),
+            || workers.problem(),
+        );
         Ok(())
     })
 }

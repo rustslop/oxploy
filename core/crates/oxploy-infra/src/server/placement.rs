@@ -105,16 +105,19 @@ pub async fn replica_healthy(
     if !running {
         return Ok(false);
     }
+    // Probe from the node host. Try common HTTP clients, then a raw TCP
+    // connect (bash /dev/tcp), then a port-listen check so a minimal node
+    // image without curl/wget still reports health. The container may need
+    // a moment after start.
     let probe = format!(
-        "curl -fsS -m 3 -o /dev/null http://127.0.0.1:{port}/ || wget -q -T 3 -O /dev/null http://127.0.0.1:{port}/ || wget -q --spider -T 3 http://127.0.0.1:{port}/"
+        "curl -fsS -m 3 -o /dev/null http://127.0.0.1:{port}/ || wget -q -T 3 -O /dev/null http://127.0.0.1:{port}/ || wget -q --spider -T 3 http://127.0.0.1:{port}/ || bash -c 'echo > /dev/tcp/127.0.0.1/{port}' || (printf 'GET / HTTP/1.0\\r\\n\\r\\n' | nc -w 3 127.0.0.1 {port} | grep -q .) || ss -ltnH 'sport = :{port}' 2>/dev/null | grep -q . || netstat -ltn 2>/dev/null | grep -q ':{port} '"
     );
-    // The container may need a moment to accept connections after start.
-    for attempt in 0..10 {
+    for attempt in 0..15 {
         let out = ctx.executor().exec(&probe).await?;
         if out.exit_code == 0 {
             return Ok(true);
         }
-        if attempt < 9 {
+        if attempt < 14 {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     }

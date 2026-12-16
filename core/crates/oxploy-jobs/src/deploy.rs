@@ -615,7 +615,7 @@ async fn run_application_deploy_inner(
     // anyone's: it gets the overlay alone, and no production value (PRV-015).
     // The variables a record marks as built with the application and not
     // given to its container are in the build's environment alone (P15.S02).
-    let AppEnv { build: build_env_vars, runtime: env_vars, references: vault_references } =
+    let AppEnv { build: build_env_vars, runtime: mut env_vars, references: vault_references } =
         if let Some(snapshot_env) = restored_env {
             // A rollback restores what its snapshot recorded, and builds nothing.
             // The snapshot holds a reference to a secret of a vault provider as
@@ -641,6 +641,13 @@ async fn run_application_deploy_inner(
             )
             .await?
         };
+    // Mesh DNS env for service dependencies (P21.S02, MSH-005): plain deploys
+    // resolve dependency services by logical mesh name. Not applied to a rollback
+    // restore, which keeps the snapshotted environment intact.
+    if rollback_restore.is_none() {
+        inject_mesh_dependency_env(db, &app, &mut env_vars).await;
+    }
+
     // No value of the environment goes to the log, whole or in pieces (P15.S03).
     crate::redact::hide_all(build_env_vars.values().chain(env_vars.values()).map(String::as_str));
     append_log(
@@ -2778,6 +2785,49 @@ async fn shared_vars(
 /// `overlay_only` is the environment of a preview of a pull request from a
 /// fork (PRV-015): the preview overlay alone, and no variable of any other
 /// scope, and no instance variable.
+/// Mesh DNS env for the application's service dependencies (P21.S02, MSH-005).
+///
+/// For each dependency that is an application, injects `<NAME>_HOST=<name>.mesh.oxploy.internal`
+/// so a plain deploy can resolve the dependency by its logical mesh name. Explicit
+/// environment variables win: an existing key is never overwritten. Missing/unknown
+/// dependencies are skipped (they do not block a deploy).
+async fn inject_mesh_dependency_env(
+    db: &DatabaseConnection,
+    app: &oxploy_infra::db::entities::application::Model,
+    env_vars: &mut HashMap<String, String>,
+) {
+    use oxploy_infra::db::entities::service_dependency;
+    use sea_orm::{ColumnTrait as _, QueryFilter as _};
+    let deps = match service_dependency::Entity::find()
+        .filter(service_dependency::Column::ServiceType.eq("application"))
+        .filter(service_dependency::Column::ServiceId.eq(app.application_id.clone()))
+        .all(db)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!(application_id = %app.application_id, error = %e, "could not read service dependencies for mesh DNS env injection");
+            return;
+        }
+    };
+    for dep in deps {
+        if dep.depends_on_type != "application" {
+            continue;
+        }
+        let Some(target) = (match find_application_by_id(db, &dep.depends_on_id).await {
+            Ok(v) => v,
+            Err(e) => {
+                warn!(dependency = %dep.depends_on_id, error = %e, "could not read dependency application for mesh DNS env injection");
+                continue;
+            }
+        }) else {
+            continue;
+        };
+        let (key, value) = oxploy_domain::mesh::service_env(&target.app_name);
+        env_vars.entry(key).or_insert(value);
+    }
+}
+
 #[instrument(skip(db))]
 async fn resolve_app_env(
     db: &DatabaseConnection,

@@ -294,6 +294,16 @@ export interface components {
 			/** The patch type that was applied (create, update, delete). */
 			"patch_type": string;
 		};
+		"ApplyPlacementRequest": {
+			/** Dependency services injected as logical mesh names in the env. */
+			"dependency_services"?: string[] | null;
+			/** Port each replica listens on. None is 80. */
+			"port"?: number | null;
+		};
+		"ApplyServiceDnsRequest": {
+			/** (service, mesh_ip) pairs to publish in this server's /etc/hosts. */
+			"entries": components["schemas"]["ServiceDnsEntry"][];
+		};
 		"AssignDomainRequest": {
 			/** The uploaded certificate an address of the panel is served with over HTTPS, by the id of its row (DOM-021). It goes with certificate type `custom`, which Caddy serves only to a site that names one. */
 			"certificate_id"?: string | null;
@@ -788,6 +798,20 @@ export interface components {
 			/** The token through which the provider is asked. */
 			"token_id": string;
 		};
+		"CreateClusterRequest": {
+			/** Whether automatic failover may act. Only with mode automatic. */
+			"auto_failover_enabled"?: boolean | null;
+			/** manual or automatic. None is manual, the safe default. */
+			"failover_mode"?: string | null;
+			/** Cluster name. */
+			"name": string;
+			/** The Postgres service id the cluster is anchored on. */
+			"postgres_id": string;
+			/** Database id of the primary member. */
+			"primary_database_id": string;
+			/** Database ids of the replica members. */
+			"replica_database_ids": string[];
+		};
 		"CreateComposeRequest": {
 			"auto_deploy"?: boolean | null;
 			"branch"?: string | null;
@@ -895,6 +919,14 @@ export interface components {
 			"provider_type": string;
 			"user_id": string;
 		};
+		"CreateGrantRequest": {
+			/** Lifetime in seconds, 60 to 31536000. None never expires. */
+			"expires_in_secs"?: number | null;
+			/** Display name of the peer this grant is for. */
+			"name": string;
+			/** Scopes to grant. */
+			"scopes": string[];
+		};
 		"CreateGroupRequest": {
 			/** Capabilities in `"resource.capability"` format. Empty when omitted. */
 			"capabilities"?: string[] | null;
@@ -967,6 +999,36 @@ export interface components {
 			"enabled"?: boolean | null;
 			"file_path": string;
 			"patch_type": string;
+		};
+		"CreatePeerRequest": {
+			/** Base URL of the peer panel, such as https://panel-b.example.com. */
+			"base_url": string;
+			/** Display name of the peer panel. */
+			"name": string;
+			/** Scopes the grant carries on the peer. */
+			"scopes": string[];
+			/** The grant token the peer issued to this panel. Stored sealed where a data key is configured, never returned by the API. */
+			"token": string;
+		};
+		"CreatePolicyRequest": {
+			/** allow or deny. */
+			"action": string;
+			/** Application the service is, where known: its server is derived. */
+			"application_id"?: string | null;
+			/** Destination IPv4 or CIDR. */
+			"destination"?: string | null;
+			/** Destination port, where the rule names one. */
+			"port"?: number | null;
+			/** tcp, udp or any. */
+			"protocol": string;
+			/** Server to enforce on, where not derived or where several apply. */
+			"server_id"?: string | null;
+			/** Service the rule protects (its app name). */
+			"service": string;
+			/** Service port the default-deny lands on. None is the rule port, else 80. */
+			"service_port"?: number | null;
+			/** Source IPv4 or CIDR. */
+			"source"?: string | null;
 		};
 		"CreatePortRequest": {
 			"application_id": string;
@@ -1350,6 +1412,10 @@ export interface components {
 			/** User password for verification. */
 			"password": string;
 		};
+		"DisableMeshRequest": {
+			/** Has to be true: every mesh config is removed from every server. */
+			"confirm": boolean;
+		};
 		"DisconnectNetworkRequest": {
 			/** ID or name of the container. */
 			"container_id": string;
@@ -1498,6 +1564,10 @@ export interface components {
 			"smtp_port"?: number | null;
 			"smtp_server"?: string | null;
 		};
+		"EnableMeshRequest": {
+			/** UDP listen port, 1024 to 65535. None keeps the stored one. */
+			"listen_port"?: number | null;
+		};
 		"EnableTunnelRequest": {
 			/** A Cloudflare DNS provider (P09.S08) in whose hands the tunnel is made (DNS-015): it needs `ssh_hostname` under one of its zones, and its token the permission `Account → Cloudflare Tunnel → Edit` beside what a record needs. Not with `token`. */
 			"dns_provider_id"?: string | null;
@@ -1567,6 +1637,22 @@ export interface components {
 			"recovery_codes": string[];
 			/** Base32 TOTP secret. */
 			"secret": string;
+		};
+		"EnrollRequest": {
+			/** The single-use onboarding key. */
+			"key": string;
+			/** The server to enroll, where the key does not name one. */
+			"server_id"?: string | null;
+		};
+		"EnrollWorkerRequest": {
+			/** The server row joining as a worker. */
+			"server_id": string;
+			/** The single-use enrollment token. */
+			"token": string;
+		};
+		"EnrollmentTokenRequest": {
+			/** Lifetime in seconds, 60 to 86400. None is one hour. */
+			"ttl_secs"?: number | null;
 		};
 		"EnsureRepoResponse": {
 			"branch": string;
@@ -1661,6 +1747,12 @@ export interface components {
 		};
 		"ExportRequest": {
 			"password": string;
+		};
+		"FailoverRequest": {
+			/** Has to be true: the risk text in the plan is acknowledged. */
+			"confirm": boolean;
+			/** Replica to promote. None picks the least-lagged reachable replica. */
+			"target_database_id"?: string | null;
 		};
 		"FeatureMaturity": {
 			/** The feature, as `kebab-case`. */
@@ -2369,6 +2461,10 @@ export interface components {
 			"tenant"?: string | null;
 			"updated_at"?: string | null;
 		};
+		"OnboardingKeyRequest": {
+			/** Lifetime in seconds, 60 to 86400. None is one hour. */
+			"ttl_secs"?: number | null;
+		};
 		"OnboardingStatus": {
 			"completed": boolean;
 			"completed_at"?: string | null;
@@ -3018,6 +3114,12 @@ export interface components {
 			/** All resource types that permissions can target. */
 			"resource_types": string[];
 		};
+		"PlacementNodeRequest": {
+			/** Server to place a replica on. */
+			"server_id": string;
+			/** Load-balancing weight. None is 1. */
+			"weight"?: number | null;
+		};
 		"PortResponse": {
 			"application_id": string;
 			"id": string;
@@ -3041,6 +3143,12 @@ export interface components {
 			"key": string;
 			/** The value the file holds: a stand-in or a default, often empty. */
 			"value": string;
+		};
+		"PreflightRequest": {
+			/** UDP listen port to check for. None is the mesh default. */
+			"listen_port"?: number | null;
+			/** The server to check. None checks every server and answers per server. */
+			"server_id"?: string | null;
 		};
 		"PreviewDeployRequest": {
 			/** Whether to auto-destroy this preview when the PR closes. Defaults to `true` if omitted. */
@@ -3127,6 +3235,14 @@ export interface components {
 			"organization_id": string;
 			"updated_at": string;
 		};
+		"PromoteBundleRequest": {
+			/** Has to be true: the bundle is a signed export of this server. */
+			"confirm": boolean;
+		};
+		"PromoteImportRequest": {
+			/** The signed bundle from the exporting panel. */
+			"bundle": unknown;
+		};
 		"ProviderSummary": {
 			/** `vault_provider_id`. */
 			"id": string;
@@ -3156,6 +3272,34 @@ export interface components {
 			"priority"?: number | null;
 			"retry"?: number | null;
 			"user_key": string;
+		};
+		"PutPlacementRequest": {
+			/** Dependency services whose logical mesh names are injected as env. */
+			"dependency_services"?: string[] | null;
+			/** Total replicas wanted across the nodes. */
+			"desired_replicas": number;
+			/** Port each replica listens on. None is 80. */
+			"port"?: number | null;
+			/** Nodes to place replicas on. */
+			"servers": components["schemas"]["PlacementNodeRequest"][];
+			/** Balancing strategy name. Only "weighted" is built; anything else is refused at write time. */
+			"strategy"?: string | null;
+		};
+		"PutScaleRequest": {
+			/** Edge cache byte cap per application. None keeps, else 10 MiB. */
+			"cache_max_bytes"?: number | null;
+			/** Whether this application also gets the edge cache. */
+			"edge_cache_enabled"?: boolean | null;
+			/** Whether scale-to-zero (and its activator) is on for the application. */
+			"enabled": boolean;
+			/** Idle seconds before stopping. None keeps the stored one, else 600. */
+			"idle_timeout_secs"?: number | null;
+			/** Requests held while waking before a 503. None keeps, else 20. */
+			"max_waiting"?: number | null;
+			/** Port the origin listens on (the proxy dials it). */
+			"origin_port": number;
+			/** Seconds a held request waits for the wake. None keeps, else 30. */
+			"wake_timeout_secs"?: number | null;
 		};
 		"QueryStats": {
 			/** Whether `pg_stat_statements` is installed in the database of the row. */
@@ -3353,6 +3497,10 @@ export interface components {
 			"ok": boolean;
 			"s3_key": string;
 		};
+		"RevokeGrantRequest": {
+			/** Has to be true. */
+			"confirm": boolean;
+		};
 		"RevokeTokenRequest": {
 			/** Has to be `true`: the agent of the server pushes nothing from now on. */
 			"confirm": boolean;
@@ -3369,6 +3517,10 @@ export interface components {
 			"id": string;
 			"image"?: string | null;
 			"version"?: number | null;
+		};
+		"RotateAllRequest": {
+			/** Has to be true: every agent token changes and every live agent connection drops; agents must be restarted (or reinstalled) with their new token. */
+			"confirm": boolean;
 		};
 		"RotateCaRequest": {
 			/** Must be `true`: the CA is replaced by a new one with a key of its own, every certificate it signed is issued again, and the old CA cannot be brought back. */
@@ -3727,6 +3879,12 @@ export interface components {
 			/** When it was last changed. */
 			"updated_at"?: string | null;
 		};
+		"ServiceDnsEntry": {
+			/** Mesh address it resolves to. */
+			"mesh_ip": string;
+			/** Service label. */
+			"service": string;
+		};
 		"ServiceUserResponse": {
 			/** ISO 8601 creation timestamp. */
 			"created_at": string;
@@ -3759,6 +3917,16 @@ export interface components {
 		"SetFail2banEnabledRequest": {
 			/** Whether fail2ban should run, and start at boot. */
 			"enabled": boolean;
+		};
+		"SetTransportRequest": {
+			/** ssh or agent. */
+			"transport": string;
+		};
+		"SetupReplicationRequest": {
+			/** Has to be true: the replica data directory is wiped and rebuilt. */
+			"confirm": boolean;
+			/** Replica member to build from the primary (its data is replaced). */
+			"replica_database_id": string;
 		};
 		"SkippedResource": {
 			"name": string;
@@ -4027,6 +4195,22 @@ export interface components {
 			"endpoint": string;
 			"region": string;
 			"secret_access_key": string;
+		};
+		"TestFlow": {
+			/** Destination address of the flow. */
+			"destination": string;
+			/** Destination port of the flow. */
+			"port": number;
+			/** Protocol of the flow. */
+			"protocol": string;
+			/** Service the flow is headed to. */
+			"service": string;
+			/** Source address of the flow. */
+			"source": string;
+		};
+		"TestPolicyRequest": {
+			/** One flow to decide. */
+			"flow": components["schemas"]["TestFlow"];
 		};
 		"TestResponse": {
 			/** What was asked and answered. */
@@ -4679,12 +4863,16 @@ export interface Operation {
 
 /// Every operation of the document, as `METHOD /path`. The paths are served under `/api/v1`.
 export const operations: Record<string, Operation> = {
+	"post /activator/{id}": { request: null, response: null },
+	"post /activator/{id}/{*path}": { request: null, response: null },
 	"post /admin/impersonation/stop": { request: null, response: null },
 	"post /admin/setup": { request: "AdminSetupRequest", response: "AdminSetupResponse" },
 	"post /admin/users/{id}/ban": { request: "BanUserRequest", response: null },
 	"post /admin/users/{id}/force-password-reset": { request: null, response: null },
 	"post /admin/users/{id}/impersonate": { request: null, response: null },
 	"post /admin/users/{id}/unban": { request: null, response: null },
+	"get /agent-transport/connect": { request: null, response: null },
+	"post /agent-transport/enroll": { request: "EnrollRequest", response: null },
 	"post /agent/servers/{id}/metrics": { request: null, response: null },
 	"get /ai": { request: null, response: "PaginatedResponse_AiResponse" },
 	"post /ai": { request: "CreateAiRequest", response: "AiResponse" },
@@ -4757,6 +4945,10 @@ export const operations: Record<string, Operation> = {
 	"get /applications/{id}/patches/repo-file": { request: null, response: "RepoFileResponse" },
 	"post /applications/{id}/patches/save-file": { request: "SaveFileAsPatchRequest", response: "PatchResponse" },
 	"post /applications/{id}/pause": { request: null, response: null },
+	"delete /applications/{id}/placement": { request: null, response: null },
+	"get /applications/{id}/placement": { request: null, response: null },
+	"put /applications/{id}/placement": { request: "PutPlacementRequest", response: null },
+	"post /applications/{id}/placement/apply": { request: "ApplyPlacementRequest", response: null },
 	"post /applications/{id}/preview-deploy": { request: "PreviewDeployRequest", response: "PreviewDeployResponse" },
 	"delete /applications/{id}/preview-deploy/{preview_id}": { request: null, response: null },
 	"post /applications/{id}/preview-deploy/{preview_id}/redeploy": { request: null, response: null },
@@ -4772,6 +4964,8 @@ export const operations: Record<string, Operation> = {
 	"post /applications/{id}/save-gitea-provider": { request: "SaveGiteaProviderRequest", response: "ApplicationResponse" },
 	"post /applications/{id}/save-github-provider": { request: "SaveGithubProviderRequest", response: "ApplicationResponse" },
 	"post /applications/{id}/save-gitlab-provider": { request: "SaveGitlabProviderRequest", response: "ApplicationResponse" },
+	"put /applications/{id}/scale-to-zero": { request: "PutScaleRequest", response: null },
+	"post /applications/{id}/scale-to-zero/tick": { request: null, response: null },
 	"delete /applications/{id}/secret-manager": { request: null, response: null },
 	"get /applications/{id}/secret-manager": { request: null, response: "LinkResponse" },
 	"put /applications/{id}/secret-manager": { request: "LinkRequest", response: "LinkResponse" },
@@ -4786,6 +4980,7 @@ export const operations: Record<string, Operation> = {
 	"get /applications/{id}/traffic": { request: null, response: null },
 	"post /applications/{id}/unpause": { request: null, response: null },
 	"post /applications/{id}/upload": { request: null, response: null },
+	"post /applications/{id}/wake": { request: null, response: null },
 	"get /audit-logs": { request: null, response: "PaginatedResponse_AuditLogResponse" },
 	"get /audit-logs/export": { request: null, response: "AuditLogResponse[]" },
 	"get /audit-logs/{id}": { request: null, response: "AuditLogResponse" },
@@ -4926,12 +5121,15 @@ export const operations: Record<string, Operation> = {
 	"post /cloud-providers/tokens/{id}/validate": { request: null, response: null },
 	"post /cluster/add-manager": { request: "AddManagerRequest", response: null },
 	"post /cluster/add-node": { request: "AddNodeRequest", response: null },
+	"post /cluster/enroll": { request: "EnrollWorkerRequest", response: null },
+	"post /cluster/enrollment-tokens": { request: "EnrollmentTokenRequest", response: null },
 	"post /cluster/join": { request: "JoinClusterRequest", response: null },
 	"get /cluster/join-tokens": { request: null, response: null },
 	"post /cluster/leave": { request: null, response: null },
 	"post /cluster/nodes": { request: "UpdateNodeRequest", response: "UpdatedNode" },
 	"delete /cluster/nodes/{node_id}": { request: null, response: null },
 	"get /cluster/status": { request: null, response: "ClusterStatusResponse" },
+	"get /cluster/workers": { request: null, response: null },
 	"get /compose": { request: null, response: "PaginatedResponse_ComposeResponse" },
 	"post /compose": { request: "CreateComposeRequest", response: "ComposeResponse" },
 	"post /compose-deploy/{refresh_token}": { request: null, response: null },
@@ -5015,6 +5213,12 @@ export const operations: Record<string, Operation> = {
 	"get /custom-roles/{id}/members": { request: null, response: "MemberSummary[]" },
 	"get /custom-roles/{id}/permissions": { request: null, response: "RolePermissionsResponse" },
 	"put /custom-roles/{id}/permissions": { request: "UpdatePermissionsRequest", response: "RolePermissionsResponse" },
+	"post /database-clusters": { request: "CreateClusterRequest", response: null },
+	"delete /database-clusters/{id}": { request: null, response: null },
+	"get /database-clusters/{id}": { request: null, response: null },
+	"post /database-clusters/{id}/failover": { request: "FailoverRequest", response: null },
+	"post /database-clusters/{id}/failover/auto-check": { request: null, response: null },
+	"post /database-clusters/{id}/replication/setup": { request: "SetupReplicationRequest", response: null },
 	"get /database-engines": { request: null, response: "EngineDescription[]" },
 	"post /deploy": { request: "DeployRequest", response: "DeployResponse" },
 	"post /deploy/{refresh_token}": { request: null, response: null },
@@ -5136,6 +5340,17 @@ export const operations: Record<string, Operation> = {
 	"patch /environments/{id}": { request: "UpdateEnvironmentRequest", response: "EnvironmentResponse" },
 	"post /environments/{id}/duplicate": { request: "DuplicateEnvironmentRequest", response: "EnvironmentResponse" },
 	"post /export/{kind}/{id}": { request: "ExportRequest", response: null },
+	"get /federation/agent/snapshot": { request: null, response: null },
+	"post /federation/agent/{kind}/{id}/{action}": { request: null, response: null },
+	"get /federation/grants": { request: null, response: null },
+	"post /federation/grants": { request: "CreateGrantRequest", response: null },
+	"post /federation/grants/{id}/revoke": { request: "RevokeGrantRequest", response: null },
+	"get /federation/peers": { request: null, response: null },
+	"post /federation/peers": { request: "CreatePeerRequest", response: null },
+	"delete /federation/peers/{id}": { request: null, response: null },
+	"post /federation/peers/{id}/sync": { request: null, response: null },
+	"post /federation/peers/{peer_id}/{kind}/{external_id}/{action}": { request: null, response: null },
+	"post /federation/promote/import": { request: "PromoteImportRequest", response: null },
 	"get /forward-auth/providers": { request: null, response: null },
 	"post /forward-auth/providers": { request: null, response: null },
 	"get /git-providers": { request: null, response: "PaginatedResponse_GitProviderResponse" },
@@ -5293,6 +5508,11 @@ export const operations: Record<string, Operation> = {
 	"delete /mcp": { request: null, response: null },
 	"get /mcp": { request: null, response: null },
 	"post /mcp": { request: null, response: null },
+	"get /mesh": { request: null, response: null },
+	"post /mesh/disable": { request: "DisableMeshRequest", response: null },
+	"post /mesh/enable": { request: "EnableMeshRequest", response: null },
+	"post /mesh/preflight": { request: "PreflightRequest", response: null },
+	"get /mesh/service-dns": { request: null, response: null },
 	"get /metrics": { request: null, response: null },
 	"get /mongo": { request: null, response: "PaginatedResponse_DatabaseResponse" },
 	"post /mongo": { request: null, response: "DatabaseResponse" },
@@ -5377,6 +5597,10 @@ export const operations: Record<string, Operation> = {
 	"post /mysql/{id}/users": { request: null, response: "LogicalUser" },
 	"post /mysql/{id}/users/{name}/drop": { request: "DropRequest", response: null },
 	"post /mysql/{id}/users/{name}/privileges": { request: null, response: null },
+	"get /network-policies": { request: null, response: null },
+	"post /network-policies": { request: "CreatePolicyRequest", response: null },
+	"post /network-policies/test": { request: "TestPolicyRequest", response: null },
+	"delete /network-policies/{id}": { request: null, response: null },
 	"get /networks": { request: null, response: "NetworkResponse[]" },
 	"post /networks": { request: "CreateNetworkRequest", response: "NetworkResponse" },
 	"post /networks/import/{name}": { request: null, response: "NetworkResponse" },
@@ -5715,6 +5939,7 @@ export const operations: Record<string, Operation> = {
 	"post /security/{id}/generate-config": { request: null, response: null },
 	"get /servers": { request: null, response: "PaginatedResponse_ServerResponse" },
 	"post /servers": { request: "CreateServerRequest", response: "ServerResponse" },
+	"post /servers/agent/tokens/rotate-all": { request: "RotateAllRequest", response: null },
 	"get /servers/count": { request: null, response: null },
 	"post /servers/import": { request: null, response: null },
 	"get /servers/import/check": { request: null, response: null },
@@ -5726,6 +5951,7 @@ export const operations: Record<string, Operation> = {
 	"delete /servers/{id}/agent": { request: null, response: null },
 	"get /servers/{id}/agent": { request: null, response: null },
 	"post /servers/{id}/agent/install": { request: "InstallAgentRequest", response: null },
+	"post /servers/{id}/agent/onboarding-key": { request: "OnboardingKeyRequest", response: null },
 	"post /servers/{id}/agent/token/revoke": { request: "RevokeTokenRequest", response: null },
 	"post /servers/{id}/agent/token/rotate": { request: null, response: null },
 	"post /servers/{id}/agent/upgrade": { request: null, response: null },
@@ -5758,6 +5984,7 @@ export const operations: Record<string, Operation> = {
 	"post /servers/{id}/env-vars/import": { request: null, response: null },
 	"delete /servers/{id}/env-vars/{var_id}": { request: null, response: null },
 	"patch /servers/{id}/env-vars/{var_id}": { request: "UpdateVariableRequest", response: null },
+	"post /servers/{id}/federation/promote-bundle": { request: "PromoteBundleRequest", response: null },
 	"delete /servers/{id}/forward-auth": { request: "RemoveForwardAuthRequest", response: null },
 	"get /servers/{id}/forward-auth": { request: null, response: null },
 	"post /servers/{id}/forward-auth/deploy": { request: "DeployForwardAuthRequest", response: null },
@@ -5769,6 +5996,7 @@ export const operations: Record<string, Operation> = {
 	"put /servers/{id}/log-drain": { request: null, response: null },
 	"get /servers/{id}/logs": { request: null, response: null },
 	"get /servers/{id}/logs/units": { request: null, response: null },
+	"post /servers/{id}/mesh/service-dns": { request: "ApplyServiceDnsRequest", response: null },
 	"get /servers/{id}/metrics": { request: null, response: null },
 	"get /servers/{id}/prerequisites": { request: null, response: null },
 	"get /servers/{id}/processes": { request: null, response: null },
@@ -5825,6 +6053,8 @@ export const operations: Record<string, Operation> = {
 	"get /servers/{id}/transfer": { request: null, response: null },
 	"post /servers/{id}/transfer": { request: "StartTransferRequest", response: null },
 	"get /servers/{id}/transfer/jobs/{job_id}/logs": { request: null, response: null },
+	"get /servers/{id}/transport": { request: null, response: null },
+	"post /servers/{id}/transport": { request: "SetTransportRequest", response: null },
 	"post /servers/{id}/validate": { request: null, response: null },
 	"get /servers/{id}/wildcard-domain": { request: null, response: "WildcardDomain" },
 	"put /servers/{id}/wildcard-domain": { request: "UpdateWildcardDomainRequest", response: "WildcardDomain" },

@@ -473,6 +473,24 @@ pub mod schemas {
         pub patch_type: String,
     }
 
+    #[doc = "Request body of POST /applications/{id}/placement/apply."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ApplyPlacementRequest {
+        #[doc = "Dependency services injected as logical mesh names in the env."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub dependency_services: Option<Vec<String>>,
+        #[doc = "Port each replica listens on. None is 80."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub port: Option<i64>,
+    }
+
+    #[doc = "Request body of POST /servers/{id}/mesh/service-dns."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ApplyServiceDnsRequest {
+        #[doc = "(service, mesh_ip) pairs to publish in this server's /etc/hosts."]
+        pub entries: Vec<ServiceDnsEntry>,
+    }
+
     #[doc = "Assign domain to the server (host, LE email, HTTPS, certificate type)."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AssignDomainRequest {
@@ -1222,6 +1240,25 @@ pub mod schemas {
         pub token_id: String,
     }
 
+    #[doc = "Request body of POST /database-clusters."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CreateClusterRequest {
+        #[doc = "Whether automatic failover may act. Only with mode automatic."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub auto_failover_enabled: Option<bool>,
+        #[doc = "manual or automatic. None is manual, the safe default."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub failover_mode: Option<String>,
+        #[doc = "Cluster name."]
+        pub name: String,
+        #[doc = "The Postgres service id the cluster is anchored on."]
+        pub postgres_id: String,
+        #[doc = "Database id of the primary member."]
+        pub primary_database_id: String,
+        #[doc = "Database ids of the replica members."]
+        pub replica_database_ids: Vec<String>,
+    }
+
     #[doc = "Request body for creating a compose service."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct CreateComposeRequest {
@@ -1391,6 +1428,18 @@ pub mod schemas {
         pub user_id: String,
     }
 
+    #[doc = "Request body of POST /federation/grants."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CreateGrantRequest {
+        #[doc = "Lifetime in seconds, 60 to 31536000. None never expires."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub expires_in_secs: Option<i64>,
+        #[doc = "Display name of the peer this grant is for."]
+        pub name: String,
+        #[doc = "Scopes to grant."]
+        pub scopes: Vec<String>,
+    }
+
     #[doc = "Body of `POST /organizations/{id}/groups`."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct CreateGroupRequest {
@@ -1514,6 +1563,48 @@ pub mod schemas {
         pub enabled: Option<bool>,
         pub file_path: String,
         pub patch_type: String,
+    }
+
+    #[doc = "Request body of POST /federation/peers."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CreatePeerRequest {
+        #[doc = "Base URL of the peer panel, such as https://panel-b.example.com."]
+        pub base_url: String,
+        #[doc = "Display name of the peer panel."]
+        pub name: String,
+        #[doc = "Scopes the grant carries on the peer."]
+        pub scopes: Vec<String>,
+        #[doc = "The grant token the peer issued to this panel. Stored sealed where a data key is configured, never returned by the API."]
+        pub token: String,
+    }
+
+    #[doc = "Request body of POST /network-policies."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CreatePolicyRequest {
+        #[doc = "allow or deny."]
+        pub action: String,
+        #[doc = "Application the service is, where known: its server is derived."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub application_id: Option<String>,
+        #[doc = "Destination IPv4 or CIDR."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub destination: Option<String>,
+        #[doc = "Destination port, where the rule names one."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub port: Option<i64>,
+        #[doc = "tcp, udp or any."]
+        pub protocol: String,
+        #[doc = "Server to enforce on, where not derived or where several apply."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server_id: Option<String>,
+        #[doc = "Service the rule protects (its app name)."]
+        pub service: String,
+        #[doc = "Service port the default-deny lands on. None is the rule port, else 80."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub service_port: Option<i64>,
+        #[doc = "Source IPv4 or CIDR."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub source: Option<String>,
     }
 
     #[doc = "Request body for creating a port."]
@@ -2111,6 +2202,13 @@ pub mod schemas {
         pub password: String,
     }
 
+    #[doc = "Request body of POST /mesh/disable."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct DisableMeshRequest {
+        #[doc = "Has to be true: every mesh config is removed from every server."]
+        pub confirm: bool,
+    }
+
     #[doc = "Request body for disconnecting a container from a network."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct DisconnectNetworkRequest {
@@ -2325,6 +2423,14 @@ pub mod schemas {
         pub smtp_server: Option<String>,
     }
 
+    #[doc = "Request body of POST /mesh/enable."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct EnableMeshRequest {
+        #[doc = "UDP listen port, 1024 to 65535. None keeps the stored one."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub listen_port: Option<i64>,
+    }
+
     #[doc = "Request body of `POST /servers/{id}/cloudflare-tunnel/enable`."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct EnableTunnelRequest {
@@ -2422,6 +2528,33 @@ pub mod schemas {
         pub recovery_codes: Vec<String>,
         #[doc = "Base32 TOTP secret."]
         pub secret: String,
+    }
+
+    #[doc = "Request body of POST /agent-transport/enroll."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct EnrollRequest {
+        #[doc = "The single-use onboarding key."]
+        pub key: String,
+        #[doc = "The server to enroll, where the key does not name one."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server_id: Option<String>,
+    }
+
+    #[doc = "Request body of POST /cluster/enroll."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct EnrollWorkerRequest {
+        #[doc = "The server row joining as a worker."]
+        pub server_id: String,
+        #[doc = "The single-use enrollment token."]
+        pub token: String,
+    }
+
+    #[doc = "Request body of POST /cluster/enrollment-tokens."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct EnrollmentTokenRequest {
+        #[doc = "Lifetime in seconds, 60 to 86400. None is one hour."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub ttl_secs: Option<i64>,
     }
 
     #[doc = "Response returned after cloning or refreshing a patch working copy."]
@@ -2564,6 +2697,16 @@ pub mod schemas {
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ExportRequest {
         pub password: String,
+    }
+
+    #[doc = "Request body of POST /database-clusters/{id}/failover."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct FailoverRequest {
+        #[doc = "Has to be true: the risk text in the plan is acknowledged."]
+        pub confirm: bool,
+        #[doc = "Replica to promote. None picks the least-lagged reachable replica."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub target_database_id: Option<String>,
     }
 
     #[doc = "One feature of the registry."]
@@ -3636,6 +3779,14 @@ pub mod schemas {
         pub updated_at: Option<String>,
     }
 
+    #[doc = "Request body of POST /servers/{id}/agent/onboarding-key."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct OnboardingKeyRequest {
+        #[doc = "Lifetime in seconds, 60 to 86400. None is one hour."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub ttl_secs: Option<i64>,
+    }
+
     #[doc = "Onboarding status for the current user."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct OnboardingStatus {
@@ -4478,6 +4629,16 @@ pub mod schemas {
         pub resource_types: Vec<String>,
     }
 
+    #[doc = "One chosen node of a placement request."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PlacementNodeRequest {
+        #[doc = "Server to place a replica on."]
+        pub server_id: String,
+        #[doc = "Load-balancing weight. None is 1."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub weight: Option<i64>,
+    }
+
     #[doc = "Response for port resources."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct PortResponse {
@@ -4511,6 +4672,17 @@ pub mod schemas {
         pub key: String,
         #[doc = "The value the file holds: a stand-in or a default, often empty."]
         pub value: String,
+    }
+
+    #[doc = "Request body of POST /mesh/preflight."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PreflightRequest {
+        #[doc = "UDP listen port to check for. None is the mesh default."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub listen_port: Option<i64>,
+        #[doc = "The server to check. None checks every server and answers per server."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub server_id: Option<String>,
     }
 
     #[doc = "Request body for triggering a preview deploy from PR info."]
@@ -4636,6 +4808,20 @@ pub mod schemas {
         pub updated_at: String,
     }
 
+    #[doc = "Request body of POST /servers/{id}/federation/promote-bundle."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PromoteBundleRequest {
+        #[doc = "Has to be true: the bundle is a signed export of this server."]
+        pub confirm: bool,
+    }
+
+    #[doc = "Request body of POST /federation/promote/import."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PromoteImportRequest {
+        #[doc = "The signed bundle from the exporting panel."]
+        pub bundle: serde_json::Value,
+    }
+
     #[doc = "A vault provider as a link names it. Its config is never part of it."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ProviderSummary {
@@ -4682,6 +4868,48 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub retry: Option<i64>,
         pub user_key: String,
+    }
+
+    #[doc = "Request body of PUT /applications/{id}/placement."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PutPlacementRequest {
+        #[doc = "Dependency services whose logical mesh names are injected as env."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub dependency_services: Option<Vec<String>>,
+        #[doc = "Total replicas wanted across the nodes."]
+        pub desired_replicas: i64,
+        #[doc = "Port each replica listens on. None is 80."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub port: Option<i64>,
+        #[doc = "Nodes to place replicas on."]
+        pub servers: Vec<PlacementNodeRequest>,
+        #[doc = "Balancing strategy name. Only \"weighted\" is built; anything else is refused at write time."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub strategy: Option<String>,
+    }
+
+    #[doc = "Request body of PUT /applications/{id}/scale-to-zero."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PutScaleRequest {
+        #[doc = "Edge cache byte cap per application. None keeps, else 10 MiB."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub cache_max_bytes: Option<i64>,
+        #[doc = "Whether this application also gets the edge cache."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub edge_cache_enabled: Option<bool>,
+        #[doc = "Whether scale-to-zero (and its activator) is on for the application."]
+        pub enabled: bool,
+        #[doc = "Idle seconds before stopping. None keeps the stored one, else 600."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub idle_timeout_secs: Option<i64>,
+        #[doc = "Requests held while waking before a 503. None keeps, else 20."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub max_waiting: Option<i64>,
+        #[doc = "Port the origin listens on (the proxy dials it)."]
+        pub origin_port: i64,
+        #[doc = "Seconds a held request waits for the wake. None keeps, else 30."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub wake_timeout_secs: Option<i64>,
     }
 
     #[doc = "The answer of `GET /{engine}/{id}/query-stats`."]
@@ -4985,6 +5213,13 @@ pub mod schemas {
         pub s3_key: String,
     }
 
+    #[doc = "Request body of POST /federation/grants/{id}/revoke."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct RevokeGrantRequest {
+        #[doc = "Has to be true."]
+        pub confirm: bool,
+    }
+
     #[doc = "Request body of `POST /servers/{id}/agent/token/revoke`."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct RevokeTokenRequest {
@@ -5011,6 +5246,13 @@ pub mod schemas {
         pub image: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub version: Option<i64>,
+    }
+
+    #[doc = "Request body of POST /servers/agent/tokens/rotate-all."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct RotateAllRequest {
+        #[doc = "Has to be true: every agent token changes and every live agent connection drops; agents must be restarted (or reinstalled) with their new token."]
+        pub confirm: bool,
     }
 
     #[doc = "Request body of `POST /servers/{id}/ca/rotate`."]
@@ -5578,6 +5820,15 @@ pub mod schemas {
         pub updated_at: Option<String>,
     }
 
+    #[doc = "One service-DNS entry."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ServiceDnsEntry {
+        #[doc = "Mesh address it resolves to."]
+        pub mesh_ip: String,
+        #[doc = "Service label."]
+        pub service: String,
+    }
+
     #[doc = "A service user."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ServiceUserResponse {
@@ -5624,6 +5875,22 @@ pub mod schemas {
     pub struct SetFail2banEnabledRequest {
         #[doc = "Whether fail2ban should run, and start at boot."]
         pub enabled: bool,
+    }
+
+    #[doc = "Request body of POST /servers/{id}/transport."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SetTransportRequest {
+        #[doc = "ssh or agent."]
+        pub transport: String,
+    }
+
+    #[doc = "Request body of POST /database-clusters/{id}/replication/setup."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SetupReplicationRequest {
+        #[doc = "Has to be true: the replica data directory is wiped and rebuilt."]
+        pub confirm: bool,
+        #[doc = "Replica member to build from the primary (its data is replaced)."]
+        pub replica_database_id: String,
     }
 
     #[doc = "A resource of a tag that was not queued."]
@@ -6030,6 +6297,28 @@ pub mod schemas {
         pub endpoint: String,
         pub region: String,
         pub secret_access_key: String,
+    }
+
+    #[doc = "One flow to decide (the API shape of a netpol flow)."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct TestFlow {
+        #[doc = "Destination address of the flow."]
+        pub destination: String,
+        #[doc = "Destination port of the flow."]
+        pub port: i64,
+        #[doc = "Protocol of the flow."]
+        pub protocol: String,
+        #[doc = "Service the flow is headed to."]
+        pub service: String,
+        #[doc = "Source address of the flow."]
+        pub source: String,
+    }
+
+    #[doc = "Request body of POST /network-policies/test."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct TestPolicyRequest {
+        #[doc = "One flow to decide."]
+        pub flow: TestFlow,
     }
 
     #[doc = "What a connection test came to."]
@@ -7197,6 +7486,61 @@ pub mod operations {
     use super::{Method, schemas, sealed::Operation};
     use serde::Serialize;
 
+    /// The path parameters of `PostActivatorById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostActivatorByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /activator/{id}` Any method on /activator/{id}: the activator proxy at the root path."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostActivatorById;
+    impl Operation for PostActivatorById {
+        type Params = PostActivatorByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/activator/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostActivatorByIdByPath`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostActivatorByIdByPathParams {
+        pub id: String,
+        pub path: String,
+        #[serde(rename = "*path")]
+        pub _path: String,
+    }
+
+    #[doc = "`POST /activator/{id}/{*path}` Any method on /activator/{id}/{*path}: the activator proxy."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostActivatorByIdByPath;
+    impl Operation for PostActivatorByIdByPath {
+        type Params = PostActivatorByIdByPathParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/activator/{id}/{*path}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     #[doc = "`POST /admin/impersonation/stop` Stop the impersonation carried by the current session cookie."]
     #[derive(Debug, Clone, Copy)]
     pub struct PostAdminImpersonationStop;
@@ -7330,6 +7674,50 @@ pub mod operations {
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/admin/users/{id}/unban";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The query of `GetAgentTransportConnect`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAgentTransportConnectQuery {
+        pub server_id: String,
+    }
+
+    #[doc = "`GET /agent-transport/connect` GET /agent-transport/connect: the WebSocket an agent holds open."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAgentTransportConnect;
+    impl Operation for GetAgentTransportConnect {
+        type Params = ();
+        type Query = GetAgentTransportConnectQuery;
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/agent-transport/connect";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
+        }
+    }
+
+    #[doc = "`POST /agent-transport/enroll` POST /agent-transport/enroll: an agent with a fresh onboarding key trades it for the long-lived token of its server. The key works exactly once;"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAgentTransportEnroll;
+    impl Operation for PostAgentTransportEnroll {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::EnrollRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/agent-transport/enroll";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
@@ -9183,6 +9571,118 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetApplicationsByIdPlacement`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetApplicationsByIdPlacementParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /applications/{id}/placement` GET /applications/{id}/placement: the stored plan, with live replica health and the endpoint the picker would send the next request to."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetApplicationsByIdPlacement;
+    impl Operation for GetApplicationsByIdPlacement {
+        type Params = GetApplicationsByIdPlacementParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/placement";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PutApplicationsByIdPlacement`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PutApplicationsByIdPlacementParams {
+        pub id: String,
+    }
+
+    #[doc = "`PUT /applications/{id}/placement` PUT /applications/{id}/placement: plan (health-checked now) and store the placement of one Standalone service over chosen nodes."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PutApplicationsByIdPlacement;
+    impl Operation for PutApplicationsByIdPlacement {
+        type Params = PutApplicationsByIdPlacementParams;
+        type Query = ();
+        type Body = schemas::PutPlacementRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Put;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/placement";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteApplicationsByIdPlacement`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteApplicationsByIdPlacementParams {
+        pub id: String,
+    }
+
+    /// The query of `DeleteApplicationsByIdPlacement`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteApplicationsByIdPlacementQuery {
+        #[doc = "Has to be true."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+    }
+
+    #[doc = "`DELETE /applications/{id}/placement` DELETE /applications/{id}/placement: remove every replica container of the placement, the load balancer, and the stored plan."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteApplicationsByIdPlacement;
+    impl Operation for DeleteApplicationsByIdPlacement {
+        type Params = DeleteApplicationsByIdPlacementParams;
+        type Query = DeleteApplicationsByIdPlacementQuery;
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/placement";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostApplicationsByIdPlacementApply`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApplicationsByIdPlacementApplyParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /applications/{id}/placement/apply` POST /applications/{id}/placement/apply: start one replica container per planned slot on its node, probe them, and write the mesh load balancer (healthy survivors only) on the entry server."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostApplicationsByIdPlacementApply;
+    impl Operation for PostApplicationsByIdPlacementApply {
+        type Params = PostApplicationsByIdPlacementApplyParams;
+        type Query = ();
+        type Body = schemas::ApplyPlacementRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/placement/apply";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostApplicationsByIdPreviewDeploy`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostApplicationsByIdPreviewDeployParams {
@@ -9552,6 +10052,58 @@ pub mod operations {
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/applications/{id}/save-gitlab-provider";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PutApplicationsByIdScaleToZero`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PutApplicationsByIdScaleToZeroParams {
+        pub id: String,
+    }
+
+    #[doc = "`PUT /applications/{id}/scale-to-zero` PUT /applications/{id}/scale-to-zero: store the activator settings."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PutApplicationsByIdScaleToZero;
+    impl Operation for PutApplicationsByIdScaleToZero {
+        type Params = PutApplicationsByIdScaleToZeroParams;
+        type Query = ();
+        type Body = schemas::PutScaleRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Put;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/scale-to-zero";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostApplicationsByIdScaleToZeroTick`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApplicationsByIdScaleToZeroTickParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /applications/{id}/scale-to-zero/tick` POST /applications/{id}/scale-to-zero/tick: stop the application if idle."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostApplicationsByIdScaleToZeroTick;
+    impl Operation for PostApplicationsByIdScaleToZeroTick {
+        type Params = PostApplicationsByIdScaleToZeroTickParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/scale-to-zero/tick";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
             serde_json::from_slice(body)
         }
     }
@@ -9941,6 +10493,32 @@ pub mod operations {
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/applications/{id}/upload";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostApplicationsByIdWake`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApplicationsByIdWakeParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /applications/{id}/wake` POST /applications/{id}/wake: start the application now."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostApplicationsByIdWake;
+    impl Operation for PostApplicationsByIdWake {
+        type Params = PostApplicationsByIdWakeParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/wake";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
@@ -13370,6 +13948,46 @@ pub mod operations {
         }
     }
 
+    #[doc = "`POST /cluster/enroll` POST /cluster/enroll: a worker presents its token and becomes a worker node of this panel. Single-use: the token is spent in the same write"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostClusterEnroll;
+    impl Operation for PostClusterEnroll {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::EnrollWorkerRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/cluster/enroll";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /cluster/enrollment-tokens` POST /cluster/enrollment-tokens: make a single-use token a worker joins with, together with the cluster CA it should trust (MSH-007)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostClusterEnrollmentTokens;
+    impl Operation for PostClusterEnrollmentTokens {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::EnrollmentTokenRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/cluster/enrollment-tokens";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The query of `PostClusterJoin`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostClusterJoinQuery {
@@ -13535,6 +14153,26 @@ pub mod operations {
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/cluster/status";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`GET /cluster/workers` GET /cluster/workers: servers that enrolled as workers."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetClusterWorkers;
+    impl Operation for GetClusterWorkers {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/cluster/workers";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
             serde_json::from_slice(body)
         }
     }
@@ -15684,6 +16322,164 @@ pub mod operations {
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/custom-roles/{id}/permissions";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /database-clusters` POST /database-clusters: register a cluster (Experimental). Registering starts no replication; setup is the explicit next action."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostDatabaseClusters;
+    impl Operation for PostDatabaseClusters {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::CreateClusterRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/database-clusters";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetDatabaseClustersById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetDatabaseClustersByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /database-clusters/{id}` GET /database-clusters/{id}: the cluster with live member state."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetDatabaseClustersById;
+    impl Operation for GetDatabaseClustersById {
+        type Params = GetDatabaseClustersByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/database-clusters/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteDatabaseClustersById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteDatabaseClustersByIdParams {
+        pub id: String,
+    }
+
+    /// The query of `DeleteDatabaseClustersById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteDatabaseClustersByIdQuery {
+        #[doc = "Has to be true. Deletes panel records only, never a database."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+    }
+
+    #[doc = "`DELETE /database-clusters/{id}` DELETE /database-clusters/{id}: forget the cluster records. The databases themselves are untouched."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteDatabaseClustersById;
+    impl Operation for DeleteDatabaseClustersById {
+        type Params = DeleteDatabaseClustersByIdParams;
+        type Query = DeleteDatabaseClustersByIdQuery;
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/database-clusters/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostDatabaseClustersByIdFailover`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDatabaseClustersByIdFailoverParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /database-clusters/{id}/failover` POST /database-clusters/{id}/failover: manual failover to a chosen (or the least-lagged) replica, with the data-loss estimate in the answer."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostDatabaseClustersByIdFailover;
+    impl Operation for PostDatabaseClustersByIdFailover {
+        type Params = PostDatabaseClustersByIdFailoverParams;
+        type Query = ();
+        type Body = schemas::FailoverRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/database-clusters/{id}/failover";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostDatabaseClustersByIdFailoverAutoCheck`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDatabaseClustersByIdFailoverAutoCheckParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /database-clusters/{id}/failover/auto-check` POST /database-clusters/{id}/failover/auto-check: act only where automatic."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostDatabaseClustersByIdFailoverAutoCheck;
+    impl Operation for PostDatabaseClustersByIdFailoverAutoCheck {
+        type Params = PostDatabaseClustersByIdFailoverAutoCheckParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/database-clusters/{id}/failover/auto-check";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostDatabaseClustersByIdReplicationSetup`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostDatabaseClustersByIdReplicationSetupParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /database-clusters/{id}/replication/setup` POST /database-clusters/{id}/replication/setup: create the replication role on the primary and base-backup one replica from it over the mesh."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostDatabaseClustersByIdReplicationSetup;
+    impl Operation for PostDatabaseClustersByIdReplicationSetup {
+        type Params = PostDatabaseClustersByIdReplicationSetupParams;
+        type Query = ();
+        type Body = schemas::SetupReplicationRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/database-clusters/{id}/replication/setup";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
             serde_json::from_slice(body)
         }
     }
@@ -19036,6 +19832,261 @@ pub mod operations {
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             let _ = body;
             Ok(())
+        }
+    }
+
+    #[doc = "`GET /federation/agent/snapshot` GET /federation/agent/snapshot: what a peer panel caches of this panel (scope read). No session: the grant token is the credential."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetFederationAgentSnapshot;
+    impl Operation for GetFederationAgentSnapshot {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/federation/agent/snapshot";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostFederationAgentByKindByIdByAction`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostFederationAgentByKindByIdByActionParams {
+        pub kind: String,
+        pub id: String,
+        pub action: String,
+    }
+
+    #[doc = "`POST /federation/agent/{kind}/{id}/{action}` POST /federation/agent/{kind}/{id}/{action}: deploy, stop, restart or logs on this panel under a peer grant. Audited here as the grant."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostFederationAgentByKindByIdByAction;
+    impl Operation for PostFederationAgentByKindByIdByAction {
+        type Params = PostFederationAgentByKindByIdByActionParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/federation/agent/{kind}/{id}/{action}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`GET /federation/grants` GET /federation/grants: grants this panel issued, tokens never included."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetFederationGrants;
+    impl Operation for GetFederationGrants {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/federation/grants";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /federation/grants` POST /federation/grants: issue a scoped grant a peer panel uses here. The token is answered once; only its hash is kept."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostFederationGrants;
+    impl Operation for PostFederationGrants {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::CreateGrantRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/federation/grants";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostFederationGrantsByIdRevoke`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostFederationGrantsByIdRevokeParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /federation/grants/{id}/revoke` POST /federation/grants/{id}/revoke: a revoked grant stops its peer at once, because every inbound call re-reads this row."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostFederationGrantsByIdRevoke;
+    impl Operation for PostFederationGrantsByIdRevoke {
+        type Params = PostFederationGrantsByIdRevokeParams;
+        type Query = ();
+        type Body = schemas::RevokeGrantRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/federation/grants/{id}/revoke";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`GET /federation/peers` GET /federation/peers: every registered peer with its cache state. The grant token is never in the answer."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetFederationPeers;
+    impl Operation for GetFederationPeers {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/federation/peers";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /federation/peers` POST /federation/peers: register another panel to view and act on."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostFederationPeers;
+    impl Operation for PostFederationPeers {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::CreatePeerRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/federation/peers";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteFederationPeersById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteFederationPeersByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`DELETE /federation/peers/{id}` DELETE /federation/peers/{id}: forget a peer and its cached snapshot."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteFederationPeersById;
+    impl Operation for DeleteFederationPeersById {
+        type Params = DeleteFederationPeersByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/federation/peers/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostFederationPeersByIdSync`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostFederationPeersByIdSyncParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /federation/peers/{id}/sync` POST /federation/peers/{id}/sync: fetch the peer snapshot now and cache it. A peer that cannot be reached keeps its last snapshot, records the"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostFederationPeersByIdSync;
+    impl Operation for PostFederationPeersByIdSync {
+        type Params = PostFederationPeersByIdSyncParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/federation/peers/{id}/sync";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostFederationPeersByPeerIdByKindByExternalIdByAction`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostFederationPeersByPeerIdByKindByExternalIdByActionParams {
+        pub peer_id: String,
+        pub kind: String,
+        pub external_id: String,
+        pub action: String,
+    }
+
+    #[doc = "`POST /federation/peers/{peer_id}/{kind}/{external_id}/{action}` POST /federation/peers/{id}/{kind}/{external_id}/{action}: act on a stack."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostFederationPeersByPeerIdByKindByExternalIdByAction;
+    impl Operation for PostFederationPeersByPeerIdByKindByExternalIdByAction {
+        type Params = PostFederationPeersByPeerIdByKindByExternalIdByActionParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/federation/peers/{peer_id}/{kind}/{external_id}/{action}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /federation/promote/import` POST /federation/promote/import: verify a promotion bundle with this panel's key and create the promoted server from it. A tampered or foreign bundle is refused before anything is written."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostFederationPromoteImport;
+    impl Operation for PostFederationPromoteImport {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::PromoteImportRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/federation/promote/import";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
         }
     }
 
@@ -23057,6 +24108,106 @@ pub mod operations {
         }
     }
 
+    #[doc = "`GET /mesh` GET /mesh: panel mesh state and every server's place in it."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMesh;
+    impl Operation for GetMesh {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mesh";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /mesh/disable` POST /mesh/disable: wg-quick down and every config removed, on every server. Addresses stay allocated in the panel so re-enabling is stable."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMeshDisable;
+    impl Operation for PostMeshDisable {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::DisableMeshRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mesh/disable";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /mesh/enable` POST /mesh/enable: allocate addresses, gather public keys, and write every server's WireGuard config through its ServerContext. A preflight"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMeshEnable;
+    impl Operation for PostMeshEnable {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::EnableMeshRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mesh/enable";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /mesh/preflight` POST /mesh/preflight: what is missing on a server (or every server) before the mesh can be set up there."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostMeshPreflight;
+    impl Operation for PostMeshPreflight {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::PreflightRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mesh/preflight";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`GET /mesh/service-dns` GET /mesh/service-dns: the logical name of every application on a meshed server, resolving to that server's mesh address."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetMeshServiceDns;
+    impl Operation for GetMeshServiceDns {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/mesh/service-dns";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     #[doc = "`GET /metrics` The panel's metrics, behind the gate of a token."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetMetrics;
@@ -25215,6 +26366,111 @@ pub mod operations {
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/mysql/{id}/users/{name}/privileges";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The query of `GetNetworkPolicies`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetNetworkPoliciesQuery {
+        #[doc = "Only this service's rules."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub service: Option<String>,
+    }
+
+    #[doc = "`GET /network-policies` GET /network-policies: stored rules, optionally for one service."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetNetworkPolicies;
+    impl Operation for GetNetworkPolicies {
+        type Params = ();
+        type Query = GetNetworkPoliciesQuery;
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/network-policies";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /network-policies` POST /network-policies: validate a rule, store it, and enforce it on its server through the host firewall."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostNetworkPolicies;
+    impl Operation for PostNetworkPolicies {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::CreatePolicyRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/network-policies";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /network-policies/test` POST /network-policies/test: explain the decision for one flow against the stored rules (deny wins, then allow, then the default)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostNetworkPoliciesTest;
+    impl Operation for PostNetworkPoliciesTest {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::TestPolicyRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/network-policies/test";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteNetworkPoliciesById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteNetworkPoliciesByIdParams {
+        pub id: String,
+    }
+
+    /// The query of `DeleteNetworkPoliciesById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteNetworkPoliciesByIdQuery {
+        #[doc = "Has to be true."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+        #[doc = "Service port the remaining rules still guard (for re-apply)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub service_port: Option<i64>,
+    }
+
+    #[doc = "`DELETE /network-policies/{id}` DELETE /network-policies/{id}: remove the rule and re-apply the rest; removing the last rule of a service removes its firewall table, which restores access."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteNetworkPoliciesById;
+    impl Operation for DeleteNetworkPoliciesById {
+        type Params = DeleteNetworkPoliciesByIdParams;
+        type Query = DeleteNetworkPoliciesByIdQuery;
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/network-policies/{id}";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
@@ -33606,6 +34862,26 @@ pub mod operations {
         }
     }
 
+    #[doc = "`POST /servers/agent/tokens/rotate-all` POST /servers/agent/tokens/rotate-all: rotation for one server or all (MSH-002). Every live agent connection of a rotated server drops at"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostServersAgentTokensRotateAll;
+    impl Operation for PostServersAgentTokensRotateAll {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::RotateAllRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/servers/agent/tokens/rotate-all";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     #[doc = "`GET /servers/count` Return the total number of servers."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetServersCount;
@@ -33869,6 +35145,32 @@ pub mod operations {
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/servers/{id}/agent/install";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostServersByIdAgentOnboardingKey`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostServersByIdAgentOnboardingKeyParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /servers/{id}/agent/onboarding-key` POST /servers/{id}/agent/onboarding-key: make a single-use key the agent of this server enrolls with. The key is answered once."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostServersByIdAgentOnboardingKey;
+    impl Operation for PostServersByIdAgentOnboardingKey {
+        type Params = PostServersByIdAgentOnboardingKeyParams;
+        type Query = ();
+        type Body = schemas::OnboardingKeyRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/servers/{id}/agent/onboarding-key";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
@@ -34759,6 +36061,32 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostServersByIdFederationPromoteBundle`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostServersByIdFederationPromoteBundleParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /servers/{id}/federation/promote-bundle` POST /servers/{id}/federation/promote-bundle: export this server (MSH-010)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostServersByIdFederationPromoteBundle;
+    impl Operation for PostServersByIdFederationPromoteBundle {
+        type Params = PostServersByIdFederationPromoteBundleParams;
+        type Query = ();
+        type Body = schemas::PromoteBundleRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/servers/{id}/federation/promote-bundle";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `GetServersByIdForwardAuth`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetServersByIdForwardAuthParams {
@@ -35046,6 +36374,32 @@ pub mod operations {
         const METHOD: Method = Method::Get;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/servers/{id}/logs/units";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostServersByIdMeshServiceDns`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostServersByIdMeshServiceDnsParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /servers/{id}/mesh/service-dns` POST /servers/{id}/mesh/service-dns: publish logical names in this server's hosts file, replacing the managed block whole."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostServersByIdMeshServiceDns;
+    impl Operation for PostServersByIdMeshServiceDns {
+        type Params = PostServersByIdMeshServiceDnsParams;
+        type Query = ();
+        type Body = schemas::ApplyServiceDnsRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/servers/{id}/mesh/service-dns";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
@@ -36513,6 +37867,58 @@ pub mod operations {
         const METHOD: Method = Method::Get;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/servers/{id}/transfer/jobs/{job_id}/logs";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetServersByIdTransport`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetServersByIdTransportParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /servers/{id}/transport` GET /servers/{id}/transport: transport kind and live connection state."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetServersByIdTransport;
+    impl Operation for GetServersByIdTransport {
+        type Params = GetServersByIdTransportParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/servers/{id}/transport";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostServersByIdTransport`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostServersByIdTransportParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /servers/{id}/transport` POST /servers/{id}/transport: choose how this panel reaches the server."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostServersByIdTransport;
+    impl Operation for PostServersByIdTransport {
+        type Params = PostServersByIdTransportParams;
+        type Query = ();
+        type Body = schemas::SetTransportRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/servers/{id}/transport";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);

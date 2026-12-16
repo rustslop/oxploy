@@ -70,9 +70,8 @@ async fn server_of(state: &AppState, id: &str) -> Result<server::Model, ApiError
 /// Query of the agent connect endpoint.
 #[derive(Debug, Deserialize)]
 pub struct ConnectQuery {
-    /// The server the agent runs for. Optional in the shape so the token
-    /// gate answers 401 (not a 400 about the query) to an anonymous dial.
-    pub server_id: Option<String>,
+    /// The server the agent runs for.
+    pub server_id: String,
 }
 
 /// What a transport status answer says.
@@ -388,12 +387,50 @@ pub async fn rotate_all_tokens(
     }))
 }
 
+/// Auth gate of the agent connect endpoint, extracted before the upgrade:
+/// an anonymous dial is refused 401 here, before the WebSocket upgrade
+/// validation could answer 400 for a request that is not an upgrade.
+#[derive(Debug)]
+pub struct AgentConnectGate;
+
+impl axum::extract::FromRequestParts<AppState> for AgentConnectGate {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, ApiError> {
+        let server_id = parts
+            .uri
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .find_map(|pair| pair.strip_prefix("server_id="))
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let authorized = match (presented_token(&parts.headers), server_id) {
+            (Some(token), Some(server_id)) => {
+                oxploy_infra::server::agent::server_for_token(&state.db, server_id, token).await?
+            }
+            _ => None,
+        };
+        if authorized.is_none() {
+            tracing::warn!(
+                server_id = %server_id.unwrap_or("?"),
+                "an agent tried to connect without the token of its server"
+            );
+            return Err(ApiError::Unauthorized);
+        }
+        Ok(Self)
+    }
+}
+
 /// GET /agent-transport/connect: the WebSocket an agent holds open.
 ///
 /// Authenticated with the token of its server (Authorization: Bearer), the
 /// same token metrics pushes use. A revoked or rotated token cannot dial:
 /// the hash on the row no longer matches.
-#[instrument(skip_all, fields(server_id = %query.server_id.as_deref().unwrap_or("?")))]
+#[instrument(skip_all, fields(server_id = %query.server_id))]
 #[utoipa::path(
     get,
     path = "/agent-transport/connect",
@@ -403,26 +440,12 @@ pub async fn rotate_all_tokens(
     responses((status = 101, description = "WebSocket upgrade")),
 )]
 pub async fn connect(
+    _gate: AgentConnectGate,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Query(query): Query<ConnectQuery>,
-    ws: Option<WebSocketUpgrade>,
+    ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let server_id = query.server_id.clone().filter(|s| !s.trim().is_empty());
-    let authorized = match (presented_token(&headers), server_id.as_deref()) {
-        (Some(token), Some(server_id)) => {
-            oxploy_infra::server::agent::server_for_token(&state.db, server_id, token).await?
-        }
-        _ => None,
-    };
-    let Some(_server_row) = authorized else {
-        tracing::warn!(server_id = %server_id.as_deref().unwrap_or("?"), "an agent tried to connect without the token of its server");
-        return Err(ApiError::Unauthorized);
-    };
-    let server_id = server_id.unwrap_or_default();
-    let Some(ws) = ws else {
-        return Err(ApiError::BadRequest("a websocket upgrade is required".to_owned()));
-    };
+    let server_id = query.server_id.clone();
     Ok(ws
         .max_message_size(16 * 1024 * 1024)
         .max_frame_size(16 * 1024 * 1024)

@@ -202,7 +202,7 @@ impl JobScheduler {
                 warn!(
                     missed = missed.len(),
                     "automation schedules missed runs while the panel was off; told of, not replayed"
-                )
+                );
             }
             Ok(_) => {}
             Err(e) => warn!(error = %e, "automation schedule catch-up failed"),

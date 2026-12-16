@@ -90,35 +90,42 @@ async fn checkout(
     let executor = ctx.executor();
     let probe = format!("if [ -d {}/.git ]; then echo present; fi", shell_quote(&dir));
     let probe_out = executor.exec(&probe).await.map_err(JobError::Infra)?;
+    let branch = sync.branch.as_deref().filter(|s| !s.trim().is_empty());
     let command = if probe_out.stdout.trim() == "present" {
-        match sync.branch.as_deref().filter(|s| !s.trim().is_empty()) {
-            Some(branch) => format!(
-                "git -C {} fetch origin {} && git -C {} checkout {} && git -C {} pull --ff-only origin {}",
-                shell_quote(&dir),
-                shell_quote(branch),
-                shell_quote(&dir),
-                shell_quote(branch),
-                shell_quote(&dir),
-                shell_quote(branch)
-            ),
-            None => format!("git -C {} pull --ff-only", shell_quote(&dir)),
-        }
+        branch.map_or_else(
+            || format!("git -C {} pull --ff-only", shell_quote(&dir)),
+            |branch| {
+                format!(
+                    "git -C {} fetch origin {} && git -C {} checkout {} && git -C {} pull --ff-only origin {}",
+                    shell_quote(&dir),
+                    shell_quote(branch),
+                    shell_quote(&dir),
+                    shell_quote(branch),
+                    shell_quote(&dir),
+                    shell_quote(branch)
+                )
+            },
+        )
     } else {
-        match sync.branch.as_deref().filter(|s| !s.trim().is_empty()) {
-            Some(branch) => format!(
-                "mkdir -p {} && git clone --branch {} --single-branch {} {}",
-                shell_quote(&parent_dir(&dir)),
-                shell_quote(branch),
-                shell_quote(&url),
-                shell_quote(&dir)
-            ),
-            None => format!(
-                "mkdir -p {} && git clone {} {}",
-                shell_quote(&parent_dir(&dir)),
-                shell_quote(&url),
-                shell_quote(&dir)
-            ),
-        }
+        branch.map_or_else(
+            || {
+                format!(
+                    "mkdir -p {} && git clone {} {}",
+                    shell_quote(&parent_dir(&dir)),
+                    shell_quote(&url),
+                    shell_quote(&dir)
+                )
+            },
+            |branch| {
+                format!(
+                    "mkdir -p {} && git clone --branch {} --single-branch {} {}",
+                    shell_quote(&parent_dir(&dir)),
+                    shell_quote(branch),
+                    shell_quote(&url),
+                    shell_quote(&dir)
+                )
+            },
+        )
     };
     let out = executor.exec(&command).await.map_err(JobError::Infra)?;
     if out.exit_code != 0 {
@@ -180,6 +187,7 @@ async fn load_git_document(
 /// The existing entries a sync diffs against: everything in its
 /// organization scope except created or deleted a sync never proposes
 /// deleting the organization the scope is anchored on.
+#[allow(clippy::large_futures)]
 async fn existing_entries(
     db: &DatabaseConnection,
     sync: &resource_sync::Model,
@@ -193,6 +201,7 @@ async fn existing_entries(
 
 /// Compute the sync's diff and store it as its pending preview.
 #[instrument(skip(db, sync, data_dir))]
+#[allow(clippy::large_futures)]
 pub async fn compute_preview(
     db: &DatabaseConnection,
     sync: &resource_sync::Model,
@@ -212,6 +221,7 @@ pub async fn compute_preview(
 /// Apply a sync: preview first, then create/update in dependency order
 /// and delete (only when deletes are enabled) in reverse order.
 #[instrument(skip(db, sync, opts, data_dir))]
+#[allow(clippy::large_futures)]
 pub async fn apply_sync(
     db: &DatabaseConnection,
     sync: &resource_sync::Model,
@@ -249,11 +259,13 @@ pub async fn apply_sync(
     Ok(report)
 }
 
-/// Commit the panel's current resources back to the sync's repository
-/// (AUT-007): one TOML file holding every resource in scope. For a UI
-/// source the same export replaces the stored TOML text. Returns the
-/// commit the push landed on (or `ui` for a UI source).
+/// Commit the panel's current resources back to the sync's repository (AUT-007).
+///
+/// One TOML file holding every resource in scope; for a UI source the
+/// same export replaces the stored TOML text. Returns the commit the
+/// push landed on (or `ui` for a UI source).
 #[instrument(skip(db, sync, data_dir))]
+#[allow(clippy::large_futures)]
 pub async fn commit_back(
     db: &DatabaseConnection,
     sync: &resource_sync::Model,
@@ -275,7 +287,7 @@ pub async fn commit_back(
 
     let (ctx, dir) = checkout(db, sync, data_dir).await?;
     let rel = sync.repo_path.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("oxploy.toml");
-    let rel_path = if rel.ends_with(".toml") {
+    let rel_path = if rel.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("toml")) {
         rel.to_owned()
     } else {
         format!("{}/oxploy.toml", rel.trim_end_matches('/'))
@@ -319,6 +331,7 @@ pub async fn commit_back(
 
 /// Run an `automation_sync` job.
 #[instrument(skip(db, payload))]
+#[allow(clippy::large_futures)]
 pub async fn run_sync_job(
     db: &DatabaseConnection,
     payload: SyncJob,
@@ -335,52 +348,49 @@ pub async fn run_sync_job(
         organization_id: sync.organization_id.clone(),
         owner_user_id: actor_user_id.unwrap_or("automation-sync").to_owned(),
     };
-    let (summary, diff) = match payload.mode.as_str() {
-        "apply" => {
-            let report = apply_sync(db, &sync, &opts, &payload.data_dir).await?;
-            let diff = compute_diff(
-                &load_desired(db, &sync, &payload.data_dir).await?.resources,
-                &existing_entries(db, &sync).await?,
-                sync.delete_enabled,
-            );
+    let (summary, diff) = if payload.mode.as_str() == "apply" {
+        let report = apply_sync(db, &sync, &opts, &payload.data_dir).await?;
+        let diff = compute_diff(
+            &load_desired(db, &sync, &payload.data_dir).await?.resources,
+            &existing_entries(db, &sync).await?,
+            sync.delete_enabled,
+        );
+        (
+            format!(
+                "applied: {} created, {} updated, {} error(s)",
+                report.created.len(),
+                report.updated.len(),
+                report.errors.len()
+            ),
+            diff,
+        )
+    } else {
+        let diff = compute_preview(db, &sync, &payload.data_dir).await?;
+        if payload.mode == "run" && sync.auto_apply {
+            let fresh = resource_sync::Entity::find_by_id(payload.sync_id.clone())
+                .one(db)
+                .await?
+                .ok_or_else(|| JobError::Other("the sync vanished".into()))?;
+            let report = apply_sync(db, &fresh, &opts, &payload.data_dir).await?;
             (
                 format!(
-                    "applied: {} created, {} updated, {} error(s)",
+                    "auto-applied: {} created, {} updated, {} error(s)",
                     report.created.len(),
                     report.updated.len(),
                     report.errors.len()
                 ),
                 diff,
             )
-        }
-        _ => {
-            let diff = compute_preview(db, &sync, &payload.data_dir).await?;
-            if payload.mode == "run" && sync.auto_apply {
-                let fresh = resource_sync::Entity::find_by_id(payload.sync_id.clone())
-                    .one(db)
-                    .await?
-                    .ok_or_else(|| JobError::Other("the sync vanished".into()))?;
-                let report = apply_sync(db, &fresh, &opts, &payload.data_dir).await?;
-                (
-                    format!(
-                        "auto-applied: {} created, {} updated, {} error(s)",
-                        report.created.len(),
-                        report.updated.len(),
-                        report.errors.len()
-                    ),
-                    diff,
-                )
-            } else {
-                (
-                    format!(
-                        "preview: {} to create, {} to update, {} to delete",
-                        diff.creates.len(),
-                        diff.updates.len(),
-                        diff.deletes.len()
-                    ),
-                    diff,
-                )
-            }
+        } else {
+            (
+                format!(
+                    "preview: {} to create, {} to update, {} to delete",
+                    diff.creates.len(),
+                    diff.updates.len(),
+                    diff.deletes.len()
+                ),
+                diff,
+            )
         }
     };
     Ok(serde_json::json!({

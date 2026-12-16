@@ -29,6 +29,7 @@ use tracing::{info, instrument, warn};
 use crate::{JobError, JobResult};
 
 /// How long after its due time a schedule may still fire from a tick.
+///
 /// A tick runs every minute, so a due run seen within this window is
 /// on time; one seen later was missed while the panel was off and is
 /// accounted for by [`catch_up`] instead of run late.
@@ -101,10 +102,7 @@ pub fn is_due(schedule: &automation_schedule::Model, now: DateTime<Utc>) -> bool
     if now.signed_duration_since(due) > DUE_WINDOW {
         return false;
     }
-    match schedule.last_run_at {
-        Some(last) => due > from_offset(last),
-        None => true,
-    }
+    schedule.last_run_at.as_ref().map_or(true, |last| due > from_offset(*last))
 }
 
 /// Queue what a schedule fires for. Returns the queue job id.
@@ -186,10 +184,11 @@ pub async fn tick(
     Ok(fired)
 }
 
-/// Account for the runs that fell due while the server was off
-/// (P02.S07): for a procedure/action schedule the missed run is told
-/// of and marked accounted, never replayed. Returns the ids of the
-/// schedules that missed a run in the last 24 hours.
+/// Account for the runs that fell due while the server was off (P02.S07).
+///
+/// For a procedure/action schedule the missed run is told of and
+/// marked accounted, never replayed. Returns the ids of the schedules
+/// that missed a run in the last 24 hours.
 #[instrument(skip(db))]
 pub async fn catch_up(db: &DatabaseConnection, now: DateTime<Utc>) -> JobResult<Vec<String>> {
     let whole = now.trunc_subsecs(0);
@@ -205,10 +204,8 @@ pub async fn catch_up(db: &DatabaseConnection, now: DateTime<Utc>) -> JobResult<
         if whole.signed_duration_since(due) > TimeDelta::hours(24) {
             continue;
         }
-        let accounted = match schedule.last_run_at {
-            Some(last) => from_offset(last) >= due,
-            None => false,
-        };
+        let accounted =
+            schedule.last_run_at.as_ref().map_or(false, |last| from_offset(*last) >= due);
         if accounted {
             continue;
         }

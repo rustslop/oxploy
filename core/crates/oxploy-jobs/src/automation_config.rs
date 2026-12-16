@@ -215,7 +215,11 @@ async fn lineage(db: &DatabaseConnection, environment_id: &str) -> Result<Option
         return Ok(None);
     };
     Ok(Some(Lineage {
-        organization_name: org.slug.clone().filter(|s| !s.is_empty()).unwrap_or(org.name.clone()),
+        organization_name: org
+            .slug
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| org.name.clone()),
         organization_id: org.id,
         project_name: project.name,
         environment_name: env.name,
@@ -256,7 +260,7 @@ fn db_common_fields(
     database_name: Option<&str>,
     database_user: Option<&str>,
     database_password: &str,
-    external_port: &Option<i32>,
+    external_port: Option<i32>,
     memory_limit: &Option<String>,
     cpu_limit: &Option<String>,
     memory_reservation: &Option<String>,
@@ -277,7 +281,7 @@ fn db_common_fields(
     }
     put(map, "database_password", serde_json::json!(database_password));
     if let Some(p) = external_port {
-        put(map, "external_port", serde_json::json!(*p));
+        put(map, "external_port", serde_json::json!(p));
     }
     put_str(map, "memory_limit", memory_limit);
     put_str(map, "cpu_limit", cpu_limit);
@@ -472,7 +476,7 @@ pub async fn export_entry(
                 Some(&m.database_name),
                 Some(&m.database_user),
                 &m.database_password,
-                &m.external_port,
+                m.external_port,
                 &m.memory_limit,
                 &m.cpu_limit,
                 &m.memory_reservation,
@@ -505,7 +509,7 @@ pub async fn export_entry(
                 Some(&m.database_name),
                 Some(&m.database_user),
                 &m.database_password,
-                &m.external_port,
+                m.external_port,
                 &m.memory_limit,
                 &m.cpu_limit,
                 &m.memory_reservation,
@@ -539,7 +543,7 @@ pub async fn export_entry(
                 Some(&m.database_name),
                 Some(&m.database_user),
                 &m.database_password,
-                &m.external_port,
+                m.external_port,
                 &m.memory_limit,
                 &m.cpu_limit,
                 &m.memory_reservation,
@@ -573,7 +577,7 @@ pub async fn export_entry(
                 None,
                 Some(&m.database_user),
                 &m.database_password,
-                &m.external_port,
+                m.external_port,
                 &m.memory_limit,
                 &m.cpu_limit,
                 &m.memory_reservation,
@@ -606,7 +610,7 @@ pub async fn export_entry(
                 None,
                 None,
                 &m.database_password,
-                &m.external_port,
+                m.external_port,
                 &m.memory_limit,
                 &m.cpu_limit,
                 &m.memory_reservation,
@@ -639,7 +643,7 @@ pub async fn export_entry(
                 None,
                 Some(&m.database_user),
                 &m.database_password,
-                &m.external_port,
+                m.external_port,
                 &m.memory_limit,
                 &m.cpu_limit,
                 &m.memory_reservation,
@@ -806,14 +810,14 @@ pub async fn export_entry(
             let service_id = m
                 .application_id
                 .clone()
-                .or(m.compose_id.clone())
-                .or(m.server_id.clone())
+                .or_else(|| m.compose_id.clone())
+                .or_else(|| m.server_id.clone())
                 .unwrap_or_default();
             put(&mut f, "service_id", serde_json::json!(service_id));
             ResourceEntry {
                 resource_type: resource_type.into(),
                 name: m.name.clone(),
-                id: Some(m.schedule_id.clone()),
+                id: Some(m.schedule_id),
                 fields: f,
             }
         }
@@ -914,7 +918,7 @@ pub async fn export_entry(
                     m.database_name.as_deref(),
                     m.database_user.as_deref(),
                     &m.database_password,
-                    &m.external_port,
+                    m.external_port,
                     &m.memory_limit,
                     &m.cpu_limit,
                     &m.memory_reservation,
@@ -942,10 +946,9 @@ pub async fn export_entry(
 }
 
 fn in_org(lineage: &Option<Lineage>, organization_id: &Option<String>) -> bool {
-    match organization_id {
-        None => true,
-        Some(want) => lineage.as_ref().is_some_and(|l| &l.organization_id == want),
-    }
+    organization_id
+        .as_ref()
+        .map_or(true, |want| lineage.as_ref().is_some_and(|l| &l.organization_id == want))
 }
 
 /// Every resource (optionally scoped to one organization) as export entries, dependency-ordered.
@@ -1161,10 +1164,7 @@ async fn find_org_by_key(
     if by_slug.is_some() {
         return Ok(by_slug);
     }
-    Ok(organization::Entity::find()
-        .filter(organization::Column::Name.eq(key.to_owned()))
-        .one(db)
-        .await?)
+    organization::Entity::find().filter(organization::Column::Name.eq(key.to_owned())).one(db).await
 }
 
 async fn resolve_org(
@@ -1172,13 +1172,13 @@ async fn resolve_org(
     fields: &BTreeMap<String, serde_json::Value>,
     opts: &ApplyOptions,
 ) -> Result<Option<organization::Model>, DbErr> {
-    if let Some(key) = get_str(fields, "organization_name") {
-        if let Some(org) = find_org_by_key(db, key).await? {
-            return Ok(Some(org));
-        }
+    if let Some(key) = get_str(fields, "organization_name")
+        && let Some(org) = find_org_by_key(db, key).await?
+    {
+        return Ok(Some(org));
     }
     if let Some(id) = &opts.organization_id {
-        return Ok(organization::Entity::find_by_id(id.clone()).one(db).await?);
+        return organization::Entity::find_by_id(id.clone()).one(db).await;
     }
     Ok(organization::Entity::find().all(db).await?.into_iter().next())
 }
@@ -1207,18 +1207,18 @@ async fn find_environment(
         let project =
             find_project_by_name(db, project_name, org.as_ref().map(|o| o.id.as_str())).await?;
         if let Some(p) = project {
-            return Ok(environment::Entity::find()
+            return environment::Entity::find()
                 .filter(environment::Column::ProjectId.eq(p.project_id))
                 .filter(environment::Column::Name.eq(env_name.to_owned()))
                 .one(db)
-                .await?);
+                .await;
         }
     }
     // Fallbacks: an environment id written directly, else the first one.
-    if let Some(id) = get_str(fields, "environment_id") {
-        if let Some(env) = environment::Entity::find_by_id(id.to_owned()).one(db).await? {
-            return Ok(Some(env));
-        }
+    if let Some(id) = get_str(fields, "environment_id")
+        && let Some(env) = environment::Entity::find_by_id(id.to_owned()).one(db).await?
+    {
+        return Ok(Some(env));
     }
     Ok(environment::Entity::find().all(db).await?.into_iter().next())
 }
@@ -1260,10 +1260,10 @@ fn merge_env(existing: &Option<String>, desired: &str) -> String {
     desired
         .lines()
         .map(|line| match line.split_once('=') {
-            Some((key, "")) => match stored.get(key.trim()).filter(|v| !v.is_empty()) {
-                Some(v) => format!("{}={v}", key.trim()),
-                None => line.to_owned(),
-            },
+            Some((key, "")) => stored
+                .get(key.trim())
+                .filter(|v| !v.is_empty())
+                .map_or_else(|| line.to_owned(), |v| format!("{}={v}", key.trim())),
             _ => line.to_owned(),
         })
         .collect::<Vec<_>>()
@@ -1277,6 +1277,7 @@ fn merge_env(existing: &Option<String>, desired: &str) -> String {
 /// Apply a document: create what is missing and update what differs,
 /// in dependency order. Secret references never overwrite a stored
 /// secret; failures are collected per resource in the report.
+#[allow(clippy::large_futures)]
 #[instrument(skip(db, doc, opts), fields(resources = doc.resources.len()))]
 pub async fn apply_document(
     db: &DatabaseConnection,
@@ -1303,6 +1304,7 @@ pub async fn apply_document(
     report
 }
 
+#[allow(clippy::large_futures)]
 async fn apply_entry(
     db: &DatabaseConnection,
     entry: &ResourceEntry,
@@ -1470,19 +1472,18 @@ async fn apply_application(
         .filter(application::Column::AppName.eq(entry.name.clone()))
         .one(db)
         .await?;
-    let (model, created) = match existing {
-        Some(m) => (m, false),
-        None => {
-            let env = find_environment(db, &entry.fields, opts)
-                .await?
-                .ok_or_else(|| missing_parent("environment"))?;
-            let display = get_str(&entry.fields, "name").unwrap_or(&entry.name).to_owned();
-            (
-                core_svc::create_application(db, display, entry.name.clone(), env.environment_id)
-                    .await?,
-                true,
-            )
-        }
+    let (model, created) = if let Some(m) = existing {
+        (m, false)
+    } else {
+        let env = find_environment(db, &entry.fields, opts)
+            .await?
+            .ok_or_else(|| missing_parent("environment"))?;
+        let display = get_str(&entry.fields, "name").unwrap_or(&entry.name).to_owned();
+        (
+            core_svc::create_application(db, display, entry.name.clone(), env.environment_id)
+                .await?,
+            true,
+        )
     };
     let mut active: application::ActiveModel = model.clone().into();
     let f = &entry.fields;
@@ -1591,28 +1592,27 @@ async fn apply_compose(
         .filter(compose::Column::AppName.eq(entry.name.clone()))
         .one(db)
         .await?;
-    let (model, created) = match existing {
-        Some(m) => (m, false),
-        None => {
-            let env = find_environment(db, &entry.fields, opts)
-                .await?
-                .ok_or_else(|| missing_parent("environment"))?;
-            let display = get_str(&entry.fields, "name").unwrap_or(&entry.name).to_owned();
-            let compose_file =
-                get_str(&entry.fields, "compose_file").unwrap_or("services: {}\n").to_owned();
-            (
-                core_svc::create_compose(
-                    db,
-                    display,
-                    entry.name.clone(),
-                    env.environment_id,
-                    compose_file,
-                    parse_compose_source(get_str(&entry.fields, "source_type")),
-                )
-                .await?,
-                true,
+    let (model, created) = if let Some(m) = existing {
+        (m, false)
+    } else {
+        let env = find_environment(db, &entry.fields, opts)
+            .await?
+            .ok_or_else(|| missing_parent("environment"))?;
+        let display = get_str(&entry.fields, "name").unwrap_or(&entry.name).to_owned();
+        let compose_file =
+            get_str(&entry.fields, "compose_file").unwrap_or("services: {}\n").to_owned();
+        (
+            core_svc::create_compose(
+                db,
+                display,
+                entry.name.clone(),
+                env.environment_id,
+                compose_file,
+                parse_compose_source(get_str(&entry.fields, "source_type")),
             )
-        }
+            .await?,
+            true,
+        )
     };
     let mut active: compose::ActiveModel = model.clone().into();
     let f = &entry.fields;
@@ -1693,8 +1693,7 @@ async fn apply_dedicated_database(
         .ok_or_else(|| ConfigError::Unsupported(entry.resource_type.clone()))?;
     let f = &entry.fields;
     let password = plain_str(f, "database_password")
-        .map(str::to_owned)
-        .unwrap_or_else(|| generated_secret("changed-on-first-deploy"));
+        .map_or_else(|| generated_secret("changed-on-first-deploy"), str::to_owned);
     let image = get_str(f, "docker_image").unwrap_or_else(|| engine.default_image()).to_owned();
     let display = get_str(f, "name").unwrap_or(&entry.name).to_owned();
 
@@ -1763,8 +1762,7 @@ async fn apply_dedicated_database(
                     get_str(f, "database_user").unwrap_or("app").to_owned(),
                     password.clone(),
                     plain_str(f, "database_root_password")
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| password.clone()),
+                        .map_or_else(|| password.clone(), str::to_owned),
                     image.clone(),
                     env_id,
                 )
@@ -1780,8 +1778,7 @@ async fn apply_dedicated_database(
                     get_str(f, "database_user").unwrap_or("app").to_owned(),
                     password.clone(),
                     plain_str(f, "database_root_password")
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| password.clone()),
+                        .map_or_else(|| password.clone(), str::to_owned),
                     image.clone(),
                     env_id,
                 )
@@ -2064,8 +2061,7 @@ async fn apply_engine_database(
         let engine = Engine::parse(&entry.resource_type)
             .ok_or_else(|| ConfigError::Unsupported(entry.resource_type.clone()))?;
         let password = plain_str(f, "database_password")
-            .map(str::to_owned)
-            .unwrap_or_else(|| generated_secret("changed-on-first-deploy"));
+            .map_or_else(|| generated_secret("changed-on-first-deploy"), str::to_owned);
         let m = infra_svc::create_engine_database(
             db,
             engine.slug(),
@@ -2424,23 +2420,21 @@ async fn apply_domain(
     if let Some(v) = get_str(f, "service_name") {
         a.service_name = Set(Some(v.to_owned()));
     }
-    if let Some(app_name) = get_str(f, "application_app_name") {
-        if let Ok(Some(app)) = application::Entity::find()
+    if let Some(app_name) = get_str(f, "application_app_name")
+        && let Ok(Some(app)) = application::Entity::find()
             .filter(application::Column::AppName.eq(app_name.to_owned()))
             .one(db)
             .await
-        {
-            a.application_id = Set(Some(app.application_id));
-        }
+    {
+        a.application_id = Set(Some(app.application_id));
     }
-    if let Some(app_name) = get_str(f, "compose_app_name") {
-        if let Ok(Some(c)) = compose::Entity::find()
+    if let Some(app_name) = get_str(f, "compose_app_name")
+        && let Ok(Some(c)) = compose::Entity::find()
             .filter(compose::Column::AppName.eq(app_name.to_owned()))
             .one(db)
             .await
-        {
-            a.compose_id = Set(Some(c.compose_id));
-        }
+    {
+        a.compose_id = Set(Some(c.compose_id));
     }
     a.update(db).await?;
     Ok((Some(model.domain_id), created))
@@ -2516,6 +2510,7 @@ async fn apply_tag(
 /// Copy a resource under a new name. Returns `(new_id, new_name)`.
 /// The copy is created fresh, so it starts idle with no running state.
 #[instrument(skip(db))]
+#[allow(clippy::large_futures)]
 pub async fn copy_resource(
     db: &DatabaseConnection,
     resource_type: &str,
@@ -2524,7 +2519,7 @@ pub async fn copy_resource(
     opts: &ApplyOptions,
 ) -> Result<(String, String), ConfigError> {
     let mut entry = export_entry(db, resource_type, id).await?;
-    let base = new_name.map(str::to_owned).unwrap_or_else(|| format!("{}-copy", entry.name));
+    let base = new_name.map_or_else(|| format!("{}-copy", entry.name), str::to_owned);
     // Make the natural key unique within the type.
     let mut candidate = base.clone();
     let mut n = 2u32;
@@ -2537,10 +2532,10 @@ pub async fn copy_resource(
     if let Some(name_field) = entry.fields.get_mut("name") {
         *name_field = serde_json::Value::String(candidate.clone());
     }
-    if let Some(app_name) = entry.fields.get_mut("app_name") {
-        if app_name.as_str().is_some() {
-            *app_name = serde_json::Value::String(candidate.clone());
-        }
+    if let Some(app_name) = entry.fields.get_mut("app_name")
+        && app_name.as_str().is_some()
+    {
+        *app_name = serde_json::Value::String(candidate.clone());
     }
     let (new_id, _) = apply_entry(db, &entry, opts).await?;
     let new_id = new_id.ok_or_else(|| ConfigError::Document("the copy was not created".into()))?;

@@ -671,15 +671,7 @@ async fn run_step(
             };
             match automation_action::Entity::find_by_id(action_id.to_owned()).one(&db).await {
                 Ok(Some(action)) => {
-                    match run_scripted_action(
-                        &db,
-                        &action,
-                        None,
-                        &data_dir,
-                        api_url.as_deref(),
-                        cancel,
-                    )
-                    .await
+                    match run_scripted_action(&db, &action, None, api_url.as_deref(), cancel).await
                     {
                         Ok(outcome) => {
                             let ok = outcome.exit_code == Some(0) && outcome.error.is_none();
@@ -793,7 +785,7 @@ pub async fn run_procedure(
                 id: procedure_id.clone(),
             });
         };
-        serde_json::from_value(procedure.stages.clone())
+        serde_json::from_value(procedure.stages)
             .map_err(|e| JobError::Other(format!("the procedure's stages are not readable: {e}")))?
     } else {
         set_run_status(db, &run_id, "failed", None, Some("no procedure or batch named"), None)
@@ -900,10 +892,11 @@ pub struct ScriptOutcome {
     pub error: Option<String>,
 }
 
-/// The small generated client prepended to a Python action script
-/// (decision D-24): `client.get/post/patch/delete(path, body)` call the
-/// panel at `OXPLOY_API_URL` with the run's token and return parsed
-/// JSON. Standard library only, so the image needs no installs.
+/// The small generated client prepended to a Python action script (D-24).
+///
+/// `client.get/post/patch/delete(path, body)` call the panel at
+/// `OXPLOY_API_URL` with the run's token and return parsed JSON.
+/// Standard library only, so the image needs no installs.
 pub const PYTHON_CLIENT_HELPER: &str = r#"
 import json as _json, urllib.request as _urlreq, urllib.error as _urlerr, os as _os
 class _Client:
@@ -940,21 +933,21 @@ pub fn default_image(runtime: &str) -> &'static str {
 #[must_use]
 pub fn parse_memory_limit(raw: &str) -> Option<i64> {
     let raw = raw.trim().to_ascii_lowercase();
-    let (digits, mult) = if let Some(rest) = raw.strip_suffix('g') {
-        (rest, 1024 * 1024 * 1024)
-    } else if let Some(rest) = raw.strip_suffix('m') {
-        (rest, 1024 * 1024)
-    } else if let Some(rest) = raw.strip_suffix('k') {
-        (rest, 1024)
-    } else {
-        (raw.as_str(), 1)
-    };
+    let (digits, mult) = raw.strip_suffix('g').map_or_else(
+        || {
+            raw.strip_suffix('m').map_or_else(
+                || raw.strip_suffix('k').map_or((raw.as_str(), 1), |rest| (rest, 1024)),
+                |rest| (rest, 1024 * 1024),
+            )
+        },
+        |rest| (rest, 1024 * 1024 * 1024),
+    );
     let value: f64 = digits.parse().ok()?;
     if value <= 0.0 {
         return None;
     }
     #[allow(clippy::cast_possible_truncation)]
-    Some((value * mult as f64) as i64)
+    Some((value * f64::from(mult)) as i64)
 }
 
 /// Parse a CPU limit (`0.5`, `2`) into Docker nano-CPUs.
@@ -1039,7 +1032,6 @@ pub async fn run_scripted_action(
     db: &DatabaseConnection,
     action: &automation_action::Model,
     run_id: Option<&str>,
-    _data_dir: &str,
     api_url: Option<&str>,
     cancel: &CancelScope,
 ) -> JobResult<ScriptOutcome> {
@@ -1130,7 +1122,7 @@ async fn run_in_container(
     let nano_cpus = action.cpu_limit.as_deref().and_then(parse_cpu_limit).unwrap_or(1_000_000_000);
 
     let container_name =
-        format!("oxploy-action-{}", &generate_id().chars().take(12).collect::<String>());
+        format!("oxploy-action-{}", generate_id().chars().take(12).collect::<String>());
     let body = bollard::models::ContainerCreateBody {
         image: Some(image.clone()),
         env: Some(env.into_iter().map(|(k, v)| format!("{k}={v}")).collect()),
@@ -1222,15 +1214,9 @@ pub async fn run_action_job(
             id: payload.action_id,
         });
     };
-    let outcome = run_scripted_action(
-        db,
-        &action,
-        Some(&payload.run_id),
-        &payload.data_dir,
-        payload.api_url.as_deref(),
-        cancel,
-    )
-    .await?;
+    let outcome =
+        run_scripted_action(db, &action, Some(&payload.run_id), payload.api_url.as_deref(), cancel)
+            .await?;
     if let Some(error) = &outcome.error {
         return Err(JobError::Other(format!("{error}: {}", outcome.output)));
     }
@@ -1330,18 +1316,24 @@ async fn run_repo_inner(
         .map_err(|_| JobError::Other("timed out checking the repo checkout".into()))?
         .map_err(JobError::Infra)?;
     if probe_out.stdout.trim() == "present" {
-        let pull = match repo.branch.as_deref().filter(|s| !s.trim().is_empty()) {
-            Some(branch) => format!(
-                "git -C {} fetch origin {} && git -C {} checkout {} && git -C {} pull --ff-only origin {}",
-                shell_quote(&path),
-                shell_quote(branch),
-                shell_quote(&path),
-                shell_quote(branch),
-                shell_quote(&path),
-                shell_quote(branch)
-            ),
-            None => format!("git -C {} pull --ff-only", shell_quote(&path)),
-        };
+        let pull = repo
+            .branch
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(
+                || format!("git -C {} pull --ff-only", shell_quote(&path)),
+                |branch| {
+                    format!(
+                        "git -C {} fetch origin {} && git -C {} checkout {} && git -C {} pull --ff-only origin {}",
+                        shell_quote(&path),
+                        shell_quote(branch),
+                        shell_quote(&path),
+                        shell_quote(branch),
+                        shell_quote(&path),
+                        shell_quote(branch)
+                    )
+                },
+            );
         let out = exec_with_cancel(exec(pull), cancel, "pull").await?;
         output.push_str(&out.stdout);
         output.push_str(&out.stderr);
@@ -1354,21 +1346,25 @@ async fn run_repo_inner(
             });
         }
     } else {
-        let clone = match repo.branch.as_deref().filter(|s| !s.trim().is_empty()) {
-            Some(branch) => format!(
-                "mkdir -p {} && git clone --branch {} --single-branch {} {}",
-                shell_quote(&parent_dir(&path)),
-                shell_quote(branch),
-                shell_quote(&repo.git_url),
-                shell_quote(&path)
-            ),
-            None => format!(
-                "mkdir -p {} && git clone {} {}",
-                shell_quote(&parent_dir(&path)),
-                shell_quote(&repo.git_url),
-                shell_quote(&path)
-            ),
-        };
+        let clone = repo.branch.as_deref().filter(|s| !s.trim().is_empty()).map_or_else(
+            || {
+                format!(
+                    "mkdir -p {} && git clone {} {}",
+                    shell_quote(&parent_dir(&path)),
+                    shell_quote(&repo.git_url),
+                    shell_quote(&path)
+                )
+            },
+            |branch| {
+                format!(
+                    "mkdir -p {} && git clone --branch {} --single-branch {} {}",
+                    shell_quote(&parent_dir(&path)),
+                    shell_quote(branch),
+                    shell_quote(&repo.git_url),
+                    shell_quote(&path)
+                )
+            },
+        );
         let out = exec_with_cancel(exec(clone), cancel, "clone").await?;
         output.push_str(&out.stdout);
         output.push_str(&out.stderr);

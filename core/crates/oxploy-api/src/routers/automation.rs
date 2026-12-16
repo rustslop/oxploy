@@ -1888,17 +1888,15 @@ pub async fn trigger_webhook(
         return Err(ApiError::Unauthorized);
     }
 
-    if let Some(filter) = webhook.branch_filter.as_deref().filter(|s| !s.is_empty()) {
-        if let Some(branch) = payload_branch(&body) {
-            if branch != filter {
+    if let Some(filter) = webhook.branch_filter.as_deref().filter(|s| !s.is_empty())
+        && let Some(branch) = payload_branch(&body)
+            && branch != filter {
                 return Ok(Json(serde_json::json!({
                     "ignored": true,
                     "reason": format!("branch '{branch}' does not match the filter '{filter}'"),
                     "webhook_id": webhook.id,
                 })));
             }
-        }
-    }
 
     let actor = oxploy_jobs::queue::Actor::Webhook(webhook.id.clone());
     let (run_id, job_id): (Option<String>, String) = match webhook.target_type.as_str() {
@@ -2026,10 +2024,7 @@ pub async fn export_config(
     let entries = if body.all.unwrap_or(false)
         || body.resources.as_ref().is_none_or(|r| r.is_empty())
     {
-        let org = match body.organization_id.as_deref().filter(|s| !s.is_empty()) {
-            Some(id) => Some(id.to_owned()),
-            None => None,
-        };
+        let org = body.organization_id.as_deref().filter(|s| !s.is_empty()).map(|id| id.to_owned());
         oxploy_jobs::automation_config::export_all(&state.db, org.as_deref())
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -2220,7 +2215,7 @@ mod tests {
                 .await
                 .unwrap();
         let app = core_svc::find_all_applications(&db).await.unwrap();
-        assert!(app.is_empty());
+        assert_eq!(app, [] as [oxploy_infra::db::entities::application::Model; 0]);
         let created = core_svc::create_application(
             &db,
             "Payments".into(),

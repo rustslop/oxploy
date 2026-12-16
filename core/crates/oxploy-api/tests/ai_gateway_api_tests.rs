@@ -18,7 +18,6 @@ use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
 
 const ADMIN_TOKEN: &str = "test-session-token-for-aigw-tests";
 
@@ -81,23 +80,6 @@ async fn insert_session(db: &DatabaseConnection, id: &str, user_id: &str, token:
     .unwrap();
 }
 
-async fn insert_org(db: &DatabaseConnection, id: &str, owner_id: &str) {
-    let now = chrono::Utc::now().naive_utc();
-    oxploy_infra::db::entities::organization::ActiveModel {
-        id: Set(id.to_owned()),
-        name: Set("AI GW Org".to_owned()),
-        created_at: Set(now),
-        owner_id: Set(owner_id.to_owned()),
-        slug: Set(None),
-        logo: Set(None),
-        metadata: Set(None),
-        default_role: Set(None),
-    }
-    .insert(db)
-    .await
-    .unwrap();
-}
-
 async fn insert_project(db: &DatabaseConnection, id: &str, org_id: &str) {
     let now = chrono::Utc::now().naive_utc();
     oxploy_infra::db::entities::project::ActiveModel {
@@ -141,42 +123,29 @@ async fn send(
     (status, value)
 }
 
-#[derive(Debug, Clone)]
-struct Recorded {
-    path: String,
-    authorization: Option<String>,
-    body: String,
-}
 struct FakeOpenAi {
-    hits: Arc<Mutex<Vec<Recorded>>>,
     port: u16,
 }
 impl FakeOpenAi {
     async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let hits = Arc::new(Mutex::new(Vec::new()));
-        let server_hits = Arc::clone(&hits);
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else { return };
-                let hits = Arc::clone(&server_hits);
                 tokio::spawn(async move {
-                    let _ = serve(stream, hits).await;
+                    let _ = serve(stream).await;
                 });
             }
         });
-        Self { hits, port }
+        Self { port }
     }
     fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}/v1", self.port)
     }
 }
 
-async fn serve(
-    mut stream: TcpStream,
-    hits: Arc<Mutex<Vec<Recorded>>>,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn serve(mut stream: TcpStream) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut buf = vec![0u8; 65536];
     let mut n = 0usize;
     loop {
@@ -198,18 +167,14 @@ async fn serve(
     let mut parts = first.split_whitespace();
     let _method = parts.next().unwrap_or("GET").to_string();
     let path = parts.next().unwrap_or("/").to_string();
-    let mut authorization = None;
     let mut content_length = 0usize;
     for line in req.lines() {
         let lower = line.to_lowercase();
-        if lower.starts_with("authorization:") {
-            authorization = Some(line.splitn(2, ':').nth(1).unwrap_or("").trim().to_string());
-        }
-        if let Some(v) = lower.strip_prefix("content-length:") {
+        if let Some((_, v)) = lower.split_once("content-length:") {
             content_length = v.trim().parse().unwrap_or(0);
         }
     }
-    let header_end = req.find("\r\n\r\n").map(|i| i + 4).unwrap_or(n);
+    let header_end = req.find("\r\n\r\n").map_or(n, |i| i + 4);
     let mut body_bytes = buf[header_end..n].to_vec();
     while body_bytes.len() < content_length {
         let mut tmp = vec![0u8; content_length - body_bytes.len()];
@@ -221,7 +186,6 @@ async fn serve(
     }
     let body =
         String::from_utf8_lossy(&body_bytes[..content_length.min(body_bytes.len())]).to_string();
-    hits.lock().await.push(Recorded { path: path.clone(), authorization, body: body.clone() });
 
     let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
     let stream_mode = parsed.get("stream").and_then(Value::as_bool).unwrap_or(false);
@@ -253,10 +217,18 @@ async fn ai_gateway_proxy_budget_and_usage() {
         return;
     }
     let db = create_test_db_core().await;
-    insert_user(&db, "aigw-admin", "aigw@example.com").await;
-    insert_session(&db, "aigw-sess", "aigw-admin", ADMIN_TOKEN).await;
-    insert_org(&db, "org-aigw", "aigw-admin").await;
-    insert_project(&db, "proj-aigw", "org-aigw").await;
+    let admin_id = ulid::Ulid::new().to_string();
+    insert_user(&db, &admin_id, "aigw@example.com").await;
+    insert_session(&db, "aigw-sess", &admin_id, ADMIN_TOKEN).await;
+    let org_id = oxploy_infra::db::services::core::create_organization(
+        &db,
+        "AI GW Org".to_owned(),
+        admin_id.clone(),
+    )
+    .await
+    .unwrap()
+    .id;
+    insert_project(&db, "proj-aigw", &org_id).await;
 
     let state = AppState::new_test(db.clone());
 
@@ -266,7 +238,7 @@ async fn ai_gateway_proxy_budget_and_usage() {
     let provider = oxploy_infra::db::entities::ai_gateway_provider::ActiveModel {
         id: Set("aigp_test".to_owned()),
         project_id: Set("proj-aigw".to_owned()),
-        organization_id: Set("org-aigw".to_owned()),
+        organization_id: Set(org_id.clone()),
         name: Set("fake".to_owned()),
         kind: Set("openai_compatible".to_owned()),
         api_base_url: Set(fake.base_url()),

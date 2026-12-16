@@ -92,10 +92,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             format!("server_id is {saved_server:?}, node B is {}", server.id)
         });
         let direct = reqwest::get(format!("http://{}:18080/", server.address)).await;
-        let direct_ok = match &direct {
-            Ok(resp) => resp.status().is_success(),
-            Err(_) => false,
-        };
+        let direct_ok = direct.as_ref().is_ok_and(|resp| resp.status().is_success());
         env.is("the runner can reach the published origin port on node B", direct_ok, || {
             format!("direct GET to node B failed: {direct:?}")
         });

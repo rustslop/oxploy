@@ -56,7 +56,7 @@ fn supervisor() -> &'static Mutex<HashMap<String, Running>> {
 fn make_token() -> String {
     let mut bytes = [0u8; 32];
     use rand::RngCore;
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     format!("oxplug-{}", hex::encode(bytes))
 }
 

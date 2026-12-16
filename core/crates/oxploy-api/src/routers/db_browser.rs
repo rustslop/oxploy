@@ -459,8 +459,8 @@ pub async fn list_schemas<S: EngineStore>(
     }
     let mut entry = log_base(engine, &item, &database, &auth.user_id());
     entry.command = query;
-    entry.access = "read".to_owned();
-    entry.status = "success".to_owned();
+    "read".clone_into(&mut entry.access);
+    "success".clone_into(&mut entry.status);
     entry.duration_ms = duration_ms(started);
     log_query(&state, entry).await?;
     Ok(Json(tables))
@@ -532,8 +532,8 @@ pub async fn table_structure<S: EngineStore>(
     }
     let mut entry = log_base(engine, &item, &database, &auth.user_id());
     entry.command = query;
-    entry.access = "read".to_owned();
-    entry.status = "success".to_owned();
+    "read".clone_into(&mut entry.access);
+    "success".clone_into(&mut entry.status);
     entry.duration_ms = duration_ms(started);
     log_query(&state, entry).await?;
     Ok(Json(columns))
@@ -707,8 +707,8 @@ async fn finish_read(
         Ok(table) => {
             let mut entry = log_base(engine, item, database, &auth.user_id());
             entry.command = sql.to_owned();
-            entry.access = "read".to_owned();
-            entry.status = "success".to_owned();
+            "read".clone_into(&mut entry.access);
+            "success".clone_into(&mut entry.status);
             entry.rows_returned = Some(i32::try_from(table.rows.len()).unwrap_or(i32::MAX));
             entry.duration_ms = duration_ms(started);
             log_query(state, entry).await?;

@@ -111,7 +111,7 @@ fn sha256_hex(text: &str) -> String {
 fn make_token_secret() -> String {
     let mut bytes = [0u8; 32];
     use rand::RngCore;
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     format!("oxnpm-{}", hex::encode(bytes))
 }
 
@@ -243,7 +243,7 @@ async fn load_local_versions(state: &AppState, package: &str) -> Result<Vec<Loca
     let mut versions = Vec::new();
     for row in rows {
         let manifest: serde_json::Value = serde_json::from_str(&row.manifest)
-            .unwrap_or(serde_json::Value::Object(Default::default()));
+            .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::default()));
         versions.push(LocalVersion {
             version: row.version,
             manifest,
@@ -273,7 +273,7 @@ fn manifest_with_dist(version: &LocalVersion, package: &str, base: &str) -> serd
         object.insert(
             "dist".to_owned(),
             serde_json::json!({
-                "tarball": format!("{base}/{package}/-{}", tarball_file_name(package, &version.version)),
+                "tarball": format!("{base}/{package}/-/{}", tarball_file_name(package, &version.version)),
                 "shasum": version.shasum,
                 "integrity": version.integrity,
             }),
@@ -484,7 +484,7 @@ fn rewrite_upstream_packument(
                 dist.insert(
                     "tarball".to_owned(),
                     serde_json::Value::String(format!(
-                        "{base}/{package}/-{}",
+                        "{base}/{package}/-/{}",
                         tarball_file_name(package, version)
                     )),
                 );
@@ -713,7 +713,7 @@ async fn get_packument(
         Ok(versions) if !versions.is_empty() => {
             let dist_tags = match load_package(state, package).await {
                 Ok(Some(row)) => {
-                    serde_json::from_str(&row.dist_tags).unwrap_or(serde_json::json!({}))
+                    serde_json::from_str(&row.dist_tags).unwrap_or_else(|_| serde_json::json!({}))
                 }
                 _ => serde_json::json!({}),
             };
@@ -1293,7 +1293,8 @@ pub async fn list_packages(
         out.push(PackageSummary {
             name: package.name.clone(),
             versions: versions.into_iter().map(|entry| entry.version).collect(),
-            dist_tags: serde_json::from_str(&package.dist_tags).unwrap_or(serde_json::json!({})),
+            dist_tags: serde_json::from_str(&package.dist_tags)
+                .unwrap_or_else(|_| serde_json::json!({})),
         });
     }
     Ok(Json(out))

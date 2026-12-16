@@ -1314,7 +1314,21 @@ async fn join_server_networks(
 pub fn own_container_id() -> Option<String> {
     let hostname = std::fs::read_to_string("/etc/hostname")
         .map_or_else(|_| String::new(), |file| file.trim().to_owned());
-    (hostname.len() == 12 && hostname.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hostname)
+    if hostname.len() == 12 && hostname.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(hostname);
+    }
+    // A container whose hostname was set to something else (a compose
+    // service name, say) still carries its full id in its cgroup path:
+    // `/docker/<64 hex>` (v1) or `.../docker-<64 hex>.scope` (v2).
+    for path in ["/proc/self/cgroup", "/proc/1/cgroup"] {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        for token in text.split(|c: char| !c.is_ascii_hexdigit()) {
+            if token.len() >= 64 {
+                return Some(token[..64].to_owned());
+            }
+        }
+    }
+    None
 }
 
 /// Attach the container this server runs in to the shared network as
@@ -1332,7 +1346,7 @@ pub async fn attach_panel_container(
 ) -> Result<(), InfraError> {
     let Some(id) = own_container_id() else {
         return Err(InfraError::OperationFailed(
-            "the panel could not tell its own container: its hostname is not the start of a container id"
+            "the panel could not tell its own container: neither its hostname nor its cgroup names a container id"
                 .to_owned(),
         ));
     };
@@ -1342,28 +1356,23 @@ pub async fn attach_panel_container(
         .as_ref()
         .and_then(|settings| settings.networks.as_ref())
         .and_then(|networks| networks.get(oxploy_domain::compose::OXPLOY_NETWORK));
-    let has_alias = endpoint
-        .and_then(|endpoint| endpoint.aliases.as_ref())
-        .is_some_and(|aliases| aliases.iter().any(|alias| alias == PANEL_UPSTREAM));
-    if has_alias {
+    let mut aliases: Vec<String> =
+        endpoint.and_then(|endpoint| endpoint.aliases.clone()).unwrap_or_default();
+    if aliases.iter().any(|alias| alias == PANEL_UPSTREAM) {
         return Ok(());
     }
     let id = inspect.id.unwrap_or(id);
     // Already on the network without the alias (the usual compose case:
     // the panel service joins the shared network itself): reconnecting
-    // is refused, so detach first, then attach under the panel's name.
-    // The proxy's forward-auth and TLS-ask hooks resolve the panel by
-    // that alias alone, so without it they fail every request.
+    // is refused, so detach first, then attach under the panel's name,
+    // keeping the aliases it already answers to. The proxy's
+    // forward-auth and TLS-ask hooks resolve the panel by that alias
+    // alone, so without it they fail every request.
     if endpoint.is_some() {
         docker
             .disconnect_container_from_network(oxploy_domain::compose::OXPLOY_NETWORK, &id, false)
             .await?;
     }
-    docker
-        .connect_container_to_network(
-            oxploy_domain::compose::OXPLOY_NETWORK,
-            &id,
-            vec![PANEL_UPSTREAM.to_owned()],
-        )
-        .await
+    aliases.push(PANEL_UPSTREAM.to_owned());
+    docker.connect_container_to_network(oxploy_domain::compose::OXPLOY_NETWORK, &id, aliases).await
 }

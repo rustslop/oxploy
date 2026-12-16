@@ -1238,7 +1238,8 @@ mod tests {
             Some("aws_access_key_id")
         );
         assert_eq!(
-            detect_credential("X", &format!("postgresql://app:{}@db.internal:5432/app", "s3cret")).map(|d| d.kind),
+            detect_credential("X", &format!("postgresql://app:{}@db.internal:5432/app", "s3cret"))
+                .map(|d| d.kind),
             Some("database_url_with_password")
         );
         assert_eq!(
@@ -1250,7 +1251,8 @@ mod tests {
         assert!(detect_credential("PASSWORD", &reference).is_none());
         assert!(detect_credential("NORMAL", "hello world").is_none());
         assert_eq!(
-            detect_credential("KEY", &format!("-----BEGIN {} PRIVATE KEY-----\nabc", "RSA")).map(|d| d.kind),
+            detect_credential("KEY", &format!("-----BEGIN {} PRIVATE KEY-----\nabc", "RSA"))
+                .map(|d| d.kind),
             Some("private_key")
         );
         assert_eq!(

@@ -1896,13 +1896,23 @@ export interface components {
 			"user_id": string;
 		};
 		"GroupResponse": {
-			"branch"?: string | null;
-			"build_path"?: string | null;
+			/** Granted capabilities, in `"resource.capability"` format. */
+			"capabilities": string[];
+			/** ISO 8601 creation timestamp. */
 			"created_at": string;
+			/** Optional description. */
+			"description"?: string | null;
+			/** Unique group identifier. */
 			"id": string;
+			/** Whether every member of the organization is in the group. */
+			"is_everyone": boolean;
+			/** The users listed in the group. The `everyone` group lists none. */
+			"members": components["schemas"]["GroupMember"][];
+			/** Name, unique in the organization. */
 			"name": string;
-			"project_id": string;
-			"repository_url"?: string | null;
+			/** Granted permissions, in `"resource:action"` format. */
+			"permissions": string[];
+			/** ISO 8601 last update timestamp. */
 			"updated_at": string;
 		};
 		"GroupVarResponse": {
@@ -2233,9 +2243,13 @@ export interface components {
 			"enabled": boolean;
 		};
 		"MemberResponse": {
-			"app_name": string;
-			"application_id": string;
-			"name": string;
+			"created_at": string;
+			"email"?: string | null;
+			"id": string;
+			"is_default": boolean;
+			"organization_id": string;
+			"role": string;
+			"user_id": string;
 		};
 		"MemberSummary": {
 			/** User display name. */
@@ -3150,6 +3164,21 @@ export interface components {
 			"project_name"?: string | null;
 			"server_ip"?: string | null;
 			"variables": { [key: string]: string };
+		};
+		"ProjectGroupMemberResponse": {
+			"app_name": string;
+			"application_id": string;
+			"name": string;
+		};
+		"ProjectGroupResponse": {
+			"branch"?: string | null;
+			"build_path"?: string | null;
+			"created_at": string;
+			"id": string;
+			"name": string;
+			"project_id": string;
+			"repository_url"?: string | null;
+			"updated_at": string;
 		};
 		"ProjectHomeStats": {
 			"applications": number;
@@ -5846,12 +5875,12 @@ export const operations: Record<string, Operation> = {
 	"delete /preview-deployments/{id}": { request: null, response: null },
 	"get /preview-deployments/{id}": { request: null, response: "PreviewDeploymentResponse" },
 	"delete /project-groups/{id}": { request: null, response: null },
-	"get /project-groups/{id}": { request: null, response: "GroupResponse" },
-	"patch /project-groups/{id}": { request: null, response: "GroupResponse" },
+	"get /project-groups/{id}": { request: null, response: "ProjectGroupResponse" },
+	"patch /project-groups/{id}": { request: null, response: "ProjectGroupResponse" },
 	"get /project-groups/{id}/env-vars": { request: null, response: "GroupVarResponse[]" },
 	"put /project-groups/{id}/env-vars": { request: null, response: "GroupVarResponse[]" },
-	"get /project-groups/{id}/members": { request: null, response: "MemberResponse[]" },
-	"post /project-groups/{id}/members": { request: null, response: "MemberResponse" },
+	"get /project-groups/{id}/members": { request: null, response: "ProjectGroupMemberResponse[]" },
+	"post /project-groups/{id}/members": { request: null, response: "ProjectGroupMemberResponse" },
 	"delete /project-groups/{id}/members/{application_id}": { request: null, response: null },
 	"get /projects": { request: null, response: "PaginatedResponse_ProjectResponse" },
 	"post /projects": { request: "CreateProjectRequest", response: "ProjectResponse" },
@@ -5869,8 +5898,8 @@ export const operations: Record<string, Operation> = {
 	"delete /projects/{id}/dependencies/{dependency_id}": { request: null, response: null },
 	"post /projects/{id}/duplicate": { request: "DuplicateProjectRequest", response: "ProjectResponse" },
 	"get /projects/{id}/home-stats": { request: null, response: "ProjectHomeStats" },
-	"get /projects/{id}/project-groups": { request: null, response: "GroupResponse[]" },
-	"post /projects/{id}/project-groups": { request: null, response: "GroupResponse" },
+	"get /projects/{id}/project-groups": { request: null, response: "ProjectGroupResponse[]" },
+	"post /projects/{id}/project-groups": { request: null, response: "ProjectGroupResponse" },
 	"get /projects/{projectId}/environments": { request: null, response: "PaginatedResponse_EnvironmentResponse" },
 	"post /projects/{projectId}/environments": { request: "CreateEnvironmentRequest", response: "EnvironmentResponse" },
 	"get /ready": { request: null, response: null },

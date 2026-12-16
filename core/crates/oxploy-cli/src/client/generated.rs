@@ -2915,18 +2915,27 @@ pub mod schemas {
         pub user_id: String,
     }
 
+    #[doc = "A group, with what it grants and who is in it."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct GroupResponse {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub branch: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub build_path: Option<String>,
+        #[doc = "Granted capabilities, in `\"resource.capability\"` format."]
+        pub capabilities: Vec<String>,
+        #[doc = "ISO 8601 creation timestamp."]
         pub created_at: String,
-        pub id: String,
-        pub name: String,
-        pub project_id: String,
+        #[doc = "Optional description."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub repository_url: Option<String>,
+        pub description: Option<String>,
+        #[doc = "Unique group identifier."]
+        pub id: String,
+        #[doc = "Whether every member of the organization is in the group."]
+        pub is_everyone: bool,
+        #[doc = "The users listed in the group. The `everyone` group lists none."]
+        pub members: Vec<GroupMember>,
+        #[doc = "Name, unique in the organization."]
+        pub name: String,
+        #[doc = "Granted permissions, in `\"resource:action\"` format."]
+        pub permissions: Vec<String>,
+        #[doc = "ISO 8601 last update timestamp."]
         pub updated_at: String,
     }
 
@@ -3421,11 +3430,17 @@ pub mod schemas {
         pub enabled: bool,
     }
 
+    #[doc = "A organization membership row."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct MemberResponse {
-        pub app_name: String,
-        pub application_id: String,
-        pub name: String,
+        pub created_at: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub email: Option<String>,
+        pub id: String,
+        pub is_default: bool,
+        pub organization_id: String,
+        pub role: String,
+        pub user_id: String,
     }
 
     #[doc = "Member summary returned by `members_by_role`."]
@@ -4669,6 +4684,28 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_ip: Option<String>,
         pub variables: std::collections::BTreeMap<String, String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ProjectGroupMemberResponse {
+        pub app_name: String,
+        pub application_id: String,
+        pub name: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ProjectGroupResponse {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub build_path: Option<String>,
+        pub created_at: String,
+        pub id: String,
+        pub name: String,
+        pub project_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub repository_url: Option<String>,
+        pub updated_at: String,
     }
 
     #[doc = "Aggregate counts for the project home dashboard."]
@@ -34326,7 +34363,7 @@ pub mod operations {
         type Params = GetProjectGroupsByIdParams;
         type Query = ();
         type Body = ();
-        type Ok = schemas::GroupResponse;
+        type Ok = schemas::ProjectGroupResponse;
 
         const METHOD: Method = Method::Get;
         const BASE: &'static str = "/api/v1";
@@ -34349,7 +34386,7 @@ pub mod operations {
         type Params = PatchProjectGroupsByIdParams;
         type Query = ();
         type Body = serde_json::Value;
-        type Ok = schemas::GroupResponse;
+        type Ok = schemas::ProjectGroupResponse;
 
         const METHOD: Method = Method::Patch;
         const BASE: &'static str = "/api/v1";
@@ -34444,7 +34481,7 @@ pub mod operations {
         type Params = GetProjectGroupsByIdMembersParams;
         type Query = ();
         type Body = ();
-        type Ok = Vec<schemas::MemberResponse>;
+        type Ok = Vec<schemas::ProjectGroupMemberResponse>;
 
         const METHOD: Method = Method::Get;
         const BASE: &'static str = "/api/v1";
@@ -34467,7 +34504,7 @@ pub mod operations {
         type Params = PostProjectGroupsByIdMembersParams;
         type Query = ();
         type Body = serde_json::Value;
-        type Ok = schemas::MemberResponse;
+        type Ok = schemas::ProjectGroupMemberResponse;
 
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
@@ -34879,7 +34916,7 @@ pub mod operations {
         type Params = GetProjectsByIdProjectGroupsParams;
         type Query = ();
         type Body = ();
-        type Ok = Vec<schemas::GroupResponse>;
+        type Ok = Vec<schemas::ProjectGroupResponse>;
 
         const METHOD: Method = Method::Get;
         const BASE: &'static str = "/api/v1";
@@ -34902,7 +34939,7 @@ pub mod operations {
         type Params = PostProjectsByIdProjectGroupsParams;
         type Query = ();
         type Body = serde_json::Value;
-        type Ok = schemas::GroupResponse;
+        type Ok = schemas::ProjectGroupResponse;
 
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";

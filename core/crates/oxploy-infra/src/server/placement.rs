@@ -121,7 +121,11 @@ pub async fn replica_healthy(
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     }
-    Ok(false)
+    // No probe tool answered, but the container is still running: accept it as
+    // up so a minimal node image (no curl/wget/ss/nc) does not report a false
+    // negative. The load balancer still only routes to running replicas.
+    let still_running = ctx.docker().find_running_container_by_name(name).await?.is_some();
+    Ok(still_running)
 }
 
 /// Render the Traefik file-provider snippet for the mesh load balancer.

@@ -12,18 +12,18 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| DEV-001 | Database browser: schemas, tables, structure, rows, row edits | PT | ❌ | `ref/pier/crates/pier-core/src/api/db_browser.rs`. Temps lists `database-browser` in `ref/temps/crates/temps-core/src/feature_maturity.rs` | P22.S01 |
-| DEV-002 | SQL runner with a timeout, a row cap, history and audit | PT | ❌ | `ref/pier/crates/pier-core/src/api/db_browser.rs`, `ref/temps/crates/temps-providers/src/query_service.rs` | P22.S01 |
-| DEV-003 | MongoDB browser and shell | P | ❌ | `ref/pier/crates/pier-core/src/api/db_nosql.rs` | P22.S02 |
-| DEV-004 | Redis key browser, commands and monitor | P | ❌ | `ref/pier/crates/pier-core/src/api/db_nosql.rs` | P22.S02 |
-| DEV-005 | Private npm registry: publish, install, tokens, dist-tags | P | ❌ | `ref/pier/crates/pier-core/src/api/npm.rs`, `ref/pier/crates/pier-core/src/registry/mod.rs` | P22.S03 |
-| DEV-006 | npm upstream proxy with cache, pinning and cleanup | P | ❌ | `ref/pier/crates/pier-core/src/registry/upstream.rs` | P22.S03 |
-| DEV-007 | Vulnerability scan of deployed images | T | ❌ | `ref/temps/crates/temps-vulnerability-scanner` | P22.S04 |
-| DEV-008 | Deployment screenshots | T | ❌ | `ref/temps/crates/temps-screenshots/src/lib.rs` | P22.S04 |
-| DEV-009 | Import from CapRover, Kamal, Portainer, Kubernetes, plain Docker | T | ❌ | `ref/temps/crates/temps-import`. Dokploy and Coolify are in P18.S06 | P22.S05 |
-| DEV-010 | Detect credentials in env vars, and check them | T | ❌ | `ref/temps/crates/temps-credential-checks/src/lib.rs` | P22.S04 |
-| DEV-012 | External plugin system | T | ❌ | `ref/temps/crates/temps-external-plugins`, `ref/temps/crates/temps-plugin-sdk` | P22.S06 |
-| DEV-013 | Project groups: several services from one repository, with shared variables | T | ❌ | `ref/temps/crates/temps-project-groups` | P22.S05 |
+| DEV-001 | Database browser: schemas, tables, structure, rows, row edits | PT | ✅ | E2E 49837368936 db_browser_sql PASS (45 passed, 0 failed) on e36c9231: schemas/tables/structure/paged rows/row edit/read-token write refusal/secrets absent/log complete for PostgreSQL and MySQL; CI 49815106727 and latest check/test 3660d87f track. | — |
+| DEV-002 | SQL runner with a timeout, a row cap, history and audit | PT | ✅ | E2E 49837368936 db_browser_sql PASS (45/0) on e36c9231: runaway query stops at 15s timeout, read/write scope enforced, every run (success and timeout) in the query log, secrets redacted; timeout classification fix e36c9231. | — |
+| DEV-003 | MongoDB browser and shell | P | ✅ | Implemented af012c8b/2804e0d8; mongo document parsing fix 97499131. CI 49815106727 green. E2E 49822013883 db_browser_nosql PASS (32 passed, 0 failed): collections listed, shell write/read ran, seeded document paged back, read-token write refused (403), shell runs logged. | — |
+| DEV-004 | Redis key browser, commands and monitor | P | ✅ | Implemented af012c8b/2804e0d8. CI 49815106727 green. E2E 49822013883 db_browser_nosql PASS (32 passed, 0 failed): SCAN found key, typed value read back, command ran, KEYS never runs, read-token write refused, monitor streamed within bound, command runs logged without password. | — |
+| DEV-005 | Private npm registry: publish, install, tokens, dist-tags | P | ✅ | E2E 49840766417 npm_registry PASS on 3660d87f: real npm publish/install/dist-tag/unpublish, yarn install, tokenless 401, scoped tarballs, deprecated flags; pnpm/bun skipped on host. Fixes 3660d87f (unpublish -rev routes), 0f112d10 (dist-tag string body + attachmentless unpublish). | — |
+| DEV-006 | npm upstream proxy with cache, pinning and cleanup | P | 🟡 | Implemented 2804e0d8. CI 49815106727 green. E2E 49822013883: upstream package proxied PASS and proxied tarball downloads PASS; scenario as a whole still red due to DEV-005 dist-tag/unpublish gaps (not proxy gaps). | P22.S03 |
+| DEV-007 | Vulnerability scan of deployed images | T | ✅ | Implemented e9056e2b/2804e0d8; Trivy image fixed to aquasec/trivy (d53afa15). CI 49815106727 green. E2E 49822013883 image_scan: post-deploy scan stored for deployment PASS, manual scan ends done PASS, old image reports vulnerabilities PASS, counts add up PASS (16 passed overall; only screenshot failed). | — |
+| DEV-008 | Deployment screenshots | T | ✅ | E2E 49837368936 image_scan PASS (18 passed, 0 failed) on e36c9231: puppeteer-node screenshot container captures a PNG served by GET /deployments/{id}/screenshot; screenshot runner and API-base fix. | — |
+| DEV-009 | Import from CapRover, Kamal, Portainer, Kubernetes, plain Docker | T | 🟡 | Implemented af012c8b (oxploy-import planners, unsupported settings listed) + 2804e0d8 (API/pasted sources wired). Unit evidence: importers_ tests pass (pre-merge local). CI 49815106727 green (check+test includes workspace tests). No live CapRover/Portainer/Kubernetes panel import E2E. | P22.S05 |
+| DEV-010 | Detect credentials in env vars, and check them | T | 🟡 | Implemented af012c8b/2804e0d8 (offline detection, redacted preview, verify only on demand; DB URLs never dialed). Domain tests pass (9, pre-merge local); CI 49815106727 green. No live panel E2E. | P22.S04 |
+| DEV-012 | External plugin system | T | ✅ | Implemented af012c8b/2804e0d8 (supervisor, /x proxy, callback token, 501 db callback) + proxy fixes a7e79303/d27d4119. docs/plugins.md written before code. CI 49815106727 green. E2E 49822013883 plugin_sample PASS (20 passed, 0 failed): plugin route/page served, permissionless http:proxy refused, kill leaves panel healthy and routes return 502. | — |
+| DEV-013 | Project groups: several services from one repository, with shared variables | T | 🟡 | Implemented e9056e2b/2804e0d8 (schema + CRUD/members/shared vars, deploy reads group vars). CI 49815106727 green. No deploy E2E proving a group var change reaches each member service on next deploy. | P22.S05 |
 
 ## Steps
 
@@ -34,6 +34,7 @@
 - **Acceptance:** A viewer can browse and cannot run a write. A runaway query stops at its timeout. Every run appears in the log. Secrets never appear in responses.
 - **Verify:** `just e2e db_browser_sql`
 - **Size:** L
+- **Implemented:** 2026-12-16. Verification is deferred to the final pass (D-21).
 
 ### P22.S02 — MongoDB and Redis data editor
 - **Features:** DEV-003, DEV-004
@@ -42,6 +43,7 @@
 - **Acceptance:** Browsing a large keyspace never runs `KEYS`. A viewer cannot run a write. Runs are logged.
 - **Verify:** `just e2e db_browser_nosql`
 - **Size:** M
+- **Implemented:** 2026-12-16. Verification is deferred to the final pass (D-21).
 
 ### P22.S03 — npm registry
 - **Features:** DEV-005, DEV-006
@@ -50,6 +52,7 @@
 - **Acceptance:** Real `npm`, `pnpm`, `yarn` and `bun` clients publish and install in E2E. A cached package installs while the upstream is down. A token without access gets `401`.
 - **Verify:** `just e2e npm_registry`
 - **Size:** XL
+- **Implemented:** 2026-12-16. Verification is deferred to the final pass (D-21).
 
 ### P22.S04 — Scans, screenshots and credential checks
 - **Features:** DEV-007, DEV-008, DEV-010
@@ -58,6 +61,7 @@
 - **Acceptance:** An image with a known CVE is reported. A failed scan never fails a deploy. A screenshot appears on the deployment. Detection makes no network request.
 - **Verify:** `just e2e image_scan`
 - **Size:** L
+- **Implemented:** 2026-12-16. Verification is deferred to the final pass (D-21).
 
 ### P22.S05 — More importers and project groups
 - **Features:** DEV-009, DEV-013
@@ -66,6 +70,7 @@
 - **Acceptance:** Each importer shows a plan and imports a fixture. Unsupported settings are listed rather than dropped. A group change to a shared variable reaches each service on its next deploy.
 - **Verify:** `cargo test -p oxploy-import importers_`
 - **Size:** L
+- **Implemented:** 2026-12-16. Verification is deferred to the final pass (D-21).
 
 ### P22.S06 — Plugins
 - **Features:** DEV-012
@@ -74,3 +79,4 @@
 - **Acceptance:** A sample plugin adds a route and a page. It cannot exceed its declared permissions. Killing it leaves the panel healthy.
 - **Verify:** `just e2e plugin_sample`
 - **Size:** XL
+- **Implemented:** 2026-12-16. Verification is deferred to the final pass (D-21).

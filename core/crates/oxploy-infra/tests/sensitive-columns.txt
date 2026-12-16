@@ -66,6 +66,7 @@ cluster_enrollment_token.token_hash	hashed	a SHA-256 hash of the enrollment toke
 compose.env	encrypted	every value sealed as KEY=enc:... before it is stored: sealed_env_text at routers/compose.rs:1775 over sealed_export_text (oxploy-infra/src/db/services/env_var.rs:285), template envs sealed at routers/compose.rs:4698; opened by reveal_env at routers/compose.rs:1732 and decrypt_env_values at oxploy-jobs/src/compose_builder.rs:256
 compose.refresh_token	hashed	a hash of the token is stored: routers/compose.rs:3160 and :3186
 compose_service_database.databasePassword	encrypted	sealed with the data key before it is stored: routers/compose_databases.rs:139 and :336
+credential_check.env_key	public	the variable name a finding is about, not its value (routers/devtools.rs:484); the preview beside it holds two characters at each end only
 cron_entry.key	public	the scheduler key of an entry (a schedule id, backup:{id} or cleanup:{server_id}), not a secret: oxploy-jobs/src/catchup.rs:124
 destination.access_key	encrypted	sealed with the data key before it is stored: routers/destination.rs:140
 destination.secret_access_key	encrypted	sealed with the data key before it is stored: routers/destination.rs:143
@@ -96,6 +97,7 @@ mysql.database_password	encrypted	sealed with the data key before it is stored: 
 mysql.env	encrypted	every extra value sealed as KEY=enc:... before it is stored: seal_extra_env_text at oxploy-infra/src/db/services/env_var.rs:355 (routers/database.rs:1009, written by set_env at oxploy-infra/src/databases/store.rs:220); opened with decrypt_stored at oxploy-jobs/src/db_deploy.rs:130 before the container starts
 mysql.rootPassword	encrypted	sealed with the data key before it is stored: routers/database.rs:547 (the create handler seals the root password)
 notification.api_token_expiring	public	a flag that says a token is about to end
+npm_token.token_hash	hashed	a SHA-256 hash of the registry token is stored: sha256_hex at routers/npm_registry.rs:106, written at :1207 and :1382
 passkey.credential_id	public	the id a passkey sends in clear when it signs in
 passkey.public_key	public	the half of a key pair that is meant to be shared
 postgres.database_password	encrypted	opened with the data key when a backup connects: routers/backup.rs:1098

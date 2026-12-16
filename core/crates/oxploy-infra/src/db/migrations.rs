@@ -134,6 +134,7 @@ mod m20261216_000003_add_automation_job_kinds;
 mod m20261216_000004_create_automation_tables;
 mod m20261216_000005_add_automation_action_network;
 mod m20261216_000006_create_mesh_federation;
+mod m20261216_000007_create_developer_tools;
 mod m20261216_000008_create_ai_gateway_sandboxes;
 mod m20261216_000009_create_app_services;
 
@@ -271,6 +272,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261216_000004_create_automation_tables::Migration),
             Box::new(m20261216_000005_add_automation_action_network::Migration),
             Box::new(m20261216_000006_create_mesh_federation::Migration),
+            Box::new(m20261216_000007_create_developer_tools::Migration),
             Box::new(m20261216_000008_create_ai_gateway_sandboxes::Migration),
             Box::new(m20261216_000009_create_app_services::Migration),
         ]

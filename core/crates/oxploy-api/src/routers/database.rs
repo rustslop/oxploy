@@ -180,6 +180,8 @@ pub fn routes<S: EngineStore>() -> axum::Router<AppState> {
         .route("/{id}/ca", get(download_ca::<S>))
         .route("/{id}/connection", get(connection::<S>))
         .merge(super::database_admin::routes::<S>())
+        .merge(super::db_browser::routes::<S>())
+        .merge(super::db_nosql::routes::<S>())
 }
 
 /// `GET /{engine}`: the databases of one engine, a page at a time.

@@ -340,6 +340,7 @@ async fn run_application_deploy_logged(
     let app_name = job.app_name.clone();
     let is_preview = job.is_preview;
     let is_rollback = job.rollback_id.is_some();
+    let deploy_server_id = job.server_id.clone();
 
     // A job that is one server's part of a deploy to several servers
     // (RUN-025) says in the log they share what became of it here.
@@ -400,6 +401,29 @@ async fn run_application_deploy_logged(
             oxploy_infra::db::services::env_var::clear_redeploy_mark(db, &application_id).await
     {
         warn!(application_id = %application_id, error = %e, "failed to clear the redeploy mark");
+    }
+
+    // Post-deploy developer checks (P22.S04): scan the deployed image and
+    // screenshot its domain, on a spawned task. Best-effort by contract,
+    // so a scanner or browser failure never fails or delays this deploy.
+    if let Ok(res) = &result
+        && !is_preview
+    {
+        let db_clone = db.clone();
+        let deployment_id = res.deployment_id.clone();
+        let application_id = application_id.clone();
+        let image = res.image.clone();
+        let server_id = deploy_server_id.clone();
+        tokio::spawn(async move {
+            crate::devtools::after_successful_deploy(
+                &db_clone,
+                &deployment_id,
+                &application_id,
+                &image,
+                server_id.as_deref(),
+            )
+            .await;
+        });
     }
 
     // Notification fan-out (notifications-git task 1): success → app deploy,
@@ -2763,6 +2787,7 @@ async fn resolve_app_env(
     overlay_only: bool,
 ) -> JobResult<AppEnv> {
     use oxploy_infra::db::services::env_var;
+    use sea_orm::{ColumnTrait as _, QueryFilter as _};
 
     let mut team = HashMap::new();
     let mut server = HashMap::new();
@@ -2786,6 +2811,21 @@ async fn resolve_app_env(
         // The local host is no server row, so it has no variables.
         if let Some(id) = server_id.filter(|id| !id.is_empty() && *id != "local") {
             server = shared_vars(db, env_var::SERVER, id).await?;
+        }
+        // Project-group variables (P22.S05): the shared variables of the
+        // group this application belongs to, over its environment and
+        // under its own, so a group change reaches the service on its
+        // next deploy.
+        if let Ok(Some(member)) = oxploy_infra::db::entities::project_group_member::Entity::find()
+            .filter(
+                oxploy_infra::db::entities::project_group_member::Column::ApplicationId
+                    .eq(app.application_id.clone()),
+            )
+            .one(db)
+            .await
+        {
+            let group_vars = shared_vars(db, env_var::PROJECT_GROUP, &member.group_id).await?;
+            environment.extend(group_vars);
         }
         own = env_var::variables(
             db,

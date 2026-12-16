@@ -4558,6 +4558,7 @@ dependencies = [
  "oxploy-cloud",
  "oxploy-domain",
  "oxploy-e2e",
+ "oxploy-import",
  "oxploy-infra",
  "oxploy-jobs",
  "oxploy-monitoring",
@@ -4577,6 +4578,7 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "serde_yaml",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "tempfile",
  "time",
@@ -4730,6 +4732,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxploy-import"
+version = "0.1.4"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+]
+
+[[package]]
 name = "oxploy-infra"
 version = "0.1.4"
 dependencies = [
@@ -4768,6 +4780,7 @@ dependencies = [
 name = "oxploy-jobs"
 version = "0.1.4"
 dependencies = [
+ "base64 0.22.1",
  "bollard",
  "chrono",
  "chrono-tz",

@@ -49,6 +49,8 @@ chrono-tz = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
 uuid = { workspace = true }
+sha1 = { workspace = true }
+oxploy-import = { path = "../oxploy-import" }
 url = { workspace = true }
 tempfile = { workspace = true }
 # The OpenAPI document, built from the annotations on the handlers (P16.S01).

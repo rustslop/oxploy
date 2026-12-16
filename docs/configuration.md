@@ -147,6 +147,8 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | OXPLOY_SSH_POOL_IDLE_SECS | 300 | Seconds a connection of the SSH pool no one uses stays open, a whole number above 0 (ssh/pool.rs) |
 | OXPLOY_FORWARD_AUTH_IMAGE | quay.io/oauth2-proxy/oauth2-proxy:v7.15.6 | Image the forward-auth service of a proxy is made from (oxploy-proxy lib.rs) |
 | OXPLOY_DNS_API_BASE | https://api.cloudflare.com/client/v4 | Base URL of the Cloudflare API for DNS records and tunnels, or of a stand-in in tests (state.rs; managed_dns router) |
+| OXPLOY_NPM_UPSTREAM_URL | https://registry.npmjs.org | Base URL of the npm upstream the registry proxies when its settings row is first made (npm_registry router) |
+| PATH | unset (not passed to plugin child processes) | Process path the panel inherits, passed to plugin child processes when set (plugins router) |
 | HOSTNAME | unset (the hostname is read from /etc/hostname) | Hostname of the container the server runs in, read where /etc/hostname cannot be; 12 hex digits name that container to the daemon (proxy_ops router) |
 
 ### Proxy and TLS (read when the reverse proxy is configured)

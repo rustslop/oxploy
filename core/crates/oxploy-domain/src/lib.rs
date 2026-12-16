@@ -66,6 +66,7 @@ pub mod constants;
 pub mod container_options;
 pub mod delivery;
 pub mod deploy_hooks;
+pub mod devtools;
 pub mod dns_check;
 pub mod edge;
 pub mod entity;

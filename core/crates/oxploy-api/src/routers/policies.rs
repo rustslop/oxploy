@@ -518,12 +518,16 @@ async fn origin_of(
             // container is running right now.
             if let Ok(ctx) = state.resolve_server(None).await {
                 let swarm_name = oxploy_infra::docker::swarm_service_name(&app.app_name);
+                let mut found_ip: Option<String> = None;
                 for candidate in [app.app_name.as_str(), swarm_name.as_str()] {
+                    if found_ip.is_some() {
+                        break;
+                    }
                     if let Ok(Some(id)) =
                         ctx.docker().find_running_container_by_name(candidate).await
                     {
                         if let Ok(info) = ctx.docker().inspect_container(&id).await {
-                            let ip = info
+                            found_ip = info
                                 .network_settings
                                 .as_ref()
                                 .and_then(|ns| ns.networks.as_ref())
@@ -532,14 +536,13 @@ async fn origin_of(
                                         n.ip_address.clone().filter(|s| !s.is_empty())
                                     })
                                 });
-                            ctx.close().await;
-                            if let Some(ip) = ip {
-                                return Ok(format!("{ip}:{port}"));
-                            }
                         }
                     }
                 }
                 ctx.close().await;
+                if let Some(ip) = found_ip {
+                    return Ok(format!("{ip}:{port}"));
+                }
             }
             Ok(format!("127.0.0.1:{port}"))
         }

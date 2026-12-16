@@ -19,14 +19,15 @@ use crate::Failure;
 use crate::api::{ApiClient, CreateDatabase, DatabaseKind};
 use crate::env::Env;
 
-fn request(_kind: DatabaseKind, name: &str, environment: &str) -> CreateDatabase {
+fn request(kind: DatabaseKind, name: &str, environment: &str) -> CreateDatabase {
+    let redis_family = matches!(kind, DatabaseKind::Redis | DatabaseKind::Dragonfly | DatabaseKind::Keydb);
     CreateDatabase {
         name: name.to_owned(),
         app_name: name.to_owned(),
         database_password: DB_PASSWORD.to_owned(),
         environment_id: environment.to_owned(),
-        database_name: Some("app".to_owned()),
-        database_user: Some("app".to_owned()),
+        database_name: None,
+        database_user: (!redis_family).then(|| "app".to_owned()),
         ..CreateDatabase::default()
     }
 }

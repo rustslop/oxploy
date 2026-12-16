@@ -507,9 +507,8 @@ pub async fn table_structure<S: EngineStore>(
     let query = match family {
         Family::Postgres => format!(
             "SELECT column_name, data_type, is_nullable, coalesce(column_default, '') \
-                 FROM information_schema.columns WHERE table_schema = {} AND table_name = {} \
+                 FROM information_schema.columns WHERE table_name = {} AND table_schema NOT IN ('pg_catalog', 'information_schema') \
                  ORDER BY ordinal_position",
-            literal(family, &schema),
             literal(family, table)
         ),
         Family::Sql => format!(

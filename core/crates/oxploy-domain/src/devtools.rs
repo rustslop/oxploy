@@ -784,7 +784,7 @@ pub fn validate_dist_tag(tag: &str) -> Result<(), String> {
 /// The tarball file name of one version, as npm names it.
 #[must_use]
 pub fn tarball_file_name(package: &str, version: &str) -> String {
-    let base = package.rsplit('/').next().unwrap_or(package);
+    let base = package.strip_prefix('@').unwrap_or(package).replace('/', "-");
     format!("{base}-{version}.tgz")
 }
 

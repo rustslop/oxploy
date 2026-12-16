@@ -513,7 +513,7 @@ fn sign_dkim(
     let mut canon = String::new();
     for (name, value) in [("from", from), ("to", to), ("subject", subject)] {
         canon.push_str(&svc::dkim_canonicalize_header(name, value));
-        canon.push_str("\n");
+        canon.push('\n');
     }
     canon.push_str(&svc::dkim_canonicalize_header("dkim-signature", &dkim_unsigned));
     let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new(key);

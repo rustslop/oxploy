@@ -31,13 +31,11 @@ async fn fake_pr(State(state): State<PrState>, Json(body): Json<Value>) -> Json<
 
 async fn start_fake_git() -> Result<(String, PrState, tokio::task::JoinHandle<()>), Failure> {
     let state = PrState::default();
-    let app =
-        Router::new().route("/repos/acme/app/pulls", post(fake_pr)).with_state(state.clone());
+    let app = Router::new().route("/repos/acme/app/pulls", post(fake_pr)).with_state(state.clone());
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| Failure::new(format!("bind fake git: {e}")))?;
-    let addr: SocketAddr =
-        listener.local_addr().map_err(|e| Failure::new(format!("addr: {e}")))?;
+    let addr: SocketAddr = listener.local_addr().map_err(|e| Failure::new(format!("addr: {e}")))?;
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -90,8 +88,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("transcript has memory_updated", t.contains("\"memory_updated\""), || {
             "no memory_updated".to_owned()
         });
-        let pr_hits =
-            pr_state.hits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len();
+        let pr_hits = pr_state.hits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len();
         env.is("fake git host received PR request", pr_hits >= 1, || format!("hits={pr_hits}"));
 
         env.section("Run record persists transcript (audit record)");
@@ -171,7 +168,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let obs = api.get(&format!("projects/{project_id}/observability")).await?;
         env.eq("obs settings get", &obs.code(), &200);
         let obs_json: Value = obs.decode()?;
-        let sid = env.need("obs id", obs_json.get("id").and_then(Value::as_str).map(str::to_owned))?;
+        let sid =
+            env.need("obs id", obs_json.get("id").and_then(Value::as_str).map(str::to_owned))?;
         let ingest_key = env.need(
             "ingest key",
             obs_json.get("ingest_key").and_then(Value::as_str).map(str::to_owned),
@@ -188,8 +186,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let auto_wf = api.post(&format!("projects/{project_id}/ai-agents/workflows"), json!({"name":"auto-fix","trigger_kind":"error","trigger_config_json":{"fake_git_url": fake_git_url},"budget_cents":100,"tool_allowlist":["open_pr"]})).await?;
         env.eq("auto workflow created", &auto_wf.code(), &200);
         let auto_wf_json: Value = auto_wf.decode()?;
-        let auto_wf_id = env
-            .need("auto wf id", auto_wf_json.get("id").and_then(Value::as_str).map(str::to_owned))?;
+        let auto_wf_id = env.need(
+            "auto wf id",
+            auto_wf_json.get("id").and_then(Value::as_str).map(str::to_owned),
+        )?;
 
         let envelope = "{}\n{\"type\":\"event\"}\n{\"event_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"level\":\"error\",\"platform\":\"python\",\"culprit\":\"main.py\",\"message\":{\"formatted\":\"boom\"},\"exception\":{\"values\":[{\"type\":\"ValueError\",\"value\":\"boom\"}]}}\n".to_string();
         let ingest_url =
@@ -206,10 +206,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // The trigger is best-effort inside ingest; poll briefly. The auto-fix workflow
         // was never run manually, so any completed run on it proves error-ingest trigger.
         let mut auto_run: Option<Value> = None;
+        let mut last_runs = String::new();
         for _ in 0..20 {
             let runs = api
                 .get(&format!("projects/{project_id}/ai-agents/workflows/{auto_wf_id}/runs"))
                 .await?;
+            last_runs = format!("{} {}", runs.code(), runs.body);
             if runs.code() == 200 {
                 let body: Value = runs.decode()?;
                 if let Some(arr) = body.as_array()
@@ -226,7 +228,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
-        let auto_run = env.need("auto-triggered run with fake-git PR", auto_run)?;
+        let Some(auto_run) = auto_run else {
+            return Err(Failure::new(format!("auto-triggered run missing; runs: {last_runs}")));
+        };
         let auto_pr = auto_run.get("pr_url").and_then(Value::as_str).unwrap_or_default();
         env.is(
             "auto run PR on fake git host",

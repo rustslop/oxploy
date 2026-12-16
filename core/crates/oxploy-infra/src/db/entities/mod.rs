@@ -1,6 +1,16 @@
 //! SeaORM entity definitions for all database tables.
 
+pub mod agent_onboarding_key;
+pub mod app_scale_config;
+pub mod cluster_enrollment_token;
+pub mod database_cluster;
+pub mod database_cluster_member;
 pub mod enums;
+pub mod federation_grant;
+pub mod federation_peer;
+pub mod network_policy;
+pub mod service_placement;
+pub mod wireguard_mesh;
 
 pub mod account;
 pub mod ai;

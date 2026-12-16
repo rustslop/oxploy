@@ -420,6 +420,95 @@ impl DockerClient {
         Ok(Self { docker, cli_docker_host: Some(format!("tcp://{addr}")), tunnel })
     }
 
+    /// Connect to the Docker daemon of a server over its outbound agent
+    /// connection (P21.S01): a loopback listener forwards bytes into Docker
+    /// sessions on the agent, which pumps them to its local daemon socket.
+    /// A server with no connected agent fails here, loudly, before any
+    /// request is made.
+    #[instrument(skip_all, fields(server_id))]
+    pub async fn connect_via_agent(server_id: &str) -> Result<Self, InfraError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        use crate::server::agent_transport::{AgentHub, DockerEvent};
+
+        let hub = AgentHub::shared();
+        if !hub.is_connected(server_id) {
+            return Err(InfraError::OperationFailed(format!(
+                "server {server_id} is on the agent transport but its agent is not connected"
+            )));
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| {
+            InfraError::OperationFailed(format!("failed to bind local tunnel port: {e}"))
+        })?;
+        let local_port = listener
+            .local_addr()
+            .map_err(|e| InfraError::OperationFailed(format!("failed to get local port: {e}")))?
+            .port();
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+        let server_for_accept = server_id.to_owned();
+        let accept_task = tokio::spawn(async move {
+            loop {
+                let accepted = tokio::select! {
+                    // Cancellation safety: watch::Receiver::changed is cancel-safe;
+                    // dropping listener.accept() stops waiting for new connections.
+                    _ = shutdown_rx.changed() => break,
+                    res = listener.accept() => res,
+                };
+                let Ok((mut local_stream, _addr)) = accepted else {
+                    break;
+                };
+                let hub = AgentHub::shared();
+                let (session, mut events) = match hub.open_docker_session(&server_for_accept) {
+                    Ok(opened) => opened,
+                    Err(e) => {
+                        tracing::warn!(server_id = %server_for_accept, error = %e, "could not open a Docker session on the agent");
+                        continue;
+                    }
+                };
+                let mut shutdown = shutdown_rx.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16 * 1024];
+                    loop {
+                        tokio::select! {
+                            // Cancellation safety: watch::Receiver::changed is cancel-safe.
+                            _ = shutdown.changed() => break,
+                            read = local_stream.read(&mut buf) => {
+                                match read {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => {
+                                        if hub.send_docker_data(&session, &buf[..n]).is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            // Cancellation safety: mpsc::Receiver::recv is cancel-safe.
+                            event = events.recv() => {
+                                match event {
+                                    Some(DockerEvent::Data(bytes)) => {
+                                        if local_stream.write_all(&bytes).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Some(DockerEvent::Closed) | None => break,
+                                }
+                            }
+                        }
+                    }
+                    hub.close_docker_session(&session);
+                    let _ = local_stream.shutdown().await;
+                });
+            }
+        });
+        let tunnel = Some(std::sync::Arc::new(TunnelGuard { shutdown: shutdown_tx, accept_task }));
+        let version = ClientVersion { major_version: 1, minor_version: 45 };
+        let addr = format!("127.0.0.1:{local_port}");
+        let docker =
+            Docker::connect_with_http(addr.as_str(), 120, &version).map_err(InfraError::Docker)?;
+        Ok(Self { docker, cli_docker_host: Some(format!("tcp://{addr}")), tunnel })
+    }
+
     /// Ping the Docker daemon.
     #[instrument(skip(self))]
     pub async fn ping(&self) -> Result<String, InfraError> {

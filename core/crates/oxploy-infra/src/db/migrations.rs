@@ -126,6 +126,7 @@ mod m20261209_000006_add_mcp_write_toggle;
 mod m20261210_000001_move_trusted_origins_to_instance;
 mod m20261211_000001_drop_server_certificate_server_fk;
 mod m20261214_000001_add_backup_compression_cpu_percentage;
+mod m20261216_000001_create_mesh_federation;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -253,6 +254,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261210_000001_move_trusted_origins_to_instance::Migration),
             Box::new(m20261211_000001_drop_server_certificate_server_fk::Migration),
             Box::new(m20261214_000001_add_backup_compression_cpu_percentage::Migration),
+            Box::new(m20261216_000001_create_mesh_federation::Migration),
         ]
     }
 }

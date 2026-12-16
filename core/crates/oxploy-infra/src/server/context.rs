@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use oxploy_domain::RuntimeTarget;
+use oxploy_domain::mesh::TransportKind;
 use sea_orm::{DatabaseConnection, EntityTrait};
 use tracing::instrument;
 
@@ -14,6 +15,7 @@ use crate::docker::DockerClient;
 use crate::docker::registry_auth::normalize_registry_address;
 use crate::error::InfraError;
 use crate::process::{LocalExecutor, ProcessExecutor, ProcessOutput, RemoteExecutor};
+use crate::server::agent_transport::{AgentExecutor, AgentFileApi, AgentHub};
 use crate::ssh::{SshClient, SshPool};
 
 /// Default Docker daemon Unix socket path on remote hosts.
@@ -117,6 +119,8 @@ pub enum ServerFiles {
     Local(LocalFileApi),
     /// Remote SFTP session.
     Remote(RemoteFileApi),
+    /// Files over the outbound agent connection (P21.S01).
+    Agent(AgentFileApi),
 }
 
 impl FileApi for ServerFiles {
@@ -124,6 +128,7 @@ impl FileApi for ServerFiles {
         match self {
             Self::Local(api) => api.read(path).await,
             Self::Remote(api) => api.read(path).await,
+            Self::Agent(api) => api.read(path).await,
         }
     }
 
@@ -131,6 +136,7 @@ impl FileApi for ServerFiles {
         match self {
             Self::Local(api) => api.write(path, data).await,
             Self::Remote(api) => api.write(path, data).await,
+            Self::Agent(api) => api.write(path, data).await,
         }
     }
 
@@ -138,6 +144,7 @@ impl FileApi for ServerFiles {
         match self {
             Self::Local(api) => api.rename(from, to).await,
             Self::Remote(api) => api.rename(from, to).await,
+            Self::Agent(api) => api.rename(from, to).await,
         }
     }
 
@@ -145,6 +152,7 @@ impl FileApi for ServerFiles {
         match self {
             Self::Local(api) => api.remove(path).await,
             Self::Remote(api) => api.remove(path).await,
+            Self::Agent(api) => api.remove(path).await,
         }
     }
 
@@ -152,6 +160,7 @@ impl FileApi for ServerFiles {
         match self {
             Self::Local(api) => api.exists(path).await,
             Self::Remote(api) => api.exists(path).await,
+            Self::Agent(api) => api.exists(path).await,
         }
     }
 }
@@ -163,6 +172,8 @@ pub enum ServerExecutor {
     Local(LocalExecutor),
     /// Remote SSH executor.
     Remote(Arc<SshClient>),
+    /// Shell over the outbound agent connection (P21.S01).
+    Agent(AgentExecutor),
 }
 
 impl std::fmt::Debug for ServerExecutor {
@@ -171,6 +182,9 @@ impl std::fmt::Debug for ServerExecutor {
             Self::Local(_) => f.write_str("ServerExecutor::Local"),
             Self::Remote(client) => {
                 f.debug_tuple("ServerExecutor::Remote").field(client.config()).finish()
+            }
+            Self::Agent(executor) => {
+                f.debug_tuple("ServerExecutor::Agent").field(executor).finish()
             }
         }
     }
@@ -181,6 +195,7 @@ impl ProcessExecutor for ServerExecutor {
         match self {
             Self::Local(exec) => exec.exec(command).await,
             Self::Remote(client) => RemoteExecutor::new(client).exec(command).await,
+            Self::Agent(executor) => executor.exec(command).await,
         }
     }
 
@@ -194,6 +209,7 @@ impl ProcessExecutor for ServerExecutor {
             Self::Remote(client) => {
                 RemoteExecutor::new(client).exec_in_dir(command, work_dir).await
             }
+            Self::Agent(executor) => executor.exec_in_dir(command, work_dir).await,
         }
     }
 }
@@ -300,6 +316,7 @@ pub struct ServerContext {
     files: ServerFiles,
     ssh: Option<Arc<SshClient>>,
     pooled_ssh: bool,
+    transport: TransportKind,
 }
 
 impl std::fmt::Debug for ServerContext {
@@ -328,6 +345,7 @@ impl ServerContext {
             files: ServerFiles::Local(LocalFileApi),
             ssh: None,
             pooled_ssh: false,
+            transport: TransportKind::Ssh,
         }
     }
 
@@ -361,13 +379,37 @@ impl ServerContext {
         }
 
         let id = server_id.unwrap_or_default();
-        let runtime_target = server_entity::Entity::find_by_id(id)
-            .one(db)
-            .await
-            .ok()
-            .flatten()
+        let row = server_entity::Entity::find_by_id(id).one(db).await.ok().flatten();
+        let runtime_target = row
+            .as_ref()
             .and_then(|s| RuntimeTarget::parse(&s.runtime_target))
             .unwrap_or(RuntimeTarget::Swarm);
+        let transport =
+            row.as_ref().map(|s| TransportKind::parse(&s.transport)).unwrap_or(TransportKind::Ssh);
+
+        // The agent transport (P21.S01): the agent dials the panel, so there
+        // is no SSH session to open and no inbound port on the server to
+        // reach. A server on this transport with no live agent is an error,
+        // loudly: never a silent fall back to local or to SSH (D-05).
+        if transport == TransportKind::Agent {
+            if !AgentHub::shared().is_connected(id) {
+                return Err(InfraError::OperationFailed(format!(
+                    "server {id} is on the agent transport but its agent is not connected \
+                     to this panel: the operation is refused instead of running locally"
+                )));
+            }
+            let docker = DockerClient::connect_via_agent(id).await?;
+            return Ok(Self {
+                server_id: Some(id.to_owned()),
+                runtime_target,
+                docker,
+                executor: ServerExecutor::Agent(AgentExecutor::new(id)),
+                files: ServerFiles::Agent(AgentFileApi::new(id)),
+                ssh: None,
+                pooled_ssh: false,
+                transport,
+            });
+        }
 
         let known_hosts_path = configured_known_hosts_path();
 
@@ -385,6 +427,7 @@ impl ServerContext {
             files: ServerFiles::Remote(RemoteFileApi::new(Arc::clone(&ssh))),
             ssh: Some(ssh),
             pooled_ssh: true,
+            transport,
         })
     }
 
@@ -414,6 +457,7 @@ impl ServerContext {
             files: ServerFiles::Remote(RemoteFileApi::new(Arc::clone(&ssh))),
             ssh: Some(ssh),
             pooled_ssh: false,
+            transport: TransportKind::Ssh,
         })
     }
 
@@ -421,6 +465,19 @@ impl ServerContext {
     #[must_use]
     pub fn runtime_target(&self) -> RuntimeTarget {
         self.runtime_target
+    }
+
+    /// The transport this context reaches its server through (D-04).
+    #[must_use]
+    pub fn transport_kind(&self) -> TransportKind {
+        self.transport
+    }
+
+    /// Returns `true` when this context reaches its server over the
+    /// outbound agent connection (P21.S01).
+    #[must_use]
+    pub fn is_agent(&self) -> bool {
+        self.transport == TransportKind::Agent
     }
 
     /// Returns `true` when this context targets the local host.
@@ -1009,7 +1066,16 @@ impl ServerContext {
     /// disconnected immediately.
     #[instrument(skip(self))]
     pub async fn close(self) {
-        let Self { server_id, runtime_target: _, docker, executor, files, ssh, pooled_ssh } = self;
+        let Self {
+            server_id,
+            runtime_target: _,
+            docker,
+            executor,
+            files,
+            ssh,
+            pooled_ssh,
+            transport: _,
+        } = self;
         drop(docker);
         drop(executor);
         drop(files);

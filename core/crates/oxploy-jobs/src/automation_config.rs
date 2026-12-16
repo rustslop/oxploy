@@ -2274,7 +2274,7 @@ async fn apply_ssh_key(
 async fn apply_backup(
     db: &DatabaseConnection,
     entry: &ResourceEntry,
-    opts: &ApplyOptions,
+    _opts: &ApplyOptions,
 ) -> Result<(Option<String>, bool), ConfigError> {
     let f = &entry.fields;
     if let Some(m) = backup::Entity::find()

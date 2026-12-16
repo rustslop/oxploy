@@ -525,18 +525,16 @@ async fn origin_of(
                     }
                     if let Ok(Some(id)) =
                         ctx.docker().find_running_container_by_name(candidate).await
+                        && let Ok(info) = ctx.docker().inspect_container(&id).await
                     {
-                        if let Ok(info) = ctx.docker().inspect_container(&id).await {
-                            found_ip = info
-                                .network_settings
-                                .as_ref()
-                                .and_then(|ns| ns.networks.as_ref())
-                                .and_then(|nets| {
-                                    nets.values().find_map(|n| {
-                                        n.ip_address.clone().filter(|s| !s.is_empty())
-                                    })
-                                });
-                        }
+                        found_ip = info
+                            .network_settings
+                            .as_ref()
+                            .and_then(|ns| ns.networks.as_ref())
+                            .and_then(|nets| {
+                                nets.values()
+                                    .find_map(|n| n.ip_address.clone().filter(|s| !s.is_empty()))
+                            });
                     }
                 }
                 ctx.close().await;

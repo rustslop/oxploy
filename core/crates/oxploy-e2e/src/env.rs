@@ -2176,10 +2176,10 @@ impl Env {
             // opted in for the harness, as a deployment with a private relay would.
             ("OXPLOY_SMTP_ALLOW_PLAIN".to_owned(), "1".to_owned()),
             // The panel's own API, so scripted actions (P20.S02) can call back
-            // into it. The e2e panel listens on loopback; host-network action
-            // containers share that loopback, and the runner rewrites a
-            // host.docker.internal URL to 127.0.0.1 for host mode.
-            ("OXPLOY_API_URL".to_owned(), format!("http://127.0.0.1:{}", self.api_port)),
+            // into it. Bridge-network action containers reach the host via
+            // host.docker.internal (extra_hosts=host-gateway); the panel
+            // listens on 0.0.0.0 in e2e so that gateway path works.
+            ("OXPLOY_API_URL".to_owned(), format!("http://host.docker.internal:{}", self.api_port)),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));

@@ -305,6 +305,8 @@ fn observability_ingest_routes(state: &AppState) -> Router<AppState> {
         .route("/ingest/{sid}/revenue/{provider}", post(observability_ingest::revenue_webhook))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state.clone())
+}
+
 /// The edge hook and entry endpoints (P25, public): the proxies ask
 /// `/edge/forward-auth` on every protected request, and browsers land
 /// on `/edge/entry` (and its siblings) from the application's own

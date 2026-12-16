@@ -1521,6 +1521,7 @@ pub struct SyncPreviewResponse {
     pub applied: bool,
 }
 
+#[allow(clippy::large_futures)]
 #[instrument(skip_all)]
 #[utoipa::path(
     post, path = "/automation/syncs/{id}/preview", operation_id = "automation_sync_preview", tag = "automation",
@@ -1542,8 +1543,7 @@ pub async fn preview_sync(
         oxploy_jobs::automation_sync::compute_preview(&state.db, &sync, &state.config.data_dir)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let mut applied = false;
-    if sync.auto_apply {
+    let applied = if sync.auto_apply {
         let fresh = resource_sync::Entity::find_by_id(id.clone())
             .one(&state.db)
             .await?
@@ -1555,8 +1555,10 @@ pub async fn preview_sync(
         oxploy_jobs::automation_sync::apply_sync(&state.db, &fresh, &opts, &state.config.data_dir)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
-        applied = true;
-    }
+        true
+    } else {
+        false
+    };
     Ok(Json(SyncPreviewResponse { diff: serde_json::to_value(&diff).unwrap_or_default(), applied }))
 }
 
@@ -1565,6 +1567,7 @@ pub struct SyncApplyResponse {
     pub applied: serde_json::Value,
 }
 
+#[allow(clippy::large_futures)]
 #[instrument(skip_all)]
 #[utoipa::path(
     post, path = "/automation/syncs/{id}/apply", operation_id = "automation_sync_apply", tag = "automation",
@@ -1598,6 +1601,7 @@ pub struct SyncCommitBackResponse {
     pub commit: String,
 }
 
+#[allow(clippy::large_futures)]
 #[instrument(skip_all)]
 #[utoipa::path(
     post, path = "/automation/syncs/{id}/commit-back", operation_id = "automation_sync_commit_back", tag = "automation",
@@ -1890,13 +1894,14 @@ pub async fn trigger_webhook(
 
     if let Some(filter) = webhook.branch_filter.as_deref().filter(|s| !s.is_empty())
         && let Some(branch) = payload_branch(&body)
-            && branch != filter {
-                return Ok(Json(serde_json::json!({
-                    "ignored": true,
-                    "reason": format!("branch '{branch}' does not match the filter '{filter}'"),
-                    "webhook_id": webhook.id,
-                })));
-            }
+        && branch != filter
+    {
+        return Ok(Json(serde_json::json!({
+            "ignored": true,
+            "reason": format!("branch '{branch}' does not match the filter '{filter}'"),
+            "webhook_id": webhook.id,
+        })));
+    }
 
     let actor = oxploy_jobs::queue::Actor::Webhook(webhook.id.clone());
     let (run_id, job_id): (Option<String>, String) = match webhook.target_type.as_str() {
@@ -2008,6 +2013,7 @@ pub struct ExportResponse {
     pub resources: usize,
 }
 
+#[allow(clippy::large_futures)]
 #[instrument(skip_all)]
 #[utoipa::path(
     post, path = "/config/export", operation_id = "automation_config_export", tag = "automation",
@@ -2021,18 +2027,17 @@ pub async fn export_config(
     Json(body): Json<ExportRequest>,
 ) -> Result<Json<ExportResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
-    let entries = if body.all.unwrap_or(false)
-        || body.resources.as_ref().is_none_or(|r| r.is_empty())
-    {
-        let org = body.organization_id.as_deref().filter(|s| !s.is_empty()).map(|id| id.to_owned());
-        oxploy_jobs::automation_config::export_all(&state.db, org.as_deref())
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?
-    } else {
-        let mut out = Vec::new();
-        for r in body.resources.as_ref().expect("checked above") {
-            out.push(
-                oxploy_jobs::automation_config::export_entry(&state.db, &r.resource_type, &r.id)
+    let requested = body.resources.as_ref().filter(|r| !r.is_empty());
+    let entries = match (body.all.unwrap_or(false), requested) {
+        (false, Some(resources)) => {
+            let mut out = Vec::new();
+            for r in resources {
+                out.push(
+                    oxploy_jobs::automation_config::export_entry(
+                        &state.db,
+                        &r.resource_type,
+                        &r.id,
+                    )
                     .await
                     .map_err(|e| match e {
                         oxploy_jobs::automation_config::ConfigError::NotFound { .. } => {
@@ -2043,18 +2048,23 @@ pub async fn export_config(
                         }
                         other => ApiError::Internal(other.to_string()),
                     })?,
-            );
+                );
+            }
+            out
         }
-        out
+        _ => {
+            let org =
+                body.organization_id.as_deref().filter(|s| !s.is_empty()).map(|id| id.to_owned());
+            oxploy_jobs::automation_config::export_all(&state.db, org.as_deref())
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?
+        }
     };
     let doc = oxploy_domain::automation::ResourceDocument::new(entries);
     let version = doc.version;
     let count = doc.resources.len();
     let toml = oxploy_jobs::automation_config::document_to_toml(&doc)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if body.organization_id.is_none() && body.all.unwrap_or(false) {
-        let _ = org_of(&auth, &state, None).await;
-    }
     Ok(Json(ExportResponse { version, toml, resources: count }))
 }
 
@@ -2073,6 +2083,7 @@ pub struct ImportResponse {
     pub applied: serde_json::Value,
 }
 
+#[allow(clippy::large_futures)]
 #[instrument(skip_all)]
 #[utoipa::path(
     post, path = "/config/import", operation_id = "automation_config_import", tag = "automation",
@@ -2120,6 +2131,7 @@ pub struct CopyResponse {
     pub resource_type: String,
 }
 
+#[allow(clippy::large_futures)]
 #[instrument(skip_all)]
 #[utoipa::path(
     post, path = "/config/copy", operation_id = "automation_config_copy", tag = "automation",

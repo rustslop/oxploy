@@ -351,6 +351,10 @@ pub struct Env {
     remote: Option<Remote>,
     /// Node C, when the scenario asked for three nodes (P03.S07).
     remote_c: Option<Remote>,
+    /// The host daemon's bridge gateway: the address containers inside
+    /// the throwaway host reach a process listening on this host at
+    /// (the registry gateway pattern, for the edge hook's address).
+    host_gateway: Option<String>,
     traefik: Option<SocketAddr>,
     traefik_secure: Option<SocketAddr>,
     traefik_alt: Option<SocketAddr>,
@@ -414,6 +418,7 @@ impl Env {
             network: None,
             remote: None,
             remote_c: None,
+            host_gateway: None,
             traefik: None,
             traefik_secure: None,
             traefik_alt: None,
@@ -1464,6 +1469,7 @@ impl Env {
         let docker = crate::docker::connect(&self.options.docker_host).await?;
         self.host = Some(docker.clone());
         self.start_containers(&docker).await?;
+        self.host_gateway = crate::docker::bridge_gateway(&docker).await.ok();
         let three_nodes = topology == Topology::ThreeNodes;
         let two_nodes = three_nodes || topology == Topology::TwoNodes;
         if two_nodes {
@@ -2177,12 +2183,17 @@ impl Env {
             ("OXPLOY_SMTP_ALLOW_PLAIN".to_owned(), "1".to_owned()),
             // The panel is a process on this host, not a container on the
             // shared network: the proxy inside the throwaway host reaches
-            // it at the host-gateway name Docker gives DinD containers,
-            // which the panel binds (see server_args), not by the
-            // oxploy-panel alias a containerised panel answers to.
+            // it at the host daemon's bridge gateway (the address its
+            // registries are reached at too), which the panel binds (see
+            // server_args), not by the oxploy-panel alias a
+            // containerised panel answers to.
             (
                 "OXPLOY_EDGE_FORWARD_AUTH_URL".to_owned(),
-                format!("http://host.docker.internal:{}/api/v1/edge/forward-auth", self.api_port),
+                format!(
+                    "http://{}:{}/api/v1/edge/forward-auth",
+                    self.host_gateway.as_deref().unwrap_or("host.docker.internal"),
+                    self.api_port
+                ),
             ),
         ];
         if self.options.standalone {

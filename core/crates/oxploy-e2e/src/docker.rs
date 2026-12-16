@@ -1669,6 +1669,29 @@ pub async fn daemon_version(docker: &Docker) -> Result<String, E2eError> {
 ///
 /// When the image cannot be pulled, the container cannot start, or the
 /// bridge gateway cannot be read.
+/// The gateway address of the host daemon's bridge network: the host
+/// address a container on any other network of this daemon (the DinD
+/// throwaway host's bridges included) reaches a process the host
+/// listens on every interface with.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked, or its bridge network names no gateway.
+pub async fn bridge_gateway(docker: &Docker) -> Result<String, E2eError> {
+    let networks =
+        docker.list_networks(Some(ListNetworksOptionsBuilder::default().build())).await?;
+    let bridge = networks.iter().find(|network| network.name.as_deref() == Some("bridge"));
+    let gateway = bridge
+        .and_then(|network| network.id.as_deref())
+        .ok_or_else(|| E2eError::Other("the host daemon reports no bridge network".to_owned()))?;
+    let inspected = docker.inspect_network(gateway, None::<InspectNetworkOptions>).await?;
+    inspected
+        .ipam
+        .and_then(|ipam| ipam.config)
+        .and_then(|configs| configs.into_iter().find_map(|config| config.gateway))
+        .ok_or_else(|| E2eError::Other("the bridge network names no gateway".to_owned()))
+}
+
 pub async fn start_registry(docker: &Docker, run_id: &str) -> Result<(u16, String), E2eError> {
     ensure_image(docker, "registry:2").await?;
     let name = format!("oxploy-e2e-{run_id}-registry");

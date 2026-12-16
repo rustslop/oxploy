@@ -114,9 +114,9 @@ pub async fn in_recovery(ctx: &ServerContext, container: &str) -> Result<Option<
     })
 }
 
-/// Bytes of WAL this replica still has to replay to catch up to its
-/// primary (its write-loss estimate on promotion). 0 on a primary or a
+/// Bytes of WAL this replica still has to replay to catch up.
 ///
+/// This is its write-loss estimate on promotion: 0 on a primary or a
 /// caught-up replica; u64::MAX where it cannot be measured, so the caller
 /// never reports a comforting zero for an unknown lag.
 ///

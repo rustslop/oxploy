@@ -312,7 +312,7 @@ pub async fn list_documents<S: EngineStore>(
     let skip = (page - 1).saturating_mul(page_size);
     let started = Instant::now();
     let script = format!(
-        "const c = db.getSiblingDB({}).getCollection({});          const oxCount = c.countDocuments();          const oxDocs = c.find().skip({skip}).limit({page_size}).toArray();          print("OXCOUNT:" + JSON.stringify(oxCount));          print("OXDOCS:" + JSON.stringify(oxDocs));
+        "const c = db.getSiblingDB({}).getCollection({}); const oxCount = c.countDocuments(); const oxDocs = c.find().skip({skip}).limit({page_size}).toArray(); print("OXCOUNT:" + JSON.stringify(oxCount)); print("OXDOCS:" + JSON.stringify(oxDocs));
 ",
         js_string(&database),
         js_string(&collection)

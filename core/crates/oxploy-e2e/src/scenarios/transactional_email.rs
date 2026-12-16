@@ -153,7 +153,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let captured = messages.lock().map_or_default(|m| m.clone());
         let all = captured.join("\n---\n");
         env.is("DKIM-Signature present", all.contains("DKIM-Signature:"), || all.clone());
-        env.is("DKIM-Signature looks valid", all.contains("v=DKIM1"), || all.clone());
+        env.is(
+            "DKIM-Signature looks valid",
+            all.contains("v=1;") && all.contains("a=rsa-sha256;") && all.contains("b="),
+            || all.clone(),
+        );
         env.is("no tracking pixel when disabled", !all.contains("/track/open/"), || all.clone());
 
         let _: Value = api

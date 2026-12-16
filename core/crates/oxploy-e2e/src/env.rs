@@ -2240,10 +2240,17 @@ impl Env {
             // opted in for the harness, as a deployment with a private relay would.
             ("OXPLOY_SMTP_ALLOW_PLAIN".to_owned(), "1".to_owned()),
             // The panel's own API, so scripted actions (P20.S02) can call back
-            // into it. Bridge-network action containers reach the host via
-            // host.docker.internal (extra_hosts=host-gateway); the panel
-            // listens on 0.0.0.0 in e2e so that gateway path works.
-            ("OXPLOY_API_URL".to_owned(), format!("http://host.docker.internal:{}", self.api_port)),
+            // into it. Action containers run on the DinD docker daemon, so
+            // host.docker.internal resolves to the DinD container (not the
+            // runner host where the panel process listens). Use the outer
+            // bridge gateway IP instead: it is the runner host, reachable
+            // from the DinD container and from inner DinD bridge containers
+            // routed through it; the panel listens on 0.0.0.0 in e2e.
+            ("OXPLOY_API_URL".to_owned(), format!(
+                "http://{}:{}",
+                self.host_gateway.as_deref().unwrap_or("host.docker.internal"),
+                self.api_port
+            )),
             // Sandbox feature flags (P26): disabled by default; e2e can opt in.
             (
                 "OXPLOY_SANDBOXES_ENABLED".to_owned(),

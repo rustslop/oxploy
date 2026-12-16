@@ -106,10 +106,23 @@ test("a CLI sign-in is approved in the browser and polls back approved", async (
 		},
 		{ timeout: 90_000 },
 	).toBe(true);
-	await page.getByRole("button", { name: "Approve", exact: true }).click({ timeout: 30_000 });
-	await expect(page.getByText(/Approved\. Go back to your terminal/)).toBeVisible({
-		timeout: 30_000,
-	});
+	// The auth routes share a 5-burst / 1-per-2s limiter; another sign-in in the
+	// suite can leave Approve answered 429. A person just clicks Approve again.
+	await expect
+		.poll(
+			async () => {
+				const approved = page.getByText(/Approved\. Go back to your terminal/);
+				if (await approved.isVisible().catch(() => false)) return true;
+				const approve = page.getByRole("button", { name: "Approve", exact: true });
+				if (await approve.isVisible().catch(() => false)) {
+					await approve.click({ timeout: 30_000 }).catch(() => {});
+				}
+				await page.waitForTimeout(2_500);
+				return approved.isVisible().catch(() => false);
+			},
+			{ timeout: 60_000 },
+		)
+		.toBe(true);
 
 	let pollKey = "";
 	await expect

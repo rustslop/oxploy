@@ -88,6 +88,8 @@ pub struct SettingsView {
     pub cache_ttl_secs: i32,
     /// The cache version.
     pub cache_version: i64,
+    /// Controllable test/ops fault injection (P25.S01, EDG-001).
+    pub fault_inject: Option<String>,
 }
 
 impl Default for SettingsView {
@@ -101,6 +103,7 @@ impl Default for SettingsView {
             cache_enabled: false,
             cache_ttl_secs: 3600,
             cache_version: 0,
+            fault_inject: None,
         }
     }
 }
@@ -115,6 +118,7 @@ fn settings_view(row: Option<&edge_settings::Model>) -> SettingsView {
         cache_enabled: row.cache_enabled,
         cache_ttl_secs: row.cache_ttl_secs,
         cache_version: row.cache_version,
+        fault_inject: row.fault_inject.clone(),
     })
 }
 
@@ -548,6 +552,7 @@ async fn ensure_settings_row(
         cache_enabled: Set(false),
         cache_ttl_secs: Set(3600),
         cache_version: Set(0),
+        fault_inject: Set(None),
         created_at: Set(stamp.clone()),
         updated_at: Set(stamp),
     }
@@ -1072,6 +1077,25 @@ pub async fn forward_auth(
         && let Some(ip) = req.client_ip
     {
         req.geo = geo_table_for(geoip_path).lookup(ip);
+    }
+    // Controllable test/ops fault injection (P25.S01, EDG-001): make the
+    // hook behave as if the rule service failed, so the fail-open/closed
+    // setting is exercised end to end without breaking the database.
+    if settings.fault_inject.as_deref() == Some("load_error") {
+        warn!(host = %host, "edge rule service fault injected");
+        let (status, decision) =
+            if settings.fail_open { (200, "fail_open") } else { (503, "fail_closed") };
+        return outcome_response(EdgeOutcome {
+            status,
+            headers: vec![("X-Oxploy-Edge-Decision".to_owned(), decision.to_owned())],
+            body: if settings.fail_open {
+                String::new()
+            } else {
+                "Edge checks are unavailable.".to_owned()
+            },
+            decision: decision.to_owned(),
+            hits: Vec::new(),
+        });
     }
     let loaded = match load_edge(&state.db, &resolved).await {
         Ok(loaded) => loaded,
@@ -2090,6 +2114,8 @@ pub struct SettingsResponse {
     pub cache_ttl_secs: i32,
     /// The cache version.
     pub cache_version: i64,
+    /// Controllable test/ops fault injection (P25.S01, EDG-001).
+    pub fault_inject: Option<String>,
 }
 
 fn settings_response(view: &SettingsView) -> SettingsResponse {
@@ -2102,6 +2128,7 @@ fn settings_response(view: &SettingsView) -> SettingsResponse {
         cache_enabled: view.cache_enabled,
         cache_ttl_secs: view.cache_ttl_secs,
         cache_version: view.cache_version,
+        fault_inject: view.fault_inject.clone(),
     }
 }
 
@@ -2155,6 +2182,11 @@ pub struct UpdateSettingsRequest {
     #[serde(default)]
     /// The cache ttl secs.
     pub cache_ttl_secs: Option<i32>,
+    /// Controllable test/ops fault injection (P25.S01, EDG-001):
+    /// `"load_error"` simulates a rule-service failure; empty clears it.
+    #[serde(default)]
+    /// The fault inject.
+    pub fault_inject: Option<String>,
 }
 
 /// `PUT /projects/{id}/edge-settings`.
@@ -2201,6 +2233,15 @@ pub async fn update_settings(
             vec!["the TTL must be between 0 and 31536000 seconds".to_owned()],
         ));
     }
+    if let Some(fault) = &body.fault_inject
+        && !fault.is_empty()
+        && fault != "load_error"
+    {
+        return Err(validation_error(
+            "fault_inject",
+            vec!["fault_inject must be empty or "load_error"".to_owned()],
+        ));
+    }
     let existing = ensure_settings_row(&state.db, &id).await?;
     let mut active: edge_settings::ActiveModel = existing.into();
     if let Some(fail_open) = body.fail_open {
@@ -2223,6 +2264,9 @@ pub async fn update_settings(
     }
     if let Some(ttl) = body.cache_ttl_secs {
         active.cache_ttl_secs = Set(ttl);
+    }
+    if let Some(fault) = body.fault_inject {
+        active.fault_inject = Set((!fault.is_empty()).then_some(fault));
     }
     active.updated_at = Set(now_rfc3339());
     let updated = active.update(&state.db).await?;

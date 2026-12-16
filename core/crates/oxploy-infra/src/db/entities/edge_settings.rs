@@ -35,6 +35,11 @@ pub struct Model {
     /// answer carries it as `X-Oxploy-Cache-Version`, so a purge is
     /// visible to caches that key on it.
     pub cache_version: i64,
+    /// Controllable test/ops fault injection (P25.S01, EDG-001).
+    /// `"load_error"` makes the forward-auth hook behave as if the
+    /// rule service failed, so the fail-open/fail-closed path can be
+    /// proven end to end. `NULL`/empty means no injection.
+    pub fault_inject: Option<String>,
     /// The created at.
     pub created_at: String,
     /// The updated at.

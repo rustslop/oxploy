@@ -260,6 +260,81 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("log-only logs the probe and allows it", logged, || {
             "want a recorded env-file hit".to_owned()
         });
+
+        env.section("A failing rule service follows the fail-open/fail-closed setting");
+        // Controllable fault injection (P25.S01, EDG-001): the hook behaves as
+        // if the rule service failed. fail_open=true => allow through, fail_open=false => 503.
+        let fail_open_on = api
+            .put(
+                &format!("projects/{}/edge-settings", project.id),
+                json!({"fault_inject": "load_error", "fail_open": true}),
+            )
+            .await?;
+        env.is("fail-open + fault injected is stored", (200..300).contains(&fail_open_on.code()), || {
+            fail_open_on.problem()
+        });
+        let mut saw_fail_open = false;
+        let mut last_fail_open = String::new();
+        for _ in 0..15 {
+            let answer = edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
+            saw_fail_open = answer.status == 200;
+            last_fail_open = format!("{} {}", answer.status, answer.body.chars().take(120).collect::<String>());
+            if saw_fail_open { break; }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        env.is("fail-open allows the request when the rule service fails", saw_fail_open, || last_fail_open.clone());
+
+        let fail_closed = api
+            .put(
+                &format!("projects/{}/edge-settings", project.id),
+                json!({"fail_open": false}),
+            )
+            .await?;
+        env.is("fail-closed is stored", (200..300).contains(&fail_closed.code()), || {
+            fail_closed.problem()
+        });
+        let mut saw_fail_closed = false;
+        let mut last_fail_closed = String::new();
+        for _ in 0..15 {
+            let answer = edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
+            saw_fail_closed = answer.status == 503;
+            last_fail_closed = format!("{} {}", answer.status, answer.body.chars().take(120).collect::<String>());
+            if saw_fail_closed { break; }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        env.is("fail-closed blocks with 503 when the rule service fails", saw_fail_closed, || last_fail_closed.clone());
+
+        // Clear the fault injection and confirm normal service resumes.
+        let cleared = api
+            .put(
+                &format!("projects/{}/edge-settings", project.id),
+                json!({"fault_inject": "", "fail_open": true, "signature_mode": "off"}),
+            )
+            .await?;
+        env.is("fault injection cleared", (200..300).contains(&cleared.code()), || {
+            cleared.problem()
+        });
+
+        env.section("Edge hook latency is under the recorded budget");
+        // O-8 budget: evaluator p99 < 10ms for 100 rules (unit test). The full
+        // forward-auth hook adds one Docker-network round trip; measure it end to
+        // end through the proxy and record p50/p99. Budget for the full hook path
+        // in this DinD e2e: p99 < 500ms (generous; the evaluator itself is <10ms).
+        let mut samples_ms: Vec<f64> = Vec::new();
+        for _ in 0..40 {
+            let start = std::time::Instant::now();
+            let _ = edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
+            samples_ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        samples_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let p50 = samples_ms[samples_ms.len() / 2];
+        let p99 = samples_ms[samples_ms.len() * 99 / 100];
+        eprintln!("edge hook latency (40 requests through proxy, live rules active): p50={p50:.2}ms p99={p99:.2}ms");
+        env.is(
+            &format!("edge hook p99 {p99:.2}ms is under 500ms budget"),
+            p99 < 500.0,
+            || format!("p50={p50:.2}ms p99={p99:.2}ms"),
+        );
         Ok(())
     })
 }

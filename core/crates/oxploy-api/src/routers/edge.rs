@@ -44,7 +44,9 @@ use oxploy_infra::db::entities::{
     access_gate, application, domain, edge_hit, edge_rule, edge_settings, environment, user_group,
     user_group_member,
 };
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+};
 use serde::{Deserialize, Serialize};
 use tracing::{instrument, warn};
 
@@ -1804,7 +1806,7 @@ pub async fn delete_rule(
 }
 
 /// One name/value pair of a dry-run sample.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::ToSchema)]
 pub struct SamplePair {

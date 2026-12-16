@@ -408,7 +408,8 @@ pub fn cf_verify_with_jwks(
     ) else {
         return Err("the JWKS key is not an RSA key".to_owned());
     };
-    let decoding_key = DecodingKey::from_rsa_components(n, e);
+    let decoding_key = DecodingKey::from_rsa_components(n, e)
+        .map_err(|error| format!("the JWKS key could not be read: {error}"))?;
     let mut validation = Validation::new(Algorithm::RS256);
     validation.set_audience(&[audience]);
     validation.leeway = 10;
@@ -424,7 +425,8 @@ pub fn cf_verify_with_jwks(
 }
 
 fn jwks_cache() -> &'static Mutex<HashMap<String, (Instant, serde_json::Value)>> {
-    static CACHE: Mutex<HashMap<String, (Instant, serde_json::Value)>> = Mutex::new(HashMap::new());
+    static CACHE: std::sync::LazyLock<Mutex<HashMap<String, (Instant, serde_json::Value)>>> =
+        std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
     &CACHE
 }
 

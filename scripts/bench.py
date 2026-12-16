@@ -34,6 +34,7 @@ import urllib.error
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEPLOY_IMAGE = os.environ.get("OXPLOY_BENCH_IMAGE", "nginx:1.29")
 BIN = os.environ.get("OXPLOY_BIN", os.path.join(ROOT, "core/target/debug/oxploy"))
 DB = os.environ.get("OXPLOY_BENCH_DATABASE_URL") or os.environ.get(
     "OXPLOY_TEST_DATABASE_URL", "postgres://oxploy@127.0.0.1:55432/oxploy_test"
@@ -106,7 +107,7 @@ def measure_deploys(count, timeout_s):
     """Deploy `count` seeded applications at once; time until all are terminal."""
     # Pull the deployed image and the post-deploy scanner once first so the
     # measurement is not dominated by Docker Hub latency or throttling.
-    for image in ("nginx:1.29", "aquasec/trivy:latest"):
+    for image in (DEPLOY_IMAGE, "aquasec/trivy:latest"):
         subprocess.run(["docker", "pull", image], check=True, stdout=subprocess.DEVNULL)
     chosen = APP_IDS[:count]
     accepted = []
@@ -388,7 +389,7 @@ def main():
             name = f"bench-{run_id}-{index:03d}"
             status, body, _ = request("applications", "POST", {
                 "name": name, "project_id": project,
-                "source_type": "docker", "docker_image": "nginx:1.29",
+                "source_type": "docker", "docker_image": DEPLOY_IMAGE,
             })
             if status not in (200, 201):
                 raise SystemExit(f"{name} answered {status}: {body[:200]}")

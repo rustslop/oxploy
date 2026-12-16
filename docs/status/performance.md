@@ -39,5 +39,7 @@ local SSH count. The CI job runs it on every push and fails on a 20%
 regression against the baseline (2x on deploy wall time), on a budget breach,
 or when a baseline metric is missing from the fresh run. The deploy section
 pulls `nginx:1.29` and `aquasec/trivy:latest` once before firing the 20
-deploys so Docker Hub latency is not counted in the deploy wall time; the
-first scan of the shared image is reused for the remaining deployments.
+deploys and serves `nginx:1.29` from a local `registry:2` on the runner
+(`OXPLOY_BENCH_IMAGE=localhost:5000/nginx:1.29`) so public Docker Hub latency
+is not counted in the deploy wall time; the first scan of the shared image is
+reused for the remaining deployments.

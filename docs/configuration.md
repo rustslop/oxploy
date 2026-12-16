@@ -121,6 +121,8 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 |---|---|---|
 | OXPLOY_DATA_KEY | unset (at-rest encryption disabled for new secrets; AI provider keys and the credentials of a GitHub App made through the manifest flow are refused until a key is set) | Hex AES-256-GCM key for secrets at rest; rotate it with `oxploy migrate-secret` (state.rs, backup.rs, sso.rs) |
 | OXPLOY_API_URL | unset (panel admin URL with a loopback host rewritten to host.docker.internal) | Base URL scripted actions call the panel at from their container (automation.rs); set it when the panel listens on a non-loopback address the container can reach directly |
+| OXPLOY_SANDBOXES_ENABLED | unset (disabled) | Set to true on a dedicated node to allow creating Docker and Firecracker sandboxes (sandboxes router, P26) |
+| OXPLOY_FIRECRACKER_BIN | unset (Firecracker unavailable) | Path to the Firecracker binary for Firecracker sandboxes; /dev/kvm is required too (sandboxes router, P26) |
 | DOCKER_HOST | local socket | Docker daemon endpoint used by bollard (setup.rs) |
 | RUST_LOG | oxploy=debug,tower_http=debug | tracing subscriber filter (main.rs EnvFilter) |
 | OXPLOY_TEMPLATES_DIR | {data_dir}/templates | Service-template catalog directory (templates router) |

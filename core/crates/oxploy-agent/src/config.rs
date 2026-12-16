@@ -38,8 +38,13 @@ pub struct Config {
     pub push_url: String,
     /// The server as its row is known to the panel.
     pub server_id: String,
-    /// The token of the server.
+    /// The token of the server. May be empty before self-enrollment.
     pub token: String,
+    /// Single-use onboarding key for agent transport self-enrollment (MSH-002).
+    pub onboarding_key: Option<String>,
+    /// Single-use worker enrollment token (MSH-007). When set, the agent
+    /// enrolls this server as a cluster worker after it has a server token.
+    pub worker_enroll_token: Option<String>,
     /// How long the agent waits between two readings.
     pub interval: Duration,
     /// The directory of the buffer.
@@ -76,6 +81,8 @@ impl std::fmt::Debug for Config {
             .field("transport_enabled", &self.transport_enabled)
             .field("connect_url", &self.connect_url)
             .field("docker_socket", &self.docker_socket)
+            .field("onboarding_key", &self.onboarding_key.as_ref().map(|_| "<redacted>"))
+            .field("worker_enroll_token", &self.worker_enroll_token.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -170,8 +177,22 @@ impl Config {
                 ),
             ));
         }
-        let token = required("OXPLOY_AGENT_TOKEN", "the token the agent pushes with")?;
-        if token.chars().count() > MAX_TOKEN_CHARS || !token.chars().all(|c| c.is_ascii_graphic()) {
+        let onboarding_key = set("OXPLOY_AGENT_ONBOARDING_KEY");
+        let worker_enroll_token = set("OXPLOY_AGENT_WORKER_ENROLL_TOKEN");
+        let token = match set("OXPLOY_AGENT_TOKEN") {
+            Some(token) => token,
+            None if onboarding_key.is_some() => String::new(),
+            None => {
+                return Err(ConfigError::Missing {
+                    name: "OXPLOY_AGENT_TOKEN",
+                    what: "the token the agent pushes with (or set OXPLOY_AGENT_ONBOARDING_KEY for self-enrollment)",
+                });
+            }
+        };
+        if !token.is_empty()
+            && (token.chars().count() > MAX_TOKEN_CHARS
+                || !token.chars().all(|c| c.is_ascii_graphic()))
+        {
             return Err(invalid(
                 "OXPLOY_AGENT_TOKEN",
                 &token,
@@ -221,6 +242,8 @@ impl Config {
             connect_url,
             docker_socket: set("OXPLOY_AGENT_DOCKER_SOCKET")
                 .map_or_else(|| PathBuf::from("/var/run/docker.sock"), PathBuf::from),
+            onboarding_key,
+            worker_enroll_token,
         })
     }
 }

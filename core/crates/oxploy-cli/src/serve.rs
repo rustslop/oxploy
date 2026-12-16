@@ -209,6 +209,17 @@ pub async fn run(args: ServeArgs) -> Result<()> {
     let docker = oxploy_infra::docker::DockerClient::connect_defaults()?;
     tracing::info!("Docker connected");
 
+    // Join the shared network under the name the proxy reaches the panel
+    // by (DOM-015), best-effort: without it the proxy's forward-auth,
+    // edge and TLS-ask hooks cannot resolve the panel. A panel that is
+    // not running in a container has nothing to join and continues.
+    if let Err(e) = oxploy_jobs::proxy_routes::attach_panel_container(&docker).await {
+        tracing::warn!(
+            error = %e,
+            "the panel's container could not be joined to the shared network"
+        );
+    }
+
     // Verify infrastructure is provisioned (lightweight check, no creation)
     if !args.no_setup {
         verify_infrastructure(&docker).await;

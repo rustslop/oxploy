@@ -455,6 +455,9 @@ pub async fn create_domain(
         forward_auth_enabled: Set(false),
         is_primary: Set(false),
         certificate_id: Set(None),
+        delivery_profile: Set("direct".to_owned()),
+        delivery_connector: Set(None),
+        delivery_upstream: Set(None),
     };
     model.insert(db).await
 }

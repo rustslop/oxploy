@@ -2,6 +2,7 @@
 
 #![allow(clippy::needless_pass_by_value)]
 
+pub mod access_gate;
 pub mod acme;
 pub mod admin;
 pub mod adopt;
@@ -31,6 +32,7 @@ pub mod compose_policy;
 pub mod custom_role;
 pub mod database;
 pub mod database_admin;
+pub mod delivery;
 pub mod dependencies;
 pub mod deployment;
 pub mod destination;
@@ -38,6 +40,7 @@ pub mod dns_provider;
 pub mod docker;
 pub mod docker_image;
 pub mod domain;
+pub mod edge;
 pub mod env_vars;
 pub mod environment;
 pub mod export;
@@ -123,7 +126,7 @@ use crate::state::AppState;
 use crate::ws;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{any, delete, get, patch, post, put};
 use oxploy_infra::databases::{
     CassandraStore, ClickhouseStore, DragonflyStore, KeydbStore, LibsqlStore, MariadbStore,
     MongoStore, MysqlStore, PostgisStore, PostgresStore, RedisStore, RustfsStore, ScylladbStore,
@@ -287,6 +290,21 @@ fn observability_ingest_routes(state: &AppState) -> Router<AppState> {
         .route("/ingest/{sid}/revenue/{provider}", post(observability_ingest::revenue_webhook))
         .layer(DefaultBodyLimit::max(10 * 1024 * 1024))
         .with_state(state.clone())
+/// The edge hook and entry endpoints (P25, public): the proxies ask
+/// `/edge/forward-auth` on every protected request, and browsers land
+/// on `/edge/entry` (and its siblings) from the application's own
+/// `/.oxploy/` route. No session is taken here — the hook's own
+/// credentials (gate cookie, panel session cookie, Cloudflare JWT,
+/// clearance cookie) are checked inside the handlers.
+fn build_edge_public_routes() -> Router<AppState> {
+    Router::new()
+        .route("/edge/forward-auth", any(edge::forward_auth))
+        .route("/edge/entry", get(edge::entry))
+        .route("/edge/gate-return", get(edge::gate_return))
+        .route("/edge/gate-handoff", get(edge::gate_handoff))
+        .route("/edge/gate-sign-out", get(edge::gate_sign_out))
+        .route("/edge/challenge", get(edge::challenge_issue))
+        .route("/edge/challenge/solve", post(edge::challenge_solve))
 }
 
 fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
@@ -356,6 +374,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
     Router::new()
         // Health (public, no auth; leniently rate-limited — J-37)
         .merge(build_health_routes(rate_limit))
+        // Edge hook and entry (public, no auth, no governor: the proxies
+        // ask the hook on every protected request — P25.S01)
+        .merge(build_edge_public_routes())
         // Auth (rate-limited)
         .merge(auth_routes)
         // Users
@@ -474,6 +495,24 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
                 .delete(project::delete_project),
         )
         .route("/projects/{id}/duplicate", post(project::duplicate_project))
+        // Edge security (P25): rules, settings, dry run, hits, purge
+        .route("/projects/{id}/edge-rules", get(edge::list_rules).post(edge::create_rule))
+        .route("/projects/{id}/edge-rules/evaluate", post(edge::evaluate_rules_endpoint))
+        .route("/projects/{id}/edge-rules/validate", post(edge::validate_rule_endpoint))
+        .route(
+            "/projects/{id}/edge-rules/{rule_id}",
+            get(edge::get_rule).patch(edge::update_rule).delete(edge::delete_rule),
+        )
+        .route("/projects/{id}/edge-settings", get(edge::get_settings).put(edge::update_settings))
+        .route("/projects/{id}/edge-hits", get(edge::list_hits))
+        .route("/projects/{id}/edge-cache/purge", post(edge::purge_cache))
+        .route("/edge/signatures", get(edge::list_signatures))
+        .route(
+            "/applications/{id}/access-gate",
+            get(access_gate::get_gate).put(access_gate::put_gate).delete(access_gate::remove_gate),
+        )
+        .route("/applications/{id}/access-gate/sign-out", post(access_gate::sign_out))
+        .route("/domains/{id}/delivery", get(delivery::get_delivery).put(delivery::update_delivery))
         .route(
             "/projects/{id}/dependencies",
             get(dependencies::list_project).post(dependencies::add),

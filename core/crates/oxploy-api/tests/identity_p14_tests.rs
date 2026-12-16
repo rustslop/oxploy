@@ -523,6 +523,14 @@ const PUBLIC_ROUTES: &[&str] = &[
     // Public by design (APM-013): a published status page needs no login;
     // an unpublished or unknown slug answers the same 404.
     "/status/{slug}",
+    // Public by design (P25): the edge entry and challenge endpoints a
+    // browser lands on from an application's own origin, through the
+    // proxy's /.oxploy/ route. Their credentials are the gate and
+    // clearance cookies, not a panel session.
+    "/edge/entry",
+    "/edge/gate-return",
+    "/edge/gate-sign-out",
+    "/edge/challenge",
 ];
 
 #[tokio::test]

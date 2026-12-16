@@ -16,11 +16,13 @@
 
 pub mod api;
 pub mod checks;
+pub mod cloudflare;
 pub mod docker;
 pub mod env;
 pub mod fake_github;
 pub mod git;
 pub mod nodes;
+pub mod oidc;
 pub mod releases;
 pub mod report;
 pub mod runner;

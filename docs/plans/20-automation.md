@@ -12,17 +12,17 @@
 
 | ID | Feature | Src | Status | Evidence / gap | Step |
 |---|---|---|---|---|---|
-| AUT-001 | Procedures: ordered stages of parallel actions | K | ❌ | `ref/komodo/docsite/docs/automate/procedures.md` | P20.S01 |
-| AUT-002 | Batch actions by name pattern | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/deployment.rs` | P20.S01 |
-| AUT-003 | Actions: user scripts that call the Oxploy API | K | ❌ | `ref/komodo/docsite/docs/automate/procedures.md` | P20.S02 |
-| AUT-004 | Schedules for procedures and actions, in cron or plain English | K | ❌ | `ref/komodo/docsite/docs/automate/schedules.md`. Oxploy schedules only run commands today | P20.S03 |
-| AUT-005 | Resource sync: declare resources in TOML, from Git or the UI | K | ❌ | `ref/komodo/docsite/docs/automate/sync-resources.md` | P20.S05 |
-| AUT-006 | Sync preview: show pending changes before applying | K | ❌ | `ref/komodo/client/core/rs/src/api/write/sync.rs` | P20.S05 |
-| AUT-007 | Commit UI changes back to the sync repository | K | ❌ | `ref/komodo/client/core/rs/src/api/write/sync.rs` | P20.S05 |
-| AUT-008 | Export resources to TOML | K | ❌ | `ref/komodo/client/core/rs/src/api/read/toml.rs` | P20.S04 |
-| AUT-009 | Repo resource: clone, pull and run scripts on a server | K | ❌ | `ref/komodo/client/core/rs/src/api/execute/repo.rs` | P20.S06 |
-| AUT-010 | Webhooks that start any action, with a branch filter | K | ❌ | `ref/komodo/docsite/docs/automate/webhooks.md` | P20.S06 |
-| AUT-011 | Copy any resource | K | ❌ | `Copy*` requests in `ref/komodo/client/core/rs/src/api/write/server.rs`. APP-006 covers only applications | P20.S04 |
+| AUT-001 | Procedures: ordered stages of parallel actions | K | 🟡 | Stages in `automation_procedure`, executed by `automation_procedure` jobs (`oxploy-jobs/src/automation.rs`); implemented on feat/p20 (37b2c004..), not yet verified — `just e2e procedures` not run (local Docker held by the soak per lane constraints) | P20.S01 |
+| AUT-002 | Batch actions by name pattern | K | 🟡 | Pattern steps in procedures plus `POST /automation/batch/preview and /run` with a pre-run preview; implemented on feat/p20, not yet verified — domain pattern tests exist, batch e2e not run | P20.S01 |
+| AUT-003 | Actions: user scripts that call the Oxploy API | K | 🟡 | Scripted actions in isolated limited containers with a short-lived scoped token revoked after the run (`oxploy-jobs/src/automation.rs`); runtime decision D-24; implemented on feat/p20, not yet verified — `just e2e scripted_actions` not run | P20.S02 |
+| AUT-004 | Schedules for procedures and actions, in cron or plain English | K | 🟡 | Automation schedules accept cron and plain English (`Every day at 03:00` etc.), 422 on a bad expression, next/last run shown; controlled-clock tick tests in `oxploy-jobs/src/automation_schedule.rs`; implemented on feat/p20, verification pending the test run | P20.S03 |
+| AUT-005 | Resource sync: declare resources in TOML, from Git or the UI | K | 🟡 | Resource syncs from Git (clone/pull via ServerContext) or UI TOML with dependency-ordered apply (`oxploy-jobs/src/automation_sync.rs`); implemented on feat/p20, not yet verified — `just e2e resource_sync` not run | P20.S05 |
+| AUT-006 | Sync preview: show pending changes before applying | K | 🟡 | `POST /automation/syncs/{id}/preview` stores and returns the create/update/delete diff before anything applies; implemented on feat/p20, not yet verified | P20.S05 |
+| AUT-007 | Commit UI changes back to the sync repository | K | 🟡 | `POST /automation/syncs/{id}/commit-back` writes the panel export to the sync repository and pushes one commit (UI sources update their stored TOML); implemented on feat/p20, not yet verified | P20.S05 |
+| AUT-008 | Export resources to TOML | K | 🟡 | Versioned TOML format (`RESOURCE_TOML_VERSION = 1`) for organization/project/environment/application/compose/all database engines/server/registry/destination/ssh_key/backup/schedule/domain/custom_role/tag; secrets export as `oxploy-secret://` references only; `cargo test -p oxploy-api toml_roundtrip` written, run pending | P20.S04 |
+| AUT-009 | Repo resource: clone, pull and run scripts on a server | K | 🟡 | Repo resources clone/pull on their server through ServerContext and run a configured script, failures failing the run with output; implemented on feat/p20, not yet verified — `just e2e repo_resource` not run | P20.S06 |
+| AUT-010 | Webhooks that start any action, with a branch filter | K | 🟡 | Signed webhooks (`x-oxploy-signature` HMAC-SHA256, 401 on a bad signature) with a branch filter, targeting procedures/actions/repos/applications/composes and answering the run started; implemented on feat/p20, not yet verified — `just e2e general_webhooks` not run | P20.S06 |
+| AUT-011 | Copy any resource | K | 🟡 | `POST /config/copy` copies any TOML-carried resource type to a fresh idle row under a new name; implemented on feat/p20, covered by the `toml_roundtrip` test, run pending | P20.S04 |
 
 ## Steps
 
@@ -33,6 +33,7 @@
 - **Acceptance:** A two-stage procedure runs in order. A failure stops later stages. Cancel works mid-run. A pattern deploys only the matching apps.
 - **Verify:** `just e2e procedures`
 - **Size:** L
+- **Implemented:** 2026-12-16 on feat/p20. Verification is deferred to the final pass (D-21); see the feature rows for what has and has not been run.
 
 ### P20.S02 — Scripted actions
 - **Features:** AUT-003
@@ -41,6 +42,7 @@
 - **Acceptance:** A script can list and deploy apps. It cannot reach beyond its user's permissions. A runaway script is killed at its limit. The token stops working after the run.
 - **Verify:** `just e2e scripted_actions`
 - **Size:** L
+- **Implemented:** 2026-12-16 on feat/p20. Verification is deferred to the final pass (D-21); see the feature rows for what has and has not been run.
 
 ### P20.S03 — Schedules for procedures and actions
 - **Features:** AUT-004
@@ -49,6 +51,7 @@
 - **Acceptance:** A schedule runs on time in a test with a controlled clock. A bad schedule gets `422`. A missed run is handled by the P02.S07 rules.
 - **Verify:** `cargo test -p oxploy-jobs schedule_english`
 - **Size:** M
+- **Implemented:** 2026-12-16 on feat/p20. Verification is deferred to the final pass (D-21); see the feature rows for what has and has not been run.
 
 ### P20.S04 — TOML format, export and copy
 - **Features:** AUT-008, AUT-011
@@ -57,6 +60,7 @@
 - **Acceptance:** Export followed by import on an empty panel recreates the same resources. No secret value appears in any export. A copied resource starts with no running state.
 - **Verify:** `cargo test -p oxploy-api toml_roundtrip`
 - **Size:** L
+- **Implemented:** 2026-12-16 on feat/p20. Verification is deferred to the final pass (D-21); see the feature rows for what has and has not been run.
 
 ### P20.S05 — Sync engine
 - **Features:** AUT-005, AUT-006, AUT-007
@@ -65,6 +69,7 @@
 - **Acceptance:** A diff lists creates, updates and deletes. Applying it makes a second diff empty. A resource not in the file survives while deletes are off. A UI change appears as a commit.
 - **Verify:** `just e2e resource_sync`
 - **Size:** XL
+- **Implemented:** 2026-12-16 on feat/p20. Verification is deferred to the final pass (D-21); see the feature rows for what has and has not been run.
 
 ### P20.S06 — Repo resource and general webhooks
 - **Features:** AUT-009, AUT-010
@@ -73,3 +78,4 @@
 - **Acceptance:** A push runs the chosen action only for a matching branch. A bad signature gets `401`. A failed script marks the run as failed, with its output.
 - **Verify:** `just e2e repo_resource general_webhooks`
 - **Size:** M
+- **Implemented:** 2026-12-16 on feat/p20. Verification is deferred to the final pass (D-21); see the feature rows for what has and has not been run.

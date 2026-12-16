@@ -40522,7 +40522,7 @@ pub mod operations {
         pub id: String,
     }
 
-    #[doc = "`GET /projects/{id}/observability/requests` `GET /projects/{id}/observability/requests`: per-route request stats from pushed proxy lines, plus the recent lines themselves, merged with the panel's Traefik/Caddy collector rollups (OBS-019) for the same routes."]
+    #[doc = "`GET /projects/{id}/observability/requests` `GET /projects/{id}/observability/requests`: per-route request stats."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetProjectsByIdObservabilityRequests;
     impl Operation for GetProjectsByIdObservabilityRequests {

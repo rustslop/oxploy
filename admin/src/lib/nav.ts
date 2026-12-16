@@ -88,6 +88,7 @@ export const navGroups: NavGroup[] = [
 			{ title: "Requests", url: "/dashboard/requests", icon: Globe },
 			{ title: "Access Logs", url: "/dashboard/access-logs", icon: FileText },
 			{ title: "Cluster", url: "/dashboard/settings/cluster", icon: Boxes },
+			{ title: "Mesh & Federation", url: "/dashboard/settings/mesh", icon: Network },
 			{ title: "SSH Keys", url: "/dashboard/settings/ssh-keys", icon: KeyRound },
 			{ title: "Networks", url: "/dashboard/settings/networks", icon: Network },
 			{ title: "Certificates", url: "/dashboard/settings/certificates", icon: ShieldCheck, feature: "proxy-and-domains" },

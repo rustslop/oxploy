@@ -1267,6 +1267,7 @@ pub struct CreateTokenRequest {
 }
 
 /// GET /npm/packages: the locally published packages.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/npm/packages",
@@ -1275,7 +1276,6 @@ pub struct CreateTokenRequest {
     responses((status = OK, body = Vec<PackageSummary>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn list_packages(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1301,6 +1301,7 @@ pub async fn list_packages(
 }
 
 /// GET /npm/tokens: the caller's tokens (all of them for an admin).
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/npm/tokens",
@@ -1309,7 +1310,6 @@ pub async fn list_packages(
     responses((status = OK, body = Vec<TokenSummary>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn list_tokens(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1340,6 +1340,7 @@ pub async fn list_tokens(
 }
 
 /// POST /npm/tokens: make a token. The secret is answered once.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/npm/tokens",
@@ -1349,7 +1350,6 @@ pub async fn list_tokens(
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn create_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1398,6 +1398,7 @@ pub async fn create_token(
 }
 
 /// DELETE /npm/tokens/{id}: revoke a token.
+#[instrument(skip_all)]
 #[utoipa::path(
     delete,
     path = "/npm/tokens/{id}",
@@ -1407,7 +1408,6 @@ pub async fn create_token(
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn revoke_token(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1438,6 +1438,7 @@ pub struct UpdateUpstreamRequest {
 }
 
 /// GET /npm/upstream: the proxy settings and cache size.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/npm/upstream",
@@ -1446,7 +1447,6 @@ pub struct UpdateUpstreamRequest {
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn get_upstream(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1469,6 +1469,7 @@ pub async fn get_upstream(
 }
 
 /// PUT /npm/upstream: change the proxy settings.
+#[instrument(skip_all)]
 #[utoipa::path(
     put,
     path = "/npm/upstream",
@@ -1478,7 +1479,6 @@ pub async fn get_upstream(
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn update_upstream(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1557,6 +1557,7 @@ pub async fn update_upstream(
 
 /// POST /npm/upstream/cleanup: evict the oldest unpinned cache tarballs
 /// until the cache is within its size bound.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/npm/upstream/cleanup",
@@ -1565,7 +1566,6 @@ pub async fn update_upstream(
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn cleanup_cache(
     auth: AuthUser,
     State(state): State<AppState>,

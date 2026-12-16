@@ -417,6 +417,7 @@ async fn open_editor<S: EngineStore>(
 
 /// GET /{engine}/{id}/browser/schemas: every schema and table of the
 /// default (or named) database.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/postgres/{id}/browser/schemas",
@@ -426,7 +427,6 @@ async fn open_editor<S: EngineStore>(
     responses((status = OK, body = Vec<SchemaTable>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn list_schemas<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -473,6 +473,7 @@ fn duration_ms(started: Instant) -> i32 {
 }
 
 /// GET /{engine}/{id}/browser/table: the structure of one table.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/postgres/{id}/browser/table",
@@ -482,7 +483,6 @@ fn duration_ms(started: Instant) -> i32 {
     responses((status = OK, body = Vec<ColumnResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn table_structure<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -651,6 +651,7 @@ fn affected_from_tag(output: &str) -> Option<i64> {
 }
 
 /// GET /{engine}/{id}/browser/rows: one page of a table, at most the cap.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/postgres/{id}/browser/rows",
@@ -660,7 +661,6 @@ fn affected_from_tag(output: &str) -> Option<i64> {
     responses((status = OK, body = TableResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn table_rows<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -825,6 +825,7 @@ async fn finish_write(
 
 /// POST /{engine}/{id}/browser/rows/update: change the row the primary key
 /// names. Needs update (editor) access.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/postgres/{id}/browser/rows/update",
@@ -835,7 +836,6 @@ async fn finish_write(
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn update_row<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -865,6 +865,7 @@ pub async fn update_row<S: EngineStore>(
 }
 
 /// POST /{engine}/{id}/browser/rows/insert: add one row.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/postgres/{id}/browser/rows/insert",
@@ -875,7 +876,6 @@ pub async fn update_row<S: EngineStore>(
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn insert_row<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -905,6 +905,7 @@ pub async fn insert_row<S: EngineStore>(
 
 /// POST /{engine}/{id}/browser/rows/delete: delete the row the primary key
 /// names.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/postgres/{id}/browser/rows/delete",
@@ -915,7 +916,6 @@ pub async fn insert_row<S: EngineStore>(
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn delete_row<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -960,6 +960,7 @@ pub async fn delete_row<S: EngineStore>(
 
 /// POST /{engine}/{id}/browser/query: run one statement with the timeout
 /// and the row cap. A read needs read access; a write needs update.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/postgres/{id}/browser/query",
@@ -970,7 +971,6 @@ pub async fn delete_row<S: EngineStore>(
     responses((status = OK, body = QueryResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn run_query<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -1036,6 +1036,7 @@ pub async fn run_query<S: EngineStore>(
 
 /// GET /{engine}/{id}/browser/query-log: the latest runs against one
 /// database, newest first.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/postgres/{id}/browser/query-log",
@@ -1045,7 +1046,6 @@ pub async fn run_query<S: EngineStore>(
     responses((status = OK, body = Vec<QueryLogEntry>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn query_log<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,

@@ -216,6 +216,7 @@ async fn open_mongo<S: EngineStore>(
 }
 
 /// GET /mongo/{id}/mongo/collections: the collections of one database.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/postgres/{id}/mongo/collections",
@@ -225,7 +226,6 @@ async fn open_mongo<S: EngineStore>(
     responses((status = OK, body = Vec<String>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn list_collections<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -288,6 +288,7 @@ pub async fn list_collections<S: EngineStore>(
 
 /// GET /mongo/{id}/mongo/documents: one page of a collection and its
 /// total count.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/postgres/{id}/mongo/documents",
@@ -297,7 +298,6 @@ pub async fn list_collections<S: EngineStore>(
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn list_documents<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -383,6 +383,7 @@ pub async fn list_documents<S: EngineStore>(
 
 /// POST /mongo/{id}/mongo/run: run one mongosh script. A script that
 /// writes needs update access.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/postgres/{id}/mongo/run",
@@ -393,7 +394,6 @@ pub async fn list_documents<S: EngineStore>(
     responses((status = OK, body = MongoRunResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn run_mongo<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -599,6 +599,7 @@ pub struct RedisRunResponse {
 
 /// GET /{engine}/{id}/redis/keys: one SCAN page of the keyspace. This is
 /// the only way the editor lists keys; KEYS never runs (P22.S02).
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/postgres/{id}/redis/keys",
@@ -608,7 +609,6 @@ pub struct RedisRunResponse {
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn scan_keys<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -711,6 +711,7 @@ fn words_of(parts: &[&str]) -> Vec<String> {
 
 /// GET /{engine}/{id}/redis/keys/{key}: the type, TTL and value of one
 /// key, read the way its type asks.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/postgres/{id}/redis/keys/{key}",
@@ -720,7 +721,6 @@ fn words_of(parts: &[&str]) -> Vec<String> {
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn key_detail<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -818,6 +818,7 @@ pub async fn key_detail<S: EngineStore>(
 /// POST /{engine}/{id}/redis/run: run one command. KEYS is refused
 /// outright; a write (and MONITOR, which is directed to the monitor
 /// endpoint) needs update access.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/postgres/{id}/redis/run",
@@ -828,7 +829,6 @@ pub async fn key_detail<S: EngineStore>(
     responses((status = OK, body = RedisRunResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn run_redis_command<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -944,6 +944,7 @@ pub async fn run_redis_command<S: EngineStore>(
 /// Cancellation safety: the deadline arm drops the pending next_chunk
 /// read, which can lose the chunk being read; the exec itself is then
 /// ended with the tagged-exec signal, so nothing keeps running.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/postgres/{id}/redis/monitor",
@@ -953,7 +954,6 @@ pub async fn run_redis_command<S: EngineStore>(
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn redis_monitor<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,

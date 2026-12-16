@@ -118,6 +118,7 @@ pub struct CreateGroupRequest {
 }
 
 /// POST /projects/{id}/project-groups: make a group in one project.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/projects/{id}/project-groups",
@@ -128,7 +129,6 @@ pub struct CreateGroupRequest {
     responses((status = OK, body = GroupResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn create_group(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -168,6 +168,7 @@ pub async fn create_group(
 }
 
 /// GET /projects/{id}/project-groups: the groups of one project.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/projects/{id}/project-groups",
@@ -177,7 +178,6 @@ pub async fn create_group(
     responses((status = OK, body = Vec<GroupResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn list_groups(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -194,6 +194,7 @@ pub async fn list_groups(
 }
 
 /// GET /project-groups/{id}
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/project-groups/{id}",
@@ -203,7 +204,6 @@ pub async fn list_groups(
     responses((status = OK, body = GroupResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn get_group(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -223,6 +223,7 @@ pub struct UpdateGroupRequest {
 }
 
 /// PATCH /project-groups/{id}
+#[instrument(skip_all)]
 #[utoipa::path(
     patch,
     path = "/project-groups/{id}",
@@ -233,7 +234,6 @@ pub struct UpdateGroupRequest {
     responses((status = OK, body = GroupResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn update_group(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -262,6 +262,7 @@ pub async fn update_group(
 
 /// DELETE /project-groups/{id}: the group, its memberships and its
 /// variables go; its member applications stay, groupless.
+#[instrument(skip_all)]
 #[utoipa::path(
     delete,
     path = "/project-groups/{id}",
@@ -271,7 +272,6 @@ pub async fn update_group(
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn delete_group(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -314,6 +314,7 @@ pub struct MemberResponse {
 
 /// POST /project-groups/{id}/members: add an application of the same
 /// project to the group.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/project-groups/{id}/members",
@@ -324,7 +325,6 @@ pub struct MemberResponse {
     responses((status = OK, body = MemberResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn add_member(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -397,6 +397,7 @@ pub async fn add_member(
 }
 
 /// DELETE /project-groups/{id}/members/{application_id}
+#[instrument(skip_all)]
 #[utoipa::path(
     delete,
     path = "/project-groups/{id}/members/{application_id}",
@@ -406,7 +407,6 @@ pub async fn add_member(
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn remove_member(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -423,6 +423,7 @@ pub async fn remove_member(
 }
 
 /// GET /project-groups/{id}/members
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/project-groups/{id}/members",
@@ -432,7 +433,6 @@ pub async fn remove_member(
     responses((status = OK, body = Vec<MemberResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn list_members(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -485,6 +485,7 @@ fn var_response(record: &env_var::EnvVarRecord, masked: bool) -> GroupVarRespons
 
 /// GET /project-groups/{id}/env-vars: the shared variables. Values are
 /// masked unless the caller may read sensitive values.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/project-groups/{id}/env-vars",
@@ -494,7 +495,6 @@ fn var_response(record: &env_var::EnvVarRecord, masked: bool) -> GroupVarRespons
     responses((status = OK, body = Vec<GroupVarResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn list_group_vars(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -538,6 +538,7 @@ pub struct BulkGroupVarsRequest {
 
 /// PUT /project-groups/{id}/env-vars: replace the shared variables, and
 /// mark every member for a redeploy.
+#[instrument(skip_all)]
 #[utoipa::path(
     put,
     path = "/project-groups/{id}/env-vars",
@@ -548,7 +549,6 @@ pub struct BulkGroupVarsRequest {
     responses((status = OK, body = Vec<GroupVarResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn replace_group_vars(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,

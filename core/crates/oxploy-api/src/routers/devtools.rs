@@ -76,6 +76,7 @@ pub struct ScanRequest {
 }
 
 /// POST /applications/{id}/scans: scan one image now and store the report.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/applications/{id}/scans",
@@ -86,7 +87,6 @@ pub struct ScanRequest {
     responses((status = OK, body = ScanResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn scan_application(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -125,6 +125,7 @@ pub async fn scan_application(
 }
 
 /// GET /applications/{id}/scans: its stored scan reports, newest first.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/applications/{id}/scans",
@@ -134,7 +135,6 @@ pub async fn scan_application(
     responses((status = OK, body = Vec<ScanResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn list_application_scans(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -151,6 +151,7 @@ pub async fn list_application_scans(
 }
 
 /// GET /deployments/{id}/scans: the scans stored for one deployment.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/deployments/{id}/scans",
@@ -160,7 +161,6 @@ pub async fn list_application_scans(
     responses((status = OK, body = Vec<ScanResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn list_deployment_scans(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -200,6 +200,7 @@ async fn load_deployment(state: &AppState, id: &str) -> Result<deployment::Model
 }
 
 /// POST /deployments/{id}/screenshot: capture the deployed address now.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/deployments/{id}/screenshot",
@@ -210,7 +211,6 @@ async fn load_deployment(state: &AppState, id: &str) -> Result<deployment::Model
     responses((status = OK, body = ScreenshotResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn capture_screenshot_handler(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -268,6 +268,7 @@ pub async fn capture_screenshot_handler(
 }
 
 /// GET /deployments/{id}/screenshot: the stored PNG of a deployment.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/deployments/{id}/screenshot",
@@ -277,7 +278,6 @@ pub async fn capture_screenshot_handler(
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn get_screenshot(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -429,6 +429,7 @@ pub struct CredentialScanRequest {
 
 /// POST /credential-checks: detect only. This path makes no network
 /// request (P22.S04): the detector is a pure function of the variables.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/credential-checks",
@@ -438,7 +439,6 @@ pub struct CredentialScanRequest {
     responses((status = OK, body = Vec<CredentialResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn scan_credentials(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -517,6 +517,7 @@ pub async fn scan_credentials(
 
 /// GET /credential-checks/{resource_type}/{resource_id}: its stored
 /// findings.
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/credential-checks/{resource_type}/{resource_id}",
@@ -526,7 +527,6 @@ pub async fn scan_credentials(
     responses((status = OK, body = Vec<CredentialResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn list_credentials(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
@@ -592,6 +592,7 @@ async fn verify_value(kind: &str, value: &str) -> (String, String) {
 
 /// POST /credential-checks/{id}/verify: check one stored finding now.
 /// This is the only credential path that touches the network.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/credential-checks/{id}/verify",
@@ -601,7 +602,6 @@ async fn verify_value(kind: &str, value: &str) -> (String, String) {
     responses((status = OK, body = CredentialResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn verify_credential(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,

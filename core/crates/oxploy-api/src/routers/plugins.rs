@@ -175,6 +175,7 @@ fn checked_working_dir(raw: &Option<String>) -> Result<Option<String>, ApiError>
 
 /// POST /plugins: register one. Registration is stored state; nothing runs
 /// until start.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/plugins",
@@ -184,7 +185,6 @@ fn checked_working_dir(raw: &Option<String>) -> Result<Option<String>, ApiError>
     responses((status = OK, body = PluginResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn create_plugin(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -232,6 +232,7 @@ pub async fn create_plugin(
 }
 
 /// GET /plugins
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/plugins",
@@ -240,7 +241,6 @@ pub async fn create_plugin(
     responses((status = OK, body = Vec<PluginResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn list_plugins(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -255,6 +255,7 @@ pub async fn list_plugins(
 }
 
 /// GET /plugins/{id}
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/plugins/{id}",
@@ -264,7 +265,6 @@ pub async fn list_plugins(
     responses((status = OK, body = PluginResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn get_plugin(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -287,6 +287,7 @@ pub struct UpdatePluginRequest {
 }
 
 /// PATCH /plugins/{id}: change the manifest of a stopped plugin.
+#[instrument(skip_all)]
 #[utoipa::path(
     patch,
     path = "/plugins/{id}",
@@ -297,7 +298,6 @@ pub struct UpdatePluginRequest {
     responses((status = OK, body = PluginResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn update_plugin(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -351,6 +351,7 @@ fn stop_running(name: &str) -> Option<Running> {
 }
 
 /// DELETE /plugins/{id}: stop it if it runs, then remove it.
+#[instrument(skip_all)]
 #[utoipa::path(
     delete,
     path = "/plugins/{id}",
@@ -360,7 +361,6 @@ fn stop_running(name: &str) -> Option<Running> {
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn delete_plugin(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -395,6 +395,7 @@ async fn set_status(
 }
 
 /// POST /plugins/{id}/start: spawn the process and wait for its health.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/plugins/{id}/start",
@@ -404,7 +405,6 @@ async fn set_status(
     responses((status = OK, body = PluginResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn start_plugin(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -502,6 +502,7 @@ pub async fn start_plugin(
 }
 
 /// POST /plugins/{id}/stop: kill the process. The panel carries on.
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/plugins/{id}/stop",
@@ -511,7 +512,6 @@ pub async fn start_plugin(
     responses((status = OK, body = PluginResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-#[instrument(skip_all)]
 pub async fn stop_plugin(
     auth: AuthUser,
     State(state): State<AppState>,

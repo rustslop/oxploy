@@ -1283,28 +1283,24 @@ fn html_escape(text: &str) -> String {
 }
 
 fn render_status_page(value: &Value, accept: &str) -> axum::response::Response {
-    if !accept.contains("text/html") && !accept.is_empty() && accept != "*/*" {
-        return Json(value.clone()).into_response();
-    }
-    // Default to HTML for browser/custom-domain requests; JSON when asked.
-    if accept.contains("application/json") && !accept.contains("text/html") {
-        return Json(value.clone()).into_response();
-    }
-    let title = html_escape(value.get("title").and_then(Value::as_str).unwrap_or("Status"));
-    let overall =
-        html_escape(value.get("overall_status").and_then(Value::as_str).unwrap_or("unknown"));
-    let mut monitors_html = String::new();
-    if let Some(monitors) = value.get("monitors").and_then(Value::as_array) {
-        for m in monitors {
-            let name = html_escape(m.get("name").and_then(Value::as_str).unwrap_or_default());
-            let st = html_escape(m.get("status").and_then(Value::as_str).unwrap_or("unknown"));
-            let _ = write!(monitors_html, "<li>{name}: {st}</li>");
+    if accept.contains("text/html") {
+        let title = html_escape(value.get("title").and_then(Value::as_str).unwrap_or("Status"));
+        let overall =
+            html_escape(value.get("overall_status").and_then(Value::as_str).unwrap_or("unknown"));
+        let mut monitors_html = String::new();
+        if let Some(monitors) = value.get("monitors").and_then(Value::as_array) {
+            for m in monitors {
+                let name = html_escape(m.get("name").and_then(Value::as_str).unwrap_or_default());
+                let st = html_escape(m.get("status").and_then(Value::as_str).unwrap_or("unknown"));
+                let _ = write!(monitors_html, "<li>{name}: {st}</li>");
+            }
         }
+        let html = format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title></head><body><h1>{title}</h1><p>Overall: {overall}</p><ul>{monitors_html}</ul></body></html>"
+        );
+        return Html(html).into_response();
     }
-    let html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title></head><body><h1>{title}</h1><p>Overall: {overall}</p><ul>{monitors_html}</ul></body></html>"
-    );
-    Html(html).into_response()
+    Json(value.clone()).into_response()
 }
 
 /// A published status page whose custom domain is `host`, if any.

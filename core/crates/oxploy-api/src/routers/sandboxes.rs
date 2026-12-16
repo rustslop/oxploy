@@ -84,9 +84,9 @@ pub struct CreateSandboxRequest {
     pub timeout_seconds: Option<i32>,
 }
 
+/// Create sandbox.
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/sandboxes", operation_id = "sandbox_create", tag = "sandboxes", params(("id" = String, Path)), request_body = CreateSandboxRequest, responses((status = 200, body = SandboxResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Create sandbox.
 pub async fn create_sandbox(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -185,9 +185,9 @@ async fn provision_docker_sandbox(
     Ok(updated)
 }
 
+/// List sandboxes.
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/sandboxes", operation_id = "sandbox_list", tag = "sandboxes", params(("id" = String, Path)), responses((status = 200, body = Vec<SandboxResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// List sandboxes.
 pub async fn list_sandboxes(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -199,9 +199,9 @@ pub async fn list_sandboxes(
     Ok(Json(items.into_iter().map(to_resp).collect()))
 }
 
+/// Get sandbox.
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/sandboxes/{sandbox_id}", operation_id = "sandbox_get", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), responses((status = 200, body = SandboxResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Get sandbox.
 pub async fn get_sandbox(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -225,9 +225,9 @@ pub struct ExecRequest {
     pub command: String,
 }
 
+/// Exec sandbox.
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/sandboxes/{sandbox_id}/exec", operation_id = "sandbox_exec", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), request_body = ExecRequest, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Exec sandbox.
 pub async fn exec_sandbox(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -315,9 +315,9 @@ async fn stop_container(
     Ok(())
 }
 
+/// Stop sandbox.
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/sandboxes/{sandbox_id}/stop", operation_id = "sandbox_stop", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), responses((status = 200, body = SandboxResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Stop sandbox.
 pub async fn stop_sandbox(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -355,9 +355,9 @@ pub struct PreviewResponse {
     pub path: String,
 }
 
+/// Create preview.
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/sandboxes/{sandbox_id}/preview", operation_id = "sandbox_preview_create", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), request_body = PreviewRequest, responses((status = 200, body = PreviewResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Create preview.
 pub async fn create_preview(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -392,9 +392,9 @@ pub async fn create_preview(
     }))
 }
 
+/// Access preview.
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/sandbox-preview/{preview_id}/{token}", operation_id = "sandbox_preview_access", tag = "sandboxes", params(("preview_id" = String, Path), ("token" = String, Path)), responses((status = 200, body = Object)))]
-/// Access preview.
 pub async fn access_preview(
     State(state): State<AppState>,
     Path((_preview_id, token)): Path<(String, String)>,

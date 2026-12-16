@@ -61,9 +61,9 @@ fn wf_resp(m: oxploy_infra::db::entities::ai_agent_workflow::Model) -> WorkflowR
     }
 }
 
+/// Create workflow.
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-agents/workflows", operation_id = "ai_agents_create_workflow", tag = "ai-agents", params(("id" = String, Path)), request_body = CreateWorkflowRequest, responses((status = 200, body = WorkflowResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Create workflow.
 pub async fn create_workflow(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -87,9 +87,9 @@ pub async fn create_workflow(
     Ok(Json(wf_resp(m)))
 }
 
+/// List workflows.
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-agents/workflows", operation_id = "ai_agents_list_workflows", tag = "ai-agents", params(("id" = String, Path)), responses((status = 200, body = Vec<WorkflowResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// List workflows.
 pub async fn list_workflows(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -140,9 +140,9 @@ fn tool_allowed(allowlist: &Value, tool: &str) -> bool {
     }
 }
 
+/// Run workflow.
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-agents/workflows/{workflow_id}/runs", operation_id = "ai_agents_run_workflow", tag = "ai-agents", params(("id" = String, Path), ("workflow_id" = String, Path)), request_body = RunWorkflowRequest, responses((status = 200, body = RunResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Run workflow.
 pub async fn run_workflow(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -274,9 +274,9 @@ pub async fn run_workflow(
     Ok(Json(run_resp(finished)))
 }
 
+/// List runs.
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-agents/workflows/{workflow_id}/runs", operation_id = "ai_agents_list_runs", tag = "ai-agents", params(("id" = String, Path), ("workflow_id" = String, Path)), responses((status = 200, body = Vec<RunResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// List runs.
 pub async fn list_runs(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -294,9 +294,9 @@ pub async fn list_runs(
     Ok(Json(items.into_iter().map(run_resp).collect()))
 }
 
+/// Get run.
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-agents/runs/{run_id}", operation_id = "ai_agents_get_run", tag = "ai-agents", params(("id" = String, Path), ("run_id" = String, Path)), responses((status = 200, body = RunResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Get run.
 pub async fn get_run(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -333,9 +333,9 @@ pub struct McpServerResponse {
     pub is_enabled: bool,
 }
 
+/// Create mcp server.
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-agents/mcp-servers", operation_id = "ai_agents_create_mcp_server", tag = "ai-agents", params(("id" = String, Path)), request_body = CreateMcpServerRequest, responses((status = 200, body = McpServerResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Create mcp server.
 pub async fn create_mcp_server(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -363,9 +363,9 @@ pub async fn create_mcp_server(
     }))
 }
 
+/// List mcp servers.
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-agents/mcp-servers", operation_id = "ai_agents_list_mcp_servers", tag = "ai-agents", params(("id" = String, Path)), responses((status = 200, body = Vec<McpServerResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// List mcp servers.
 pub async fn list_mcp_servers(
     auth: AuthUser,
     State(state): State<AppState>,

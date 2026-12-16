@@ -147,9 +147,9 @@ async fn ensure_project(
         .ok_or_else(|| ApiError::NotFound(format!("Project {project_id} not found")))
 }
 
+/// Create provider.
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-gateway/providers", operation_id = "ai_gateway_create_provider", tag = "ai-gateway", params(("id" = String, Path)), request_body = CreateProviderRequest, responses((status = 200, body = ProviderResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Create provider.
 pub async fn create_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -174,9 +174,9 @@ pub async fn create_provider(
     Ok(Json(ProviderResponse::from(model)))
 }
 
+/// List providers.
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-gateway/providers", operation_id = "ai_gateway_list_providers", tag = "ai-gateway", params(("id" = String, Path)), responses((status = 200, body = Vec<ProviderResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// List providers.
 pub async fn list_providers(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -188,9 +188,9 @@ pub async fn list_providers(
     Ok(Json(items.into_iter().map(ProviderResponse::from).collect()))
 }
 
+/// Delete provider.
 #[instrument(skip_all)]
 #[utoipa::path(delete, path = "/projects/{id}/ai-gateway/providers/{provider_id}", operation_id = "ai_gateway_delete_provider", tag = "ai-gateway", params(("id" = String, Path), ("provider_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Delete provider.
 pub async fn delete_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -208,9 +208,9 @@ pub async fn delete_provider(
     Ok(Json(serde_json::json!({"deleted": true})))
 }
 
+/// Create key.
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-gateway/keys", operation_id = "ai_gateway_create_key", tag = "ai-gateway", params(("id" = String, Path)), request_body = CreateKeyRequest, responses((status = 200, body = CreatedKeyResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Create key.
 pub async fn create_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -233,9 +233,9 @@ pub async fn create_key(
     Ok(Json(CreatedKeyResponse { key: KeyResponse::from(model), secret }))
 }
 
+/// List keys.
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-gateway/keys", operation_id = "ai_gateway_list_keys", tag = "ai-gateway", params(("id" = String, Path)), responses((status = 200, body = Vec<KeyResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// List keys.
 pub async fn list_keys(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -247,9 +247,9 @@ pub async fn list_keys(
     Ok(Json(items.into_iter().map(KeyResponse::from).collect()))
 }
 
+/// Delete key.
 #[instrument(skip_all)]
 #[utoipa::path(delete, path = "/projects/{id}/ai-gateway/keys/{key_id}", operation_id = "ai_gateway_delete_key", tag = "ai-gateway", params(("id" = String, Path), ("key_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Delete key.
 pub async fn delete_key(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -267,9 +267,9 @@ pub async fn delete_key(
     Ok(Json(serde_json::json!({"deleted": true})))
 }
 
+/// Key usage.
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-gateway/keys/{key_id}/usage", operation_id = "ai_gateway_key_usage", tag = "ai-gateway", params(("id" = String, Path), ("key_id" = String, Path)), responses((status = 200, body = Vec<UsageResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
-/// Key usage.
 pub async fn key_usage(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -425,8 +425,9 @@ async fn proxy_openai_compatible(
         .into_response())
 }
 
-#[instrument(skip_all)]
 /// V1 chat completions.
+#[instrument(skip_all)]
+#[utoipa::path(post, path = "/ai-gateway/v1/chat/completions", operation_id = "ai_gateway_v1_chat_completions", tag = "ai-gateway", request_body = Object, responses((status = 200, body = Object)), security(("bearerAuth" = [])))]
 pub async fn v1_chat_completions(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -435,8 +436,9 @@ pub async fn v1_chat_completions(
     proxy_openai_compatible(state, headers, "chat/completions", body).await
 }
 
-#[instrument(skip_all)]
 /// V1 embeddings.
+#[instrument(skip_all)]
+#[utoipa::path(post, path = "/ai-gateway/v1/embeddings", operation_id = "ai_gateway_v1_embeddings", tag = "ai-gateway", request_body = Object, responses((status = 200, body = Object)), security(("bearerAuth" = [])))]
 pub async fn v1_embeddings(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -445,8 +447,9 @@ pub async fn v1_embeddings(
     proxy_openai_compatible(state, headers, "embeddings", body).await
 }
 
-#[instrument(skip_all)]
 /// V1 responses.
+#[instrument(skip_all)]
+#[utoipa::path(post, path = "/ai-gateway/v1/responses", operation_id = "ai_gateway_v1_responses", tag = "ai-gateway", request_body = Object, responses((status = 200, body = Object)), security(("bearerAuth" = [])))]
 pub async fn v1_responses(
     State(state): State<AppState>,
     headers: HeaderMap,

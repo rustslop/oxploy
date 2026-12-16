@@ -2209,7 +2209,7 @@ mod tests {
             ApplicationStatus, BuildType, CertificateType, SourceType,
         };
         use oxploy_infra::db::services::core as core_svc;
-        use sea_orm::{ColumnTrait as _, EntityTrait as _};
+        use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
         let db = oxploy_test_support::db::create_test_db().await;
         oxploy_test_support::fixtures::seed_user_org(&db, "user-rt", "org-rt").await.unwrap();

@@ -608,6 +608,7 @@ impl ProxyForwardAuth {
             response_headers: [
                 "X-Oxploy-Edge-Decision",
                 "X-Oxploy-Rewrite-Path",
+                "X-Oxploy-Rewrite-Headers",
                 "X-Oxploy-Cache-Version",
                 "X-Oxploy-Cache-Control",
             ]

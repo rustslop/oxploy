@@ -444,6 +444,23 @@ fn jwks_cache() -> &'static Mutex<HashMap<String, (Instant, serde_json::Value)>>
 }
 
 /// The JWKS of a team domain, fetched once an hour and cached.
+fn certs_url(team_domain: &str) -> Result<String, String> {
+    // A real Cloudflare team domain: fetch over https.
+    // A loopback http base (http://127.0.0.1:PORT or http://localhost:PORT)
+    // is accepted as a local stand-in for tests / self-hosted verification;
+    // only loopback is allowed so this never becomes an SSRF primitive.
+    if let Some(base) = team_domain.strip_prefix("http://") {
+        let host = base.split('/').next().unwrap_or_default();
+        let host_no_port = host.rsplit_once(':').map_or(host, |(h, _)| h);
+        let loopback = host_no_port == "127.0.0.1" || host_no_port == "localhost";
+        if loopback {
+            return Ok(format!("http://{base}/cdn-cgi/access/certs"));
+        }
+        return Err("only a loopback http team domain is allowed as a stand-in".to_owned());
+    }
+    Ok(format!("https://{team_domain}/cdn-cgi/access/certs"))
+}
+
 async fn team_jwks(team_domain: &str) -> Result<serde_json::Value, String> {
     let fresh_for = Duration::from_secs(3600);
     if let Ok(cache) = jwks_cache().lock()
@@ -452,7 +469,7 @@ async fn team_jwks(team_domain: &str) -> Result<serde_json::Value, String> {
     {
         return Ok(jwks.clone());
     }
-    let url = format!("https://{team_domain}/cdn-cgi/access/certs");
+    let url = certs_url(team_domain)?;
     let jwks: serde_json::Value = reqwest::get(&url)
         .await
         .map_err(|error| format!("the Cloudflare certs could not be fetched: {error}"))?
@@ -562,5 +579,49 @@ izwG/CWOlALvw/Q3dLx+Dw==
         let empty = serde_json::json!({"keys": []});
         let token = signed_token("my-audience", "ada@example.com", now + 300);
         assert!(cf_verify_with_jwks(&token, &empty, "my-audience").is_err());
+    }
+
+    #[test]
+    fn loopback_certs_url_is_allowed_but_remote_http_is_not() {
+        assert_eq!(
+            certs_url("http://127.0.0.1:9999").unwrap(),
+            "http://127.0.0.1:9999/cdn-cgi/access/certs"
+        );
+        assert_eq!(
+            certs_url("http://localhost:9999").unwrap(),
+            "http://localhost:9999/cdn-cgi/access/certs"
+        );
+        assert_eq!(
+            certs_url("team.cloudflareaccess.com").unwrap(),
+            "https://team.cloudflareaccess.com/cdn-cgi/access/certs"
+        );
+        assert!(certs_url("http://evil.example.com:9999").is_err());
+    }
+
+    #[tokio::test]
+    async fn cf_verify_positive_path_against_local_jwks_stand_in() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let jwks_body = TEST_JWKS.to_owned();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            // Serve one request (the JWKS fetch).
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    jwks_body.len(),
+                    jwks_body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        let now = chrono::Utc::now().timestamp().cast_unsigned();
+        let token = signed_token("my-audience", "ada@example.com", now + 300);
+        let team = format!("http://127.0.0.1:{}", addr.port());
+        let user =
+            cf_verify(&token, &team, "my-audience").await.expect("verifies against local JWKS");
+        assert_eq!(user.email, "ada@example.com");
     }
 }

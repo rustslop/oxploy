@@ -119,12 +119,17 @@ impl ActivatorRegistry {
     /// false while another request is already waking it.
     pub fn try_begin_wake(&self, application_id: &str) -> bool {
         let mut apps = lock(&self.apps);
-        let state = apps.entry(application_id.to_owned()).or_default();
-        if state.waking {
-            return false;
-        }
-        state.waking = true;
-        true
+        let claimed = {
+            let state = apps.entry(application_id.to_owned()).or_default();
+            if state.waking {
+                false
+            } else {
+                state.waking = true;
+                true
+            }
+        };
+        drop(apps);
+        claimed
     }
 
     /// Give up a wake claim without marking the service awake (wake failed).

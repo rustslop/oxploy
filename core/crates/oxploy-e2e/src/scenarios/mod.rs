@@ -114,6 +114,11 @@ pub mod registry_cleanup;
 pub mod restart_loop;
 pub mod restore_plan;
 pub mod saml_keycloak;
+pub mod procedures;
+pub mod scripted_actions;
+pub mod resource_sync;
+pub mod repo_resource;
+pub mod general_webhooks;
 pub mod schedule_history;
 pub mod service_db_backup;
 pub mod service_dependencies;
@@ -985,6 +990,31 @@ pub fn all() -> Vec<Scenario> {
             panel_metrics::run,
         ),
         Scenario::runnable(
+            "procedures",
+            "A two-stage procedure runs in order, a failure stops later stages, and a run cancels mid-run",
+            procedures::run,
+        ),
+        Scenario::runnable(
+            "scripted_actions",
+            "A script runs in an isolated limited container, and a runaway script is killed at its limit",
+            scripted_actions::run,
+        ),
+        Scenario::runnable(
+            "resource_sync",
+            "A UI TOML sync previews, applies, and a second diff is empty; a survivor arg without deletes",
+            resource_sync::run,
+        ),
+        Scenario::runnable(
+            "repo_resource",
+            "A repo resource clones on the server and runs its script; a failed script fails the run with output",
+            repo_resource::run,
+        ),
+        Scenario::runnable(
+            "general_webhooks",
+            "A signed webhook runs its target only for a matching branch; a bad signature is a 401",
+            general_webhooks::run,
+        ),
+        Scenario::runnable(
             "schedule_history",
             "A schedule fired by its cron leaves a row with its output at GET /schedules/{id}/executions",
             schedule_history::run,
@@ -1236,6 +1266,11 @@ mod tests {
         expected.push("server_registries");
         expected.push("swarm_service_update_auth");
         expected.push("panel_metrics");
+        expected.push("procedures");
+        expected.push("scripted_actions");
+        expected.push("resource_sync");
+        expected.push("repo_resource");
+        expected.push("general_webhooks");
         expected.push("schedule_history");
         expected.push("log_drains");
         expected.push("telemetry_provider");

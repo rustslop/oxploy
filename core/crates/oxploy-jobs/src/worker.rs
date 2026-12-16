@@ -336,6 +336,34 @@ impl QueueDispatcher {
                     })?;
                 Ok(output(Box::pin(crate::server_transfer::run(db, &job.id, &payload)).await?)?)
             }
+            JobKind::AutomationProcedure => {
+                let payload: crate::automation::ProcedureJob =
+                    serde_json::from_value(job.payload.clone()).map_err(|e| {
+                        JobError::Other(format!("invalid automation_procedure payload: {e}"))
+                    })?;
+                Ok(output(Box::pin(crate::automation::run_procedure(db, payload, cancel)).await?)?)
+            }
+            JobKind::AutomationAction => {
+                let payload: crate::automation::ActionJob =
+                    serde_json::from_value(job.payload.clone()).map_err(|e| {
+                        JobError::Other(format!("invalid automation_action payload: {e}"))
+                    })?;
+                Ok(output(Box::pin(crate::automation::run_action_job(db, payload, cancel)).await?)?)
+            }
+            JobKind::AutomationRepo => {
+                let payload: crate::automation::RepoJob =
+                    serde_json::from_value(job.payload.clone()).map_err(|e| {
+                        JobError::Other(format!("invalid automation_repo payload: {e}"))
+                    })?;
+                Ok(output(Box::pin(crate::automation::run_repo_job(db, payload, cancel)).await?)?)
+            }
+            JobKind::AutomationSync => {
+                let payload: crate::automation_sync::SyncJob =
+                    serde_json::from_value(job.payload.clone()).map_err(|e| {
+                        JobError::Other(format!("invalid automation_sync payload: {e}"))
+                    })?;
+                Ok(output(Box::pin(crate::automation_sync::run_sync_job(db, payload, job.actor_id.as_deref())).await?)?)
+            }
             JobKind::DatabaseImport => {
                 let payload: DatabaseImportJob = serde_json::from_value(job.payload.clone())
                     .map_err(|e| {

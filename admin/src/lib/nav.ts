@@ -7,6 +7,7 @@ import {
 	Boxes,
 	Bell,
 	Clock,
+	Workflow,
 	ClipboardList,
 	Database,
 	Earth,
@@ -70,6 +71,7 @@ export const navGroups: NavGroup[] = [
 			{ title: "Deployments", url: "/dashboard/deployments", icon: Rocket, feature: "job-queue" },
 			{ title: "Deployment queue", url: "/dashboard/deployments/queue", icon: ListOrdered, feature: "job-queue" },
 			{ title: "Schedules", url: "/dashboard/schedules", icon: Clock, feature: "schedules" },
+			{ title: "Automation", url: "/dashboard/automation", icon: Workflow },
 		],
 	},
 	{

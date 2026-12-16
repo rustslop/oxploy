@@ -929,6 +929,22 @@ async fn remove_panel_route_files(
 /// [`ProxyRouteError::Proxy`] when the settings cannot be read or the proxy
 /// cannot serve the panel as they ask, and [`ProxyRouteError::Write`] for a
 /// file it cannot write or remove.
+/// Published status page custom domains that the proxy should route to the panel.
+async fn status_page_domains(db: &DatabaseConnection) -> Result<Vec<String>, ProxyError> {
+    use oxploy_infra::db::entities::status_page;
+    let rows = status_page::Entity::find()
+        .filter(status_page::Column::Published.eq(true))
+        .all(db)
+        .await
+        .map_err(|e| ProxyError::InvalidConfig(format!("status pages: {e}")))?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|p| p.domain)
+        .map(|h| oxploy_domain::managed_dns::normalize_host(&h))
+        .filter(|h| !h.is_empty())
+        .collect())
+}
+
 pub(crate) async fn write_panel_route_files_as(
     db: &DatabaseConnection,
     ctx: &ServerContext,
@@ -940,7 +956,13 @@ pub(crate) async fn write_panel_route_files_as(
         return Ok(false);
     }
     let proxy = proxy_of(proxy_type);
-    let serving = panel_serving(db).await?;
+    let mut serving = panel_serving(db).await?;
+    // Route published status page custom domains to the panel too (APM-013).
+    for host in status_page_domains(db).await? {
+        if !serving.addresses.contains(&host) {
+            serving.addresses.push(host);
+        }
+    }
     if serving.addresses.is_empty() {
         remove_panel_route_files(ctx, proxy.as_ref(), data_dir).await?;
         return Ok(false);

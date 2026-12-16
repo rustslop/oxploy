@@ -401,6 +401,49 @@ async fn agent_logs_are_redacted_searchable_and_request_stats_group_routes() {
     assert_eq!(routes[0]["route"], json!("/users/:id"));
     assert_eq!(routes[0]["count"], json!(2));
     assert_eq!(routes[0]["errors"], json!(1));
+
+    // A Traefik collector rollup (OBS-019) is merged into the request report.
+    let now = time::OffsetDateTime::now_utc();
+    let bucket =
+        now.replace_minute(0).unwrap().replace_second(0).unwrap().replace_nanosecond(0).unwrap();
+    oxploy_infra::db::entities::traffic_rollup::ActiveModel {
+        server_id: Set("local".to_owned()),
+        resource_type: Set("application".to_owned()),
+        resource_id: Set("app1".to_owned()),
+        grain: Set("hourly".to_owned()),
+        bucket: Set(bucket),
+        dimension: Set("path".to_owned()),
+        value: Set("/users/:id".to_owned()),
+        requests: Set(5),
+        bytes_in: Set(100),
+        bytes_out: Set(200),
+        s2xx: Set(4),
+        s3xx: Set(0),
+        s4xx: Set(1),
+        s5xx: Set(0),
+        duration_ms_sum: Set(50),
+        folded: Set(false),
+        updated_at: Set(now),
+    }
+    .insert(&cast.state.db)
+    .await
+    .unwrap();
+    let report = expect(
+        &cast.state,
+        "GET",
+        &format!("/projects/{}/observability/requests", cast.p1),
+        "platform-token",
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let collector = report["collector_stats_by_route"].as_array().unwrap();
+    assert!(
+        collector.iter().any(|r| {
+            r["route"] == "/users/:id" && r["count"] == 5 && r["source"] == "traefik_collector"
+        }),
+        "collector rollups missing: {report}"
+    );
 }
 
 #[tokio::test]

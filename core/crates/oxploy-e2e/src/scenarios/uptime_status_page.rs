@@ -68,7 +68,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let _ = api
             .patch(
                 &format!("projects/{project}/observability/status-pages/{pid}"),
-                json!({ "published": true }),
+                json!({ "published": true, "domain": "status.example.test" }),
             )
             .await?;
         let shown = anonymous.get("status/shop-status").await?;
@@ -76,6 +76,27 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the outage shows on the page", shown["overall_status"] == "outage", || {
             format!("{shown}")
         });
+        // The custom domain is routed by the panel (edge/proxy mechanism): the
+        // panel serves the page for that Host, and on-demand TLS allows it.
+        let root = crate::api::ApiClient::anonymous(&format!("{}/", env.url()))
+            .map_err(|e| env.abort(format!("root client: {e}")))?;
+        let by_host = root
+            .send_with_headers(
+                Method::GET,
+                "",
+                None,
+                Duration::from_secs(10),
+                &[("host", "status.example.test"), ("accept", "application/json")],
+            )
+            .await?;
+        let by_host: Value = by_host.decode()?;
+        env.is(
+            "the status page custom domain is served by host",
+            by_host["slug"] == "shop-status" && by_host["overall_status"] == "outage",
+            || format!("{by_host}"),
+        );
+        let tls = root.get("tls/ask?domain=status.example.test").await?;
+        env.eq("the edge TLS ask allows the status page domain", &tls.code(), &200);
 
         // Recover: point the monitor at the panel health endpoint and check.
         let healthy = format!("{}health", env.api_base());

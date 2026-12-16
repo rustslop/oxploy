@@ -219,6 +219,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                                 && r.get("pr_url")
                                     .and_then(Value::as_str)
                                     .is_some_and(|u| u.starts_with("https://fake-git.example/pr/"))
+                                && serde_json::to_string(r.get("transcript").unwrap_or(&Value::Null))
+                                    .unwrap_or_default()
+                                    .contains("error-ingest")
                         })
                     {
                         auto_run = Some(r.clone());

@@ -198,13 +198,28 @@ async fn sentry_envelope_groups_counts_and_fires_rule_once_per_throttle() {
         StatusCode::OK,
     )
     .await;
-    let firing: Vec<_> = alarms["alarms"]
+    let firing = alarms["alarms"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|a| a["kind"] == "error_rule" && a["status"] == "firing")
-        .collect();
-    assert_eq!(firing.len(), 1, "{alarms}");
+        .count();
+    assert_eq!(firing, 1, "{alarms}");
+}
+
+async fn send(cast: &Cast, uri: &str, key: &str, ua: &str, payload: Value) {
+    let app = router(&cast.state);
+    let req = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {key}"))
+        .header("user-agent", ua)
+        .header("x-forwarded-for", "203.0.113.9")
+        .body(Body::from(payload.to_string()))
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -216,20 +231,6 @@ async fn analytics_counts_without_raw_ip_funnel_and_vitals() {
     let (sid, key) = enabled_project(&cast, r#"{"analytics_enabled":true}"#).await;
     let uri = format!("/ingest/{sid}/analytics/collect");
     let chrome = "Mozilla/5.0 Chrome/120.0 Safari/537.36";
-    async fn send(cast: &Cast, uri: &str, key: &str, ua: &str, payload: Value) {
-        let app = router(&cast.state);
-        let req = Request::builder()
-            .method("POST")
-            .uri(uri)
-            .header("content-type", "application/json")
-            .header(header::AUTHORIZATION, format!("Bearer {key}"))
-            .header("user-agent", ua)
-            .header("x-forwarded-for", "203.0.113.9")
-            .body(Body::from(payload.to_string()))
-            .unwrap();
-        let resp = tower::ServiceExt::oneshot(app, req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-    }
     // Visitor A: view -> signup -> pay. Visitor B (other UA): view only.
     for payload in [
         json!({ "type": "pageview", "url": "https://shop.example/", "path": "/" }),
@@ -309,7 +310,7 @@ async fn analytics_counts_without_raw_ip_funnel_and_vitals() {
         .all(&cast.state.db)
         .await
         .unwrap();
-    assert!(!rows.is_empty());
+    assert_ne!(rows, [] as [oxploy_infra::db::entities::analytics_event::Model; 0]);
     for row in &rows {
         assert_ne!(row.ip_hash.as_deref(), Some("203.0.113.9"));
         assert!(!row.visitor_hash.contains("203.0.113.9"));

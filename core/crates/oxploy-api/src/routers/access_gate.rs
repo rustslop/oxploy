@@ -620,7 +620,8 @@ izwG/CWOlALvw/Q3dLx+Dw==
         let now = chrono::Utc::now().timestamp().cast_unsigned();
         let token = signed_token("my-audience", "ada@example.com", now + 300);
         let team = format!("http://127.0.0.1:{}", addr.port());
-        let user = cf_verify(&token, &team, "my-audience").await.expect("verifies against local JWKS");
+        let user =
+            cf_verify(&token, &team, "my-audience").await.expect("verifies against local JWKS");
         assert_eq!(user.email, "ada@example.com");
     }
 }

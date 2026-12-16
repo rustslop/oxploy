@@ -1,8 +1,9 @@
-//! The SQL data editor against real PostgreSQL and MySQL containers
-//! (P22.S01, DEV-001 and DEV-002): schemas, structure, paged rows and row
-//! edits through the browser routes, the query runner with its timeout,
-//! a read-scoped token refused a write, and every run in the query log
-//! with no database password in any answer.
+//! The SQL data editor against real PostgreSQL and MySQL containers (P22.S01,
+//! DEV-001 and DEV-002):
+//!
+//! schemas, structure, paged rows and row edits through the browser routes, the
+//! query runner with its timeout, a read-scoped token refused a write, and
+//! every run in the query log with no database password in any answer.
 
 use std::time::{Duration, Instant};
 
@@ -183,7 +184,7 @@ async fn one_engine(
                 env.eq(&format!("{label}: the read token browses"), &response.code(), &200);
             }
             Err(error) => {
-                env.is(&format!("{label}: the read token browses"), false, || error.to_string())
+                env.is(&format!("{label}: the read token browses"), false, || error.to_string());
             }
         }
         let refused = anonymous
@@ -216,6 +217,7 @@ async fn one_engine(
     delete_database(env, api, kind, &id, name).await
 }
 
+/// The scenario.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;

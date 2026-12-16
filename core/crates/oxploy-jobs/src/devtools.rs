@@ -174,6 +174,19 @@ fn png_bytes(text: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Finish one screenshot row with its outcome.
+async fn finish_screenshot(
+    db: &DatabaseConnection,
+    row: deployment_screenshot::Model,
+    status: &str,
+    error: Option<String>,
+) -> Result<deployment_screenshot::Model, String> {
+    let mut active = row.into_active_model();
+    active.status = Set(status.to_owned());
+    active.error = Set(error);
+    active.update(db).await.map_err(|e| format!("the screenshot row could not be finished: {e}"))
+}
+
 /// Take the screenshot of one deployment at one address and store it under
 /// the data directory. A deployment holds one screenshot row: capturing
 /// again replaces it.
@@ -216,20 +229,6 @@ pub async fn capture_screenshot(
         .await
         .map_err(|e| format!("the screenshot row could not be made: {e}"))?,
     };
-    async fn finish(
-        db: &DatabaseConnection,
-        row: deployment_screenshot::Model,
-        status: &str,
-        error: Option<String>,
-    ) -> Result<deployment_screenshot::Model, String> {
-        let mut active = row.into_active_model();
-        active.status = Set(status.to_owned());
-        active.error = Set(error);
-        active
-            .update(db)
-            .await
-            .map_err(|e| format!("the screenshot row could not be finished: {e}"))
-    }
     let outcome = ctx
         .docker()
         .run_container_to_exit(SCREENSHOT_IMAGE, None, &screenshot_argv(url), Vec::new())
@@ -237,11 +236,11 @@ pub async fn capture_screenshot(
     let bytes = match outcome {
         Ok(result) if result.exit_code == 0 => match png_bytes(&result.stdout) {
             Ok(bytes) => bytes,
-            Err(problem) => return finish(db, row, "failed", Some(problem)).await,
+            Err(problem) => return finish_screenshot(db, row, "failed", Some(problem)).await,
         },
         Ok(result) => {
             let detail: String = result.stderr.chars().take(300).collect();
-            return finish(
+            return finish_screenshot(
                 db,
                 row,
                 "failed",
@@ -254,24 +253,29 @@ pub async fn capture_screenshot(
             .await;
         }
         Err(error) => {
-            return finish(db, row, "failed", Some(format!("the browser could not run: {error}")))
-                .await;
-        }
-    };
-    let path = data_dir.join(&relative);
-    if let Some(parent) = path.parent() {
-        if let Err(error) = tokio::fs::create_dir_all(parent).await {
-            return finish(
+            return finish_screenshot(
                 db,
                 row,
                 "failed",
-                Some(format!("the screenshot directory could not be made: {error}")),
+                Some(format!("the browser could not run: {error}")),
             )
             .await;
         }
+    };
+    let path = data_dir.join(&relative);
+    if let Some(parent) = path.parent()
+        && let Err(error) = tokio::fs::create_dir_all(parent).await
+    {
+        return finish_screenshot(
+            db,
+            row,
+            "failed",
+            Some(format!("the screenshot directory could not be made: {error}")),
+        )
+        .await;
     }
     if let Err(error) = tokio::fs::write(&path, &bytes).await {
-        return finish(
+        return finish_screenshot(
             db,
             row,
             "failed",
@@ -279,7 +283,7 @@ pub async fn capture_screenshot(
         )
         .await;
     }
-    finish(db, row, "done", None).await
+    finish_screenshot(db, row, "done", None).await
 }
 
 /// The data directory the worker and the panel share.
@@ -288,15 +292,15 @@ pub fn data_dir() -> std::path::PathBuf {
     std::env::var("OXPLOY_DATA_DIR")
         .ok()
         .filter(|value| !value.trim().is_empty())
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("/var/lib/oxploy"))
+        .map_or_else(|| std::path::PathBuf::from("/var/lib/oxploy"), std::path::PathBuf::from)
 }
 
 /// After a successful application deploy: scan its image, then screenshot
-/// its first enabled domain. Best-effort by contract -- every failure is
-/// logged and swallowed, so a scanner or browser outage never fails or
-/// delays a deploy that already succeeded (the work runs on a spawned
-/// task from the deploy path).
+/// its first enabled domain.
+///
+/// Best-effort by contract -- every failure is logged and swallowed, so a
+/// scanner or browser outage never fails a deploy that already succeeded
+/// (the work runs on a spawned task from the deploy path).
 pub async fn after_successful_deploy(
     db: &DatabaseConnection,
     deployment_id: &str,

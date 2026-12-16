@@ -199,10 +199,10 @@ pub async fn create_plugin(
         &body.routes,
     )
     .map_err(ApiError::BadRequest)?;
-    if let Some(port) = body.port {
-        if !(1..=65535).contains(&port) {
-            return Err(ApiError::BadRequest("port is between 1 and 65535".to_owned()));
-        }
+    if let Some(port) = body.port
+        && !(1..=65535).contains(&port)
+    {
+        return Err(ApiError::BadRequest("port is between 1 and 65535".to_owned()));
     }
     if load_plugin_by_name(&state, &body.name).await?.is_some() {
         return Err(ApiError::Conflict(format!(
@@ -304,7 +304,7 @@ pub async fn update_plugin(
 ) -> Result<Json<PluginResponse>, ApiError> {
     auth.require_permission(Action::Admin, ResourceType::Settings)?;
     let row = load_plugin(&state, &id).await?;
-    if supervisor().lock().map(|map| map.contains_key(&row.name)).unwrap_or(false) {
+    if supervisor().lock().is_ok_and(|map| map.contains_key(&row.name)) {
         return Err(ApiError::Conflict(
             "the plugin is running: stop it before changing its manifest".to_owned(),
         ));
@@ -316,10 +316,10 @@ pub async fn update_plugin(
     let routes = body.routes.clone().unwrap_or_else(|| routes_of(&row));
     validate_plugin_manifest(&name, &version, &command, &permissions, &routes)
         .map_err(ApiError::BadRequest)?;
-    if let Some(port) = body.port {
-        if !(1..=65535).contains(&port) {
-            return Err(ApiError::BadRequest("port is between 1 and 65535".to_owned()));
-        }
+    if let Some(port) = body.port
+        && !(1..=65535).contains(&port)
+    {
+        return Err(ApiError::BadRequest("port is between 1 and 65535".to_owned()));
     }
     let mut active = row.clone().into_active_model();
     active.name = Set(name);
@@ -342,6 +342,7 @@ pub async fn update_plugin(
 fn stop_running(name: &str) -> Option<Running> {
     let mut map = supervisor().lock().ok()?;
     let mut running = map.remove(name)?;
+    drop(map);
     let _ = running.child.kill();
     let _ = running.child.wait();
     Some(running)
@@ -407,7 +408,7 @@ pub async fn start_plugin(
 ) -> Result<Json<PluginResponse>, ApiError> {
     auth.require_permission(Action::Admin, ResourceType::Settings)?;
     let row = load_plugin(&state, &id).await?;
-    if supervisor().lock().map(|map| map.contains_key(&row.name)).unwrap_or(false) {
+    if supervisor().lock().is_ok_and(|map| map.contains_key(&row.name)) {
         return Ok(Json(plugin_response(row)));
     }
     let words = parse_command(&row.command)
@@ -465,11 +466,11 @@ pub async fn start_plugin(
         if let Ok(Some(_status)) = child.try_wait() {
             break;
         }
-        if let Ok(response) = client.get(&health_url).send().await {
-            if response.status().is_success() {
-                healthy = true;
-                break;
-            }
+        if let Ok(response) = client.get(&health_url).send().await
+            && response.status().is_success()
+        {
+            healthy = true;
+            break;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -577,11 +578,11 @@ async fn proxy_handler(
         }
     };
     let mut target = format!("http://127.0.0.1:{port}/{rest}");
-    if let Some(query) = uri.query() {
-        if !query.is_empty() {
-            target.push('?');
-            target.push_str(query);
-        }
+    if let Some(query) = uri.query()
+        && !query.is_empty()
+    {
+        target.push('?');
+        target.push_str(query);
     }
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(30))

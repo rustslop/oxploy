@@ -6,6 +6,7 @@ use sea_orm::entity::prelude::*;
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "project_group_member")]
 pub struct Model {
+    /// Unique record ID.
     #[sea_orm(primary_key, auto_increment = false)]
     pub id: String,
     /// The group id.

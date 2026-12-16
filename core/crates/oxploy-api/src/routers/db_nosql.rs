@@ -45,6 +45,7 @@ fn duration_ms(started: Instant) -> i32 {
     i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn log_entry(
     engine: Engine,
     item: &DatabaseRecord,
@@ -564,7 +565,7 @@ async fn open_redis<S: EngineStore>(
 ) -> Result<(DatabaseRecord, RedisClient), ApiError> {
     auth.require_permission(action, resource_type(S::ENGINE))?;
     let item = load::<S>(&state.db, id).await?;
-    let client = RedisClient::open(&state, S::ENGINE, &item).await?;
+    let client = RedisClient::open(state, S::ENGINE, &item).await?;
     Ok((item, client))
 }
 
@@ -990,12 +991,11 @@ pub async fn redis_monitor<S: EngineStore>(
                 }
             }
             Ok(Ok(Some(ExecChunk::Stderr(_)))) => {}
-            Ok(Ok(None)) => break,
+            Ok(Ok(None)) | Err(_) => break,
             Ok(Err(error)) => {
                 client.ctx.docker().stop_tagged_exec(&client.container, exec.id(), &tag).await;
                 return Err(ApiError::from(error));
             }
-            Err(_) => break,
         }
     }
     if !buffer.trim().is_empty() && lines.len() < 1_000 {

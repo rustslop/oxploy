@@ -1,8 +1,9 @@
-//! The private npm registry (P22.S03, DEV-005 and DEV-006) driven by the
-//! real npm client on the runner host: publish a scoped package, install
-//! it back, move a dist-tag, refuse the tokenless, and read a package
-//! through the upstream proxy. pnpm, yarn and bun installs run too where
-//! the host has them.
+//! The private npm registry (P22.S03, DEV-005 and DEV-006) driven by the real
+//! npm client on the runner host:
+//!
+//! publish a scoped package, install it back, move a dist-tag, refuse the
+//! tokenless, and read a package through the upstream proxy. pnpm, yarn and bun
+//! installs run too where the host has them.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -49,6 +50,7 @@ fn npmrc(registry_url: &str, token: &str) -> String {
     format!("registry={registry_url}\nalways-auth=true\n//{host_port}/:_authToken={token}\n")
 }
 
+/// The scenario.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
@@ -126,11 +128,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 ),
             )?;
             write_file(&dir.join(".npmrc"), &npmrc(&registry_url, &token))?;
-            let args: &[&str] = match client {
-                "pnpm" => &["install", "--ignore-scripts"],
-                "yarn" => &["install", "--ignore-scripts"],
-                _ => &["install", "--ignore-scripts"],
-            };
+            let args: &[&str] = &["install", "--ignore-scripts"];
             let (ok, out) = host_run(Some(&dir), client, args);
             env.is(&format!("{client} installs the package"), ok, || {
                 format!("{client} said: {out}")
@@ -150,10 +148,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await;
         match unauthorized {
             Ok(response) => {
-                env.eq("a request without a token is unauthorized", &response.code(), &401)
+                env.eq("a request without a token is unauthorized", &response.code(), &401);
             }
             Err(error) => {
-                env.is("a request without a token is unauthorized", false, || error.to_string())
+                env.is("a request without a token is unauthorized", false, || error.to_string());
             }
         }
 
@@ -217,10 +215,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                         .await;
                     match proxied {
                         Ok(response) => {
-                            env.eq("the proxied tarball downloads", &response.code(), &200)
+                            env.eq("the proxied tarball downloads", &response.code(), &200);
                         }
                         Err(error) => {
-                            env.is("the proxied tarball downloads", false, || error.to_string())
+                            env.is("the proxied tarball downloads", false, || error.to_string());
                         }
                     }
                 }

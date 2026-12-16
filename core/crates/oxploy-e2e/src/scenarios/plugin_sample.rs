@@ -1,8 +1,9 @@
-//! The sample plugin (P22.S06, DEV-012): a separate python process the
-//! panel starts, health-checks and proxies to under /x/hello. It adds a
-//! route and a page, a second plugin without the http:proxy permission
-//! is refused at the proxy, and killing the first leaves the panel
-//! healthy.
+//! The sample plugin (P22.S06, DEV-012):
+//!
+//! a separate python process the panel starts, health-checks and proxies to
+//! under /x/hello. It adds a route and a page, a second plugin without the
+//! http:proxy permission is refused at the proxy, and killing the first leaves
+//! the panel healthy.
 
 use std::path::PathBuf;
 
@@ -101,6 +102,7 @@ async fn make_plugin(
         .unwrap_or_default())
 }
 
+/// The scenario.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
@@ -108,8 +110,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let python_ok = std::process::Command::new("python3")
             .arg("--version")
             .output()
-            .map(|out| out.status.success())
-            .unwrap_or(false);
+            .is_ok_and(|out| out.status.success());
         env.is("python3 is on the panel host", python_ok, || String::from("no python3"));
         if !python_ok {
             return Ok(());

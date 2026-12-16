@@ -218,24 +218,24 @@ pub async fn capture_screenshot_handler(
     let application_id = deployment.application_id.clone().ok_or_else(|| {
         ApiError::BadRequest("the deployment holds no application to screenshot".to_owned())
     })?;
-    let url = match body.url.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
-        Some(url) => url.to_owned(),
-        None => {
-            let domains = oxploy_infra::db::services::infra::find_domains_by_application(
-                &state.db,
-                &application_id,
-            )
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
-            let Some(domain) = domains.into_iter().find(|entry| entry.enabled) else {
-                return Err(ApiError::BadRequest(
-                    "the application has no enabled domain: pass url to name the address to capture"
-                        .to_owned(),
-                ));
-            };
-            let scheme = if domain.https { "https" } else { "http" };
-            format!("{scheme}://{}", domain.host)
-        }
+    let requested = body.url.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    let url = if let Some(url) = requested {
+        url.to_owned()
+    } else {
+        let domains = oxploy_infra::db::services::infra::find_domains_by_application(
+            &state.db,
+            &application_id,
+        )
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let Some(domain) = domains.into_iter().find(|entry| entry.enabled) else {
+            return Err(ApiError::BadRequest(
+                "the application has no enabled domain: pass url to name the address to capture"
+                    .to_owned(),
+            ));
+        };
+        let scheme = if domain.https { "https" } else { "http" };
+        format!("{scheme}://{}", domain.host)
     };
     let parsed = reqwest::Url::parse(&url)
         .map_err(|_| ApiError::BadRequest("url is not an address".to_owned()))?;

@@ -169,10 +169,10 @@ fn db_password_from_env(env: &[(String, String)]) -> Option<String> {
     for key in
         ["POSTGRES_PASSWORD", "MYSQL_ROOT_PASSWORD", "MYSQL_PASSWORD", "MONGO_INITDB_ROOT_PASSWORD"]
     {
-        if let Some((_, value)) = env.iter().find(|(name, _)| name == key) {
-            if !value.is_empty() {
-                return Some(value.clone());
-            }
+        if let Some((_, value)) = env.iter().find(|(name, _)| name == key)
+            && !value.is_empty()
+        {
+            return Some(value.clone());
         }
     }
     None
@@ -180,10 +180,10 @@ fn db_password_from_env(env: &[(String, String)]) -> Option<String> {
 
 fn db_name_from_env(env: &[(String, String)]) -> Option<String> {
     for key in ["POSTGRES_DB", "MYSQL_DATABASE"] {
-        if let Some((_, value)) = env.iter().find(|(name, _)| name == key) {
-            if !value.is_empty() {
-                return Some(value.clone());
-            }
+        if let Some((_, value)) = env.iter().find(|(name, _)| name == key)
+            && !value.is_empty()
+        {
+            return Some(value.clone());
         }
     }
     None
@@ -191,10 +191,10 @@ fn db_name_from_env(env: &[(String, String)]) -> Option<String> {
 
 fn db_user_from_env(env: &[(String, String)]) -> Option<String> {
     for key in ["POSTGRES_USER", "MYSQL_USER"] {
-        if let Some((_, value)) = env.iter().find(|(name, _)| name == key) {
-            if !value.is_empty() {
-                return Some(value.clone());
-            }
+        if let Some((_, value)) = env.iter().find(|(name, _)| name == key)
+            && !value.is_empty()
+        {
+            return Some(value.clone());
         }
     }
     None
@@ -407,10 +407,11 @@ pub fn docker_plan(content: &str) -> Result<ImportPlan, String> {
     if trimmed.starts_with('[') {
         return docker_inspect_plan(content);
     }
-    if trimmed.starts_with('{') && !trimmed.contains("services") {
-        if trimmed.contains("\"Config\"") || trimmed.contains("\"Image\"") {
-            return docker_inspect_plan(&format!("[{trimmed}]"));
-        }
+    if trimmed.starts_with('{')
+        && !trimmed.contains("services")
+        && (trimmed.contains("\"Config\"") || trimmed.contains("\"Image\""))
+    {
+        return docker_inspect_plan(&format!("[{trimmed}]"));
     }
     docker_compose_plan(content, "docker-import")
 }
@@ -439,15 +440,14 @@ fn docker_inspect_plan(content: &str) -> Result<ImportPlan, String> {
         let env: Vec<(String, String)> = config
             .and_then(|c| c.get("Env"))
             .and_then(serde_json::Value::as_array)
-            .map(|lines| {
+            .map_or_default(|lines| {
                 lines
                     .iter()
                     .filter_map(|line| line.as_str())
                     .filter_map(|line| line.split_once('='))
                     .map(|(key, value)| (key.to_owned(), value.to_owned()))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         if let Some(host) = item.get("HostConfig") {
             for key in ["Binds", "Privileged", "NetworkMode", "CapAdd", "Devices", "Links"] {
                 if host.get(key).is_some() {
@@ -541,10 +541,11 @@ fn kamal_env(
     pairs
 }
 
-/// Plan a Kamal deploy configuration (config/deploy.yml): the service as
-/// an image application, and each accessory whose image is a database as
-/// a database. Servers, registries, proxies and builder settings are
-/// listed as skipped.
+/// Plan a Kamal deploy configuration (config/deploy.yml).
+///
+/// The service as an image application, and each accessory whose image is
+/// a database as a database. Servers, registries, proxies and builder
+/// settings are listed as skipped.
 pub fn kamal_plan(content: &str) -> Result<ImportPlan, String> {
     let root: Yaml = serde_yaml::from_str(content)
         .map_err(|error| format!("not a Kamal configuration: {error}"))?;
@@ -571,7 +572,7 @@ pub fn kamal_plan(content: &str) -> Result<ImportPlan, String> {
     let env = kamal_env(root.get("env"), &service_name, &mut plan.skipped);
     match image.as_deref().and_then(db_kind_of_image).zip(image.clone()) {
         Some((kind, image)) => {
-            project.databases.push(planned_db(&service_name, kind, Some(image), &env))
+            project.databases.push(planned_db(&service_name, kind, Some(image), &env));
         }
         None => match &image {
             Some(image) => {
@@ -637,15 +638,17 @@ fn b64_decode(text: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Plan a bundle of Kubernetes manifests: each workload container becomes
-/// an application (or a database, for a database image), with env resolved
-/// from the ConfigMaps and Secrets in the same bundle, and each Ingress
-/// host attached where its backend service matches a workload.
+/// Plan a bundle of Kubernetes manifests.
+///
+/// Each workload container becomes an application (or a database, for a
+/// database image), with env resolved from the ConfigMaps and Secrets in
+/// the same bundle, and each Ingress host attached where its backend
+/// service matches a workload.
 pub fn kubernetes_plan(content: &str) -> Result<ImportPlan, String> {
+    use serde::Deserialize as _;
     let mut config_maps: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     let mut secrets: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     let mut docs: Vec<Yaml> = Vec::new();
-    use serde::Deserialize as _;
     for document in serde_yaml::Deserializer::from_str(content) {
         let Ok(value) = Yaml::deserialize(document) else {
             continue;
@@ -667,10 +670,10 @@ pub fn kubernetes_plan(content: &str) -> Result<ImportPlan, String> {
         let kind = y_str(doc, "kind").unwrap_or_default();
         let metadata = doc.get("metadata");
         let name = metadata.and_then(|m| y_str(m, "name")).unwrap_or_else(|| "unnamed".to_owned());
-        if let Some(namespace) = metadata.and_then(|m| y_str(m, "namespace")) {
-            if project_name == "kubernetes-import" {
-                project_name = namespace;
-            }
+        if let Some(namespace) = metadata.and_then(|m| y_str(m, "namespace"))
+            && project_name == "kubernetes-import"
+        {
+            project_name = namespace;
         }
         match kind.as_str() {
             "ConfigMap" => {
@@ -680,17 +683,17 @@ pub fn kubernetes_plan(content: &str) -> Result<ImportPlan, String> {
                 let mut pairs = env_pairs(doc.get("stringData"));
                 if let Some(data) = doc.get("data").and_then(Yaml::as_mapping) {
                     for (key, value) in data {
-                        if let (Some(k), Some(encoded)) = (scalar_text(key), scalar_text(value)) {
-                            if let Some(decoded) = b64_decode(&encoded) {
-                                pairs.push((k, decoded));
-                            }
+                        if let (Some(k), Some(encoded)) = (scalar_text(key), scalar_text(value))
+                            && let Some(decoded) = b64_decode(&encoded)
+                        {
+                            pairs.push((k, decoded));
                         }
                     }
                 }
                 secrets.insert(name, pairs);
             }
             "Service" => {
-                service_names.push(name.clone());
+                service_names.push(name);
             }
             "Ingress" => {
                 let mut hosts = Vec::new();
@@ -721,7 +724,7 @@ pub fn kubernetes_plan(content: &str) -> Result<ImportPlan, String> {
                 }
             }
             "Deployment" | "StatefulSet" | "DaemonSet" => {
-                workloads.push((kind.clone(), name.clone(), doc.clone()));
+                workloads.push((kind.clone(), name, doc.clone()));
             }
             "" => {}
             other => {
@@ -748,7 +751,7 @@ pub fn kubernetes_plan(content: &str) -> Result<ImportPlan, String> {
             let container_name = y_str(container, "name").unwrap_or_else(|| name.clone());
             let image = y_str(container, "image");
             let mut env: Vec<(String, String)> = Vec::new();
-            k8s_env(container, &config_maps, &secrets, &mut env, &mut plan.skipped, &name);
+            k8s_env(container, &config_maps, &secrets, &mut env, &mut plan.skipped, name);
             for key in ["volumeMounts", "resources"] {
                 if container.get(key).is_some() {
                     plan.skipped.push(skip_item(
@@ -815,16 +818,25 @@ fn k8s_env(
                 continue;
             }
             if let Some(source) = item.get("valueFrom") {
-                let (reference, store) = if let Some(secret) = source.get("secretKeyRef") {
-                    (
-                        y_str(secret, "name").unwrap_or_default(),
-                        y_str(secret, "key").unwrap_or_default(),
-                    )
-                } else if let Some(cm) = source.get("configMapKeyRef") {
-                    (y_str(cm, "name").unwrap_or_default(), y_str(cm, "key").unwrap_or_default())
-                } else {
-                    (String::new(), String::new())
-                };
+                let (reference, store) = source.get("secretKeyRef").map_or_else(
+                    || {
+                        source.get("configMapKeyRef").map_or_else(
+                            || (String::new(), String::new()),
+                            |cm| {
+                                (
+                                    y_str(cm, "name").unwrap_or_default(),
+                                    y_str(cm, "key").unwrap_or_default(),
+                                )
+                            },
+                        )
+                    },
+                    |secret| {
+                        (
+                            y_str(secret, "name").unwrap_or_default(),
+                            y_str(secret, "key").unwrap_or_default(),
+                        )
+                    },
+                );
                 let found = secrets
                     .get(&reference)
                     .or_else(|| config_maps.get(&reference))
@@ -893,10 +905,11 @@ fn json_env(value: &serde_json::Value) -> Vec<(String, String)> {
     pairs
 }
 
-/// Plan a CapRover app list (the answer of its apps endpoint): one
-/// application per app definition, with its image or repository, variables
-/// and domains. Persistent data, volumes and build files are listed as
-/// skipped.
+/// Plan a CapRover app list (the answer of its apps endpoint).
+///
+/// One application per app definition, with its image or repository,
+/// variables and domains. Persistent data, volumes and build files are
+/// listed as skipped.
 pub fn caprover_plan(content: &str) -> Result<ImportPlan, String> {
     let root: serde_json::Value = serde_json::from_str(content)
         .map_err(|error| format!("not a CapRover app list: {error}"))?;
@@ -916,8 +929,7 @@ pub fn caprover_plan(content: &str) -> Result<ImportPlan, String> {
             plan.skipped.push(skip_item("caprover", "an app definition names no app"));
             continue;
         };
-        let env =
-            entry.get("envVars").or_else(|| entry.get("env")).map(json_env).unwrap_or_default();
+        let env = entry.get("envVars").or_else(|| entry.get("env")).map_or_default(json_env);
         if entry.get("hasPersistentData").and_then(serde_json::Value::as_bool) == Some(true) {
             plan.skipped.push(skip_item(
                 format!("{name}/hasPersistentData"),
@@ -985,9 +997,11 @@ pub fn caprover_plan(content: &str) -> Result<ImportPlan, String> {
 
 // ---------------------------------------------------------------- Portainer
 
-/// Plan Portainer stacks: the stacks list the API answers, with each
-/// stack's compose file content supplied by the caller (the API reads it
-/// per stack). Each stack becomes one project planned as a compose file.
+/// Plan Portainer stacks.
+///
+/// The stacks list the API answers, with each stack's compose file content
+/// supplied by the caller (the API reads it per stack). Each stack becomes
+/// one project planned as a compose file.
 pub fn portainer_plan(
     stacks_json: &str,
     files: &BTreeMap<String, String>,

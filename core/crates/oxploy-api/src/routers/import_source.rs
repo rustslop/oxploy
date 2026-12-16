@@ -1,7 +1,8 @@
 //! Importers for Dokploy and Coolify instances (P18.S06, REL-007/REL-008),
-//! and the P22.S05 sources: CapRover and Portainer read through their
-//! APIs, Kamal, Kubernetes and plain Docker planned from pasted content
-//! by the oxploy-import planners.
+//! and the P22.S05 sources: CapRover and Portainer read through their APIs.
+//!
+//! Kamal, Kubernetes and plain Docker are planned from pasted content by
+//! the oxploy-import planners.
 //!
 //! The source field sets follow the models captured in Temps' importers
 //! (`temps-import-dokploy`, `temps-import-coolify`: MIT OR Apache-2.0,
@@ -885,14 +886,11 @@ async fn fetch_snapshot(body: &ImportSourceRequest) -> Result<Snapshot, ApiError
                         continue;
                     }
                     if let Ok(file_text) = client.get_text(&format!("/api/stacks/{id}/file")).await
+                        && let Ok(file) = serde_json::from_str::<serde_json::Value>(&file_text)
+                        && let Some(content) =
+                            file.get("content").and_then(serde_json::Value::as_str)
                     {
-                        if let Ok(file) = serde_json::from_str::<serde_json::Value>(&file_text) {
-                            if let Some(content) =
-                                file.get("content").and_then(serde_json::Value::as_str)
-                            {
-                                files.insert(name, content.to_owned());
-                            }
-                        }
+                        files.insert(name, content.to_owned());
                     }
                 }
             }

@@ -12,7 +12,7 @@
 
 #![allow(missing_docs)]
 
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::{
@@ -370,18 +370,18 @@ pub async fn add_member(
     .insert(&state.db)
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if body.apply_repository {
-        if let Some(repository) = &group.repository_url {
-            let mut active = app.clone().into_active_model();
-            active.repository = Set(Some(repository.clone()));
-            if let Some(branch) = &group.branch {
-                active.branch = Set(Some(branch.clone()));
-            }
-            if let Some(build_path) = &group.build_path {
-                active.build_path = Set(Some(build_path.clone()));
-            }
-            active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
+    if body.apply_repository
+        && let Some(repository) = &group.repository_url
+    {
+        let mut active = app.clone().into_active_model();
+        active.repository = Set(Some(repository.clone()));
+        if let Some(branch) = &group.branch {
+            active.branch = Set(Some(branch.clone()));
         }
+        if let Some(build_path) = &group.build_path {
+            active.build_path = Set(Some(build_path.clone()));
+        }
+        active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
     }
     Ok(Json(MemberResponse {
         application_id: app.application_id,

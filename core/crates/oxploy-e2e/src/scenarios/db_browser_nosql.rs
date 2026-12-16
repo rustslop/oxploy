@@ -1,8 +1,9 @@
-//! The MongoDB and Redis editors against real containers (P22.S02): a
-//! collection browser and shell for MongoDB, a SCAN-based key browser,
+//! The MongoDB and Redis editors against real containers (P22.S02):
+//!
+//! a collection browser and shell for MongoDB, a SCAN-based key browser,
 //! type-aware values, commands and a bounded monitor for Redis, the same
-//! read/write access rules as SQL, and every run logged. KEYS must never
-//! run; browsing goes through SCAN.
+//! read/write access rules as SQL, and every run logged. KEYS must never run;
+//! browsing goes through SCAN.
 
 use std::time::Duration;
 
@@ -201,6 +202,7 @@ async fn redis(env: &mut Env, api: &ApiClient, environment: &str) -> Result<(), 
     delete_database(env, api, DatabaseKind::Redis, &id, name).await
 }
 
+/// The scenario.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;

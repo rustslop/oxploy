@@ -406,24 +406,24 @@ async fn run_application_deploy_logged(
     // Post-deploy developer checks (P22.S04): scan the deployed image and
     // screenshot its domain, on a spawned task. Best-effort by contract,
     // so a scanner or browser failure never fails or delays this deploy.
-    if let Ok(res) = &result {
-        if !is_preview {
-            let db_clone = db.clone();
-            let deployment_id = res.deployment_id.clone();
-            let application_id = application_id.clone();
-            let image = res.image.clone();
-            let server_id = deploy_server_id.clone();
-            tokio::spawn(async move {
-                crate::devtools::after_successful_deploy(
-                    &db_clone,
-                    &deployment_id,
-                    &application_id,
-                    &image,
-                    server_id.as_deref(),
-                )
-                .await;
-            });
-        }
+    if let Ok(res) = &result
+        && !is_preview
+    {
+        let db_clone = db.clone();
+        let deployment_id = res.deployment_id.clone();
+        let application_id = application_id.clone();
+        let image = res.image.clone();
+        let server_id = deploy_server_id.clone();
+        tokio::spawn(async move {
+            crate::devtools::after_successful_deploy(
+                &db_clone,
+                &deployment_id,
+                &application_id,
+                &image,
+                server_id.as_deref(),
+            )
+            .await;
+        });
     }
 
     // Notification fan-out (notifications-git task 1): success → app deploy,

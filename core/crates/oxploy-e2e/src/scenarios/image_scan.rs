@@ -1,7 +1,8 @@
 //! Image scans and deployment screenshots (P22.S04, DEV-007 and DEV-008):
-//! a deployed application carries a Trivy report, an old image with known
-//! CVEs is reported, a failed or slow scan never fails the deploy that
-//! already succeeded, and a screenshot of the deployment appears as a PNG.
+//!
+//! a deployed application carries a Trivy report, an old image with known CVEs
+//! is reported, a failed or slow scan never fails the deploy that already
+//! succeeded, and a screenshot of the deployment appears as a PNG.
 
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ use super::steps::{WHOAMI, accepted, deploy, image_app, project};
 use crate::Failure;
 use crate::env::Env;
 
+/// The scenario.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
@@ -28,15 +30,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // when it has run. A scan that fails is recorded, never fatal.
         let hooked = env
             .wait_for(40, Duration::from_secs(3), || async {
-                match api.get(&format!("applications/{}/scans", app.id)).await {
-                    Ok(response) => {
-                        let body: Value = response.decode().unwrap_or(Value::Null);
-                        body.as_array().is_some_and(|rows| {
-                            rows.iter().any(|row| row["deployment_id"] == json!(deployment_id))
-                        })
-                    }
-                    Err(_) => false,
-                }
+                api.get(&format!("applications/{}/scans", app.id)).await.is_ok_and(|response| {
+                    let body: Value = response.decode().unwrap_or(Value::Null);
+                    body.as_array().is_some_and(|rows| {
+                        rows.iter().any(|row| row["deployment_id"] == json!(deployment_id))
+                    })
+                })
             })
             .await;
         env.is("the post-deploy scan is stored for the deployment", hooked, || {

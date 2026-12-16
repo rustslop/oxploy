@@ -24,7 +24,6 @@ use std::time::Duration;
 
 use base64::Engine;
 use sha1::Digest as _;
-use sha2::Digest as _;
 
 use crate::extractors::{AuthUser, MaybeAuthUser};
 use crate::state::AppState;
@@ -32,7 +31,7 @@ use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, Method, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::NaiveDateTime;
 use oxploy_domain::devtools::{tarball_file_name, validate_dist_tag, validate_package_name};
@@ -130,8 +129,7 @@ fn shasum_of(bytes: &[u8]) -> String {
 /// trailing slash covers a scope prefix, anything else is an exact name.
 fn pattern_matches(pattern: Option<&str>, package: &str) -> bool {
     match pattern {
-        None => true,
-        Some("*") => true,
+        None | Some("*") => true,
         Some(exact) if exact.ends_with('/') => package.starts_with(exact),
         Some(exact) => exact == package,
     }
@@ -165,10 +163,10 @@ async fn caller_token(state: &AppState, headers: &HeaderMap) -> Option<(npm_toke
     if row.revoked_at.is_some() {
         return None;
     }
-    if let Some(expires) = row.expires_at {
-        if expires <= now() {
-            return None;
-        }
+    if let Some(expires) = row.expires_at
+        && expires <= now()
+    {
+        return None;
     }
     let mut active = row.clone().into_active_model();
     active.last_used_at = Set(Some(now()));
@@ -194,7 +192,7 @@ async fn username_of(state: &AppState, user_id: &str) -> String {
             if row.email.contains('@') {
                 row.email.split('@').next().unwrap_or(&row.email).to_owned()
             } else {
-                row.email.clone()
+                row.email
             }
         }
         _ => user_id.to_owned(),
@@ -341,25 +339,24 @@ async fn load_upstream_config(state: &AppState) -> Result<UpstreamConfig, String
         .one(&state.db)
         .await
         .map_err(|error| format!("the upstream settings could not be read: {error}"))?;
-    let row = match row {
-        Some(row) => row,
-        None => {
-            let fresh = npm_upstream_config::ActiveModel {
-                id: Set(CONFIG_ID.to_owned()),
-                upstream_url: Set(std::env::var("OXPLOY_NPM_UPSTREAM_URL")
-                    .ok()
-                    .filter(|url| !url.trim().is_empty())
-                    .unwrap_or_else(|| DEFAULT_UPSTREAM.to_owned())),
-                enabled: Set(true),
-                max_cache_bytes: Set(500 * 1024 * 1024),
-                pinned_versions: Set("[]".to_owned()),
-                updated_at: Set(now()),
-            };
-            fresh
-                .insert(&state.db)
-                .await
-                .map_err(|error| format!("the upstream settings could not be made: {error}"))?
-        }
+    let row = if let Some(row) = row {
+        row
+    } else {
+        let fresh = npm_upstream_config::ActiveModel {
+            id: Set(CONFIG_ID.to_owned()),
+            upstream_url: Set(std::env::var("OXPLOY_NPM_UPSTREAM_URL")
+                .ok()
+                .filter(|url| !url.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_UPSTREAM.to_owned())),
+            enabled: Set(true),
+            max_cache_bytes: Set(500 * 1024 * 1024),
+            pinned_versions: Set("[]".to_owned()),
+            updated_at: Set(now()),
+        };
+        fresh
+            .insert(&state.db)
+            .await
+            .map_err(|error| format!("the upstream settings could not be made: {error}"))?
     };
     let pinned: Vec<String> = serde_json::from_str(&row.pinned_versions).unwrap_or_default();
     Ok(UpstreamConfig {
@@ -406,18 +403,17 @@ async fn upstream_packument(
     let url = format!("{}/{package}", config.url.trim_end_matches('/'));
     let client = upstream_client()?;
     let mut request = client.get(&url).header("Accept", "application/json");
-    if let Some(row) = &cached {
-        if let Some(etag) = &row.etag {
-            request = request.header("If-None-Match", etag);
-        }
+    if let Some(row) = &cached
+        && let Some(etag) = &row.etag
+    {
+        request = request.header("If-None-Match", etag);
     }
     let response = match request.send().await {
         Ok(response) => response,
         Err(_) => {
             return cached
                 .and_then(|row| row.manifest)
-                .map(|text| serde_json::from_str(&text).ok())
-                .unwrap_or(None)
+                .and_then(|text| serde_json::from_str(&text).ok())
                 .map_or(Ok(None), |value| Ok(Some(value)));
         }
     };
@@ -445,33 +441,30 @@ async fn upstream_packument(
     let value: serde_json::Value = serde_json::from_str(&text)
         .map_err(|error| format!("the upstream answered an unreadable packument: {error}"))?;
     let stamp = now();
-    match cached {
-        Some(row) => {
-            let mut active = row.into_active_model();
-            active.manifest = Set(Some(text));
-            active.etag = Set(etag);
-            active.last_validated_at = Set(Some(stamp));
-            active.updated_at = Set(stamp);
-            let _ = active.update(&state.db).await;
-        }
-        None => {
-            let fresh = npm_upstream_cache::ActiveModel {
-                id: Set(ulid::Ulid::new().to_string()),
-                package_name: Set(package.to_owned()),
-                version: Set(String::new()),
-                manifest: Set(Some(text)),
-                tarball_path: Set(None),
-                etag: Set(etag),
-                integrity: Set(None),
-                shasum: Set(None),
-                pinned: Set(false),
-                tarball_size: Set(0),
-                last_validated_at: Set(Some(stamp)),
-                created_at: Set(stamp),
-                updated_at: Set(stamp),
-            };
-            let _ = fresh.insert(&state.db).await;
-        }
+    if let Some(row) = cached {
+        let mut active = row.into_active_model();
+        active.manifest = Set(Some(text));
+        active.etag = Set(etag);
+        active.last_validated_at = Set(Some(stamp));
+        active.updated_at = Set(stamp);
+        let _ = active.update(&state.db).await;
+    } else {
+        let fresh = npm_upstream_cache::ActiveModel {
+            id: Set(ulid::Ulid::new().to_string()),
+            package_name: Set(package.to_owned()),
+            version: Set(String::new()),
+            manifest: Set(Some(text)),
+            tarball_path: Set(None),
+            etag: Set(etag),
+            integrity: Set(None),
+            shasum: Set(None),
+            pinned: Set(false),
+            tarball_size: Set(0),
+            last_validated_at: Set(Some(stamp)),
+            created_at: Set(stamp),
+            updated_at: Set(stamp),
+        };
+        let _ = fresh.insert(&state.db).await;
     }
     Ok(Some(value))
 }
@@ -509,10 +502,10 @@ async fn upstream_tarball_bytes(
 ) -> Result<Option<Vec<u8>>, String> {
     let relative = relative_tarball_path("cache", package, version);
     let path = absolute_tarball_path(state, &relative);
-    if path.is_file() {
-        if let Ok(bytes) = tokio::fs::read(&path).await {
-            return Ok(Some(bytes));
-        }
+    if path.is_file()
+        && let Ok(bytes) = tokio::fs::read(&path).await
+    {
+        return Ok(Some(bytes));
     }
     let Some(packument) = upstream_packument(state, config, package).await? else {
         return Ok(None);
@@ -772,10 +765,10 @@ async fn get_version(
     if let Err(response) = authorize_read(state, headers, session, package).await {
         return response;
     }
-    if let Ok(versions) = load_local_versions(state, package).await {
-        if let Some(found) = versions.iter().find(|entry| entry.version == version) {
-            return npm_ok(manifest_with_dist(found, package, base));
-        }
+    if let Ok(versions) = load_local_versions(state, package).await
+        && let Some(found) = versions.iter().find(|entry| entry.version == version)
+    {
+        return npm_ok(manifest_with_dist(found, package, base));
     }
     match load_upstream_config(state).await {
         Ok(config) if config.enabled => match upstream_packument(state, &config, package).await {
@@ -804,22 +797,21 @@ async fn serve_tarball(
     if let Err(response) = authorize_read(state, headers, session, package).await {
         return response;
     }
-    if let Ok(versions) = load_local_versions(state, package).await {
-        if let Some(found) =
+    if let Ok(versions) = load_local_versions(state, package).await
+        && let Some(found) =
             versions.iter().find(|entry| tarball_file_name(package, &entry.version) == file)
-        {
-            let path = absolute_tarball_path(
-                state,
-                &relative_tarball_path("packages", package, &found.version),
-            );
-            if let Ok(bytes) = tokio::fs::read(&path).await {
-                return (
-                    axum::http::StatusCode::OK,
-                    [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
-                    bytes,
-                )
-                    .into_response();
-            }
+    {
+        let path = absolute_tarball_path(
+            state,
+            &relative_tarball_path("packages", package, &found.version),
+        );
+        if let Ok(bytes) = tokio::fs::read(&path).await {
+            return (
+                axum::http::StatusCode::OK,
+                [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+                bytes,
+            )
+                .into_response();
         }
     }
     match load_upstream_config(state).await {
@@ -905,24 +897,23 @@ async fn publish(
         Ok(row) => row,
         Err(error) => return npm_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, &error),
     };
-    let package_row = match existing_package {
-        Some(row) => row,
-        None => {
-            let fresh = npm_package::ActiveModel {
-                id: Set(ulid::Ulid::new().to_string()),
-                name: Set(package.to_owned()),
-                dist_tags: Set("{}".to_owned()),
-                created_at: Set(now()),
-                updated_at: Set(now()),
-            };
-            match fresh.insert(&state.db).await {
-                Ok(row) => row,
-                Err(error) => {
-                    return npm_error(
-                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                        &format!("the package could not be made: {error}"),
-                    );
-                }
+    let package_row = if let Some(row) = existing_package {
+        row
+    } else {
+        let fresh = npm_package::ActiveModel {
+            id: Set(ulid::Ulid::new().to_string()),
+            name: Set(package.to_owned()),
+            dist_tags: Set("{}".to_owned()),
+            created_at: Set(now()),
+            updated_at: Set(now()),
+        };
+        match fresh.insert(&state.db).await {
+            Ok(row) => row,
+            Err(error) => {
+                return npm_error(
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("the package could not be made: {error}"),
+                );
             }
         }
     };
@@ -957,7 +948,7 @@ async fn publish(
             object.remove("deprecated");
         }
         match (attachment, existing) {
-            (Some(bytes), Some(_)) => {
+            (Some(_bytes), Some(_)) => {
                 return npm_error(
                     axum::http::StatusCode::FORBIDDEN,
                     &format!("cannot publish over existing version {package}@{version}"),
@@ -1145,7 +1136,7 @@ async fn dist_tag_op(
     };
     let mut tags: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(&row.dist_tags).unwrap_or_default();
-    if method == &Method::DELETE {
+    if *method == Method::DELETE {
         tags.remove(tag);
     } else {
         let value: serde_json::Value = match serde_json::from_slice(body) {
@@ -1187,8 +1178,7 @@ async fn login(state: &AppState, body: &Bytes) -> Response {
         .one(&state.db)
         .await
         .ok()
-        .flatten()
-        .or_else(|| None);
+        .flatten();
     let Some(account_user) = account_user else {
         return npm_error(axum::http::StatusCode::UNAUTHORIZED, "unauthorized");
     };
@@ -1371,13 +1361,13 @@ pub async fn create_token(
     if !matches!(body.access.as_str(), "read" | "write") {
         return Err(ApiError::BadRequest("access is read or write".to_owned()));
     }
-    if let Some(pattern) = &body.package_pattern {
-        if pattern.is_empty() || pattern.chars().count() > 214 {
-            return Err(ApiError::BadRequest(
-                "package_pattern is a package name, a scope prefix ending in /, or empty for all"
-                    .to_owned(),
-            ));
-        }
+    if let Some(pattern) = &body.package_pattern
+        && (pattern.is_empty() || pattern.chars().count() > 214)
+    {
+        return Err(ApiError::BadRequest(
+            "package_pattern is a package name, a scope prefix ending in /, or empty for all"
+                .to_owned(),
+        ));
     }
     let expires_at = body
         .expires_days

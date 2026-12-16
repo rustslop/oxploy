@@ -165,10 +165,7 @@ pub fn sql_words(sql: &str) -> Vec<String> {
 
 /// A value of a row edit, written as the literal of its family.
 fn row_literal(family: SqlFamily, value: Option<&str>) -> String {
-    match value {
-        None => "NULL".to_owned(),
-        Some(text) => family.literal(text),
-    }
+    value.map_or_else(|| "NULL".to_owned(), |text| family.literal(text))
 }
 
 fn checked_columns(
@@ -291,10 +288,11 @@ pub fn parse_tsv_table(output: &str, null_marker: &str, cap: usize) -> PrintedTa
     PrintedTable { columns, rows, truncated }
 }
 
-/// Comma-separated output with the header first, as psql in CSV mode prints
-/// it: quoted cells may hold commas, quotes (doubled) and line breaks. An
-/// empty field is an empty string; CSV has no null, so the caller treats an
-/// empty field as it printed it.
+/// Comma-separated output with the header first, as psql in CSV mode prints it.
+///
+/// Quoted cells may hold commas, quotes (doubled) and line breaks. An empty
+/// field is an empty string; CSV has no null, so the caller treats an empty
+/// field as it printed it.
 #[must_use]
 pub fn parse_csv_table(output: &str, cap: usize) -> PrintedTable {
     let records = csv_records(output);
@@ -365,32 +363,37 @@ fn csv_records(output: &str) -> Vec<Vec<String>> {
     records
 }
 
-/// True when the MongoDB shell text writes: it names a write method, drops
-/// or creates, or runs a write command. String literals are left out of the
-/// scan, so a document that merely holds the word does not count.
+/// The mongosh write method names mongo_writes looks for.
+/// The mongosh write method names mongo_writes looks for.
+const MONGO_WRITE_NEEDLES: &[&str] = &[
+    "INSERTONE",
+    "INSERTMANY",
+    "UPDATEONE",
+    "UPDATEMANY",
+    "REPLACEONE",
+    "DELETEONE",
+    "DELETEMANY",
+    "FINDONEANDUPDATE",
+    "FINDONEANDDELETE",
+    "FINDONEANDREPLACE",
+    "BULKWRITE",
+    "CREATECOLLECTION",
+    "CREATEINDEX",
+    "DROPINDEX",
+    "RENAMECOLLECTION",
+    "DROPDATABASE",
+];
+
+/// True when the MongoDB shell text writes.
+///
+/// It names a write method, drops or creates, or runs a write command.
+/// String literals are left out of the scan, so a document that merely
+/// holds the word does not count.
 #[must_use]
 pub fn mongo_writes(script: &str) -> bool {
     let words = sql_words(script);
     let lowered = words.join(" ");
-    const NEEDLES: &[&str] = &[
-        "INSERTONE",
-        "INSERTMANY",
-        "UPDATEONE",
-        "UPDATEMANY",
-        "REPLACEONE",
-        "DELETEONE",
-        "DELETEMANY",
-        "FINDONEANDUPDATE",
-        "FINDONEANDDELETE",
-        "FINDONEANDREPLACE",
-        "BULKWRITE",
-        "CREATECOLLECTION",
-        "CREATEINDEX",
-        "DROPINDEX",
-        "RENAMECOLLECTION",
-        "DROPDATABASE",
-    ];
-    if NEEDLES.iter().any(|needle| lowered.contains(needle)) {
+    if MONGO_WRITE_NEEDLES.iter().any(|needle| lowered.contains(needle)) {
         return true;
     }
     words.iter().any(|word| matches!(word.as_str(), "DROP" | "REMOVE"))
@@ -611,10 +614,11 @@ pub fn redis_banned(words: &[String]) -> bool {
     words.first().is_some_and(|first| first.eq_ignore_ascii_case("KEYS"))
 }
 
-/// The text kept in the query log (P22.S01): string literals replaced, a
-/// password assignment emptied, and the whole cut at the length the log
-/// keeps. A secret a user typed as a literal never reaches the log row,
-/// and never a response built from one.
+/// The text kept in the query log (P22.S01).
+///
+/// String literals are replaced, a password assignment is emptied, and the
+/// whole is cut at the length the log keeps. A secret a user typed as a
+/// literal never reaches the log row, and never a response built from one.
 #[must_use]
 pub fn redact_for_log(text: &str) -> String {
     redact_for_log_capped(text, 500)
@@ -653,10 +657,7 @@ pub fn redact_for_log_capped(text: &str, cap: usize) -> String {
         for needle in ["password=", "passwd=", "pwd=", "password:"] {
             if let Some(at) = lowered_rest.find(needle) {
                 let end = at + needle.len();
-                hit = Some(match hit {
-                    None => end,
-                    Some(previous) => previous.min(end),
-                });
+                hit = Some(hit.map_or(end, |previous| previous.min(end)));
             }
         }
         let Some(at) = hit else {
@@ -678,9 +679,10 @@ pub fn redact_for_log_capped(text: &str, cap: usize) -> String {
     }
 }
 
-/// Whether an npm package name is one a client may publish and install:
-/// unscoped, or one scope and name, lowercase, url-friendly, at most 214
-/// characters (the npm registry rules, written from the public docs).
+/// Whether an npm package name is one a client may publish and install.
+///
+/// Unscoped, or one scope and name, lowercase, url-friendly, at most 214
+/// characters: the npm registry rules, written from the public docs.
 pub fn validate_package_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.chars().count() > 214 {
         return Err("a package name is between 1 and 214 characters".to_owned());
@@ -847,20 +849,22 @@ fn is_placeholder(value: &str) -> bool {
     chars.next().is_some_and(|first| chars.all(|ch| ch == first))
 }
 
-/// Detect a likely credential in one variable. Pure and offline: no
-/// network call is made here or anywhere on the detection path, so a scan
-/// cannot leak even the shape of a value to a host it names (P22.S04).
-/// Verification is a separate, explicit step the user asks for.
+/// Detect a likely credential in one variable.
+///
+/// Pure and offline: no network call is made here or anywhere on the
+/// detection path, so a scan cannot leak even the shape of a value to a
+/// host it names (P22.S04). Verification is a separate, explicit step the
+/// user asks for.
 #[must_use]
 pub fn detect_credential(key: &str, value: &str) -> Option<DetectedCredential> {
     let value = value.trim();
-    if is_placeholder(value) {
-        return None;
-    }
     let found = |kind: &'static str, confidence: &'static str| {
         let (value_preview, value_length) = preview_of(value);
         Some(DetectedCredential { kind, confidence, value_preview, value_length })
     };
+    if is_placeholder(value) {
+        return None;
+    }
     if value.contains("-----BEGIN") && value.contains("PRIVATE KEY-----") {
         return found("private_key", "high");
     }
@@ -1113,6 +1117,8 @@ pub fn validate_plugin_manifest(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     #[test]

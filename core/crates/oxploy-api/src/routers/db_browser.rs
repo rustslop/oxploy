@@ -37,7 +37,7 @@ use oxploy_domain::devtools::{
 use oxploy_domain::permissions::Action;
 use oxploy_infra::databases::{DatabaseRecord, Engine, EngineStore};
 use oxploy_infra::db::entities::db_query_log;
-use oxploy_infra::docker::{ExecOutput, ExecResult};
+use oxploy_infra::docker::ExecResult;
 use oxploy_infra::server::ServerContext;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
@@ -206,7 +206,7 @@ impl SqlClient {
         let mut argv = self.argv(database);
         match self.family {
             Family::Postgres => {
-                argv.extend(["-At".to_owned(), "-F".to_owned(), "\t".to_owned(), "-c".to_owned()])
+                argv.extend(["-At".to_owned(), "-F".to_owned(), "\t".to_owned(), "-c".to_owned()]);
             }
             Family::Sql => argv.push("-e".to_owned()),
         }
@@ -450,10 +450,11 @@ pub async fn list_schemas<S: EngineStore>(
     let mut tables = Vec::new();
     for line in &lines {
         let mut parts = line.splitn(2, '\t');
-        if let (Some(schema), Some(table)) = (parts.next(), parts.next()) {
-            if !schema.is_empty() && !table.is_empty() {
-                tables.push(SchemaTable { schema: schema.to_owned(), table: table.to_owned() });
-            }
+        if let (Some(schema), Some(table)) = (parts.next(), parts.next())
+            && !schema.is_empty()
+            && !table.is_empty()
+        {
+            tables.push(SchemaTable { schema: schema.to_owned(), table: table.to_owned() });
         }
     }
     let mut entry = log_base(engine, &item, &database, &auth.user_id());
@@ -594,7 +595,7 @@ async fn run_read(
             if output.exit_code != 0 {
                 return Err(ExecOutcome::Done(output));
             }
-            let text = output.stdout.clone();
+            let text = output.stdout;
             Ok(match client.family {
                 Family::Postgres => parse_csv_table(&text, ROW_CAP),
                 Family::Sql => parse_tsv_table(&text, "NULL", ROW_CAP),
@@ -622,7 +623,7 @@ async fn run_write(
             if output.exit_code != 0 {
                 return Err(ExecOutcome::Done(output));
             }
-            let text = output.stdout.clone();
+            let text = output.stdout;
             Ok(match client.family {
                 Family::Postgres => affected_from_tag(&text),
                 Family::Sql => text
@@ -637,12 +638,11 @@ async fn run_write(
 fn affected_from_tag(output: &str) -> Option<i64> {
     for line in output.lines().rev() {
         let words: Vec<&str> = line.split_whitespace().collect();
-        if matches!(words.first(), Some(&"INSERT" | &"UPDATE" | &"DELETE" | &"MERGE" | &"SELECT")) {
-            if let Some(last) = words.last() {
-                if let Ok(count) = last.parse::<i64>() {
-                    return Some(count);
-                }
-            }
+        if matches!(words.first(), Some(&"INSERT" | &"UPDATE" | &"DELETE" | &"MERGE" | &"SELECT"))
+            && let Some(last) = words.last()
+            && let Ok(count) = last.parse::<i64>()
+        {
+            return Some(count);
         }
     }
     None
@@ -692,6 +692,7 @@ pub async fn table_rows<S: EngineStore>(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finish_read(
     state: &AppState,
     client: &SqlClient,
@@ -731,6 +732,7 @@ async fn finish_read(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn log_outcome(
     state: &AppState,
     engine: Engine,
@@ -765,11 +767,12 @@ fn pairs_of(map: &serde_json::Map<String, serde_json::Value>) -> Vec<(String, Op
     map.iter().map(|(key, value)| (key.clone(), cell_text(value))).collect()
 }
 
-fn ref_pairs<'a>(pairs: &'a [(String, Option<String>)]) -> Vec<(&'a str, Option<&'a str>)> {
+fn ref_pairs(pairs: &[(String, Option<String>)]) -> Vec<(&str, Option<&str>)> {
     pairs.iter().map(|(key, value)| (key.as_str(), value.as_deref())).collect()
 }
 
 /// Run one built write (a row edit), log it, and answer its row count.
+#[allow(clippy::too_many_arguments)]
 async fn finish_write(
     state: &AppState,
     client: &SqlClient,
@@ -782,7 +785,7 @@ async fn finish_write(
 ) -> Result<Option<i64>, ApiError> {
     match run_write(client, database, sql).await {
         Ok(affected) => {
-            let mut entry = LogInput {
+            let entry = LogInput {
                 engine: engine.slug().to_owned(),
                 resource_type: resource_type(engine).to_string(),
                 resource_id: item.id.clone(),

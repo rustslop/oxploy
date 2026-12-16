@@ -1117,6 +1117,14 @@ pub struct EntryQuery {
 /// mode asks, sends anonymous visitors to sign in (panel login or
 /// Cloudflare Access), and everyone else on to `rd`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/edge/entry",
+    operation_id = "edge_entry",
+    tag = "edge",
+    params(("rd" = Option<String>, Query, description = "Where to go once in"), ("host" = Option<String>, Query, description = "The application host")),
+    responses((status = OK, description = "Redirects to sign in or on to the app, or serves the challenge page")),
+)]
 pub async fn entry(
     State(state): State<AppState>,
     Query(query): Query<EntryQuery>,
@@ -1236,6 +1244,14 @@ pub struct GateReturnQuery {
 /// this (panel) origin, so check the allow-list and mint the handoff
 /// token that plants the gate cookie on the application's origin.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/edge/gate-return",
+    operation_id = "edge_gate_return",
+    tag = "edge",
+    params(("rd" = Option<String>, Query, description = "Where to go once in"), ("app" = Option<String>, Query, description = "The gated application")),
+    responses((status = OK, description = "Redirects to the app-host handoff")),
+)]
 pub async fn gate_return(
     State(state): State<AppState>,
     Query(query): Query<GateReturnQuery>,
@@ -1283,6 +1299,14 @@ pub async fn gate_return(
 /// The handoff landing on the application's origin (P25.S03): verify
 /// the token, plant the gate cookie, and send the visitor on to `rd`.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/edge/gate-handoff",
+    operation_id = "edge_gate_handoff",
+    tag = "edge",
+    params(("token" = Option<String>, Query, description = "The handoff token"), ("rd" = Option<String>, Query, description = "Where to go once in")),
+    responses((status = OK, description = "Plants the gate cookie and redirects on")),
+)]
 pub async fn gate_handoff(
     State(state): State<AppState>,
     Query(query): Query<GateReturnQuery>,
@@ -1322,6 +1346,14 @@ pub struct SignOutQuery {
 /// URL (from the gate's sign-out endpoint) also ends the Cloudflare
 /// session for every gated app on the team domain.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/edge/gate-sign-out",
+    operation_id = "edge_gate_sign_out",
+    tag = "edge",
+    params(("rd" = Option<String>, Query, description = "Where to go after signing out")),
+    responses((status = OK, description = "Clears the gate cookies and redirects")),
+)]
 pub async fn gate_sign_out(
     State(state): State<AppState>,
     Query(query): Query<SignOutQuery>,
@@ -1360,6 +1392,14 @@ pub struct ChallengeQuery {
 /// page embeds the same token; either way the solve endpoint is the
 /// only way to a clearance cookie.
 #[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/edge/challenge",
+    operation_id = "edge_challenge_issue",
+    tag = "edge",
+    params(("host" = String, Query, description = "The protected application host")),
+    responses((status = OK, description = "A fresh proof-of-work challenge")),
+)]
 pub async fn challenge_issue(
     State(state): State<AppState>,
     Query(query): Query<ChallengeQuery>,
@@ -1417,6 +1457,7 @@ pub async fn challenge_issue(
 /// Request body of `POST /edge/challenge/solve`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
 pub struct SolveRequest {
     /// The challenge token.
     pub token: String,
@@ -1429,6 +1470,14 @@ pub struct SolveRequest {
 /// Redeem a solved challenge (P25.S02): verify signature, binding,
 /// expiry and work, then set the clearance cookie.
 #[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/edge/challenge/solve",
+    operation_id = "edge_challenge_solve",
+    tag = "edge",
+    request_body = SolveRequest,
+    responses((status = OK, description = "The clearance cookie is set")),
+)]
 pub async fn challenge_solve(
     State(state): State<AppState>,
     headers: HeaderMap,

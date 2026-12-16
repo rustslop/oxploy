@@ -260,11 +260,12 @@ pub async fn forward_auth_service(
     }))
 }
 
-/// The panel edge endpoint a route asks (P25.S01, O-8), when the
-/// application's project has edge configuration: an enabled rule, edge
-/// settings with attack mode, signatures or the asset cache on, or an
-/// enabled access gate on the application. `None` when it has none, and
-/// the routes carry no edge hook.
+/// The panel edge endpoint a route asks (P25.S01, O-8).
+///
+/// When the application's project has edge configuration: an enabled
+/// rule, edge settings with attack mode, signatures or the asset cache
+/// on, or an enabled access gate on the application. `None` when it has
+/// none, and the routes carry no edge hook.
 ///
 /// The sign-in (entry) URL is the public panel URL
 /// (`OXPLOY_PUBLIC_URL`) plus the entry path, when one is configured;

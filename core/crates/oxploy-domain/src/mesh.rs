@@ -575,7 +575,7 @@ pub const FEDERATION_STALE_SECS: i64 = 300;
 /// Whether a peer snapshot is stale at the given moment.
 #[must_use]
 pub fn peer_is_stale(last_sync_at: Option<i64>, now: i64, stale_after_secs: i64) -> bool {
-    last_sync_at.map_or(true, |at| now.saturating_sub(at) > stale_after_secs.max(0))
+    last_sync_at.is_none_or(|at| now.saturating_sub(at) > stale_after_secs.max(0))
 }
 
 /// The stored value of a promotion bundle version.
@@ -1009,7 +1009,7 @@ pub fn should_scale_to_zero(
     now: i64,
     idle_timeout_secs: i64,
 ) -> bool {
-    last_request_at.map_or(false, |at| now.saturating_sub(at) >= idle_timeout_secs.max(1))
+    last_request_at.is_some_and(|at| now.saturating_sub(at) >= idle_timeout_secs.max(1))
 }
 
 /// What the activator does with a request for a sleeping service.

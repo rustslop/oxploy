@@ -1601,8 +1601,7 @@ pub async fn create_status_page(
     }
     .insert(&state.db)
     .await?;
-    if row.published
-        && row.domain.is_some()
+    if row.published && row.domain.is_some()
         && let Err(e) = super::panel_domain::sync_panel_routes(&state).await
     {
         tracing::warn!(error = ?e, "failed to sync proxy routes for a status page domain");
@@ -1768,9 +1767,7 @@ pub async fn delete_status_page(
     let row = page_of(&state, &settings, &pid).await?;
     let had_domain = row.published && row.domain.is_some();
     row.delete(&state.db).await?;
-    if had_domain
-        && let Err(e) = super::panel_domain::sync_panel_routes(&state).await
-    {
+    if had_domain && let Err(e) = super::panel_domain::sync_panel_routes(&state).await {
         tracing::warn!(error = ?e, "failed to sync proxy routes for a status page domain");
     }
     Ok(Json(json!({ "deleted": true })))

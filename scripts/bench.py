@@ -435,12 +435,10 @@ def main():
             timeout_s = int(os.environ.get("OXPLOY_BENCH_DEPLOY_TIMEOUT_S", "900"))
             extra.update(measure_deploys(deploy_count, timeout_s))
             try:
-                scan_lines = [
-                    line.strip() for line in open(log_path, errors="replace")
-                    if "post-deploy" in line or "scanner" in line.lower() or " WARN " in line or " ERROR " in line
-                ]
-                if scan_lines:
-                    print("panel warn/scan lines:\n" + "\n".join(scan_lines[-10:]), flush=True)
+                status, body, _ = request(f"applications/{APP_IDS[0]}/scans")
+                print(f"first app scans: {status} {body[:1000]}", flush=True)
+                tail = "".join(open(log_path, errors="replace").readlines()[-60:])
+                print("panel log tail:\n" + tail, flush=True)
             except OSError:
                 pass
         else:

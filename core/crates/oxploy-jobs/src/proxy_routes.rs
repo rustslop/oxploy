@@ -1319,7 +1319,9 @@ pub fn own_container_id() -> Option<String> {
 
 /// Attach the container this server runs in to the shared network as
 /// [`PANEL_UPSTREAM`], so the proxy reaches the panel (DOM-015). A container
-/// already on the network is left as it is.
+/// already on the network under that alias is left as it is; one on it
+/// without the alias (the usual compose case) is reconnected under the
+/// alias, which the proxy's hooks resolve the panel by.
 ///
 /// # Errors
 ///
@@ -1335,15 +1337,28 @@ pub async fn attach_panel_container(
         ));
     };
     let inspect = docker.inspect_container(&id).await?;
-    let attached = inspect
+    let endpoint = inspect
         .network_settings
         .as_ref()
         .and_then(|settings| settings.networks.as_ref())
-        .is_some_and(|networks| networks.contains_key(oxploy_domain::compose::OXPLOY_NETWORK));
-    if attached {
+        .and_then(|networks| networks.get(oxploy_domain::compose::OXPLOY_NETWORK));
+    let has_alias = endpoint
+        .and_then(|endpoint| endpoint.aliases.as_ref())
+        .is_some_and(|aliases| aliases.iter().any(|alias| alias == PANEL_UPSTREAM));
+    if has_alias {
         return Ok(());
     }
     let id = inspect.id.unwrap_or(id);
+    // Already on the network without the alias (the usual compose case:
+    // the panel service joins the shared network itself): reconnecting
+    // is refused, so detach first, then attach under the panel's name.
+    // The proxy's forward-auth and TLS-ask hooks resolve the panel by
+    // that alias alone, so without it they fail every request.
+    if endpoint.is_some() {
+        docker
+            .disconnect_container_from_network(oxploy_domain::compose::OXPLOY_NETWORK, &id, false)
+            .await?;
+    }
     docker
         .connect_container_to_network(
             oxploy_domain::compose::OXPLOY_NETWORK,

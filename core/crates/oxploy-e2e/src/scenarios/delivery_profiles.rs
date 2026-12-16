@@ -76,8 +76,17 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("switching back to direct is stored", (200..300).contains(&back.code()), || {
             back.problem()
         });
-        let served = edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
-        env.eq("the domain keeps serving after the switches", &served.status, &200);
+        let mut served_status = 0u16;
+        for _ in 0..15 {
+            let served =
+                edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
+            served_status = served.status;
+            if served_status == 200 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        env.eq("the domain keeps serving after the switches", &served_status, &200);
 
         env.section("Asset cache: version signal, manual purge, deploy purge");
         let settings = api

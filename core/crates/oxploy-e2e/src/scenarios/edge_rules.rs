@@ -89,22 +89,26 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("The proxy enforces the same decisions");
         let mut blocked = false;
         let mut allowed = false;
+        let mut last_admin = String::new();
+        let mut last_hello = String::new();
         for _ in 0..15 {
             let admin =
                 edge_proxy_request(env, "GET", &app.host(), "/admin", &[], &[], None).await?;
             blocked = admin.status == 403 && admin.body.contains("Nope");
+            last_admin =
+                format!("{} {}", admin.status, admin.body.chars().take(120).collect::<String>());
             let hello =
                 edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
             allowed = hello.status == 200;
+            last_hello =
+                format!("{} {}", hello.status, hello.body.chars().take(120).collect::<String>());
             if blocked && allowed {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        env.is("GET /admin is blocked by the rule", blocked, || {
-            "want a 403 with the rule body".to_owned()
-        });
-        env.is("GET /hello reaches the app", allowed, || "want a 200 from whoami".to_owned());
+        env.is("GET /admin is blocked by the rule", blocked, || last_admin.clone());
+        env.is("GET /hello reaches the app", allowed, || last_hello.clone());
 
         env.section("Country rules evaluate (GeoIP facts)");
         let country_rule = api

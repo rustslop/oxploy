@@ -2816,17 +2816,15 @@ async fn resolve_app_env(
         // group this application belongs to, over its environment and
         // under its own, so a group change reaches the service on its
         // next deploy.
-        if let Ok(Some(member)) =
-            oxploy_infra::db::entities::project_group_member::Entity::find()
-                .filter(
-                    oxploy_infra::db::entities::project_group_member::Column::ApplicationId
-                        .eq(app.application_id.clone()),
-                )
-                .one(db)
-                .await
+        if let Ok(Some(member)) = oxploy_infra::db::entities::project_group_member::Entity::find()
+            .filter(
+                oxploy_infra::db::entities::project_group_member::Column::ApplicationId
+                    .eq(app.application_id.clone()),
+            )
+            .one(db)
+            .await
         {
-            let group_vars =
-                shared_vars(db, env_var::PROJECT_GROUP, &member.group_id).await?;
+            let group_vars = shared_vars(db, env_var::PROJECT_GROUP, &member.group_id).await?;
             environment.extend(group_vars);
         }
         own = env_var::variables(

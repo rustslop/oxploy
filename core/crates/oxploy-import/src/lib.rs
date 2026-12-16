@@ -166,7 +166,9 @@ pub fn db_kind_of_image(image: &str) -> Option<&'static str> {
 }
 
 fn db_password_from_env(env: &[(String, String)]) -> Option<String> {
-    for key in ["POSTGRES_PASSWORD", "MYSQL_ROOT_PASSWORD", "MYSQL_PASSWORD", "MONGO_INITDB_ROOT_PASSWORD"] {
+    for key in
+        ["POSTGRES_PASSWORD", "MYSQL_ROOT_PASSWORD", "MYSQL_PASSWORD", "MONGO_INITDB_ROOT_PASSWORD"]
+    {
         if let Some((_, value)) = env.iter().find(|(name, _)| name == key) {
             if !value.is_empty() {
                 return Some(value.clone());
@@ -198,7 +200,12 @@ fn db_user_from_env(env: &[(String, String)]) -> Option<String> {
     None
 }
 
-fn planned_db(name: &str, kind: &str, image: Option<String>, env: &[(String, String)]) -> PlannedDb {
+fn planned_db(
+    name: &str,
+    kind: &str,
+    image: Option<String>,
+    env: &[(String, String)],
+) -> PlannedDb {
     PlannedDb {
         name: name.to_owned(),
         kind: kind.to_owned(),
@@ -215,10 +222,7 @@ fn planned_db(name: &str, kind: &str, image: Option<String>, env: &[(String, Str
 type Yaml = serde_yaml::Value;
 
 fn y_str(value: &Yaml, key: &str) -> Option<String> {
-    value
-        .get(key)
-        .and_then(Yaml::as_str)
-        .map(str::to_owned)
+    value.get(key).and_then(Yaml::as_str).map(str::to_owned)
 }
 
 fn y_get<'a>(value: &'a Yaml, key: &str) -> Option<&'a Yaml> {
@@ -336,7 +340,13 @@ pub fn docker_compose_plan(content: &str, project_name: &str) -> Result<ImportPl
             .copied()
             .filter(|candidate| service.get(*candidate).is_some())
             .collect();
-        list_unsupported(&mut plan.skipped, &name, &present, COMPOSE_UNSUPPORTED, "the service setting");
+        list_unsupported(
+            &mut plan.skipped,
+            &name,
+            &present,
+            COMPOSE_UNSUPPORTED,
+            "the service setting",
+        );
         if let Some(files) = service.get("env_file") {
             let listed: Vec<String> = match files {
                 Yaml::String(file) => vec![file.clone()],
@@ -406,13 +416,14 @@ pub fn docker_plan(content: &str) -> Result<ImportPlan, String> {
 }
 
 fn docker_inspect_plan(content: &str) -> Result<ImportPlan, String> {
-    let entries: serde_json::Value =
-        serde_json::from_str(content).map_err(|error| format!("not docker inspect output: {error}"))?;
+    let entries: serde_json::Value = serde_json::from_str(content)
+        .map_err(|error| format!("not docker inspect output: {error}"))?;
     let Some(items) = entries.as_array() else {
         return Err("not docker inspect output: it is not an array".to_owned());
     };
     let mut plan = ImportPlan::default();
-    let mut project = PlannedProject { name: "docker-import".to_owned(), ..PlannedProject::default() };
+    let mut project =
+        PlannedProject { name: "docker-import".to_owned(), ..PlannedProject::default() };
     for item in items {
         let name = item
             .get("Name")
@@ -535,10 +546,15 @@ fn kamal_env(
 /// a database. Servers, registries, proxies and builder settings are
 /// listed as skipped.
 pub fn kamal_plan(content: &str) -> Result<ImportPlan, String> {
-    let root: Yaml =
-        serde_yaml::from_str(content).map_err(|error| format!("not a Kamal configuration: {error}"))?;
-    if root.get("service").is_none() && root.get("image").is_none() && root.get("accessories").is_none() {
-        return Err("not a Kamal configuration: it holds no service, image or accessories".to_owned());
+    let root: Yaml = serde_yaml::from_str(content)
+        .map_err(|error| format!("not a Kamal configuration: {error}"))?;
+    if root.get("service").is_none()
+        && root.get("image").is_none()
+        && root.get("accessories").is_none()
+    {
+        return Err(
+            "not a Kamal configuration: it holds no service, image or accessories".to_owned()
+        );
     }
     let service_value = root.get("service");
     let service_name = match service_value {
@@ -548,14 +564,15 @@ pub fn kamal_plan(content: &str) -> Result<ImportPlan, String> {
             .and_then(|image| image.rsplit('/').next().map(str::to_owned))
             .unwrap_or_else(|| "kamal-app".to_owned()),
     };
-    let image = y_str(&root, "image")
-        .or_else(|| service_value.and_then(|value| y_str(value, "image")));
+    let image =
+        y_str(&root, "image").or_else(|| service_value.and_then(|value| y_str(value, "image")));
     let mut plan = ImportPlan::default();
-    let mut project =
-        PlannedProject { name: service_name.clone(), ..PlannedProject::default() };
+    let mut project = PlannedProject { name: service_name.clone(), ..PlannedProject::default() };
     let env = kamal_env(root.get("env"), &service_name, &mut plan.skipped);
     match image.as_deref().and_then(db_kind_of_image).zip(image.clone()) {
-        Some((kind, image)) => project.databases.push(planned_db(&service_name, kind, Some(image), &env)),
+        Some((kind, image)) => {
+            project.databases.push(planned_db(&service_name, kind, Some(image), &env))
+        }
         None => match &image {
             Some(image) => {
                 let mut app = PlannedApp::blank(service_name.clone());
@@ -649,9 +666,7 @@ pub fn kubernetes_plan(content: &str) -> Result<ImportPlan, String> {
     for doc in &docs {
         let kind = y_str(doc, "kind").unwrap_or_default();
         let metadata = doc.get("metadata");
-        let name = metadata
-            .and_then(|m| y_str(m, "name"))
-            .unwrap_or_else(|| "unnamed".to_owned());
+        let name = metadata.and_then(|m| y_str(m, "name")).unwrap_or_else(|| "unnamed".to_owned());
         if let Some(namespace) = metadata.and_then(|m| y_str(m, "namespace")) {
             if project_name == "kubernetes-import" {
                 project_name = namespace;
@@ -679,10 +694,8 @@ pub fn kubernetes_plan(content: &str) -> Result<ImportPlan, String> {
             }
             "Ingress" => {
                 let mut hosts = Vec::new();
-                if let Some(rules) = doc
-                    .get("spec")
-                    .and_then(|spec| spec.get("rules"))
-                    .and_then(Yaml::as_sequence)
+                if let Some(rules) =
+                    doc.get("spec").and_then(|spec| spec.get("rules")).and_then(Yaml::as_sequence)
                 {
                     for rule in rules {
                         let Some(host) = y_str(rule, "host") else {
@@ -701,12 +714,10 @@ pub fn kubernetes_plan(content: &str) -> Result<ImportPlan, String> {
                     }
                 }
                 for (backend, host) in hosts {
-                    ingress_hosts.push((backend, vec![PlannedDomain {
-                        host,
-                        https: true,
-                        path: None,
-                        port: None,
-                    }]));
+                    ingress_hosts.push((
+                        backend,
+                        vec![PlannedDomain { host, https: true, path: None, port: None }],
+                    ));
                 }
             }
             "Deployment" | "StatefulSet" | "DaemonSet" => {
@@ -724,58 +735,59 @@ pub fn kubernetes_plan(content: &str) -> Result<ImportPlan, String> {
     // Workloads are planned after the loop, so an Ingress that follows
     // its Deployment in the bundle still attaches its host.
     for (kind, name, doc) in &workloads {
-            let containers = doc
-                .get("spec")
-                .and_then(|spec| spec.get("template"))
-                .and_then(|tpl| tpl.get("spec"))
-                .and_then(|spec| spec.get("containers"))
-                .and_then(Yaml::as_sequence);
-            let Some(containers) = containers else {
-                continue;
-            };
-            for container in containers {
-                let container_name = y_str(container, "name").unwrap_or_else(|| name.clone());
-                let image = y_str(container, "image");
-                let mut env: Vec<(String, String)> = Vec::new();
-                k8s_env(container, &config_maps, &secrets, &mut env, &mut plan.skipped, &name);
-                for key in ["volumeMounts", "resources"] {
-                    if container.get(key).is_some() {
-                        plan.skipped.push(skip_item(
+        let containers = doc
+            .get("spec")
+            .and_then(|spec| spec.get("template"))
+            .and_then(|tpl| tpl.get("spec"))
+            .and_then(|spec| spec.get("containers"))
+            .and_then(Yaml::as_sequence);
+        let Some(containers) = containers else {
+            continue;
+        };
+        for container in containers {
+            let container_name = y_str(container, "name").unwrap_or_else(|| name.clone());
+            let image = y_str(container, "image");
+            let mut env: Vec<(String, String)> = Vec::new();
+            k8s_env(container, &config_maps, &secrets, &mut env, &mut plan.skipped, &name);
+            for key in ["volumeMounts", "resources"] {
+                if container.get(key).is_some() {
+                    plan.skipped.push(skip_item(
                             format!("{name}/{container_name}/{key}"),
                             format!("the container setting {key} is not carried over by an import; set it after import"),
                         ));
-                    }
-                }
-                let domains: Vec<PlannedDomain> = ingress_hosts
-                    .iter()
-                    .filter(|(backend, _)| {
-                        backend.as_str() == name.as_str() || backend.as_str() == container_name.as_str() || service_names.contains(backend)
-                    })
-                    .flat_map(|(_, domains)| domains.iter().cloned())
-                    .collect();
-                match (image.as_deref().and_then(db_kind_of_image), &image) {
-                    (Some(kind), image) => {
-                        project.databases.push(planned_db(&container_name, kind, image.clone(), &env));
-                    }
-                    (None, Some(image)) => {
-                        let mut app = PlannedApp::blank(container_name);
-                        app.image = Some(image.clone());
-                        app.env = env;
-                        app.domains = domains;
-                        project.applications.push(app);
-                    }
-                    (None, None) => {
-                        plan.skipped.push(skip_item(name.clone(), "the container names no image"));
-                    }
                 }
             }
-            if kind.as_str() == "StatefulSet" {
-                plan.skipped.push(skip_item(
+            let domains: Vec<PlannedDomain> = ingress_hosts
+                .iter()
+                .filter(|(backend, _)| {
+                    backend.as_str() == name.as_str()
+                        || backend.as_str() == container_name.as_str()
+                        || service_names.contains(backend)
+                })
+                .flat_map(|(_, domains)| domains.iter().cloned())
+                .collect();
+            match (image.as_deref().and_then(db_kind_of_image), &image) {
+                (Some(kind), image) => {
+                    project.databases.push(planned_db(&container_name, kind, image.clone(), &env));
+                }
+                (None, Some(image)) => {
+                    let mut app = PlannedApp::blank(container_name);
+                    app.image = Some(image.clone());
+                    app.env = env;
+                    app.domains = domains;
+                    project.applications.push(app);
+                }
+                (None, None) => {
+                    plan.skipped.push(skip_item(name.clone(), "the container names no image"));
+                }
+            }
+        }
+        if kind.as_str() == "StatefulSet" {
+            plan.skipped.push(skip_item(
                     format!("{name}/volumeClaimTemplates"),
                     "StatefulSet volume claims hold data on their hosts and are not migrated by an import",
                 ));
-            }
-        
+        }
     }
     project.name = project_name;
     if !project.applications.is_empty() || !project.databases.is_empty() {
@@ -809,10 +821,7 @@ fn k8s_env(
                         y_str(secret, "key").unwrap_or_default(),
                     )
                 } else if let Some(cm) = source.get("configMapKeyRef") {
-                    (
-                        y_str(cm, "name").unwrap_or_default(),
-                        y_str(cm, "key").unwrap_or_default(),
-                    )
+                    (y_str(cm, "name").unwrap_or_default(), y_str(cm, "key").unwrap_or_default())
                 } else {
                     (String::new(), String::new())
                 };
@@ -889,8 +898,8 @@ fn json_env(value: &serde_json::Value) -> Vec<(String, String)> {
 /// and domains. Persistent data, volumes and build files are listed as
 /// skipped.
 pub fn caprover_plan(content: &str) -> Result<ImportPlan, String> {
-    let root: serde_json::Value =
-        serde_json::from_str(content).map_err(|error| format!("not a CapRover app list: {error}"))?;
+    let root: serde_json::Value = serde_json::from_str(content)
+        .map_err(|error| format!("not a CapRover app list: {error}"))?;
     let data = root.get("data").unwrap_or(&root);
     let apps = data
         .get("appList")
@@ -900,17 +909,15 @@ pub fn caprover_plan(content: &str) -> Result<ImportPlan, String> {
         .or_else(|| data.as_array())
         .ok_or_else(|| "not a CapRover app list: it holds no app list".to_owned())?;
     let mut plan = ImportPlan::default();
-    let mut project = PlannedProject { name: "caprover-import".to_owned(), ..PlannedProject::default() };
+    let mut project =
+        PlannedProject { name: "caprover-import".to_owned(), ..PlannedProject::default() };
     for entry in apps {
         let Some(name) = json_str(entry, &["appName", "name", "app_name"]) else {
             plan.skipped.push(skip_item("caprover", "an app definition names no app"));
             continue;
         };
-        let env = entry
-            .get("envVars")
-            .or_else(|| entry.get("env"))
-            .map(json_env)
-            .unwrap_or_default();
+        let env =
+            entry.get("envVars").or_else(|| entry.get("env")).map(json_env).unwrap_or_default();
         if entry.get("hasPersistentData").and_then(serde_json::Value::as_bool) == Some(true) {
             plan.skipped.push(skip_item(
                 format!("{name}/hasPersistentData"),
@@ -967,7 +974,8 @@ pub fn caprover_plan(content: &str) -> Result<ImportPlan, String> {
                 project.applications.push(app);
             }
             (None, None, None) => {
-                plan.skipped.push(skip_item(name, "the app definition names no image or repository"));
+                plan.skipped
+                    .push(skip_item(name, "the app definition names no image or repository"));
             }
         }
     }
@@ -984,8 +992,8 @@ pub fn portainer_plan(
     stacks_json: &str,
     files: &BTreeMap<String, String>,
 ) -> Result<ImportPlan, String> {
-    let root: serde_json::Value =
-        serde_json::from_str(stacks_json).map_err(|error| format!("not a Portainer stacks list: {error}"))?;
+    let root: serde_json::Value = serde_json::from_str(stacks_json)
+        .map_err(|error| format!("not a Portainer stacks list: {error}"))?;
     let stacks = root
         .get("stacks")
         .or_else(|| root.get("data"))
@@ -1030,8 +1038,15 @@ mod tests {
         let project = &plan.projects[0];
         assert_eq!(project.name, "myapp");
         assert_eq!(project.applications.len(), 1);
-        assert_eq!(project.applications[0].image.as_deref(), Some("registry.example.com/myapp:latest"));
-        assert!(project.applications[0].env.contains(&("RAILS_ENV".to_owned(), "production".to_owned())));
+        assert_eq!(
+            project.applications[0].image.as_deref(),
+            Some("registry.example.com/myapp:latest")
+        );
+        assert!(
+            project.applications[0]
+                .env
+                .contains(&("RAILS_ENV".to_owned(), "production".to_owned()))
+        );
         assert_eq!(project.databases.len(), 1);
         assert_eq!(project.databases[0].kind, "postgres");
         assert_eq!(project.databases[0].database_name.as_deref(), Some("appdb"));

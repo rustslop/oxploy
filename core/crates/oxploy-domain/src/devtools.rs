@@ -45,11 +45,7 @@ impl SqlFamily {
     /// Quote a dotted name (schema and table) for this family.
     #[must_use]
     pub fn quote_qualified(self, parts: &[&str]) -> String {
-        parts
-            .iter()
-            .map(|part| self.quote_identifier(part))
-            .collect::<Vec<_>>()
-            .join(".")
+        parts.iter().map(|part| self.quote_identifier(part)).collect::<Vec<_>>().join(".")
     }
 
     /// A string literal of this family, quotes included.
@@ -243,11 +239,8 @@ pub fn build_row_insert(
         }
     }
     let columns = checked_columns(family, values, "value")?;
-    let literals = values
-        .iter()
-        .map(|(_, value)| row_literal(family, *value))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let literals =
+        values.iter().map(|(_, value)| row_literal(family, *value)).collect::<Vec<_>>().join(", ");
     Ok(format!(
         "INSERT INTO {} ({}) VALUES ({literals})",
         family.quote_qualified(table),
@@ -269,11 +262,7 @@ pub struct PrintedTable {
 }
 
 fn cell(text: &str, null_marker: &str) -> Option<String> {
-    if text == null_marker {
-        None
-    } else {
-        Some(text.to_owned())
-    }
+    if text == null_marker { None } else { Some(text.to_owned()) }
 }
 
 /// Tab-separated output with the header first, as the MySQL client in batch
@@ -421,32 +410,180 @@ pub enum RedisAccess {
 /// The Redis write commands, uppercased. A command in neither list is a
 /// write: the panel fails closed on a name it does not know.
 pub const REDIS_WRITE_COMMANDS: &[&str] = &[
-    "SET", "SETEX", "PSETEX", "SETNX", "MSET", "MSETNX", "GETDEL", "GETEX", "DEL", "UNLINK",
-    "EXPIRE", "PEXPIRE", "EXPIREAT", "PEXPIREAT", "PERSIST", "INCR", "INCRBY", "INCRBYFLOAT",
-    "DECR", "DECRBY", "APPEND", "SETRANGE", "SETBIT", "BITFIELD", "LPUSH", "RPUSH", "LPUSHX",
-    "RPUSHX", "LPOP", "RPOP", "LINSERT", "LREM", "LSET", "LTRIM", "RPOPLPUSH", "LMOVE", "BLMOVE",
-    "SADD", "SREM", "SPOP", "SMOVE", "SINTERSTORE", "SUNIONSTORE", "SDIFFSTORE", "HSET", "HMSET",
-    "HDEL", "HINCRBY", "HINCRBYFLOAT", "HSETNX", "ZADD", "ZREM", "ZINCRBY", "ZREMRANGEBYSCORE",
-    "ZREMRANGEBYLEX", "ZREMRANGEBYRANK", "ZUNIONSTORE", "ZINTERSTORE", "ZDIFFSTORE",
-    "XADD", "XDEL", "XTRIM", "XGROUP", "XSETID", "PFADD", "GEOADD", "FLUSHALL", "FLUSHDB",
-    "SWAPDB", "MOVE", "RENAME", "RENAMENX", "COPY", "RESTORE", "BITOP", "MIGRATE", "BGSAVE",
-    "SAVE", "SHUTDOWN", "CONFIG", "DEBUG", "MODULE", "ACL", "CLIENT", "CLUSTER", "FAILOVER",
-    "REPLICAOF", "SLAVEOF",
+    "SET",
+    "SETEX",
+    "PSETEX",
+    "SETNX",
+    "MSET",
+    "MSETNX",
+    "GETDEL",
+    "GETEX",
+    "DEL",
+    "UNLINK",
+    "EXPIRE",
+    "PEXPIRE",
+    "EXPIREAT",
+    "PEXPIREAT",
+    "PERSIST",
+    "INCR",
+    "INCRBY",
+    "INCRBYFLOAT",
+    "DECR",
+    "DECRBY",
+    "APPEND",
+    "SETRANGE",
+    "SETBIT",
+    "BITFIELD",
+    "LPUSH",
+    "RPUSH",
+    "LPUSHX",
+    "RPUSHX",
+    "LPOP",
+    "RPOP",
+    "LINSERT",
+    "LREM",
+    "LSET",
+    "LTRIM",
+    "RPOPLPUSH",
+    "LMOVE",
+    "BLMOVE",
+    "SADD",
+    "SREM",
+    "SPOP",
+    "SMOVE",
+    "SINTERSTORE",
+    "SUNIONSTORE",
+    "SDIFFSTORE",
+    "HSET",
+    "HMSET",
+    "HDEL",
+    "HINCRBY",
+    "HINCRBYFLOAT",
+    "HSETNX",
+    "ZADD",
+    "ZREM",
+    "ZINCRBY",
+    "ZREMRANGEBYSCORE",
+    "ZREMRANGEBYLEX",
+    "ZREMRANGEBYRANK",
+    "ZUNIONSTORE",
+    "ZINTERSTORE",
+    "ZDIFFSTORE",
+    "XADD",
+    "XDEL",
+    "XTRIM",
+    "XGROUP",
+    "XSETID",
+    "PFADD",
+    "GEOADD",
+    "FLUSHALL",
+    "FLUSHDB",
+    "SWAPDB",
+    "MOVE",
+    "RENAME",
+    "RENAMENX",
+    "COPY",
+    "RESTORE",
+    "BITOP",
+    "MIGRATE",
+    "BGSAVE",
+    "SAVE",
+    "SHUTDOWN",
+    "CONFIG",
+    "DEBUG",
+    "MODULE",
+    "ACL",
+    "CLIENT",
+    "CLUSTER",
+    "FAILOVER",
+    "REPLICAOF",
+    "SLAVEOF",
 ];
 
 /// The Redis read commands, uppercased.
 pub const REDIS_READ_COMMANDS: &[&str] = &[
-    "GET", "MGET", "STRLEN", "GETRANGE", "GETBIT", "TYPE", "TTL", "PTTL", "EXPIRETIME",
-    "PEXPIRETIME", "EXISTS", "SCAN", "HGET", "HMGET", "HGETALL", "HKEYS", "HVALS", "HEXISTS",
-    "HLEN", "HSCAN", "HRANDFIELD", "LRANGE", "LINDEX", "LLEN", "LREAD", "LPOS", "SMEMBERS",
-    "SISMEMBER", "SMISMEMBER", "SCARD", "SSCAN", "SRANDMEMBER", "SINTER", "SUNION", "SDIFF",
-    "ZRANGE", "ZREVRANGE", "ZRANGEBYSCORE", "ZREVRANGEBYSCORE", "ZREVRANGEBYLEX",
-    "ZRANGEBYLEX", "ZSCORE", "ZMSCORE", "ZCARD", "ZCOUNT", "ZLEXCOUNT", "ZRANK", "ZREVRANK",
-    "ZSCAN", "ZRANDMEMBER", "ZINTER", "ZUNION", "ZDIFF", "PING", "ECHO", "INFO", "DBSIZE",
-    "RANDOMKEY", "OBJECT", "MEMORY", "TIME", "COMMAND", "XLEN", "XRANGE", "XREVRANGE", "XREAD",
-    "XINFO", "XPENDING", "PFCOUNT", "BITCOUNT", "BITPOS", "GEOPOS", "GEODIST", "GEOSEARCH",
-    "DUMP", "WAIT", "SLOWLOG", "LATENCY",
-    "AUTH", "SELECT", "HELLO", "QUIT",
+    "GET",
+    "MGET",
+    "STRLEN",
+    "GETRANGE",
+    "GETBIT",
+    "TYPE",
+    "TTL",
+    "PTTL",
+    "EXPIRETIME",
+    "PEXPIRETIME",
+    "EXISTS",
+    "SCAN",
+    "HGET",
+    "HMGET",
+    "HGETALL",
+    "HKEYS",
+    "HVALS",
+    "HEXISTS",
+    "HLEN",
+    "HSCAN",
+    "HRANDFIELD",
+    "LRANGE",
+    "LINDEX",
+    "LLEN",
+    "LREAD",
+    "LPOS",
+    "SMEMBERS",
+    "SISMEMBER",
+    "SMISMEMBER",
+    "SCARD",
+    "SSCAN",
+    "SRANDMEMBER",
+    "SINTER",
+    "SUNION",
+    "SDIFF",
+    "ZRANGE",
+    "ZREVRANGE",
+    "ZRANGEBYSCORE",
+    "ZREVRANGEBYSCORE",
+    "ZREVRANGEBYLEX",
+    "ZRANGEBYLEX",
+    "ZSCORE",
+    "ZMSCORE",
+    "ZCARD",
+    "ZCOUNT",
+    "ZLEXCOUNT",
+    "ZRANK",
+    "ZREVRANK",
+    "ZSCAN",
+    "ZRANDMEMBER",
+    "ZINTER",
+    "ZUNION",
+    "ZDIFF",
+    "PING",
+    "ECHO",
+    "INFO",
+    "DBSIZE",
+    "RANDOMKEY",
+    "OBJECT",
+    "MEMORY",
+    "TIME",
+    "COMMAND",
+    "XLEN",
+    "XRANGE",
+    "XREVRANGE",
+    "XREAD",
+    "XINFO",
+    "XPENDING",
+    "PFCOUNT",
+    "BITCOUNT",
+    "BITPOS",
+    "GEOPOS",
+    "GEODIST",
+    "GEOSEARCH",
+    "DUMP",
+    "WAIT",
+    "SLOWLOG",
+    "LATENCY",
+    "AUTH",
+    "SELECT",
+    "HELLO",
+    "QUIT",
 ];
 
 /// The access a Redis command needs, from its words. An empty command and
@@ -578,9 +715,9 @@ fn validate_name_part(part: &str) -> Result<(), String> {
     if part.contains("..") {
         return Err(format!("package name part {part:?} holds no double dot"));
     }
-    if !chars.all(
-        |ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_' | '.' | '~'),
-    ) {
+    if !chars.all(|ch| {
+        ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '-' | '_' | '.' | '~')
+    }) {
         return Err(format!(
             "package name part {part:?} is lowercase letters, digits, -, _, . or ~"
         ));
@@ -888,7 +1025,10 @@ pub fn summarize_trivy_report(report: &str, cap: usize) -> Result<ScanSummary, S
             summary.total += 1;
             if summary.findings.len() < cap {
                 let text = |field: &str| {
-                    vuln.get(field).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
+                    vuln.get(field)
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned()
                 };
                 summary.findings.push(ScanFinding {
                     id: text("VulnerabilityID"),
@@ -942,9 +1082,7 @@ pub fn validate_plugin_manifest(
         })
         || !name.chars().next().is_some_and(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
     {
-        return Err(format!(
-            "plugin name {name:?} is a lowercase slug of at most 64 characters"
-        ));
+        return Err(format!("plugin name {name:?} is a lowercase slug of at most 64 characters"));
     }
     if !is_valid_version(version) {
         return Err(format!("plugin version {version:?} is not a semantic version"));
@@ -1009,23 +1147,17 @@ mod tests {
             "UPDATE \"public\".\"users\" SET \"name\" = 'O''Brien' WHERE \"id\" = '7'"
         );
         let tick = '\u{60}';
-        let insert = build_row_insert(
-            SqlFamily::Mysql,
-            &["t"],
-            &[("a", Some("x\\y")), ("b", None)],
-        )
-        .unwrap();
+        let insert =
+            build_row_insert(SqlFamily::Mysql, &["t"], &[("a", Some("x\\y")), ("b", None)])
+                .unwrap();
         let expected = format!(
             "INSERT INTO {tick}t{tick} ({tick}a{tick}, {tick}b{tick}) VALUES ('x\\\\y', NULL)"
         );
         assert_eq!(insert, expected);
         assert!(build_row_update(SqlFamily::Postgres, &["t"], &[], &[("a", None)]).is_err());
-        assert!(build_row_insert(
-            SqlFamily::Postgres,
-            &["t; DROP TABLE x"],
-            &[("a", None)]
-        )
-        .is_err());
+        assert!(
+            build_row_insert(SqlFamily::Postgres, &["t; DROP TABLE x"], &[("a", None)]).is_err()
+        );
         assert!(build_row_insert(SqlFamily::Postgres, &["t"], &[("a b", None)]).is_err());
     }
 
@@ -1048,7 +1180,9 @@ mod tests {
         assert!(!mongo_writes("db.users.aggregate([{$match: {note: 'updateOne'}}])"));
         assert!(mongo_writes("db.users.updateOne({_id: 1}, {$set: {x: 2}})"));
         assert!(mongo_writes("db.users.drop()"));
-        let read = |cmd: &str| redis_access(&cmd.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+        let read = |cmd: &str| {
+            redis_access(&cmd.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+        };
         assert_eq!(read("GET a"), RedisAccess::Read);
         assert_eq!(read("SCAN 0 MATCH x*"), RedisAccess::Read);
         assert_eq!(read("SET a 1"), RedisAccess::Write);
@@ -1134,19 +1268,25 @@ mod tests {
 
     #[test]
     fn plugin_manifest_rules() {
-        assert!(validate_plugin_manifest(
-            "hello",
-            "1.0.0",
-            "/usr/bin/example",
-            &["http:proxy".to_owned()],
-            &["/hello".to_owned()],
-        )
-        .is_ok());
+        assert!(
+            validate_plugin_manifest(
+                "hello",
+                "1.0.0",
+                "/usr/bin/example",
+                &["http:proxy".to_owned()],
+                &["/hello".to_owned()],
+            )
+            .is_ok()
+        );
         assert!(validate_plugin_manifest("Hello World", "1.0.0", "/bin/x", &[], &[]).is_err());
-        assert!(validate_plugin_manifest("hello", "1.0.0", "/bin/x", &["root:all".to_owned()], &[])
-            .is_err());
+        assert!(
+            validate_plugin_manifest("hello", "1.0.0", "/bin/x", &["root:all".to_owned()], &[])
+                .is_err()
+        );
         assert!(validate_plugin_manifest("hello", "1.0", "/bin/x", &[], &[]).is_err());
-        assert!(validate_plugin_manifest("hello", "1.0.0", "/bin/x", &[], &["../escape".to_owned()])
-            .is_err());
+        assert!(
+            validate_plugin_manifest("hello", "1.0.0", "/bin/x", &[], &["../escape".to_owned()])
+                .is_err()
+        );
     }
 }

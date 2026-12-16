@@ -41,6 +41,7 @@ import {
 	User,
 	Users,
 	Variable,
+	Wrench,
 	Vault,
 } from "lucide-svelte";
 import type { FeatureMaturity } from "$lib/api/feature-maturity";
@@ -116,6 +117,7 @@ export const navGroups: NavGroup[] = [
 			{ title: "AI", url: "/dashboard/settings/ai", icon: Bot, feature: "ai" },
 			{ title: "Tags", url: "/dashboard/settings/tags", icon: Tag },
 			{ title: "Registry", url: "/dashboard/settings/registry", icon: Package },
+			{ title: "Developer Tools", url: "/dashboard/settings/developer-tools", icon: Wrench },
 			{ title: "S3 Destinations", url: "/dashboard/settings/destinations", icon: Database },
 			{ title: "Deployments", url: "/dashboard/settings/deployments", icon: Gauge, feature: "builds" },
 		],

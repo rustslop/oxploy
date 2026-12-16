@@ -96,6 +96,7 @@
 			import("./lib/pages/settings/GitProviders.svelte"),
 		),
 		"/dashboard/settings/registry": lazy(() => import("./lib/pages/settings/Registry.svelte")),
+		"/dashboard/settings/developer-tools": lazy(() => import("./lib/pages/settings/DeveloperTools.svelte")),
 		"/dashboard/settings/destinations": lazy(() =>
 			import("./lib/pages/settings/Destinations.svelte"),
 		),

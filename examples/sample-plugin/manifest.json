@@ -1,0 +1,7 @@
+{
+  "name": "hello",
+  "version": "1.0.0",
+  "command": "python3 /path/to/examples/sample-plugin/plugin.py",
+  "permissions": ["http:proxy", "log:write"],
+  "routes": ["/hello"]
+}

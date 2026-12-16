@@ -153,7 +153,12 @@ pub mod app_github_deploy;
 pub mod app_github_patch_repo;
 pub mod build_cache_remote;
 pub mod build_resource;
+pub mod db_browser_nosql;
+pub mod db_browser_sql;
 pub mod image_auto_update;
+pub mod image_scan;
+pub mod npm_registry;
+pub mod plugin_sample;
 pub mod preview_deploy_log_path;
 pub mod preview_fork_blocked;
 pub mod preview_fork_head;
@@ -1018,6 +1023,31 @@ pub fn all() -> Vec<Scenario> {
             "proxy_switch_traffic",
             "Traffic analytics follow a switch of proxy, the switch hour counts for both, and the request log follows",
             proxy_switch_traffic::run,
+        ),
+        Scenario::runnable(
+            "db_browser_sql",
+            "PostgreSQL and MySQL browsed and edited from the panel, a runaway query stops at its timeout, a read token cannot write, and every run is logged",
+            db_browser_sql::run,
+        ),
+        Scenario::runnable(
+            "db_browser_nosql",
+            "MongoDB collections and shell and a SCAN-based Redis browser with typed values, commands and a bounded monitor; KEYS never runs",
+            db_browser_nosql::run,
+        ),
+        Scenario::runnable(
+            "npm_registry",
+            "Real npm publishes and installs a scoped package from the panel registry, dist-tags move, the tokenless are refused, and an upstream package proxies",
+            npm_registry::run,
+        ),
+        Scenario::runnable(
+            "image_scan",
+            "A deployed image carries a Trivy report per deployment, an old image reports its CVEs, and a screenshot appears on the deployment",
+            image_scan::run,
+        ),
+        Scenario::runnable(
+            "plugin_sample",
+            "The sample plugin adds a route and a page, a plugin without http:proxy is refused, and killing it leaves the panel healthy",
+            plugin_sample::run,
         ),
         Scenario::two_nodes(
             "traffic_trusted_proxies",

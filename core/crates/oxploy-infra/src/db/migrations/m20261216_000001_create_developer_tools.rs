@@ -178,8 +178,18 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(NpmUpstreamCache::Etag).text())
                     .col(ColumnDef::new(NpmUpstreamCache::Integrity).text())
                     .col(ColumnDef::new(NpmUpstreamCache::Shasum).text())
-                    .col(ColumnDef::new(NpmUpstreamCache::Pinned).boolean().not_null().default(false))
-                    .col(ColumnDef::new(NpmUpstreamCache::TarballSize).big_integer().not_null().default(0))
+                    .col(
+                        ColumnDef::new(NpmUpstreamCache::Pinned)
+                            .boolean()
+                            .not_null()
+                            .default(false),
+                    )
+                    .col(
+                        ColumnDef::new(NpmUpstreamCache::TarballSize)
+                            .big_integer()
+                            .not_null()
+                            .default(0),
+                    )
                     .col(ColumnDef::new(NpmUpstreamCache::LastValidatedAt).timestamp())
                     .col(ColumnDef::new(NpmUpstreamCache::CreatedAt).timestamp().not_null())
                     .col(ColumnDef::new(NpmUpstreamCache::UpdatedAt).timestamp().not_null())
@@ -205,9 +215,24 @@ impl MigrationTrait for Migration {
                     .table(NpmUpstreamConfig::Table)
                     .col(ColumnDef::new(NpmUpstreamConfig::Id).text().not_null().primary_key())
                     .col(ColumnDef::new(NpmUpstreamConfig::UpstreamUrl).text().not_null())
-                    .col(ColumnDef::new(NpmUpstreamConfig::Enabled).boolean().not_null().default(true))
-                    .col(ColumnDef::new(NpmUpstreamConfig::MaxCacheBytes).big_integer().not_null().default(524288000))
-                    .col(ColumnDef::new(NpmUpstreamConfig::PinnedVersions).text().not_null().default("[]"))
+                    .col(
+                        ColumnDef::new(NpmUpstreamConfig::Enabled)
+                            .boolean()
+                            .not_null()
+                            .default(true),
+                    )
+                    .col(
+                        ColumnDef::new(NpmUpstreamConfig::MaxCacheBytes)
+                            .big_integer()
+                            .not_null()
+                            .default(524288000),
+                    )
+                    .col(
+                        ColumnDef::new(NpmUpstreamConfig::PinnedVersions)
+                            .text()
+                            .not_null()
+                            .default("[]"),
+                    )
                     .col(ColumnDef::new(NpmUpstreamConfig::UpdatedAt).timestamp().not_null())
                     .to_owned(),
             )
@@ -595,4 +620,3 @@ enum Plugin {
     CreatedAt,
     UpdatedAt,
 }
-

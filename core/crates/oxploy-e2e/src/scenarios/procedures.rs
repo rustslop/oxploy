@@ -122,19 +122,26 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let mut names: Vec<String> =
             matches.iter().filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
         names.sort();
-        env.eq("the pattern previews only the two matching apps", &names, &vec![
-            "batch-hit-a".to_owned(),
-            "batch-hit-b".to_owned(),
-        ]);
-        env.is("the non-matching app is not in the preview", !names.iter().any(|n| n == "batch-miss-c"), || {
-            format!("{names:?}")
-        });
+        env.is(
+            "the pattern previews only the two matching apps",
+            names == vec!["batch-hit-a".to_owned(), "batch-hit-b".to_owned()],
+            || format!("{names:?}"),
+        );
+        env.is(
+            "the non-matching app is not in the preview",
+            !names.iter().any(|n| n == "batch-miss-c"),
+            || format!("{names:?}"),
+        );
 
         let accepted = api
-            .post("automation/batch/run", json!({ "kind": "application", "pattern": "batch-hit-*" }))
+            .post(
+                "automation/batch/run",
+                json!({ "kind": "application", "pattern": "batch-hit-*" }),
+            )
             .await?;
         let accepted: Value = accepted.decode()?;
-        let batch_run_id = env.need("batch run id", accepted["run_id"].as_str().map(str::to_owned))?;
+        let batch_run_id =
+            env.need("batch run id", accepted["run_id"].as_str().map(str::to_owned))?;
         let done = env
             .wait_for(300, Duration::from_secs(3), || async {
                 let Ok(answer) = api.get(&format!("automation/runs/{batch_run_id}")).await else {

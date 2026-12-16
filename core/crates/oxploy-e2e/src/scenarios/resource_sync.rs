@@ -63,14 +63,21 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await?;
         let copied: Value = copied.decode()?;
         let copied_id = env.need("copied id", copied["id"].as_str().map(str::to_owned))?;
-        env.eq("copied resource is an application", &copied["type"].as_str().unwrap_or(""), &"application");
+        env.eq(
+            "copied resource is an application",
+            &copied["type"].as_str().unwrap_or(""),
+            &"application",
+        );
         let copied_app = api.get_application(&copied_id).await?;
         env.eq("the copy has the new name", &copied_app.name, &"survivor-copy".to_owned());
-        // A copied resource starts with no running state.
+        // A copied resource starts with no running state (a fresh copy is never deployed).
+        let copied_raw = api.get(&format!("applications/{copied_id}")).await?;
+        let copied_raw: Value = copied_raw.decode()?;
+        let status = copied_raw["application_status"].as_str().unwrap_or("");
         env.is(
-            "the copied resource is not running",
-            copied_app.status.as_deref() != Some("running"),
-            || format!("status: {:?}", copied_app.status),
+            "the copied resource has no running deployment",
+            status != "running",
+            || format!("application_status: {status}"),
         );
 
         env.section("Import a TOML document recreates a resource");

@@ -77,7 +77,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .into_iter()
             .flatten()
             .chain(keys["data"].as_array().into_iter().flatten())
-            .any(|k| k["name"].as_str() == Some(&token_name) || k["start"].as_str() == Some(&token_name));
+            .any(|k| {
+                k["name"].as_str() == Some(&token_name) || k["start"].as_str() == Some(&token_name)
+            });
         env.is("the scoped run token was revoked after the run", !still_there, || {
             format!("token {token_name} still present in {keys}")
         });

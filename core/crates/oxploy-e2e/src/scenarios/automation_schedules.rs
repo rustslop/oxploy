@@ -21,12 +21,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .send_with_headers(
                 reqwest::Method::POST,
                 "automation/schedules",
-                Some(json!({
-                    "name": "bad-sched",
-                    "target_type": "procedure",
-                    "target_id": "nope",
-                    "expression": "every day at 25:00"
-                }).to_string()),
+                Some(
+                    json!({
+                        "name": "bad-sched",
+                        "target_type": "procedure",
+                        "target_id": "nope",
+                        "expression": "every day at 25:00"
+                    })
+                    .to_string(),
+                ),
                 Duration::from_secs(30),
                 &[],
             )
@@ -76,11 +79,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .wait_for(150, Duration::from_secs(3), || async {
                 let Ok(answer) = api.get("automation/runs").await else { return false };
                 let runs: Value = answer.decode().unwrap_or_default();
-                runs["data"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|r| r["procedure_id"].as_str() == Some(&procedure["id"].as_str().unwrap_or("")) && r["kind"].as_str() == Some("procedure"))
+                runs["data"].as_array().into_iter().flatten().any(|r| {
+                    r["procedure_id"].as_str() == Some(procedure_id.as_str())
+                        && r["kind"].as_str() == Some("procedure")
+                })
             })
             .await;
         env.is("the plain-English schedule fired a procedure run", fired, || {

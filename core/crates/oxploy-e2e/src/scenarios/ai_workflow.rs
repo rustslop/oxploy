@@ -193,7 +193,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         let envelope = "{}\n{\"type\":\"event\"}\n{\"event_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"level\":\"error\",\"platform\":\"python\",\"culprit\":\"main.py\",\"message\":{\"formatted\":\"boom\"},\"exception\":{\"values\":[{\"type\":\"ValueError\",\"value\":\"boom\"}]}}\n".to_string();
         let ingest_url =
-            format!("{}/ingest/{sid}/envelope?key={ingest_key}", env.url().trim_end_matches('/'));
+            format!("{api_base}ingest/{sid}/envelope?key={ingest_key}", api_base = env.api_base());
         let ingest = reqwest::Client::new()
             .post(&ingest_url)
             .header("content-type", "application/x-sentry-envelope")

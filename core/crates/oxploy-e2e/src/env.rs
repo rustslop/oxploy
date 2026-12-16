@@ -2175,6 +2175,11 @@ impl Env {
             // A browser spec fake SMTP speaks plain (no STARTTLS): the panel is
             // opted in for the harness, as a deployment with a private relay would.
             ("OXPLOY_SMTP_ALLOW_PLAIN".to_owned(), "1".to_owned()),
+            // The panel's own API, so scripted actions (P20.S02) can call back
+            // into it. The e2e panel listens on loopback; host-network action
+            // containers share that loopback, and the runner rewrites a
+            // host.docker.internal URL to 127.0.0.1 for host mode.
+            ("OXPLOY_API_URL".to_owned(), format!("http://127.0.0.1:{}", self.api_port)),
         ];
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));

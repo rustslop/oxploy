@@ -223,6 +223,7 @@ uuid = { version = "1", features = ["v4"] }
 # Crypto helpers (HMAC-SHA256 for JWT signing)
 hmac = "0.12"
 sha2 = "0.10"
+sha1 = "0.10"
 
 # Dev / Test
 rstest = "0.24"

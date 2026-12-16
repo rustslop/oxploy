@@ -31,9 +31,12 @@ pub mod compose_policy;
 pub mod custom_role;
 pub mod database;
 pub mod database_admin;
+pub mod db_browser;
+pub mod db_nosql;
 pub mod dependencies;
 pub mod deployment;
 pub mod destination;
+pub mod devtools;
 pub mod dns_provider;
 pub mod docker;
 pub mod docker_image;
@@ -62,16 +65,19 @@ pub mod mount;
 pub mod network;
 pub mod notification;
 pub mod notification_alerts;
+pub mod npm_registry;
 pub mod oauth_settings;
 pub mod organization;
 pub mod overview;
 pub mod panel_domain;
 pub mod passkey;
 pub mod patch;
+pub mod plugins;
 pub mod port;
 pub mod preset;
 pub mod preview_deployment;
 pub mod project;
+pub mod project_groups;
 pub mod prometheus;
 pub mod proxy_discovery;
 pub mod proxy_ops;
@@ -1593,6 +1599,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // Importers (P18.S06): preview reads the source; import creates here and never writes there.
         .route("/imports/preview", post(import_source::preview))
         .route("/imports", post(import_source::import))
+        .merge(npm_registry::management_routes())
+        .merge(devtools::routes())
+        .merge(project_groups::routes())
+        .merge(plugins::management_routes())
         // Emergency export (BAK-024): a password-protected zip streamed as the response
         .route("/export/{kind}/{id}", post(export::export_resource))
         // Patches

@@ -131,6 +131,8 @@ pub(crate) fn build_app(state: state::AppState, with_mcp: bool) -> axum::Router 
         router
     };
     router
+        .merge(routers::npm_registry::routes(state.clone()))
+        .merge(routers::plugins::proxy_routes(state.clone()))
         .merge(ws)
         .fallback(move |req| serve_admin_spa(req, admin_dir.clone()))
         // Counts each request for `GET /metrics` (OBS-013). Of the layers

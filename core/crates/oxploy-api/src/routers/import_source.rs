@@ -1,4 +1,7 @@
-//! Importers for Dokploy and Coolify instances (P18.S06, REL-007/REL-008).
+//! Importers for Dokploy and Coolify instances (P18.S06, REL-007/REL-008),
+//! and the P22.S05 sources: CapRover and Portainer read through their
+//! APIs, Kamal, Kubernetes and plain Docker planned from pasted content
+//! by the oxploy-import planners.
 //!
 //! The source field sets follow the models captured in Temps' importers
 //! (`temps-import-dokploy`, `temps-import-coolify`: MIT OR Apache-2.0,
@@ -37,6 +40,10 @@ pub struct ImportSourceRequest {
     /// Create, then deploy, the imported resources.
     #[serde(default)]
     pub deploy: bool,
+    /// The pasted manifest or configuration for a file-based source
+    /// (kamal, kubernetes, docker). Never stored.
+    #[serde(default)]
+    pub content: Option<String>,
 }
 
 /// One thing the import could not carry over, and why.
@@ -99,6 +106,7 @@ struct SourceApp {
     source: AppSource,
     env: Vec<(String, String)>,
     domains: Vec<SourceDomain>,
+    build_path: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -180,7 +188,7 @@ impl SourceClient {
         Ok(Self { http, base, token, api_key })
     }
 
-    async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
+    async fn get_text(&self, path: &str) -> Result<String, ApiError> {
         let url = format!("{}{path}", self.base);
         let mut request = self.http.get(&url).header("Accept", "application/json");
         request = if self.api_key {
@@ -199,6 +207,11 @@ impl SourceClient {
         if status != 200 {
             return Err(ApiError::Upstream(format!("the source answered {status} for GET {path}")));
         }
+        Ok(body)
+    }
+
+    async fn get<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, ApiError> {
+        let body = self.get_text(path).await?;
         serde_json::from_str(&body).map_err(|error| {
             ApiError::Upstream(format!(
                 "the source answer for GET {path} was not the expected shape: {error}"
@@ -430,6 +443,7 @@ async fn legacy_snapshot(client: &SourceClient) -> Result<Snapshot, ApiError> {
                     source,
                     env: parse_env_block(app.env.as_deref()),
                     domains,
+                    build_path: None,
                 });
             }
             for (kind, entries) in [
@@ -660,6 +674,7 @@ async fn coolify_snapshot(client: &SourceClient) -> Result<Snapshot, ApiError> {
                     source: AppSource::DockerImage(format!("{image_name}:{tag}")),
                     env: coolify_envs(client, app).await,
                     domains: coolify_domains(app),
+                    build_path: None,
                 });
                 continue;
             }
@@ -673,6 +688,7 @@ async fn coolify_snapshot(client: &SourceClient) -> Result<Snapshot, ApiError> {
                     },
                     env: coolify_envs(client, app).await,
                     domains: coolify_domains(app),
+                    build_path: None,
                 }),
                 _ => snapshot
                     .skipped
@@ -727,20 +743,167 @@ async fn coolify_envs(client: &SourceClient, app: &CApplication) -> Vec<(String,
         .collect()
 }
 
+/// Turn one oxploy-import plan (P22.S05) into the snapshot the import
+/// executes, listing every setting the plan could not carry.
+fn snapshot_from_plan(plan: oxploy_import::ImportPlan) -> Snapshot {
+    let mut snapshot = Snapshot {
+        projects: Vec::new(),
+        skipped: plan
+            .skipped
+            .into_iter()
+            .map(|item| Skipped { path: item.path, reason: item.reason })
+            .collect(),
+    };
+    for project in plan.projects {
+        let mut imported = SourceProject {
+            source_name: project.name.clone(),
+            applications: Vec::new(),
+            databases: Vec::new(),
+        };
+        for app in project.applications {
+            let source = if let Some(image) = &app.image {
+                AppSource::DockerImage(image.clone())
+            } else if let Some(url) = &app.git_url {
+                AppSource::Git { url: url.clone(), branch: app.branch.clone(), build_type: None }
+            } else {
+                snapshot.skipped.push(skip(
+                    format!("{}/{}", project.name, app.name),
+                    "the planned application has neither an image nor a repository",
+                ));
+                continue;
+            };
+            imported.applications.push(SourceApp {
+                source_name: app.name.clone(),
+                source,
+                env: app.env.clone(),
+                domains: app
+                    .domains
+                    .iter()
+                    .map(|domain| SourceDomain {
+                        host: domain.host.clone(),
+                        https: domain.https,
+                        path: domain.path.clone(),
+                        port: domain.port,
+                    })
+                    .collect(),
+                build_path: app.build_path.clone(),
+            });
+        }
+        for db in project.databases {
+            match DbKind::from_slug(&db.kind) {
+                Some(kind) => imported.databases.push(SourceDb {
+                    source_name: db.name.clone(),
+                    kind,
+                    app_name: if db.app_name.is_empty() {
+                        slugify(&db.name)
+                    } else {
+                        db.app_name.clone()
+                    },
+                    database_name: db.database_name.clone(),
+                    database_user: db.database_user.clone(),
+                    password: db.password.clone(),
+                    image: db.image.clone(),
+                }),
+                None => snapshot.skipped.push(skip(
+                    format!("{}/{}", project.name, db.name),
+                    format!("database kind {} is not imported", db.kind),
+                )),
+            }
+        }
+        snapshot.projects.push(imported);
+    }
+    snapshot
+}
+
 async fn fetch_snapshot(body: &ImportSourceRequest) -> Result<Snapshot, ApiError> {
+    // File-based sources (P22.S05): the caller pastes the configuration;
+    // nothing is fetched, and no credential is needed or sent anywhere.
+    if matches!(body.source_type.as_str(), "kamal" | "kubernetes" | "docker") {
+        let content =
+            body.content.as_deref().map(str::trim).filter(|text| !text.is_empty()).ok_or_else(
+                || ApiError::BadRequest("content is required for this source".to_string()),
+            )?;
+        if content.len() > 5 * 1024 * 1024 {
+            return Err(ApiError::BadRequest("content is at most 5 MiB".to_string()));
+        }
+        let plan = match body.source_type.as_str() {
+            "kamal" => oxploy_import::kamal_plan(content),
+            "kubernetes" => oxploy_import::kubernetes_plan(content),
+            _ => oxploy_import::docker_plan(content),
+        }
+        .map_err(ApiError::BadRequest)?;
+        return Ok(snapshot_from_plan(plan));
+    }
     let base = source_base(&body.base_url)?;
     if body.token.trim().is_empty() {
         return Err(ApiError::BadRequest("token must not be empty".to_string()));
     }
-    let api_key = match body.source_type.as_str() {
-        "legacy" => true,
-        "coolify" => false,
-        _ => {
-            return Err(ApiError::BadRequest("source_type must be legacy or coolify".to_string()));
+    match body.source_type.as_str() {
+        "legacy" => {
+            let client = SourceClient::new(base, body.token.clone(), true)?;
+            legacy_snapshot(&client).await
         }
-    };
-    let client = SourceClient::new(base, body.token.clone(), api_key)?;
-    if api_key { legacy_snapshot(&client).await } else { coolify_snapshot(&client).await }
+        "coolify" => {
+            let client = SourceClient::new(base, body.token.clone(), false)?;
+            coolify_snapshot(&client).await
+        }
+        "caprover" => {
+            let client = SourceClient::new(base, body.token.clone(), false)?;
+            let text = client.get_text("/api/v2/user/apps").await?;
+            let plan = oxploy_import::caprover_plan(&text).map_err(ApiError::BadRequest)?;
+            Ok(snapshot_from_plan(plan))
+        }
+        "portainer" => {
+            let client = SourceClient::new(base, body.token.clone(), true)?;
+            let stacks_text = client.get_text("/api/stacks").await?;
+            let stacks: serde_json::Value =
+                serde_json::from_str(&stacks_text).map_err(|error| {
+                    ApiError::Upstream(format!(
+                        "the Portainer stacks answer was unreadable: {error}"
+                    ))
+                })?;
+            let mut files: std::collections::BTreeMap<String, String> =
+                std::collections::BTreeMap::new();
+            if let Some(items) = stacks.as_array() {
+                for stack in items {
+                    let id = stack.get("Id").or_else(|| stack.get("id"));
+                    let Some(id) = id.and_then(|value| {
+                        value
+                            .as_i64()
+                            .map(|n| n.to_string())
+                            .or_else(|| value.as_str().map(str::to_owned))
+                    }) else {
+                        continue;
+                    };
+                    let name = stack
+                        .get("Name")
+                        .or_else(|| stack.get("name"))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    if let Ok(file_text) = client.get_text(&format!("/api/stacks/{id}/file")).await
+                    {
+                        if let Ok(file) = serde_json::from_str::<serde_json::Value>(&file_text) {
+                            if let Some(content) =
+                                file.get("content").and_then(serde_json::Value::as_str)
+                            {
+                                files.insert(name, content.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            let plan = oxploy_import::portainer_plan(&stacks_text, &files)
+                .map_err(ApiError::BadRequest)?;
+            Ok(snapshot_from_plan(plan))
+        }
+        other => Err(ApiError::BadRequest(format!(
+            "source_type {other:?} is not legacy, coolify, caprover, portainer, kamal, kubernetes or docker"
+        ))),
+    }
 }
 
 // ---------------------------------------------------------------- preview
@@ -972,7 +1135,7 @@ async fn create_app(
             serde_json::from_value(serde_json::json!({
                 "custom_git_url": url,
                 "custom_git_branch": branch,
-                "custom_git_build_path": "/",
+                "custom_git_build_path": app.build_path.as_deref().unwrap_or("/"),
             }))
             .map_err(|error| {
                 ApiError::Internal(format!("building the git source request: {error}"))
@@ -1245,4 +1408,85 @@ pub async fn import(
         }
     }
     Ok(Json(response))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(source_type: &str, content: Option<&str>) -> ImportSourceRequest {
+        ImportSourceRequest {
+            source_type: source_type.to_owned(),
+            base_url: String::new(),
+            token: String::new(),
+            deploy: false,
+            content: content.map(str::to_owned),
+        }
+    }
+
+    #[tokio::test]
+    async fn importers_kamal_snapshot_from_pasted_content() {
+        let kamal = "service: myapp
+image: example/myapp:1
+env:
+  clear:
+    - MODE=prod
+  secret:
+    - SECRET_KEY_BASE
+accessories:
+  - label: db
+    image: postgres:16
+";
+        let snapshot = fetch_snapshot(&request("kamal", Some(kamal))).await.unwrap();
+        assert_eq!(snapshot.projects.len(), 1);
+        assert_eq!(snapshot.projects[0].applications.len(), 1);
+        assert_eq!(snapshot.projects[0].databases.len(), 1);
+        assert!(snapshot.skipped.iter().any(|item| item.path.contains("SECRET_KEY_BASE")));
+    }
+
+    #[tokio::test]
+    async fn importers_kubernetes_snapshot_resolves_env() {
+        let manifest = "apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cfg
+data:
+  MODE: prod
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+        - name: web
+          image: example/web:1
+          envFrom:
+            - configMapRef:
+                name: cfg
+";
+        let snapshot = fetch_snapshot(&request("kubernetes", Some(manifest))).await.unwrap();
+        let app = &snapshot.projects[0].applications[0];
+        assert!(app.env.contains(&("MODE".to_owned(), "prod".to_owned())));
+    }
+
+    #[tokio::test]
+    async fn importers_docker_snapshot_lists_unsupported() {
+        let compose = "services:
+  web:
+    image: nginx:1
+    build:
+      context: .
+";
+        let snapshot = fetch_snapshot(&request("docker", Some(compose))).await.unwrap();
+        assert_eq!(snapshot.projects[0].applications.len(), 1);
+        assert!(snapshot.skipped.iter().any(|item| item.path == "web/build"));
+    }
+
+    #[tokio::test]
+    async fn importers_file_source_without_content_is_refused() {
+        assert!(fetch_snapshot(&request("kamal", None)).await.is_err());
+    }
 }

@@ -22,7 +22,7 @@ async fn create(
     for c in columns {
         t.col(c);
     }
-    manager.create_table(t.to_owned()).await
+    manager.create_table(t).await
 }
 
 fn col(name: &str) -> ColumnDef {

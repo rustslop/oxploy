@@ -86,7 +86,7 @@ pub struct SettingsView {
 
 impl Default for SettingsView {
     fn default() -> Self {
-        SettingsView {
+        Self {
             fail_open: true,
             attack_mode_enabled: false,
             attack_difficulty: i32::from(shield::DEFAULT_DIFFICULTY),
@@ -135,10 +135,9 @@ fn gate_view(row: &access_gate::Model) -> GateView {
 }
 
 fn string_list(value: &serde_json::Value) -> Vec<String> {
-    value
-        .as_array()
-        .map(|items| items.iter().filter_map(|item| item.as_str().map(ToOwned::to_owned)).collect())
-        .unwrap_or_default()
+    value.as_array().map_or_default(|items| {
+        items.iter().filter_map(|item| item.as_str().map(ToOwned::to_owned)).collect()
+    })
 }
 
 /// Everything the hook needs for one host, loaded from the rows.
@@ -211,11 +210,11 @@ fn block_outcome(status: u16, body: String, decision: &str, hits: Vec<HitRecord>
     }
 }
 
-/// The pure decision: signatures, then rules, then the gate, then
-/// attack mode. `clearance` says the visitor holds a live shield
-/// clearance for this project; `gate_entry_url` is where an anonymous
-/// visitor is sent to sign in; `challenge` is the page to serve when a
-/// challenge is needed.
+/// The pure decision: signatures, rules, gate, then attack mode.
+///
+/// `clearance` says the visitor holds a live shield clearance for this
+/// project; `gate_entry_url` is where an anonymous visitor is sent to
+/// sign in; `challenge` is the page to serve when a challenge is needed.
 pub fn decide_edge(
     loaded: &LoadedEdge,
     req: &RequestView,
@@ -259,7 +258,6 @@ pub fn decide_edge(
         });
     }
     match &evaluation.decision {
-        Decision::Allow => {}
         Decision::Block { status, body } => {
             return block_outcome(*status, body.clone(), "block", hits);
         }
@@ -311,7 +309,7 @@ pub fn decide_edge(
                 };
             }
         }
-        Decision::Challenge => {}
+        Decision::Allow | Decision::Challenge => {}
     }
     // 3. The access gate.
     if loaded.gate.is_some() {
@@ -355,24 +353,25 @@ pub fn decide_edge(
         }
     }
     // 4. Attack mode.
-    if loaded.settings.attack_mode_enabled && !clearance {
-        if let Some(page) = challenge {
-            hits.push(HitRecord {
-                kind: "challenge".to_owned(),
-                name: "attack_mode".to_owned(),
-                decision: "issued".to_owned(),
-            });
-            return EdgeOutcome {
-                status: 401,
-                headers: vec![
-                    ("X-Oxploy-Edge-Decision".to_owned(), "challenge".to_owned()),
-                    ("Content-Type".to_owned(), "text/html; charset=utf-8".to_owned()),
-                ],
-                body: page.html.clone(),
-                decision: "challenge".to_owned(),
-                hits,
-            };
-        }
+    if loaded.settings.attack_mode_enabled
+        && !clearance
+        && let Some(page) = challenge
+    {
+        hits.push(HitRecord {
+            kind: "challenge".to_owned(),
+            name: "attack_mode".to_owned(),
+            decision: "issued".to_owned(),
+        });
+        return EdgeOutcome {
+            status: 401,
+            headers: vec![
+                ("X-Oxploy-Edge-Decision".to_owned(), "challenge".to_owned()),
+                ("Content-Type".to_owned(), "text/html; charset=utf-8".to_owned()),
+            ],
+            body: page.html.clone(),
+            decision: "challenge".to_owned(),
+            hits,
+        };
     }
     let mut headers = vec![("X-Oxploy-Edge-Decision".to_owned(), "allow".to_owned())];
     if loaded.settings.cache_enabled && is_static_asset(&req.path) {
@@ -554,8 +553,7 @@ async fn load_rules(
         .iter()
         .filter_map(rule_definition)
         .filter(|rule| match (environment_id, &rule.environment_id) {
-            (_, None) => true,
-            (None, Some(_)) => true,
+            (_, None) | (None, Some(_)) => true,
             (Some(expected), Some(env)) => expected == env,
         })
         .collect())
@@ -697,9 +695,12 @@ fn percent_encode(text: &str) -> String {
     for byte in text.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char)
+                out.push(byte as char);
             }
-            _ => out.push_str(&format!("%{byte:02X}")),
+            _ => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "%{byte:02X}");
+            }
         }
     }
     out
@@ -791,15 +792,18 @@ pub async fn session_gate_user(
         .await
         .ok()?;
     let group_ids: Vec<String> = members.into_iter().map(|member| member.group_id).collect();
-    let mut groups = Vec::new();
-    if !group_ids.is_empty() {
-        let rows = user_group::Entity::find()
+    let groups = if group_ids.is_empty() {
+        Vec::new()
+    } else {
+        match user_group::Entity::find()
             .filter(user_group::Column::Id.is_in(group_ids))
             .all(db)
             .await
-            .ok()?;
-        groups = rows.into_iter().map(|group| group.name).collect();
-    }
+        {
+            Ok(rows) => rows.into_iter().map(|group| group.name).collect(),
+            Err(_) => Vec::new(),
+        }
+    };
     Some(GateUser { email: user.email, groups })
 }
 
@@ -984,10 +988,11 @@ fn allow_response() -> Response {
 // The forward-auth hook (public)
 // ---------------------------------------------------------------------------
 
-/// Any method on `/edge/forward-auth`: the proxies' forward-auth hook
-/// (P25.S01, O-8). Traefik and Caddy send the original request's
-/// headers plus `X-Forwarded-Host/Method/Uri/Proto`; the panel decides
-/// and answers for the proxy.
+/// Any method on `/edge/forward-auth`: the proxies' hook (P25.S01).
+///
+/// Traefik and Caddy send the original request's headers plus
+/// `X-Forwarded-Host/Method/Uri/Proto`; the panel decides and answers
+/// for the proxy.
 #[instrument(skip_all)]
 pub async fn forward_auth(
     State(state): State<AppState>,
@@ -1013,10 +1018,10 @@ pub async fn forward_auth(
     };
     let method_str =
         header_str(&headers, "x-forwarded-method").unwrap_or(method.as_str()).to_owned();
-    let uri_str =
-        header_str(&headers, "x-forwarded-uri").map(ToOwned::to_owned).unwrap_or_else(|| {
-            uri.path_and_query().map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned())
-        });
+    let uri_str = header_str(&headers, "x-forwarded-uri").map_or_else(
+        || uri.path_and_query().map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned()),
+        ToOwned::to_owned,
+    );
     let cookies = parse_cookies(header_str(&headers, "cookie").unwrap_or_default());
     let mut req = RequestView::from_parts(
         &host,
@@ -1027,10 +1032,10 @@ pub async fn forward_auth(
         cookies.clone(),
         client_ip_of(&headers),
     );
-    if let Some(geoip_path) = &settings.geoip_path {
-        if let Some(ip) = req.client_ip {
-            req.geo = geo_table_for(geoip_path).lookup(ip);
-        }
+    if let Some(geoip_path) = &settings.geoip_path
+        && let Some(ip) = req.client_ip
+    {
+        req.geo = geo_table_for(geoip_path).lookup(ip);
     }
     let loaded = match load_edge(&state.db, &resolved).await {
         Ok(loaded) => loaded,
@@ -1288,7 +1293,7 @@ pub async fn gate_return(
     }
     let key = shield_key(&state);
     let token = handoff_token(&key, app_id, &user, shield::unix_now());
-    let proto = rd.split_once("://").map(|(scheme, _)| scheme).unwrap_or("https");
+    let proto = rd.split_once("://").map_or("https", |(scheme, _)| scheme);
     Redirect::to(&format!(
         "{proto}://{host}{ENTRY_PREFIX}/api/v1/edge/gate-handoff?token={token}&rd={}",
         percent_encode(&rd)
@@ -1341,10 +1346,11 @@ pub struct SignOutQuery {
     pub rd: Option<String>,
 }
 
-/// Sign out of the gated app on this origin (P25.S03): clear the gate
-/// and clearance cookies. For a Cloudflare Access gate the team logout
-/// URL (from the gate's sign-out endpoint) also ends the Cloudflare
-/// session for every gated app on the team domain.
+/// Sign out of the gated app on this origin (P25.S03).
+///
+/// Clears the gate and clearance cookies. For a Cloudflare Access gate
+/// the team logout URL (from the gate's sign-out endpoint) also ends
+/// the Cloudflare session for every gated app on the team domain.
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -1611,8 +1617,8 @@ pub struct RuleRequest {
     pub name: String,
     /// The environment the rule applies to; `null`/absent for every
     /// environment of the project.
-    #[serde(default, deserialize_with = "double_option")]
-    pub environment_id: Option<Option<String>>,
+    #[serde(default)]
+    pub environment_id: Option<String>,
     /// Whether the rule runs.
     #[serde(default)]
     pub enabled: Option<bool>,
@@ -1628,13 +1634,6 @@ pub struct RuleRequest {
     /// Evaluation order (lower first); appended at the end when absent.
     #[serde(default)]
     pub position: Option<i32>,
-}
-
-fn double_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<Option<String>>::deserialize(deserializer)
 }
 
 fn parse_mode(mode: Option<&str>) -> Result<Mode, ApiError> {
@@ -1719,13 +1718,13 @@ pub async fn create_rule(
     let row = edge_rule::ActiveModel {
         edge_rule_id: Set(ulid::Ulid::new().to_string()),
         project_id: Set(id.clone()),
-        environment_id: Set(body.environment_id.flatten()),
+        environment_id: Set(body.environment_id.clone()),
         name: Set(body.name.trim().to_owned()),
         enabled: Set(body.enabled.unwrap_or(true)),
         mode: Set(mode.as_str().to_owned()),
         expression: Set(serde_json::to_value(&expression).unwrap_or_default()),
         action: Set(serde_json::to_value(&action).unwrap_or_default()),
-        position: Set(body.position.unwrap_or(i32::try_from(count).unwrap_or(i32::MAX))),
+        position: Set(body.position.unwrap_or_else(|| i32::try_from(count).unwrap_or(i32::MAX))),
         created_at: Set(stamp.clone()),
         updated_at: Set(stamp),
     }
@@ -1799,7 +1798,7 @@ pub async fn update_rule(
     let mut active: edge_rule::ActiveModel = existing.into();
     active.name = Set(body.name.trim().to_owned());
     if let Some(environment_id) = &body.environment_id {
-        active.environment_id = Set(environment_id.clone());
+        active.environment_id = Set(Some(environment_id.clone()));
     }
     if let Some(enabled) = body.enabled {
         active.enabled = Set(enabled);
@@ -1918,8 +1917,8 @@ fn sample_view(sample: &SampleRequest) -> RequestView {
         asn: sample.asn.clone(),
         hosting: sample.hosting_provider.unwrap_or(false),
     };
-    view.ja4 = sample.ja4.clone();
-    view.bot_class = sample.bot_class.clone();
+    view.ja4.clone_from(&sample.ja4);
+    view.bot_class.clone_from(&sample.bot_class);
     view
 }
 

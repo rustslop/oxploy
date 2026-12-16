@@ -50,8 +50,9 @@ pub struct GateResponse {
 fn string_list(value: &serde_json::Value) -> Vec<String> {
     value
         .as_array()
-        .map(|items| items.iter().filter_map(|item| item.as_str().map(ToOwned::to_owned)).collect())
-        .unwrap_or_default()
+        .map_or_default(|items| {
+            items.iter().filter_map(|item| item.as_str().map(ToOwned::to_owned)).collect()
+        })
 }
 
 fn gate_response(application_id: &str, row: Option<&access_gate::Model>) -> GateResponse {
@@ -325,10 +326,11 @@ pub struct SignOutResponse {
     pub panel_sign_out_url: String,
 }
 
-/// `POST /applications/{id}/access-gate/sign-out`: the sign-out URLs
-/// for the gate (P25.S03: sign-out across gated apps — for Cloudflare
-/// Access the team logout ends every app's session at once; for the
-/// panel gate the entry on the app host clears its cookies).
+/// `POST /applications/{id}/access-gate/sign-out`: the sign-out URLs.
+///
+/// Sign-out across gated apps (P25.S03): for Cloudflare Access the
+/// team logout ends every app's session at once; for the panel gate
+/// the entry on the app host clears its cookies.
 #[instrument(skip_all, fields(application_id = %id))]
 #[utoipa::path(
     post,

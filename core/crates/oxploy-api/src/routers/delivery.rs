@@ -1,7 +1,8 @@
-//! Delivery profiles (P25.S04, EDG-007/EDG-008): how a domain's traffic
-//! reaches its app — directly, through the server's Cloudflare Tunnel,
-//! or through another ingress connector — with a check that says
-//! whether the choice works.
+//! Delivery profiles (P25.S04, EDG-007/EDG-008).
+//!
+//! How a domain's traffic reaches its app — directly, through the
+//! server's Cloudflare Tunnel, or through another ingress connector —
+//! with a check that says whether the choice works.
 //!
 //! The profile is stored on the domain row. Switching between `direct`
 //! and `tunnel` never touches the proxy routes (the tunnel carries the

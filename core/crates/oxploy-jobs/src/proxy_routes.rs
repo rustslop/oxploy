@@ -13,8 +13,8 @@ use oxploy_domain::RuntimeTarget;
 use oxploy_domain::constants::DEFAULT_WILDCARD_DOMAIN;
 use oxploy_infra::db::entities::enums::CertificateType;
 use oxploy_infra::db::entities::{
-    application, domain, forward_auth_settings, network, redirect, security, server,
-    server_traffic, web_server_settings,
+    access_gate, application, domain, edge_rule, edge_settings, forward_auth_settings, network,
+    redirect, security, server, server_traffic, web_server_settings,
 };
 use oxploy_infra::db::services::core::find_application_by_id;
 use oxploy_infra::db::services::core::find_web_server_settings;
@@ -27,7 +27,7 @@ use oxploy_proxy::{
     ProxyWwwRedirect, ReverseProxy,
 };
 use oxploy_traefik::TraefikProxy;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter};
 use tracing::{instrument, warn};
 
 /// What went wrong while writing or reloading an application's routes.
@@ -198,6 +198,7 @@ pub fn routes_from_rows(
                 custom_cert_resolver: d.custom_cert_resolver.clone(),
                 extra_middlewares: parse_middleware_names(d.middlewares.as_ref()),
                 forward_auth: d.forward_auth_enabled,
+                edge_forward_auth: false,
                 primary: d.is_primary,
             })
             .collect(),
@@ -225,6 +226,7 @@ pub fn routes_from_rows(
             .collect(),
         options: options.clone(),
         forward_auth: None,
+        edge_forward_auth: None,
         access_log: false,
     }
 }
@@ -260,6 +262,70 @@ pub async fn forward_auth_service(
         );
         service
     }))
+}
+
+/// The panel edge endpoint a route asks (P25.S01, O-8).
+///
+/// When the application's project has edge configuration: an enabled
+/// rule, edge settings with attack mode, signatures or the asset cache
+/// on, or an enabled access gate on the application. `None` when it has
+/// none, and the routes carry no edge hook.
+///
+/// The sign-in (entry) URL is the public panel URL
+/// (`OXPLOY_PUBLIC_URL`) plus the entry path, when one is configured;
+/// without one Caddy serves the entry on the application's own host
+/// (see the Caddy renderer) and Traefik answers carry the page.
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] when the rows cannot be read.
+pub async fn edge_forward_auth_service(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> Result<Option<ProxyForwardAuth>, ProxyError> {
+    let load = |e: sea_orm::DbErr| ProxyError::InvalidConfig(format!("edge configuration: {e}"));
+    let Some(app) = find_application_by_id(db, application_id).await.map_err(load)? else {
+        return Ok(None);
+    };
+    let project_id =
+        oxploy_infra::db::entities::environment::Entity::find_by_id(app.environment_id.clone())
+            .one(db)
+            .await
+            .map_err(load)?
+            .map(|env| env.project_id);
+    let Some(project_id) = project_id else { return Ok(None) };
+    let has_rules = edge_rule::Entity::find()
+        .filter(edge_rule::Column::ProjectId.eq(project_id.clone()))
+        .filter(edge_rule::Column::Enabled.eq(true))
+        .count(db)
+        .await
+        .map_err(load)?
+        > 0;
+    let settings_on = edge_settings::Entity::find()
+        .filter(edge_settings::Column::ProjectId.eq(project_id))
+        .all(db)
+        .await
+        .map_err(load)?
+        .iter()
+        .any(|s| s.attack_mode_enabled || s.signature_mode != "off" || s.cache_enabled);
+    let gate_on = access_gate::Entity::find()
+        .filter(access_gate::Column::ApplicationId.eq(application_id.to_owned()))
+        .filter(access_gate::Column::Enabled.eq(true))
+        .count(db)
+        .await
+        .map_err(load)?
+        > 0;
+    if !(has_rules || settings_on || gate_on) {
+        return Ok(None);
+    }
+    let mut service = ProxyForwardAuth::edge_panel();
+    if let Ok(public) = std::env::var("OXPLOY_PUBLIC_URL") {
+        let public = public.trim().trim_end_matches('/');
+        if !public.is_empty() {
+            service.sign_in_url = format!("{public}{}", oxploy_proxy::EDGE_ENTRY_PATH);
+        }
+    }
+    Ok(Some(service))
 }
 
 /// Whether the sites of a server are written with their `log` directive where
@@ -315,6 +381,7 @@ pub async fn forward_auth_routes(
             custom_cert_resolver: settings.custom_cert_resolver.clone(),
             extra_middlewares: Vec::new(),
             forward_auth: false,
+            edge_forward_auth: false,
             primary: false,
         }],
         disabled_hosts: Vec::new(),
@@ -322,6 +389,7 @@ pub async fn forward_auth_routes(
         basic_auth: Vec::new(),
         options: ProxyAppOptions::default(),
         forward_auth: None,
+        edge_forward_auth: None,
         access_log: access_log_on(db, server_id).await,
     }
 }
@@ -513,6 +581,12 @@ pub async fn application_routes(
         &options,
     );
     routes.forward_auth = forward_auth_service(db, server_id).await?;
+    routes.edge_forward_auth = edge_forward_auth_service(db, application_id).await?;
+    if routes.edge_forward_auth.is_some() {
+        for route in &mut routes.routes {
+            route.edge_forward_auth = true;
+        }
+    }
     routes.access_log = access_log_on(db, server_id).await;
     Ok(routes)
 }
@@ -578,6 +652,7 @@ pub fn preview_routes(
             custom_cert_resolver: None,
             extra_middlewares: Vec::new(),
             forward_auth: false,
+            edge_forward_auth: false,
             primary: false,
         }],
         disabled_hosts: Vec::new(),
@@ -585,6 +660,7 @@ pub fn preview_routes(
         basic_auth: Vec::new(),
         options: ProxyAppOptions::default(),
         forward_auth: None,
+        edge_forward_auth: None,
         access_log: false,
     }
 }
@@ -764,6 +840,7 @@ pub fn panel_routes(serving: &PanelServing) -> ProxyAppRoutes {
                 custom_cert_resolver: None,
                 extra_middlewares: Vec::new(),
                 forward_auth: false,
+                edge_forward_auth: false,
                 primary: false,
             })
             .collect(),
@@ -772,6 +849,7 @@ pub fn panel_routes(serving: &PanelServing) -> ProxyAppRoutes {
         basic_auth: Vec::new(),
         options: ProxyAppOptions::default(),
         forward_auth: None,
+        edge_forward_auth: None,
         access_log: false,
     }
 }
@@ -1233,19 +1311,72 @@ async fn join_server_networks(
     }
 }
 
-/// The id of the container this server runs in: the hostname Docker gives a
-/// container it was told none, which is the start of its id. `None` when the
-/// hostname is something else, as a custom one is.
+/// Candidate ids of the container this server runs in, best first.
+///
+/// The hostname Docker gives a container it was told none (the start
+/// of its id) first, then the 64-hex ids its cgroup path
+/// (`/docker/<64 hex>` on v1, `.../docker-<64 hex>.scope` on v2) and
+/// its mount table (the hostname file is a bind mount out of
+/// `/docker/containers/<64 hex>/`) carry. The mount table also names
+/// other containers' and layers' ids, so a candidate is only believed
+/// once the daemon inspects it.
 #[must_use]
-pub fn own_container_id() -> Option<String> {
+pub fn own_container_candidates() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
     let hostname = std::fs::read_to_string("/etc/hostname")
         .map_or_else(|_| String::new(), |file| file.trim().to_owned());
-    (hostname.len() == 12 && hostname.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hostname)
+    if hostname.len() == 12 && hostname.bytes().all(|b| b.is_ascii_hexdigit()) {
+        out.push(hostname);
+    }
+    for path in ["/proc/self/cgroup", "/proc/1/cgroup", "/proc/self/mountinfo"] {
+        let Ok(text) = std::fs::read_to_string(path) else { continue };
+        for token in text.split(|c: char| !c.is_ascii_hexdigit()) {
+            if token.len() >= 64 {
+                let candidate = token[..64].to_owned();
+                if !out.contains(&candidate) {
+                    out.push(candidate);
+                }
+            }
+        }
+    }
+    out.truncate(24);
+    out
 }
 
-/// Attach the container this server runs in to the shared network as
-/// [`PANEL_UPSTREAM`], so the proxy reaches the panel (DOM-015). A container
-/// already on the network is left as it is.
+/// The first candidate id of the container this server runs in, without
+/// checking it against the daemon.
+#[must_use]
+pub fn own_container_id() -> Option<String> {
+    own_container_candidates().into_iter().next()
+}
+
+/// The container this server runs in, found by hostname when neither the
+/// hostname itself nor the cgroup or mount table names its id: the one
+/// container whose configured hostname is ours — a test stack that sets
+/// hostnames to service names still leaves exactly one match.
+async fn own_container_by_hostname(docker: &oxploy_infra::docker::DockerClient) -> Option<String> {
+    let hostname = std::fs::read_to_string("/etc/hostname")
+        .map_or_else(|_| String::new(), |file| file.trim().to_owned());
+    if hostname.is_empty() {
+        return None;
+    }
+    for summary in docker.list_containers().await.ok()? {
+        let Some(id) = summary.id else { continue };
+        let Ok(inspect) = docker.inspect_container(&id).await else { continue };
+        let configured = inspect.config.and_then(|config| config.hostname).unwrap_or_default();
+        if configured == hostname {
+            return Some(id);
+        }
+    }
+    None
+}
+
+/// Attach this server's container to the shared network as [`PANEL_UPSTREAM`].
+///
+/// So the proxy reaches the panel (DOM-015). A container already on
+/// the network under that alias is left as it is; one on it without
+/// the alias (the usual compose case) is reconnected under the alias,
+/// which the proxy's hooks resolve the panel by.
 ///
 /// # Errors
 ///
@@ -1254,27 +1385,50 @@ pub fn own_container_id() -> Option<String> {
 pub async fn attach_panel_container(
     docker: &oxploy_infra::docker::DockerClient,
 ) -> Result<(), InfraError> {
-    let Some(id) = own_container_id() else {
+    // The first candidate the daemon can inspect wins: a mount table
+    // also names ids that are not this container (another container's,
+    // a layer's), and only the daemon can tell them apart.
+    let mut found: Option<(String, bollard::models::ContainerInspectResponse)> = None;
+    for candidate in own_container_candidates() {
+        if let Ok(inspect) = docker.inspect_container(&candidate).await {
+            found = Some((candidate, inspect));
+            break;
+        }
+    }
+    if found.is_none()
+        && let Some(id) = own_container_by_hostname(docker).await
+        && let Ok(inspect) = docker.inspect_container(&id).await
+    {
+        found = Some((id, inspect));
+    }
+    let Some((id, inspect)) = found else {
         return Err(InfraError::OperationFailed(
-            "the panel could not tell its own container: its hostname is not the start of a container id"
+            "the panel could not tell its own container: no candidate id resolves and no container carries its hostname"
                 .to_owned(),
         ));
     };
-    let inspect = docker.inspect_container(&id).await?;
-    let attached = inspect
+    let endpoint = inspect
         .network_settings
         .as_ref()
         .and_then(|settings| settings.networks.as_ref())
-        .is_some_and(|networks| networks.contains_key(oxploy_domain::compose::OXPLOY_NETWORK));
-    if attached {
+        .and_then(|networks| networks.get(oxploy_domain::compose::OXPLOY_NETWORK));
+    let mut aliases: Vec<String> =
+        endpoint.and_then(|endpoint| endpoint.aliases.clone()).unwrap_or_default();
+    if aliases.iter().any(|alias| alias == PANEL_UPSTREAM) {
         return Ok(());
     }
     let id = inspect.id.unwrap_or(id);
-    docker
-        .connect_container_to_network(
-            oxploy_domain::compose::OXPLOY_NETWORK,
-            &id,
-            vec![PANEL_UPSTREAM.to_owned()],
-        )
-        .await
+    // Already on the network without the alias (the usual compose case:
+    // the panel service joins the shared network itself): reconnecting
+    // is refused, so detach first, then attach under the panel's name,
+    // keeping the aliases it already answers to. The proxy's
+    // forward-auth and TLS-ask hooks resolve the panel by that alias
+    // alone, so without it they fail every request.
+    if endpoint.is_some() {
+        docker
+            .disconnect_container_from_network(oxploy_domain::compose::OXPLOY_NETWORK, &id, false)
+            .await?;
+    }
+    aliases.push(PANEL_UPSTREAM.to_owned());
+    docker.connect_container_to_network(oxploy_domain::compose::OXPLOY_NETWORK, &id, aliases).await
 }

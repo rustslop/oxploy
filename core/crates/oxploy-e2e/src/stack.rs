@@ -500,7 +500,16 @@ mod tests {
         let (out, _) = Out::buffer();
         let env = Env::new(&options, out).unwrap();
         let args = env.server_args();
-        assert_eq!(flag(&args, "--bind"), Some(env.url().trim_start_matches("http://")));
+        assert_eq!(
+            flag(&args, "--bind"),
+            Some(
+                format!(
+                    "0.0.0.0:{}",
+                    env.url().trim_start_matches("http://").rsplit(':').next().unwrap_or_default()
+                )
+                .as_str()
+            )
+        );
         let admin_url = env.url().replace("127.0.0.1", "localhost");
         assert_eq!(flag(&args, "--admin-url"), Some(admin_url.as_str()));
         assert!(flag(&args, "--admin-dir").is_none());

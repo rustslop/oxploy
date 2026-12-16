@@ -520,6 +520,14 @@ const PUBLIC_ROUTES: &[&str] = &[
     "/invitations/{token}",
     "/whitelabel/logo",
     "/whitelabel/favicon",
+    // Public by design (P25): the edge entry and challenge endpoints a
+    // browser lands on from an application's own origin, through the
+    // proxy's /.oxploy/ route. Their credentials are the gate and
+    // clearance cookies, not a panel session.
+    "/edge/entry",
+    "/edge/gate-return",
+    "/edge/gate-sign-out",
+    "/edge/challenge",
 ];
 
 #[tokio::test]

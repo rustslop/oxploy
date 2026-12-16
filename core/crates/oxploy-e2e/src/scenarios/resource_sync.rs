@@ -74,11 +74,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let copied_raw = api.get(&format!("applications/{copied_id}")).await?;
         let copied_raw: Value = copied_raw.decode()?;
         let status = copied_raw["application_status"].as_str().unwrap_or("");
-        env.is(
-            "the copied resource has no running deployment",
-            status != "running",
-            || format!("application_status: {status}"),
-        );
+        env.is("the copied resource has no running deployment", status != "running", || {
+            format!("application_status: {status}")
+        });
 
         env.section("Import a TOML document recreates a resource");
         let import_toml = format!(

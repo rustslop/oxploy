@@ -442,6 +442,22 @@ pub enum JobKind {
     /// `oxploy_jobs::server_transfer::ServerTransferJob` (SRV-022).
     #[sea_orm(string_value = "server_transfer")]
     ServerTransfer,
+    /// A procedure run: ordered stages of parallel actions (AUT-001, P20.S01):
+    /// `oxploy_jobs::automation::ProcedureJob`.
+    #[sea_orm(string_value = "automation_procedure")]
+    AutomationProcedure,
+    /// A scripted action run in an isolated container (AUT-003, P20.S02):
+    /// `oxploy_jobs::automation::ActionJob`.
+    #[sea_orm(string_value = "automation_action")]
+    AutomationAction,
+    /// A repo resource clone/pull and script run (AUT-009, P20.S06):
+    /// `oxploy_jobs::automation::RepoJob`.
+    #[sea_orm(string_value = "automation_repo")]
+    AutomationRepo,
+    /// A resource sync preview/apply (AUT-005..007, P20.S05):
+    /// `oxploy_jobs::automation_sync::SyncJob`.
+    #[sea_orm(string_value = "automation_sync")]
+    AutomationSync,
 }
 
 impl JobKind {
@@ -466,6 +482,10 @@ impl JobKind {
             Self::ServerReboot => "server_reboot",
             Self::CloudProvision => "cloud_provision",
             Self::ServerTransfer => "server_transfer",
+            Self::AutomationProcedure => "automation_procedure",
+            Self::AutomationAction => "automation_action",
+            Self::AutomationRepo => "automation_repo",
+            Self::AutomationSync => "automation_sync",
         }
     }
 }

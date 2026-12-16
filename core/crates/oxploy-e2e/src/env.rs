@@ -2235,6 +2235,11 @@ impl Env {
             // A browser spec fake SMTP speaks plain (no STARTTLS): the panel is
             // opted in for the harness, as a deployment with a private relay would.
             ("OXPLOY_SMTP_ALLOW_PLAIN".to_owned(), "1".to_owned()),
+            // The panel's own API, so scripted actions (P20.S02) can call back
+            // into it. Bridge-network action containers reach the host via
+            // host.docker.internal (extra_hosts=host-gateway); the panel
+            // listens on 0.0.0.0 in e2e so that gateway path works.
+            ("OXPLOY_API_URL".to_owned(), format!("http://host.docker.internal:{}", self.api_port)),
             // The panel is a process on this host, not a container on the
             // shared network: the proxy inside the throwaway host reaches
             // it at the host daemon's bridge gateway (the address its

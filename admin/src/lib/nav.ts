@@ -7,6 +7,7 @@ import {
 	Boxes,
 	Bell,
 	Clock,
+	Workflow,
 	ClipboardList,
 	Database,
 	Earth,
@@ -71,6 +72,7 @@ export const navGroups: NavGroup[] = [
 			{ title: "Deployments", url: "/dashboard/deployments", icon: Rocket, feature: "job-queue" },
 			{ title: "Deployment queue", url: "/dashboard/deployments/queue", icon: ListOrdered, feature: "job-queue" },
 			{ title: "Schedules", url: "/dashboard/schedules", icon: Clock, feature: "schedules" },
+			{ title: "Automation", url: "/dashboard/automation", icon: Workflow },
 		],
 	},
 	{
@@ -90,6 +92,7 @@ export const navGroups: NavGroup[] = [
 			{ title: "Requests", url: "/dashboard/requests", icon: Globe },
 			{ title: "Access Logs", url: "/dashboard/access-logs", icon: FileText },
 			{ title: "Cluster", url: "/dashboard/settings/cluster", icon: Boxes },
+			{ title: "Mesh & Federation", url: "/dashboard/settings/mesh", icon: Network },
 			{ title: "SSH Keys", url: "/dashboard/settings/ssh-keys", icon: KeyRound },
 			{ title: "Networks", url: "/dashboard/settings/networks", icon: Network },
 			{ title: "Certificates", url: "/dashboard/settings/certificates", icon: ShieldCheck, feature: "proxy-and-domains" },

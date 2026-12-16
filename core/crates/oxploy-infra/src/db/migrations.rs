@@ -130,7 +130,11 @@ mod m20261215_000001_create_edge_tables;
 mod m20261215_000002_add_domain_delivery;
 mod m20261216_000001_create_app_observability;
 mod m20261216_000002_add_observability_alarm_flag;
-mod m20261216_000003_create_ai_gateway_sandboxes;
+mod m20261216_000003_add_automation_job_kinds;
+mod m20261216_000004_create_automation_tables;
+mod m20261216_000005_add_automation_action_network;
+mod m20261216_000006_create_mesh_federation;
+mod m20261216_000007_create_ai_gateway_sandboxes;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -262,7 +266,11 @@ impl MigratorTrait for Migrator {
             Box::new(m20261215_000002_add_domain_delivery::Migration),
             Box::new(m20261216_000001_create_app_observability::Migration),
             Box::new(m20261216_000002_add_observability_alarm_flag::Migration),
-            Box::new(m20261216_000003_create_ai_gateway_sandboxes::Migration),
+            Box::new(m20261216_000003_add_automation_job_kinds::Migration),
+            Box::new(m20261216_000004_create_automation_tables::Migration),
+            Box::new(m20261216_000005_add_automation_action_network::Migration),
+            Box::new(m20261216_000006_create_mesh_federation::Migration),
+            Box::new(m20261216_000007_create_ai_gateway_sandboxes::Migration),
         ]
     }
 }

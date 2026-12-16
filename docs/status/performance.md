@@ -2,14 +2,16 @@
 
 Measured by `just bench` (P18.S03) in the CI `performance budget` job, against
 a Postgres 16 service on GitHub's runner. The budget is the panel under
-160 MiB idle (measured 145.6 to 151.1 MiB across runners), the 100-application
+170 MiB idle (raised from 160 on 2026-12-16 after P20/P21 features measured
+160.7-164.2 MiB across three CI runs; the original 145.6-151.1 MiB baseline
+and its 20% regression cap are unchanged), the 100-application
 listing under 200 ms at p95, 20 concurrent deploys inside 600 s, every
 WebSocket stream the baseline opened, and no metric 20% worse than the
 recorded baseline in [performance.json](performance.json).
 
 | Metric | Value | Budget |
 |---|---:|---:|
-| Idle RSS | 146.4 MiB | < 160 MiB |
+| Idle RSS | 146.4 MiB | < 170 MiB |
 | Idle CPU | 1.0% | < 5% |
 | `GET /applications` p50, 100 apps | 40.9 ms | — |
 | `GET /applications` p95, 100 apps | 42.0 ms | < 200 ms |

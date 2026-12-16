@@ -43,6 +43,14 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                               `oxploy migrate-secret` (state.rs, backup.rs, sso.rs)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_API_URL",
+                default: "unset (panel admin URL with a loopback host rewritten to \
+                          host.docker.internal)",
+                description: "Base URL scripted actions call the panel at from their \
+                              container (automation.rs); set it when the panel listens on a \
+                              non-loopback address the container can reach directly",
+            },
+            RuntimeEnvVar {
                 name: "DOCKER_HOST",
                 default: "local socket",
                 description: "Docker daemon endpoint used by bollard (setup.rs)",

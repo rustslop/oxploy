@@ -51,6 +51,14 @@ pub struct Config {
     /// A PEM file with a certificate to trust the panel with, where it is
     /// not signed by a root the agent knows.
     pub ca_file: Option<PathBuf>,
+    /// Whether the outbound agent transport is on (P21.S01): the agent dials
+    /// the panel and holds the connection for exec, file and Docker frames.
+    pub transport_enabled: bool,
+    /// The WebSocket URL of the transport connection, derived from the panel
+    /// URL unless OXPLOY_AGENT_CONNECT_URL names it.
+    pub connect_url: String,
+    /// The Docker daemon socket frames forward bytes to.
+    pub docker_socket: PathBuf,
 }
 
 impl std::fmt::Debug for Config {
@@ -65,6 +73,9 @@ impl std::fmt::Debug for Config {
             .field("buffer_ticks", &self.buffer_ticks)
             .field("buffer_bytes", &self.buffer_bytes)
             .field("ca_file", &self.ca_file)
+            .field("transport_enabled", &self.transport_enabled)
+            .field("connect_url", &self.connect_url)
+            .field("docker_socket", &self.docker_socket)
             .finish()
     }
 }
@@ -185,6 +196,15 @@ impl Config {
             number_of("OXPLOY_AGENT_BUFFER_MAX_MB", set("OXPLOY_AGENT_BUFFER_MAX_MB"), 1..=16_384)?
                 .unwrap_or(DEFAULT_BUFFER_MIB);
 
+        let connect_url = set("OXPLOY_AGENT_CONNECT_URL").unwrap_or_else(|| {
+            let ws_scheme = if panel_url.starts_with("https://") { "wss" } else { "ws" };
+            let base = panel_url
+                .strip_prefix("https://")
+                .or_else(|| panel_url.strip_prefix("http://"))
+                .unwrap_or(&panel_url);
+            format!("{ws_scheme}://{base}/api/v1/agent-transport/connect?server_id={server_id}")
+        });
+
         Ok(Self {
             push_url: format!("{panel_url}/api/v1/agent/servers/{server_id}/metrics"),
             panel_url,
@@ -196,6 +216,11 @@ impl Config {
             buffer_ticks,
             buffer_bytes: buffer_mib * 1024 * 1024,
             ca_file: set("OXPLOY_AGENT_CA_FILE").map(PathBuf::from),
+            transport_enabled: set("OXPLOY_AGENT_TRANSPORT")
+                .is_some_and(|v| v.eq_ignore_ascii_case("agent")),
+            connect_url,
+            docker_socket: set("OXPLOY_AGENT_DOCKER_SOCKET")
+                .map_or_else(|| PathBuf::from("/var/run/docker.sock"), PathBuf::from),
         })
     }
 }

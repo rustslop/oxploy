@@ -109,7 +109,7 @@ pub struct RunWorkflowRequest {
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct RunResponse {
+pub struct WorkflowRunResponse {
     pub id: String,
     pub workflow_id: String,
     pub status: String,
@@ -120,8 +120,8 @@ pub struct RunResponse {
     pub transcript: Value,
 }
 
-fn run_resp(m: oxploy_infra::db::entities::ai_agent_run::Model) -> RunResponse {
-    RunResponse {
+fn run_resp(m: oxploy_infra::db::entities::ai_agent_run::Model) -> WorkflowRunResponse {
+    WorkflowRunResponse {
         id: m.id,
         workflow_id: m.workflow_id,
         status: m.status,
@@ -142,13 +142,13 @@ fn tool_allowed(allowlist: &Value, tool: &str) -> bool {
 
 /// Run workflow.
 #[instrument(skip_all)]
-#[utoipa::path(post, path = "/projects/{id}/ai-agents/workflows/{workflow_id}/runs", operation_id = "ai_agents_run_workflow", tag = "ai-agents", params(("id" = String, Path), ("workflow_id" = String, Path)), request_body = RunWorkflowRequest, responses((status = 200, body = RunResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(post, path = "/projects/{id}/ai-agents/workflows/{workflow_id}/runs", operation_id = "ai_agents_run_workflow", tag = "ai-agents", params(("id" = String, Path), ("workflow_id" = String, Path)), request_body = RunWorkflowRequest, responses((status = 200, body = WorkflowRunResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn run_workflow(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((project_id, workflow_id)): Path<(String, String)>,
     Json(body): Json<RunWorkflowRequest>,
-) -> Result<Json<RunResponse>, ApiError> {
+) -> Result<Json<WorkflowRunResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
     let Some(wf) = svc::find_workflow(&state.db, &workflow_id).await? else {
@@ -276,12 +276,12 @@ pub async fn run_workflow(
 
 /// List runs.
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/ai-agents/workflows/{workflow_id}/runs", operation_id = "ai_agents_list_runs", tag = "ai-agents", params(("id" = String, Path), ("workflow_id" = String, Path)), responses((status = 200, body = Vec<RunResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/ai-agents/workflows/{workflow_id}/runs", operation_id = "ai_agents_list_runs", tag = "ai-agents", params(("id" = String, Path), ("workflow_id" = String, Path)), responses((status = 200, body = Vec<WorkflowRunResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn list_runs(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((project_id, workflow_id)): Path<(String, String)>,
-) -> Result<Json<Vec<RunResponse>>, ApiError> {
+) -> Result<Json<Vec<WorkflowRunResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
     let Some(wf) = svc::find_workflow(&state.db, &workflow_id).await? else {
@@ -296,12 +296,12 @@ pub async fn list_runs(
 
 /// Get run.
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/ai-agents/runs/{run_id}", operation_id = "ai_agents_get_run", tag = "ai-agents", params(("id" = String, Path), ("run_id" = String, Path)), responses((status = 200, body = RunResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/ai-agents/runs/{run_id}", operation_id = "ai_agents_get_run", tag = "ai-agents", params(("id" = String, Path), ("run_id" = String, Path)), responses((status = 200, body = WorkflowRunResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn get_run(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((project_id, run_id)): Path<(String, String)>,
-) -> Result<Json<RunResponse>, ApiError> {
+) -> Result<Json<WorkflowRunResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
     let Some(run) = svc::find_run(&state.db, &run_id).await? else {

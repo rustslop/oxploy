@@ -187,7 +187,14 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 // the crate-root test allowance like every other API wire suite; the 23
 // allowances P23 first added elsewhere (entity missing_docs files and
 // three cast/expect allowances) were removed in code instead.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 582;
+// 616 on 2026-12-16 after merging P20 (automation) onto P23+P25 master:
+// P20 adds automation module/test allowances (large_futures in deploy-sized
+// futures, missing_docs on entities, unwrap/expect in tests) on top of the
+// P23 baseline; combined count confirmed by the merged tree.
+// 635 on 2026-12-16 after merging P26 (AI gateway, assistant, agents,
+// sandboxes): P26 adds missing_docs on its new router/entity modules and
+// too_many_arguments on two infra service functions on top of the P20 tree.
+const ALLOW_ATTRIBUTE_BASELINE: usize = 635;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:
@@ -2022,7 +2029,7 @@ fn the_walk_reads_the_crate_root_and_a_test_module_the_tree_carries() {
     assert_eq!(
         read,
         vec![(
-            1636,
+            1640,
             ["clippy::unwrap_used", "clippy::expect_used", "clippy::items_after_statements"]
                 .map(str::to_string)
                 .to_vec()

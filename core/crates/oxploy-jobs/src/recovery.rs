@@ -950,7 +950,13 @@ fn failure_notice(failed: &job::Model) -> Option<(NotificationEvent, Notificatio
         | JobKind::CloudProvision
         // The giving away of a server tells of its own failure on the row of
         // the server, which this instance still manages.
-        | JobKind::ServerTransfer => {
+        | JobKind::ServerTransfer
+        // Automation runs keep their outcome on their run row (AUT-001..010);
+        // a dead worker's run is left for its row to tell of.
+        | JobKind::AutomationProcedure
+        | JobKind::AutomationAction
+        | JobKind::AutomationRepo
+        | JobKind::AutomationSync => {
             return None;
         }
     };

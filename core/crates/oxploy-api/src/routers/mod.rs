@@ -7,6 +7,7 @@ pub mod acme;
 pub mod admin;
 pub mod adopt;
 pub mod agent;
+pub mod agent_transport;
 pub mod ai;
 pub mod ai_agents;
 pub mod ai_assistant;
@@ -16,6 +17,7 @@ pub mod app_health;
 pub mod application;
 pub mod audit_log;
 pub mod auth;
+pub mod automation;
 pub mod backup;
 #[cfg(feature = "billing")]
 pub mod billing;
@@ -48,6 +50,7 @@ pub mod env_vars;
 pub mod environment;
 pub mod export;
 pub mod feature_maturity;
+pub mod federation;
 pub mod forward_auth;
 pub mod git_provider;
 pub mod git_provider_account;
@@ -62,6 +65,7 @@ pub mod import_source;
 pub mod instance_variable;
 pub mod log_drain;
 pub mod managed_dns;
+pub mod mesh;
 pub mod metrics;
 pub mod monitoring;
 pub mod mount;
@@ -76,6 +80,9 @@ pub mod overview;
 pub mod panel_domain;
 pub mod passkey;
 pub mod patch;
+pub mod pg_clusters;
+pub mod placement;
+pub mod policies;
 pub mod port;
 pub mod preset;
 pub mod preview_deployment;
@@ -576,6 +583,57 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/servers/{id}/agent/upgrade", post(agent::upgrade))
         .route("/servers/{id}/agent/token/rotate", post(agent::rotate_token))
         .route("/servers/{id}/agent/token/revoke", post(agent::revoke_token))
+        // Agent transport, mesh and federation (P21): outbound agent,
+        // WireGuard mesh, placement, policies, scale-to-zero, DB clusters.
+        .route(
+            "/servers/{id}/transport",
+            get(agent_transport::status).post(agent_transport::set_transport),
+        )
+        .route("/servers/{id}/agent/onboarding-key", post(agent_transport::issue_onboarding_key))
+        .route("/servers/agent/tokens/rotate-all", post(agent_transport::rotate_all_tokens))
+        .route("/mesh", get(mesh::status))
+        .route("/mesh/preflight", post(mesh::preflight))
+        .route("/mesh/enable", post(mesh::enable))
+        .route("/mesh/disable", post(mesh::disable))
+        .route("/mesh/service-dns", get(mesh::service_dns_list))
+        .route("/servers/{id}/mesh/service-dns", post(mesh::service_dns_apply))
+        .route("/servers/{id}/federation/promote-bundle", post(federation::promote_bundle))
+        .route("/federation/peers", get(federation::list_peers).post(federation::create_peer))
+        .route("/federation/peers/{id}", delete(federation::delete_peer))
+        .route("/federation/peers/{id}/sync", post(federation::sync_peer_endpoint))
+        .route(
+            "/federation/peers/{peer_id}/{kind}/{external_id}/{action}",
+            post(federation::remote_action),
+        )
+        .route("/federation/grants", get(federation::list_grants).post(federation::create_grant))
+        .route("/federation/grants/{id}/revoke", post(federation::revoke_grant))
+        .route("/federation/promote/import", post(federation::promote_import))
+        .route("/cluster/enrollment-tokens", post(placement::issue_enrollment_token))
+        .route("/cluster/workers", get(placement::list_workers))
+        .route(
+            "/applications/{id}/placement",
+            get(placement::get_placement)
+                .put(placement::put_placement)
+                .delete(placement::delete_placement),
+        )
+        .route("/applications/{id}/placement/apply", post(placement::apply_placement))
+        .route("/network-policies", get(policies::list_policies).post(policies::create_policy))
+        .route("/network-policies/test", post(policies::test_policy))
+        .route("/network-policies/{id}", delete(policies::delete_policy))
+        .route("/applications/{id}/scale-to-zero", put(policies::put_scale))
+        .route("/applications/{id}/scale-to-zero/tick", post(policies::scale_tick))
+        .route("/applications/{id}/wake", post(policies::wake))
+        .route("/database-clusters", post(pg_clusters::create_cluster))
+        .route(
+            "/database-clusters/{id}",
+            get(pg_clusters::get_cluster).delete(pg_clusters::delete_cluster),
+        )
+        .route("/database-clusters/{id}/replication/setup", post(pg_clusters::setup_replication))
+        .route("/database-clusters/{id}/failover", post(pg_clusters::failover))
+        .route(
+            "/database-clusters/{id}/failover/auto-check",
+            post(pg_clusters::auto_failover_check),
+        )
         // The log drain of a server (OBS-014, OBS-015, OBS-016, OBS-017): its
         // settings, saved with its keys encrypted, and the Fluent Bit
         // container it runs.
@@ -1417,6 +1475,66 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/schedules/{id}/run", post(schedule::run_schedule_manually))
         // The history of the runs of a schedule (OBS-022).
         .route("/schedules/{id}/executions", get(schedule::list_executions))
+        // Automation (P20): procedures, scripted actions, automation
+        // schedules, repos, resource syncs, signed webhooks, batch runs
+        // and config-as-code export/import/copy.
+        .route(
+            "/automation/procedures",
+            get(automation::list_procedures).post(automation::create_procedure),
+        )
+        .route(
+            "/automation/procedures/{id}",
+            get(automation::get_procedure)
+                .patch(automation::update_procedure)
+                .delete(automation::delete_procedure),
+        )
+        .route("/automation/procedures/{id}/run", post(automation::run_procedure))
+        .route("/automation/actions", get(automation::list_actions).post(automation::create_action))
+        .route(
+            "/automation/actions/{id}",
+            get(automation::get_action)
+                .patch(automation::update_action)
+                .delete(automation::delete_action),
+        )
+        .route("/automation/actions/{id}/run", post(automation::run_action))
+        .route("/automation/runs", get(automation::list_runs))
+        .route("/automation/runs/{id}", get(automation::get_run))
+        .route("/automation/runs/{id}/cancel", post(automation::cancel_run))
+        .route("/automation/batch/preview", post(automation::batch_preview))
+        .route("/automation/batch/run", post(automation::batch_run))
+        .route(
+            "/automation/schedules",
+            get(automation::list_automation_schedules).post(automation::create_automation_schedule),
+        )
+        .route(
+            "/automation/schedules/{id}",
+            patch(automation::update_automation_schedule)
+                .delete(automation::delete_automation_schedule),
+        )
+        .route("/automation/repos", get(automation::list_repos).post(automation::create_repo))
+        .route(
+            "/automation/repos/{id}",
+            patch(automation::update_repo).delete(automation::delete_repo),
+        )
+        .route("/automation/repos/{id}/run", post(automation::run_repo))
+        .route("/automation/syncs", get(automation::list_syncs).post(automation::create_sync))
+        .route(
+            "/automation/syncs/{id}",
+            patch(automation::update_sync).delete(automation::delete_sync),
+        )
+        .route("/automation/syncs/{id}/preview", post(automation::preview_sync))
+        .route("/automation/syncs/{id}/apply", post(automation::apply_sync))
+        .route("/automation/syncs/{id}/commit-back", post(automation::commit_back_sync))
+        .route("/automation/syncs/{id}/run", post(automation::run_sync))
+        .route(
+            "/automation/webhooks",
+            get(automation::list_webhooks).post(automation::create_webhook),
+        )
+        .route("/automation/webhooks/{id}", delete(automation::delete_webhook))
+        .route("/config/export", post(automation::export_config))
+        .route("/config/import", post(automation::import_config))
+        .route("/config/copy", post(automation::copy_config))
+        .route("/config/types", get(automation::config_types))
         // Settings
         .route("/settings", get(settings::get_settings).patch(settings::update_settings))
         .route(
@@ -2033,6 +2151,24 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         // Where the metrics agents of the servers push what they read: the
         // token of a server is the credential, no session.
         .merge(build_agent_ingest_routes(state, rate_limit))
+        .merge(build_mesh_public_routes(state))
+}
+
+/// Mesh and federation routes whose credential is not a session: the
+/// agent enroll/connect (its server token or a single-use onboarding key),
+/// worker enrollment (its token), the federation agent (a grant token),
+/// and the activator proxy (gated by the application's own config).
+fn build_mesh_public_routes(state: &AppState) -> Router<AppState> {
+    Router::new()
+        .route("/agent-transport/enroll", post(agent_transport::enroll))
+        .route("/agent-transport/connect", get(agent_transport::connect))
+        .route("/cluster/enroll", post(placement::enroll_worker))
+        .route("/federation/agent/snapshot", get(federation::agent_snapshot))
+        .route("/federation/agent/{kind}/{id}/{action}", post(federation::agent_action))
+        .route("/activator/{id}", axum::routing::any(policies::proxy_root))
+        .route("/activator/{id}/", axum::routing::any(policies::proxy_root))
+        .route("/activator/{id}/{*path}", axum::routing::any(policies::proxy_path))
+        .with_state(state.clone())
 }
 
 /// Where the metrics agents push what they read (`agent::ingest`).
@@ -2098,6 +2234,7 @@ fn build_public_webhook_routes(state: &AppState, rate_limit: bool) -> Router<App
         .route("/bitbucket/webhook", post(bitbucket::bitbucket_webhook))
         .route("/gitea/webhook", post(gitea::gitea_webhook))
         .route("/soft-serve/webhook", post(manual_webhook::soft_serve_webhook))
+        .route("/automation-webhooks/{id}/trigger", post(automation::trigger_webhook))
         .layer(DefaultBodyLimit::max(1024 * 1024));
 
     if rate_limit {

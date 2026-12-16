@@ -350,15 +350,15 @@ impl MeshPeer {
 pub fn render_peer_snippet(peer: &MeshPeer, listen_port: u16) -> String {
     use std::fmt::Write as _;
     let mut out = String::from("[Peer]\n");
-    let _ = write!(out, "PublicKey = {}\n", peer.public_key.trim());
-    let _ = write!(out, "AllowedIPs = {}\n", peer.allowed_ips());
+    let _ = writeln!(out, "PublicKey = {}", peer.public_key.trim());
+    let _ = writeln!(out, "AllowedIPs = {}", peer.allowed_ips());
     if let Some(endpoint) = peer.endpoint.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
         let endpoint = if endpoint.contains(':') {
             endpoint.to_owned()
         } else {
             format!("{endpoint}:{listen_port}")
         };
-        let _ = write!(out, "Endpoint = {endpoint}\n");
+        let _ = writeln!(out, "Endpoint = {endpoint}");
     } else {
         // A node with no reachable endpoint keeps the tunnel up by dialing
         // its peers; without keepalive the NAT mapping dies in silence.
@@ -575,10 +575,7 @@ pub const FEDERATION_STALE_SECS: i64 = 300;
 /// Whether a peer snapshot is stale at the given moment.
 #[must_use]
 pub fn peer_is_stale(last_sync_at: Option<i64>, now: i64, stale_after_secs: i64) -> bool {
-    match last_sync_at {
-        None => true,
-        Some(at) => now.saturating_sub(at) > stale_after_secs.max(0),
-    }
+    last_sync_at.map_or(true, |at| now.saturating_sub(at) > stale_after_secs.max(0))
 }
 
 /// The stored value of a promotion bundle version.
@@ -968,7 +965,6 @@ pub fn is_valid_rule_address(raw: &str) -> bool {
 
 /// Validate one rule at write time: protocol is tcp, udp or any; the port,
 /// where named, is a real port; addresses, where named, are IPs or CIDRs.
-#[must_use]
 pub fn validate_netpol_rule(rule: &NetpolRule) -> Result<(), String> {
     let protocol = rule.protocol.trim().to_ascii_lowercase();
     if !matches!(protocol.as_str(), "tcp" | "udp" | "any") {
@@ -1013,10 +1009,7 @@ pub fn should_scale_to_zero(
     now: i64,
     idle_timeout_secs: i64,
 ) -> bool {
-    match last_request_at {
-        None => false,
-        Some(at) => now.saturating_sub(at) >= idle_timeout_secs.max(1),
-    }
+    last_request_at.map_or(false, |at| now.saturating_sub(at) >= idle_timeout_secs.max(1))
 }
 
 /// What the activator does with a request for a sleeping service.
@@ -1380,20 +1373,18 @@ mod tests {
         let grant = FederationGrant { scopes: vec![FederationScope::Read], revoked: false };
         assert!(grant.allows(FederationScope::Read));
         assert!(!grant.allows(FederationScope::Deploy));
-        let revoked = FederationGrant { revoked: true, ..grant.clone() };
+        let revoked = FederationGrant { revoked: true, ..grant };
         assert!(!revoked.allows(FederationScope::Read));
         assert!(peer_is_stale(None, 100, FEDERATION_STALE_SECS));
         assert!(!peer_is_stale(Some(100), 200, FEDERATION_STALE_SECS));
         assert!(peer_is_stale(Some(100), 100 + FEDERATION_STALE_SECS + 1, FEDERATION_STALE_SECS));
 
         let payload = serde_json::json!({"server": {"name": "node-b", "meshIp": "10.99.0.2"}});
-        let bundle = sign_promotion_bundle(payload.clone(), b"panel-key");
+        let bundle = sign_promotion_bundle(payload, b"panel-key");
         assert!(verify_promotion_bundle(&bundle, b"panel-key"));
         assert!(!verify_promotion_bundle(&bundle, b"other-key"));
-        let tampered = PromotionBundle {
-            payload: serde_json::json!({"server": {"name": "evil"}}),
-            ..bundle.clone()
-        };
+        let tampered =
+            PromotionBundle { payload: serde_json::json!({"server": {"name": "evil"}}), ..bundle };
         assert!(!verify_promotion_bundle(&tampered, b"panel-key"));
     }
 

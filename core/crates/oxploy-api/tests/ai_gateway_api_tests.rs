@@ -202,7 +202,7 @@ async fn serve(
     let mut content_length = 0usize;
     for line in req.lines() {
         let lower = line.to_lowercase();
-        if let Some(v) = lower.strip_prefix("authorization:") {
+        if lower.starts_with("authorization:") {
             authorization = Some(line.splitn(2, ':').nth(1).unwrap_or("").trim().to_string());
         }
         if let Some(v) = lower.strip_prefix("content-length:") {
@@ -261,7 +261,7 @@ async fn ai_gateway_proxy_budget_and_usage() {
     let state = AppState::new_test(db.clone());
 
     // Insert provider row directly (api key stored as plaintext-looking but decrypt_value passes through non-enc values).
-    let now = chrono::Utc::now().fixed_offset();
+    let now = time::OffsetDateTime::now_utc();
     let fake = FakeOpenAi::start().await;
     let provider = oxploy_infra::db::entities::ai_gateway_provider::ActiveModel {
         id: Set("aigp_test".to_owned()),

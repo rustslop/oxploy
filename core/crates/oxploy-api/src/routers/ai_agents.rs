@@ -262,6 +262,7 @@ pub(crate) async fn trigger_error_workflows_for_project(
     event: Value,
 ) -> Vec<WorkflowRunResponse> {
     let Ok(workflows) = svc::list_workflows(db, project_id).await else { return vec![] };
+    tracing::warn!(project_id, count = workflows.len(), kinds = ?workflows.iter().map(|w| w.trigger_kind.clone()).collect::<Vec<_>>(), "debug error workflow trigger candidate");
     let mut out = Vec::new();
     for wf in workflows.into_iter().filter(|w| w.trigger_kind == "error") {
         let requested_tool = if tool_allowed(&wf.tool_allowlist_json, "open_pr") {

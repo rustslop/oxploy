@@ -59,9 +59,16 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("A user outside the allow-list gets 403; inside, the app answers");
         let session = api.cookie_header().unwrap_or_default();
-        let outside =
-            edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[session.clone()], None)
-                .await?;
+        let outside = edge_proxy_request(
+            env,
+            "GET",
+            &app.host(),
+            "/hello",
+            &[],
+            std::slice::from_ref(&session),
+            None,
+        )
+        .await?;
         env.eq("the admin (not listed) gets 403", &outside.status, &403);
         let gate = api
             .put(
@@ -85,7 +92,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 &app.host(),
                 "/hello",
                 &[],
-                &[session.clone()],
+                std::slice::from_ref(&session),
                 None,
             )
             .await?;

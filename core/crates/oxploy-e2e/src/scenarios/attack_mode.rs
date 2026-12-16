@@ -1,7 +1,8 @@
-//! Attack mode (P25.S02, EDG-003): with attack mode on, a visitor who
-//! does not solve the proof-of-work challenge never reaches the app; a
-//! browser-like client that solves it does; a replayed clearance from
-//! another visitor fails.
+//! Attack mode (P25.S02, EDG-003).
+//!
+//! With attack mode on, a visitor who does not solve the proof-of-work
+//! challenge never reaches the app; a browser-like client that solves
+//! it does; a replayed clearance from another visitor fails.
 
 use futures_util::future::BoxFuture;
 use serde_json::json;
@@ -96,7 +97,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the challenge page carries a token", token_of(&challenge.body).is_some(), || {
             challenge.body.chars().take(300).collect::<String>()
         });
-        let (token, difficulty) = token_of(&challenge.body).expect("token read above");
+        let Some((token, difficulty)) = token_of(&challenge.body) else {
+            return Err(Failure::new("the challenge page carries no token"));
+        };
 
         env.section("Solving it earns clearance");
         let solution = grind(&token, difficulty);

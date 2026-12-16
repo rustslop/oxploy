@@ -1432,7 +1432,7 @@ mod tests {
             Vec::new(),
             headers,
             cookies,
-            Some("203.0.113.9".parse().expect("ip")),
+            Some(IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9))),
         );
         view.geo = GeoFacts {
             country: Some("NL".to_owned()),
@@ -1455,15 +1455,19 @@ mod tests {
         }
     }
 
-    fn cond(field: Field, op: Operator, values: &[&str]) -> Expression {
-        Expression::Condition(Condition {
+    fn cond_of(field: Field, op: Operator, values: &[&str]) -> Condition {
+        Condition {
             id: String::new(),
             field,
             key: None,
             op,
             values: values.iter().map(|v| (*v).to_owned()).collect(),
             case_insensitive: false,
-        })
+        }
+    }
+
+    fn cond(field: Field, op: Operator, values: &[&str]) -> Expression {
+        Expression::Condition(cond_of(field, op, values))
     }
 
     fn all(children: Vec<Expression>) -> Group {
@@ -1484,8 +1488,10 @@ mod tests {
         );
         assert_eq!(ev.matched_rule_id.as_deref(), Some("admin"));
         // Live and dry run are the same function; compile once, same answer.
-        let program = Program::compile(r).expect("compiles");
-        assert_eq!(evaluate(&[program], &req()).decision, ev.decision);
+        match Program::compile(r) {
+            Ok(program) => assert_eq!(evaluate(&[program], &req()).decision, ev.decision),
+            Err(issues) => assert_eq!(issues, []),
+        }
     }
 
     #[test]
@@ -1537,10 +1543,7 @@ mod tests {
             evaluate_rules(std::slice::from_ref(&none_rule), &view).decision,
             Decision::Allow
         );
-        let mut header_cond = match cond(Field::Header, Operator::Eq, &["ON"]) {
-            Expression::Condition(c) => c,
-            other => panic!("expected condition, got {other:?}"),
-        };
+        let mut header_cond = cond_of(Field::Header, Operator::Eq, &["ON"]);
         header_cond.key = Some("x-flag".to_owned());
         let header_rule =
             rule("hdr", all(vec![Expression::Condition(header_cond)]), Action::Challenge);
@@ -1549,13 +1552,11 @@ mod tests {
             evaluate_rules(std::slice::from_ref(&header_rule), &view).decision,
             Decision::Allow
         );
-        let mut header_cond2 = match &header_rule.expression.children[0] {
-            Expression::Condition(c) => c.clone(),
-            other => panic!("expected condition, got {other:?}"),
-        };
+        let mut header_cond2 = cond_of(Field::Header, Operator::Eq, &["ON"]);
+        header_cond2.key = Some("x-flag".to_owned());
         header_cond2.case_insensitive = true;
-        let mut header_rule2 = header_rule.clone();
-        header_rule2.expression.children[0] = Expression::Condition(header_cond2);
+        let header_rule2 =
+            rule("hdr2", all(vec![Expression::Condition(header_cond2)]), Action::Challenge);
         assert_eq!(
             evaluate_rules(std::slice::from_ref(&header_rule2), &view).decision,
             Decision::Challenge
@@ -1574,10 +1575,7 @@ mod tests {
             evaluate_rules(std::slice::from_ref(&glob_rule), &view).decision,
             Decision::Redirect { target: "/login?next=/admin/panel".to_owned(), status: 302 }
         );
-        let mut q = match cond(Field::Query, Operator::Exists, &[]) {
-            Expression::Condition(c) => c,
-            other => panic!("expected condition, got {other:?}"),
-        };
+        let mut q = cond_of(Field::Query, Operator::Exists, &[]);
         q.key = Some("debug".to_owned());
         let query_rule = rule("q", all(vec![Expression::Condition(q)]), Action::Log);
         assert_eq!(
@@ -1599,7 +1597,7 @@ mod tests {
     fn validation_rejects_bad_rules() {
         // Bad CIDR, unknown operator for the field, missing key, bad status.
         let bad_cidr = all(vec![cond(Field::Ip, Operator::InCidr, &["999.0.0.0/24"])]);
-        assert!(!validate_rule("x", &bad_cidr, &Action::Allow).is_empty());
+        assert_ne!(validate_rule("x", &bad_cidr, &Action::Allow), []);
         let bad_op = all(vec![cond(Field::Method, Operator::Contains, &["GET"])]);
         assert!(
             validate_rule("x", &bad_op, &Action::Allow)
@@ -1627,10 +1625,10 @@ mod tests {
                 .any(|i| i.message.contains("tests nothing"))
         );
         let bad_country = all(vec![cond(Field::Country, Operator::Eq, &["NLD"])]);
-        assert!(!validate_rule("x", &bad_country, &Action::Allow).is_empty());
+        assert_ne!(validate_rule("x", &bad_country, &Action::Allow), []);
         let bad_regex = all(vec![cond(Field::Path, Operator::Regex, &["/("])]);
-        assert!(!validate_rule("x", &bad_regex, &Action::Allow).is_empty());
-        assert!(validate_rule("x", &good, &Action::Allow).is_empty());
+        assert_ne!(validate_rule("x", &bad_regex, &Action::Allow), []);
+        assert_eq!(validate_rule("x", &good, &Action::Allow), []);
     }
 
     #[test]
@@ -1664,10 +1662,10 @@ mod tests {
         );
         assert_eq!(table.len(), 2);
         assert_eq!(table.skipped(), 1);
-        let facts = table.lookup("203.0.113.9".parse().expect("ip"));
+        let facts = table.lookup(IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9)));
         assert_eq!(facts.country.as_deref(), Some("NL"));
         assert!(!facts.hosting);
-        let other = table.lookup("203.0.1.9".parse().expect("ip"));
+        let other = table.lookup(IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 1, 9)));
         assert_eq!(other.country.as_deref(), Some("DE"));
         assert!(other.hosting);
     }
@@ -1689,7 +1687,8 @@ mod tests {
             ));
         }
         let programs: Vec<Program> =
-            rules.iter().map(|r| Program::compile(r.clone()).expect("compiles")).collect();
+            rules.iter().filter_map(|r| Program::compile(r.clone()).ok()).collect();
+        assert_eq!(programs.len(), 100);
         let view = req();
         let mut samples = Vec::new();
         for _ in 0..2000 {
@@ -1697,10 +1696,12 @@ mod tests {
             let _ = evaluate(&programs, &view);
             samples.push(start.elapsed().as_secs_f64() * 1000.0);
         }
-        samples.sort_by(|a, b| a.partial_cmp(b).expect("number"));
-        let p99 = samples[(samples.len() as f64 * 0.99) as usize];
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let p99 = samples[samples.len() * 99 / 100];
         let p50 = samples[samples.len() / 2];
-        eprintln!("edge evaluator over 100 rules: p50={p50:.3}ms p99={p99:.3}ms (budget 10ms)");
-        assert!(p99 < 10.0, "p99 {p99}ms over the 10ms budget");
+        assert!(
+            p99 < 10.0,
+            "edge evaluator over 100 rules: p50={p50:.3}ms p99={p99:.3}ms, over the 10ms budget"
+        );
     }
 }

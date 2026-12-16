@@ -1,5 +1,6 @@
-//! Delivery profiles and asset cache (P25.S04, EDG-007–EDG-009):
-//! switching a domain between direct and connector keeps it serving;
+//! Delivery profiles and asset cache (P25.S04, EDG-007–EDG-009).
+//!
+//! Switching a domain between direct and connector keeps it serving;
 //! the tunnel profile refuses while no tunnel runs; a static asset
 //! carries the cache version, a manual purge bumps it and a deploy
 //! purges again.
@@ -15,14 +16,12 @@ use crate::env::Env;
 
 async fn cache_version(env: &Env, api: &crate::api::ApiClient, project_id: &str) -> u64 {
     let _ = env;
-    match api.get(&format!("projects/{project_id}/edge-settings")).await {
-        Ok(answer) => answer
-            .decode::<serde_json::Value>()
-            .ok()
-            .and_then(|value| value.get("cache_version").and_then(|v| v.as_u64()))
-            .unwrap_or(0),
-        Err(_) => 0,
-    }
+    api.get(&format!("projects/{project_id}/edge-settings"))
+        .await
+        .ok()
+        .and_then(|answer| answer.decode::<serde_json::Value>().ok())
+        .and_then(|value| value.get("cache_version").and_then(|v| v.as_u64()))
+        .unwrap_or(0)
 }
 
 /// The scenario.

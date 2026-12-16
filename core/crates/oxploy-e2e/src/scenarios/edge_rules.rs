@@ -1,7 +1,8 @@
-//! Edge rules (P25.S01, EDG-001/EDG-002): a bad rule is a 422; a good
-//! rule blocks through the live proxy exactly as the dry run predicts;
-//! the signature table blocks in block mode and logs-and-allows in
-//! log-only mode.
+//! Edge rules (P25.S01, EDG-001/EDG-002).
+//!
+//! A bad rule is a 422; a good rule blocks through the live proxy
+//! exactly as the dry run predicts; the signature table blocks in block
+//! mode and logs-and-allows in log-only mode.
 
 use futures_util::future::BoxFuture;
 use serde_json::json;

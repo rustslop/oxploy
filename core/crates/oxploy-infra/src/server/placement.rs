@@ -108,8 +108,17 @@ pub async fn replica_healthy(
     let probe = format!(
         "curl -fsS -m 3 -o /dev/null http://127.0.0.1:{port}/ || wget -qO- -T 3 http://127.0.0.1:{port}/ >/dev/null 2>&1"
     );
-    let out = ctx.executor().exec(&probe).await?;
-    Ok(out.exit_code == 0)
+    // The container may need a moment to accept connections after start.
+    for attempt in 0..10 {
+        let out = ctx.executor().exec(&probe).await?;
+        if out.exit_code == 0 {
+            return Ok(true);
+        }
+        if attempt < 9 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    }
+    Ok(false)
 }
 
 /// Render the Traefik file-provider snippet for the mesh load balancer.

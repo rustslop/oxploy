@@ -352,13 +352,12 @@ pub async fn list_documents<S: EngineStore>(
                 .unwrap_or(serde_json::Value::Null);
         }
     }
-    if documents.is_null() {
-        if let (Some(start), Some(end)) = (text.find('['), text.rfind(']')) {
-            if end >= start {
-                documents = serde_json::from_str::<serde_json::Value>(&text[start..=end])
-                    .unwrap_or(serde_json::Value::Null);
-            }
-        }
+    if documents.is_null()
+        && let (Some(start), Some(end)) = (text.find('['), text.rfind(']'))
+        && end >= start
+    {
+        documents = serde_json::from_str::<serde_json::Value>(&text[start..=end])
+            .unwrap_or(serde_json::Value::Null);
     }
     log_best_effort(
         &state,

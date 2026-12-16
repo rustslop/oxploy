@@ -115,9 +115,7 @@ pub fn validate_delivery(
                     {
                         None
                     }
-                    _ => Some(
-                        "a custom connector needs an http(s) upstream URL".to_owned(),
-                    ),
+                    _ => Some("a custom connector needs an http(s) upstream URL".to_owned()),
                 };
             }
             Some(_) => {}
@@ -163,14 +161,31 @@ mod tests {
             validate_delivery(DeliveryProfile::Tunnel, Some(ConnectorKind::CloudflareTunnel), None),
             None
         );
-        assert!(validate_delivery(DeliveryProfile::Tunnel, Some(ConnectorKind::Tailscale), None).is_some());
+        assert!(
+            validate_delivery(DeliveryProfile::Tunnel, Some(ConnectorKind::Tailscale), None)
+                .is_some()
+        );
         assert!(validate_delivery(DeliveryProfile::Connector, None, None).is_some());
         assert_eq!(
-            validate_delivery(DeliveryProfile::Connector, Some(ConnectorKind::Custom), Some("https://relay.example.com")),
+            validate_delivery(
+                DeliveryProfile::Connector,
+                Some(ConnectorKind::Custom),
+                Some("https://relay.example.com")
+            ),
             None
         );
-        assert!(validate_delivery(DeliveryProfile::Connector, Some(ConnectorKind::Custom), None).is_some());
-        assert!(validate_delivery(DeliveryProfile::Connector, Some(ConnectorKind::Custom), Some("ftp://x")).is_some());
+        assert!(
+            validate_delivery(DeliveryProfile::Connector, Some(ConnectorKind::Custom), None)
+                .is_some()
+        );
+        assert!(
+            validate_delivery(
+                DeliveryProfile::Connector,
+                Some(ConnectorKind::Custom),
+                Some("ftp://x")
+            )
+            .is_some()
+        );
         assert_eq!(
             validate_delivery(DeliveryProfile::Connector, Some(ConnectorKind::Ngrok), None),
             None

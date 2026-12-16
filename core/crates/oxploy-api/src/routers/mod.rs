@@ -32,12 +32,12 @@ pub mod compose_policy;
 pub mod custom_role;
 pub mod database;
 pub mod database_admin;
+pub mod delivery;
 pub mod dependencies;
 pub mod deployment;
 pub mod destination;
 pub mod dns_provider;
 pub mod docker;
-pub mod delivery;
 pub mod docker_image;
 pub mod domain;
 pub mod edge;
@@ -474,20 +474,14 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/projects/{id}/duplicate", post(project::duplicate_project))
         // Edge security (P25): rules, settings, dry run, hits, purge
-        .route(
-            "/projects/{id}/edge-rules",
-            get(edge::list_rules).post(edge::create_rule),
-        )
+        .route("/projects/{id}/edge-rules", get(edge::list_rules).post(edge::create_rule))
         .route("/projects/{id}/edge-rules/evaluate", post(edge::evaluate_rules_endpoint))
         .route("/projects/{id}/edge-rules/validate", post(edge::validate_rule_endpoint))
         .route(
             "/projects/{id}/edge-rules/{rule_id}",
             get(edge::get_rule).patch(edge::update_rule).delete(edge::delete_rule),
         )
-        .route(
-            "/projects/{id}/edge-settings",
-            get(edge::get_settings).put(edge::update_settings),
-        )
+        .route("/projects/{id}/edge-settings", get(edge::get_settings).put(edge::update_settings))
         .route("/projects/{id}/edge-hits", get(edge::list_hits))
         .route("/projects/{id}/edge-cache/purge", post(edge::purge_cache))
         .route("/edge/signatures", get(edge::list_signatures))
@@ -496,10 +490,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(access_gate::get_gate).put(access_gate::put_gate).delete(access_gate::remove_gate),
         )
         .route("/applications/{id}/access-gate/sign-out", post(access_gate::sign_out))
-        .route(
-            "/domains/{id}/delivery",
-            get(delivery::get_delivery).put(delivery::update_delivery),
-        )
+        .route("/domains/{id}/delivery", get(delivery::get_delivery).put(delivery::update_delivery))
         .route(
             "/projects/{id}/dependencies",
             get(dependencies::list_project).post(dependencies::add),

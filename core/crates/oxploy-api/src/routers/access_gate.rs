@@ -50,9 +50,7 @@ pub struct GateResponse {
 fn string_list(value: &serde_json::Value) -> Vec<String> {
     value
         .as_array()
-        .map(|items| {
-            items.iter().filter_map(|item| item.as_str().map(ToOwned::to_owned)).collect()
-        })
+        .map(|items| items.iter().filter_map(|item| item.as_str().map(ToOwned::to_owned)).collect())
         .unwrap_or_default()
 }
 
@@ -95,9 +93,7 @@ async fn require_application(
 }
 
 fn validation_error(field: &str, message: impl Into<String>) -> ApiError {
-    ApiError::Validation {
-        fields: HashMap::from([(field.to_owned(), vec![message.into()])]),
-    }
+    ApiError::Validation { fields: HashMap::from([(field.to_owned(), vec![message.into()])]) }
 }
 
 /// `GET /applications/{id}/access-gate`.
@@ -225,8 +221,16 @@ pub async fn put_gate(
         }
     }
     let stamp = chrono::Utc::now().to_rfc3339();
-    let emails = serde_json::json!(body.allow_emails.iter().map(|email| email.trim().to_owned()).collect::<Vec<_>>());
-    let groups = serde_json::json!(body.allow_groups.iter().map(|group| group.trim().to_owned()).filter(|group| !group.is_empty()).collect::<Vec<_>>());
+    let emails = serde_json::json!(
+        body.allow_emails.iter().map(|email| email.trim().to_owned()).collect::<Vec<_>>()
+    );
+    let groups = serde_json::json!(
+        body.allow_groups
+            .iter()
+            .map(|group| group.trim().to_owned())
+            .filter(|group| !group.is_empty())
+            .collect::<Vec<_>>()
+    );
     let existing = access_gate::Entity::find()
         .filter(access_gate::Column::ApplicationId.eq(id.clone()))
         .one(&state.db)
@@ -394,7 +398,9 @@ pub fn cf_verify_with_jwks(
         .ok_or_else(|| "the JWKS has no keys".to_owned())?;
     let key = keys
         .iter()
-        .find(|candidate| candidate.get("kid").and_then(|value| value.as_str()) == Some(kid.as_str()))
+        .find(|candidate| {
+            candidate.get("kid").and_then(|value| value.as_str()) == Some(kid.as_str())
+        })
         .ok_or_else(|| format!("no JWKS key named '{kid}'"))?;
     let (Some(n), Some(e)) = (
         key.get("n").and_then(|value| value.as_str()),
@@ -493,7 +499,7 @@ CUXGzBPh7V81k88GciEDX1drGLHPsfxcrVQb06cCgYA8p4YQvuqEGmspDbCv7hYH
 KGTS+LnhNygUdErdFhaigXLtTSQbxiqnh1+ZJXqotk31RmQk7WxkkhcOScRLNQgM
 izwG/CWOlALvw/Q3dLx+Dw==
 -----END PRIVATE KEY-----";
-    const TEST_JWKS: &str = "{"keys": [{"kty": "RSA", "kid": "test-key-1", "use": "sig", "alg": "RS256", "n": "jqrcTMTrmZN2LxVYfqv8jpwNU8LZj3m3-02a6VkU5n9Lmuvl9oXa4u1QXMqwXrr--594Xf1lD_88Fs-UBXY5fpm-2TrwV6Wi9nraoMKWp-t87e_Lzd5qnK1cX52kM7pSI_G87Be78xUe3geusWKELms1IcmUOMOLpHF7A1fJERDFQ3l0junIPiDPGaod2zcKh2w0TVu9rIl_bUYe-NCcsvrZWsU6NNdogUnsnC_Z5Wy5C2NNpRZ1RFzS7B4iR08uLeM4O4Caxt1kwh-yArjCuIVT-GqEHaFNOHZG5jQA09fFgD2Gv3qsQ3NfA6KpqtBNDsxB8FN2Z1ti2G3qRf4ovw", "e": "AQAB"}]}";
+    const TEST_JWKS: &str = r#"{"keys": [{"kty": "RSA", "kid": "test-key-1", "use": "sig", "alg": "RS256", "n": "jqrcTMTrmZN2LxVYfqv8jpwNU8LZj3m3-02a6VkU5n9Lmuvl9oXa4u1QXMqwXrr--594Xf1lD_88Fs-UBXY5fpm-2TrwV6Wi9nraoMKWp-t87e_Lzd5qnK1cX52kM7pSI_G87Be78xUe3geusWKELms1IcmUOMOLpHF7A1fJERDFQ3l0junIPiDPGaod2zcKh2w0TVu9rIl_bUYe-NCcsvrZWsU6NNdogUnsnC_Z5Wy5C2NNpRZ1RFzS7B4iR08uLeM4O4Caxt1kwh-yArjCuIVT-GqEHaFNOHZG5jQA09fFgD2Gv3qsQ3NfA6KpqtBNDsxB8FN2Z1ti2G3qRf4ovw", "e": "AQAB"}]}"#;
 
     fn signed_token(audience: &str, email: &str, exp: u64) -> String {
         let mut header = Header::new(Algorithm::RS256);

@@ -7,7 +7,9 @@
 //! the manual purge endpoint. Off unless the project enabled the cache.
 
 use oxploy_infra::db::entities::{application, deployment, edge_hit, edge_settings, environment};
-use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, Set,
+};
 use tracing::warn;
 
 /// Purge the asset cache of the project a finished deployment belongs
@@ -17,7 +19,10 @@ use tracing::warn;
 /// # Errors
 ///
 /// [`DbErr`] when the rows cannot be read or written.
-pub async fn purge_after_deploy<C: ConnectionTrait>(db: &C, deployment_id: &str) -> Result<(), DbErr> {
+pub async fn purge_after_deploy<C: ConnectionTrait>(
+    db: &C,
+    deployment_id: &str,
+) -> Result<(), DbErr> {
     let Some(deployment) = deployment::Entity::find_by_id(deployment_id.to_owned()).one(db).await?
     else {
         return Ok(());

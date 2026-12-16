@@ -57,9 +57,7 @@ pub enum ShieldError {
 /// Seconds since the Unix epoch, saturating at zero.
 #[must_use]
 pub fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// The visitor identity: a hash of the client IP and user agent, so it is
@@ -154,8 +152,7 @@ pub fn issue_challenge(
     nonce: &[u8],
 ) -> String {
     let difficulty = difficulty.clamp(1, MAX_DIFFICULTY);
-    let payload =
-        format!("v1|{scope}|{visitor}|{difficulty}|{now}|{}", hex::encode(nonce));
+    let payload = format!("v1|{scope}|{visitor}|{difficulty}|{now}|{}", hex::encode(nonce));
     token(&payload, key)
 }
 
@@ -335,8 +332,8 @@ mod tests {
             Err(ShieldError::WrongBinding)
         );
         // And a clearance minted for A does not clear B.
-        let clearance =
-            redeem_challenge(KEY, &challenge, solution, "proj1", "visitorA", NOW + 5).expect("redeems");
+        let clearance = redeem_challenge(KEY, &challenge, solution, "proj1", "visitorA", NOW + 5)
+            .expect("redeems");
         assert!(!verify_clearance(KEY, &clearance, "proj1", "visitorB", NOW + 60));
         assert!(!verify_clearance(KEY, &clearance, "other-project", "visitorA", NOW + 60));
     }
@@ -364,13 +361,27 @@ mod tests {
         );
         // Wrong key.
         assert_eq!(
-            redeem_challenge(b"another-key-another-key-123456", &challenge, 0, "proj1", "visitorA", NOW + 5),
+            redeem_challenge(
+                b"another-key-another-key-123456",
+                &challenge,
+                0,
+                "proj1",
+                "visitorA",
+                NOW + 5
+            ),
             Err(ShieldError::BadSignature)
         );
         // Expired challenge.
         let solution = grind(&challenge, 10);
         assert_eq!(
-            redeem_challenge(KEY, &challenge, solution, "proj1", "visitorA", NOW + CHALLENGE_TTL_SECS + 1),
+            redeem_challenge(
+                KEY,
+                &challenge,
+                solution,
+                "proj1",
+                "visitorA",
+                NOW + CHALLENGE_TTL_SECS + 1
+            ),
             Err(ShieldError::Expired)
         );
         assert_eq!(challenge_difficulty(&challenge), Some(10));

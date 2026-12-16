@@ -52,12 +52,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the default profile is direct", direct.body.contains("\"direct\""), || {
             direct.problem()
         });
-        let tunnel = api
-            .put(
-                &format!("domains/{domain_id}/delivery"),
-                json!({"profile": "tunnel"}),
-            )
-            .await?;
+        let tunnel =
+            api.put(&format!("domains/{domain_id}/delivery"), json!({"profile": "tunnel"})).await?;
         env.eq("the tunnel profile refuses while no tunnel runs", tunnel.code(), 422);
         let connector = api
             .put(
@@ -74,10 +70,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             (200..300).contains(&connector.code()) && connector.body.contains("\"connector\""),
             || connector.problem(),
         );
-        let back = api
-            .put(&format!("domains/{domain_id}/delivery"), json!({"profile": "direct"}))
-            .await?;
-        env.is("switching back to direct is stored", (200..300).contains(&back.code()), || back.problem());
+        let back =
+            api.put(&format!("domains/{domain_id}/delivery"), json!({"profile": "direct"})).await?;
+        env.is("switching back to direct is stored", (200..300).contains(&back.code()), || {
+            back.problem()
+        });
         let served = proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
         env.eq("the domain keeps serving after the switches", served.status, 200);
 
@@ -92,7 +89,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let before = cache_version(env, &api, &project.id).await;
         let mut signalled = false;
         for _ in 0..15 {
-            let answer = proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None).await?;
+            let answer =
+                proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None).await?;
             signalled = answer.status == 200
                 && answer.body.to_ascii_lowercase().contains("x-oxploy-cache-version");
             if signalled {
@@ -103,7 +101,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("a static asset carries the cache version to the app", signalled, || {
             "want the whoami echo to show X-Oxploy-Cache-Version".to_owned()
         });
-        let purge = api.post(&format!("projects/{}/edge-cache/purge", project.id), json!({})).await?;
+        let purge =
+            api.post(&format!("projects/{}/edge-cache/purge", project.id), json!({})).await?;
         env.is("the manual purge answers", (200..300).contains(&purge.code()), || purge.problem());
         let after_purge = cache_version(env, &api, &project.id).await;
         env.is("the purge bumps the version", after_purge == before + 1, || {

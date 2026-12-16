@@ -46,16 +46,51 @@ impl MigrationTrait for Migration {
             .create_table(
                 Table::create()
                     .table(EdgeSettings::Table)
-                    .col(ColumnDef::new(EdgeSettings::EdgeSettingsId).text().not_null().primary_key())
+                    .col(
+                        ColumnDef::new(EdgeSettings::EdgeSettingsId)
+                            .text()
+                            .not_null()
+                            .primary_key(),
+                    )
                     .col(ColumnDef::new(EdgeSettings::ProjectId).text().not_null())
                     .col(ColumnDef::new(EdgeSettings::FailOpen).boolean().not_null().default(true))
-                    .col(ColumnDef::new(EdgeSettings::AttackModeEnabled).boolean().not_null().default(false))
-                    .col(ColumnDef::new(EdgeSettings::AttackDifficulty).integer().not_null().default(14))
-                    .col(ColumnDef::new(EdgeSettings::SignatureMode).text().not_null().default("off"))
+                    .col(
+                        ColumnDef::new(EdgeSettings::AttackModeEnabled)
+                            .boolean()
+                            .not_null()
+                            .default(false),
+                    )
+                    .col(
+                        ColumnDef::new(EdgeSettings::AttackDifficulty)
+                            .integer()
+                            .not_null()
+                            .default(14),
+                    )
+                    .col(
+                        ColumnDef::new(EdgeSettings::SignatureMode)
+                            .text()
+                            .not_null()
+                            .default("off"),
+                    )
                     .col(ColumnDef::new(EdgeSettings::GeoipPath).text())
-                    .col(ColumnDef::new(EdgeSettings::CacheEnabled).boolean().not_null().default(false))
-                    .col(ColumnDef::new(EdgeSettings::CacheTtlSecs).integer().not_null().default(3600))
-                    .col(ColumnDef::new(EdgeSettings::CacheVersion).big_integer().not_null().default(0))
+                    .col(
+                        ColumnDef::new(EdgeSettings::CacheEnabled)
+                            .boolean()
+                            .not_null()
+                            .default(false),
+                    )
+                    .col(
+                        ColumnDef::new(EdgeSettings::CacheTtlSecs)
+                            .integer()
+                            .not_null()
+                            .default(3600),
+                    )
+                    .col(
+                        ColumnDef::new(EdgeSettings::CacheVersion)
+                            .big_integer()
+                            .not_null()
+                            .default(0),
+                    )
                     .col(ColumnDef::new(EdgeSettings::CreatedAt).text().not_null())
                     .col(ColumnDef::new(EdgeSettings::UpdatedAt).text().not_null())
                     .to_owned(),

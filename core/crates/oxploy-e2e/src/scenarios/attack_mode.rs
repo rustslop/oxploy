@@ -39,7 +39,12 @@ fn token_of(page: &str) -> Option<(String, u8)> {
     let end = page[start..].find('"')? + start;
     let token = page[start..end].to_owned();
     let dstart = page.find("const difficulty = ")? + "const difficulty = ".len();
-    let difficulty: u8 = page[dstart..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()?;
+    let difficulty: u8 = page[dstart..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()?;
     Some((token, difficulty))
 }
 
@@ -105,20 +110,30 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             Some(json!({"token": token, "solution": solution, "rd": rd}).to_string()),
         )
         .await?;
-        env.is("the solve is accepted", solved.status == 200 && solved.body.contains("\"ok\":true") || solved.body.contains("\"ok\": true"), || {
-            format!("status {} body {}", solved.status, solved.body)
+        env.is(
+            "the solve is accepted",
+            solved.status == 200 && solved.body.contains("\"ok\":true")
+                || solved.body.contains("\"ok\": true"),
+            || format!("status {} body {}", solved.status, solved.body),
+        );
+        let clearance: Vec<String> = solved
+            .set_cookies
+            .iter()
+            .filter(|c| c.starts_with("oxploy_edge_clearance="))
+            .cloned()
+            .collect();
+        env.is("a clearance cookie is set", !clearance.is_empty(), || {
+            "want Set-Cookie clearance".to_owned()
         });
-        let clearance: Vec<String> =
-            solved.set_cookies.iter().filter(|c| c.starts_with("oxploy_edge_clearance=")).cloned().collect();
-        env.is("a clearance cookie is set", !clearance.is_empty(), || "want Set-Cookie clearance".to_owned());
 
         env.section("The cleared visitor reaches the app; another visitor does not");
-        let reached = proxy_request(env, "GET", &app.host(), "/hello", &ua, &clearance, None).await?;
+        let reached =
+            proxy_request(env, "GET", &app.host(), "/hello", &ua, &clearance, None).await?;
         env.eq("the app answers the cleared visitor", reached.status, 200);
         let other_ua = [("User-Agent".to_owned(), "e2e-other-visitor".to_owned())];
-        let replayed = proxy_request(env, "GET", &app.host(), "/hello", &other_ua, &clearance, None).await?;
+        let replayed =
+            proxy_request(env, "GET", &app.host(), "/hello", &other_ua, &clearance, None).await?;
         env.eq("a replayed clearance from another visitor is challenged", replayed.status, 401);
         Ok(())
     })
 }
-

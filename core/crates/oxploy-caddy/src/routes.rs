@@ -437,9 +437,10 @@ fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, P
         out.push_str(&render_forward_auth(auth)?);
     }
     if route.edge_forward_auth {
-        let auth = routes.edge_forward_auth.as_ref().ok_or_else(|| {
-            ProxyError::Unsupported("edge_forward_auth", ProxyType::Caddy)
-        })?;
+        let auth = routes
+            .edge_forward_auth
+            .as_ref()
+            .ok_or_else(|| ProxyError::Unsupported("edge_forward_auth", ProxyType::Caddy))?;
         // The edge entry (P25.S02/S03) on this very host, proxied to the
         // panel: Caddy cannot show the auth answer's body, so a 401 goes
         // to the entry page, which serves the challenge or sign-in.
@@ -513,13 +514,10 @@ fn render_forward_auth(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
 /// [`ProxyError::InvalidConfig`] for a value that cannot be written as a
 /// Caddyfile token, or an address that is not an http one.
 fn render_edge_entry(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
-    let upstream = auth
-        .address
-        .strip_prefix("http://")
-        .and_then(|rest| rest.split('/').next())
-        .ok_or_else(|| {
-            ProxyError::InvalidConfig(format!("'{}' is not an http address", auth.address))
-        })?;
+    let upstream =
+        auth.address.strip_prefix("http://").and_then(|rest| rest.split('/').next()).ok_or_else(
+            || ProxyError::InvalidConfig(format!("'{}' is not an http address", auth.address)),
+        )?;
     let mut out = String::new();
     out.push_str("\t\t\t@oxploy_edge_entry path /.oxploy/*\n");
     out.push_str("\t\t\thandle @oxploy_edge_entry {\n");

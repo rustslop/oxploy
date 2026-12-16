@@ -68,18 +68,22 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 json!({"sample": {"host": app.host(), "path": "/admin/panel", "method": "GET"}}),
             )
             .await?;
-        env.is("dry run blocks /admin", dry_blocked.body.contains("\"Block\"") || dry_blocked.body.contains("\"block\""), || {
-            dry_blocked.problem()
-        });
+        env.is(
+            "dry run blocks /admin",
+            dry_blocked.body.contains("\"Block\"") || dry_blocked.body.contains("\"block\""),
+            || dry_blocked.problem(),
+        );
         let dry_allowed = api
             .post(
                 &format!("projects/{}/edge-rules/evaluate", project.id),
                 json!({"sample": {"host": app.host(), "path": "/hello", "method": "GET"}}),
             )
             .await?;
-        env.is("dry run allows /hello", dry_allowed.body.contains("\"Allow\"") || dry_allowed.body.contains("\"allow\""), || {
-            dry_allowed.problem()
-        });
+        env.is(
+            "dry run allows /hello",
+            dry_allowed.body.contains("\"Allow\"") || dry_allowed.body.contains("\"allow\""),
+            || dry_allowed.problem(),
+        );
 
         env.section("The proxy enforces the same decisions");
         let mut blocked = false;
@@ -94,7 +98,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        env.is("GET /admin is blocked by the rule", blocked, || "want a 403 with the rule body".to_owned());
+        env.is("GET /admin is blocked by the rule", blocked, || {
+            "want a 403 with the rule body".to_owned()
+        });
         env.is("GET /hello reaches the app", allowed, || "want a 200 from whoami".to_owned());
 
         env.section("Country rules evaluate (GeoIP facts)");
@@ -130,7 +136,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 json!({"signature_mode": "block"}),
             )
             .await?;
-        env.is("signature mode is block", (200..300).contains(&settings.code()), || settings.problem());
+        env.is("signature mode is block", (200..300).contains(&settings.code()), || {
+            settings.problem()
+        });
         let mut sig_blocked = false;
         for _ in 0..15 {
             let probe = proxy_request(env, "GET", &app.host(), "/.env", &[], &[], None).await?;
@@ -147,7 +155,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 json!({"signature_mode": "log_only"}),
             )
             .await?;
-        env.is("signature mode is log_only", (200..300).contains(&settings.code()), || settings.problem());
+        env.is("signature mode is log_only", (200..300).contains(&settings.code()), || {
+            settings.problem()
+        });
         let mut logged = false;
         for _ in 0..15 {
             let probe = proxy_request(env, "GET", &app.host(), "/.env", &[], &[], None).await?;
@@ -160,7 +170,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        env.is("log-only logs the probe and allows it", logged, || "want a recorded env-file hit".to_owned());
+        env.is("log-only logs the probe and allows it", logged, || {
+            "want a recorded env-file hit".to_owned()
+        });
         Ok(())
     })
 }

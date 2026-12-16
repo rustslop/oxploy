@@ -75,7 +75,9 @@ async fn tunnel_configured(db: &sea_orm::DatabaseConnection, server_id: Option<&
         _ => return local_tunnel_configured(db).await,
     };
     match oxploy_infra::db::entities::server::Entity::find_by_id(server_id).one(db).await {
-        Ok(Some(server)) => server.cloudflare_tunnel_token.as_ref().is_some_and(|token| !token.is_empty()),
+        Ok(Some(server)) => {
+            server.cloudflare_tunnel_token.as_ref().is_some_and(|token| !token.is_empty())
+        }
         Ok(None) => false,
         Err(error) => {
             warn!(error = %error, "the server row could not be read for the tunnel check");
@@ -92,9 +94,9 @@ async fn local_tunnel_configured(db: &sea_orm::DatabaseConnection) -> bool {
         .all(db)
         .await
     {
-        Ok(rows) => rows.iter().any(|row| {
-            row.cloudflare_tunnel_token.as_ref().is_some_and(|token| !token.is_empty())
-        }),
+        Ok(rows) => rows
+            .iter()
+            .any(|row| row.cloudflare_tunnel_token.as_ref().is_some_and(|token| !token.is_empty())),
         Err(_) => false,
     }
 }
@@ -276,18 +278,18 @@ pub async fn update_delivery(
 ) -> Result<Json<DeliveryResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Domain)?;
     let row = find_domain(&state.db, &id).await?;
-    let profile = DeliveryProfile::parse(body.profile.trim())
-        .ok_or_else(|| validation_error("profile", "the profile must be direct, tunnel or connector"))?;
-    let connector = match body.connector.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+    let profile = DeliveryProfile::parse(body.profile.trim()).ok_or_else(|| {
+        validation_error("profile", "the profile must be direct, tunnel or connector")
+    })?;
+    let connector = match body.connector.as_deref().map(str::trim).filter(|value| !value.is_empty())
+    {
         None => None,
-        Some(text) => Some(
-            ConnectorKind::parse(text).ok_or_else(|| {
-                validation_error(
-                    "connector",
-                    "the connector must be cloudflare_tunnel, tailscale, ngrok or custom",
-                )
-            })?,
-        ),
+        Some(text) => Some(ConnectorKind::parse(text).ok_or_else(|| {
+            validation_error(
+                "connector",
+                "the connector must be cloudflare_tunnel, tailscale, ngrok or custom",
+            )
+        })?),
     };
     let upstream = body.upstream.as_deref().map(str::trim).filter(|value| !value.is_empty());
     if let Some(problem) = validate_delivery(profile, connector, upstream) {
@@ -295,7 +297,8 @@ pub async fn update_delivery(
         return Err(validation_error(field, problem));
     }
     let wants_tunnel = profile == DeliveryProfile::Tunnel
-        || (profile == DeliveryProfile::Connector && connector == Some(ConnectorKind::CloudflareTunnel));
+        || (profile == DeliveryProfile::Connector
+            && connector == Some(ConnectorKind::CloudflareTunnel));
     if wants_tunnel
         && !tunnel_configured(&state.db, server_id_of(&state.db, &row).await.as_deref()).await
     {

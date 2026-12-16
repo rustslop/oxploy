@@ -17,10 +17,7 @@ impl MigrationTrait for Migration {
                 Table::alter()
                     .table(Domain::Table)
                     .add_column(
-                        ColumnDef::new(Domain::DeliveryProfile)
-                            .text()
-                            .not_null()
-                            .default("direct"),
+                        ColumnDef::new(Domain::DeliveryProfile).text().not_null().default("direct"),
                     )
                     .add_column(ColumnDef::new(Domain::DeliveryConnector).text())
                     .add_column(ColumnDef::new(Domain::DeliveryUpstream).text())

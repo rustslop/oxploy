@@ -34,15 +34,15 @@ use axum::{
 };
 use oxploy_domain::access_gate::{GateDecision, GateMode, GateUser, decide_gate};
 use oxploy_domain::edge::{
-    ActionKind, Decision, GeoTable, Mode, RequestView, RuleDefinition, assign_ids,
-    describe_rule, evaluate_rules, parse_cookies, validate_rule,
+    ActionKind, Decision, GeoTable, Mode, RequestView, RuleDefinition, assign_ids, describe_rule,
+    evaluate_rules, parse_cookies, validate_rule,
 };
 use oxploy_domain::permissions::{Action as PermAction, ResourceType};
 use oxploy_domain::shield;
 use oxploy_domain::signatures::find_signatures;
 use oxploy_infra::db::entities::{
-    access_gate, application, domain, edge_hit, edge_rule, edge_settings, environment,
-    user_group, user_group_member,
+    access_gate, application, domain, edge_hit, edge_rule, edge_settings, environment, user_group,
+    user_group_member,
 };
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
@@ -135,9 +135,7 @@ fn gate_view(row: &access_gate::Model) -> GateView {
 fn string_list(value: &serde_json::Value) -> Vec<String> {
     value
         .as_array()
-        .map(|items| {
-            items.iter().filter_map(|item| item.as_str().map(ToOwned::to_owned)).collect()
-        })
+        .map(|items| items.iter().filter_map(|item| item.as_str().map(ToOwned::to_owned)).collect())
         .unwrap_or_default()
 }
 
@@ -194,8 +192,8 @@ pub struct EdgeOutcome {
 fn is_static_asset(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     [
-        ".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp",
-        ".avif", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".pdf", ".wasm",
+        ".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif",
+        ".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".pdf", ".wasm",
     ]
     .iter()
     .any(|ext| lower.ends_with(ext))
@@ -345,7 +343,12 @@ pub fn decide_edge(
                         .to_owned(),
                     decision: "denied".to_owned(),
                 });
-                return block_outcome(403, "Forbidden by the access gate.".to_owned(), "gate_deny", hits);
+                return block_outcome(
+                    403,
+                    "Forbidden by the access gate.".to_owned(),
+                    "gate_deny",
+                    hits,
+                );
             }
         }
     }
@@ -371,10 +374,8 @@ pub fn decide_edge(
     }
     let mut headers = vec![("X-Oxploy-Edge-Decision".to_owned(), "allow".to_owned())];
     if loaded.settings.cache_enabled && is_static_asset(&req.path) {
-        headers.push((
-            "X-Oxploy-Cache-Version".to_owned(),
-            loaded.settings.cache_version.to_string(),
-        ));
+        headers
+            .push(("X-Oxploy-Cache-Version".to_owned(), loaded.settings.cache_version.to_string()));
         headers.push((
             "X-Oxploy-Cache-Control".to_owned(),
             format!("public, max-age={}", loaded.settings.cache_ttl_secs.max(0)),
@@ -727,8 +728,7 @@ fn safe_redirect(rd: &str, host: &str) -> String {
 }
 
 fn set_cookie_header(name: &str, value: &str, max_age: u64, secure: bool) -> String {
-    let mut cookie =
-        format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}");
+    let mut cookie = format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}");
     if secure {
         cookie.push_str("; Secure");
     }
@@ -922,7 +922,12 @@ async function solve() {{
     )
 }
 
-fn build_challenge_page(state: &AppState, loaded: &LoadedEdge, headers: &HeaderMap, rd: &str) -> ChallengePage {
+fn build_challenge_page(
+    state: &AppState,
+    loaded: &LoadedEdge,
+    headers: &HeaderMap,
+    rd: &str,
+) -> ChallengePage {
     let key = shield_key(state);
     let visitor = visitor_of(headers);
     let mut nonce = [0u8; 16];
@@ -930,22 +935,27 @@ fn build_challenge_page(state: &AppState, loaded: &LoadedEdge, headers: &HeaderM
         use rand::RngCore as _;
         rand::rng().fill_bytes(&mut nonce);
     }
-    let difficulty =
-        u8::try_from(loaded.settings.attack_difficulty.clamp(1, 24)).unwrap_or(shield::DEFAULT_DIFFICULTY);
-    let token = shield::issue_challenge(&key, &loaded.project_id, &visitor, difficulty, shield::unix_now(), &nonce);
+    let difficulty = u8::try_from(loaded.settings.attack_difficulty.clamp(1, 24))
+        .unwrap_or(shield::DEFAULT_DIFFICULTY);
+    let token = shield::issue_challenge(
+        &key,
+        &loaded.project_id,
+        &visitor,
+        difficulty,
+        shield::unix_now(),
+        &nonce,
+    );
     ChallengePage { html: challenge_page_html(&token, difficulty, rd) }
 }
 
 fn outcome_response(outcome: EdgeOutcome) -> Response {
-    let status =
-        StatusCode::from_u16(outcome.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let status = StatusCode::from_u16(outcome.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = Response::new(axum::body::Body::from(outcome.body));
     *response.status_mut() = status;
     for (name, value) in outcome.headers {
-        if let (Ok(header_name), Ok(header_value)) = (
-            name.parse::<axum::http::HeaderName>(),
-            value.parse::<axum::http::HeaderValue>(),
-        ) {
+        if let (Ok(header_name), Ok(header_value)) =
+            (name.parse::<axum::http::HeaderName>(), value.parse::<axum::http::HeaderValue>())
+        {
             response.headers_mut().insert(header_name, header_value);
         }
     }
@@ -999,10 +1009,12 @@ pub async fn forward_auth(
             SettingsView::default()
         }
     };
-    let method_str = header_str(&headers, "x-forwarded-method").unwrap_or(method.as_str()).to_owned();
-    let uri_str = header_str(&headers, "x-forwarded-uri").map(ToOwned::to_owned).unwrap_or_else(|| {
-        uri.path_and_query().map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned())
-    });
+    let method_str =
+        header_str(&headers, "x-forwarded-method").unwrap_or(method.as_str()).to_owned();
+    let uri_str =
+        header_str(&headers, "x-forwarded-uri").map(ToOwned::to_owned).unwrap_or_else(|| {
+            uri.path_and_query().map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned())
+        });
     let cookies = parse_cookies(header_str(&headers, "cookie").unwrap_or_default());
     let mut req = RequestView::from_parts(
         &host,
@@ -1040,9 +1052,9 @@ pub async fn forward_auth(
     let key = shield_key(&state);
     let now = shield::unix_now();
     let visitor = visitor_of(&headers);
-    let clearance = cookies
-        .get(shield::CLEARANCE_COOKIE)
-        .is_some_and(|value| shield::verify_clearance(&key, value, &loaded.project_id, &visitor, now));
+    let clearance = cookies.get(shield::CLEARANCE_COOKIE).is_some_and(|value| {
+        shield::verify_clearance(&key, value, &loaded.project_id, &visitor, now)
+    });
     let gate_outcome = match &loaded.gate {
         None => GateOutcome::Allow,
         Some(gate) => match gate.mode {
@@ -1144,7 +1156,7 @@ pub async fn entry(
                                 .into_response();
                             }
                             GateDecision::Deny => {
-                                return text_response(403, "Forbidden by the access gate.")
+                                return text_response(403, "Forbidden by the access gate.");
                             }
                             GateDecision::Login => {
                                 return text_response(401, "Sign in again from the app.");
@@ -1288,9 +1300,8 @@ pub async fn gate_handoff(
     let rd = safe_redirect(&rd_raw, &host);
     let mut response = Redirect::to(&rd).into_response();
     let secure = proto_of(&headers) == "https";
-    if let Ok(value) =
-        set_cookie_header(GATE_COOKIE, &cookie, GATE_COOKIE_TTL_SECS, secure)
-            .parse::<axum::http::HeaderValue>()
+    if let Ok(value) = set_cookie_header(GATE_COOKIE, &cookie, GATE_COOKIE_TTL_SECS, secure)
+        .parse::<axum::http::HeaderValue>()
     {
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
@@ -1324,8 +1335,7 @@ pub async fn gate_sign_out(
     let mut response = Redirect::to(&target).into_response();
     let secure = proto_of(&headers) == "https";
     for name in [GATE_COOKIE, shield::CLEARANCE_COOKIE] {
-        if let Ok(value) =
-            set_cookie_header(name, "", 0, secure).parse::<axum::http::HeaderValue>()
+        if let Ok(value) = set_cookie_header(name, "", 0, secure).parse::<axum::http::HeaderValue>()
         {
             response.headers_mut().append(header::SET_COOKIE, value);
         }
@@ -1374,7 +1384,7 @@ pub async fn challenge_issue(
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "attack mode is off for this host"})),
         )
-        .into_response();
+            .into_response();
     }
     let key = shield_key(&state);
     let visitor = visitor_of(&headers);
@@ -1385,7 +1395,14 @@ pub async fn challenge_issue(
     }
     let difficulty = u8::try_from(loaded.settings.attack_difficulty.clamp(1, 24))
         .unwrap_or(shield::DEFAULT_DIFFICULTY);
-    let token = shield::issue_challenge(&key, &loaded.project_id, &visitor, difficulty, shield::unix_now(), &nonce);
+    let token = shield::issue_challenge(
+        &key,
+        &loaded.project_id,
+        &visitor,
+        difficulty,
+        shield::unix_now(),
+        &nonce,
+    );
     Json(serde_json::json!({
         "token": token,
         "difficulty": difficulty,
@@ -1489,7 +1506,10 @@ fn rule_response(row: &edge_rule::Model) -> RuleResponse {
     }
 }
 
-async fn require_project(db: &sea_orm::DatabaseConnection, project_id: &str) -> Result<(), ApiError> {
+async fn require_project(
+    db: &sea_orm::DatabaseConnection,
+    project_id: &str,
+) -> Result<(), ApiError> {
     oxploy_infra::db::entities::project::Entity::find_by_id(project_id.to_owned())
         .one(db)
         .await?
@@ -1498,19 +1518,19 @@ async fn require_project(db: &sea_orm::DatabaseConnection, project_id: &str) -> 
 }
 
 fn validation_error(field: &str, messages: Vec<String>) -> ApiError {
-    ApiError::Validation {
-        fields: std::collections::HashMap::from([(field.to_owned(), messages)]),
-    }
+    ApiError::Validation { fields: std::collections::HashMap::from([(field.to_owned(), messages)]) }
 }
 
 fn parse_group(value: &serde_json::Value) -> Result<oxploy_domain::edge::Group, ApiError> {
-    serde_json::from_value(value.clone())
-        .map_err(|error| validation_error("expression", vec![format!("the expression is not a rule group: {error}")]))
+    serde_json::from_value(value.clone()).map_err(|error| {
+        validation_error("expression", vec![format!("the expression is not a rule group: {error}")])
+    })
 }
 
 fn parse_action(value: &serde_json::Value) -> Result<oxploy_domain::edge::Action, ApiError> {
-    serde_json::from_value(value.clone())
-        .map_err(|error| validation_error("action", vec![format!("the action is not valid: {error}")]))
+    serde_json::from_value(value.clone()).map_err(|error| {
+        validation_error("action", vec![format!("the action is not valid: {error}")])
+    })
 }
 
 fn validate_or_422(
@@ -1522,7 +1542,8 @@ fn validate_or_422(
     if issues.is_empty() {
         return Ok(());
     }
-    let mut fields: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    let mut fields: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
     for issue in issues {
         let key = if issue.node_id.is_empty() { "rule".to_owned() } else { issue.node_id };
         fields.entry(key).or_default().push(issue.message);
@@ -1569,7 +1590,9 @@ fn parse_mode(mode: Option<&str>) -> Result<Mode, ApiError> {
     match mode {
         None | Some("enforce") => Ok(Mode::Enforce),
         Some("log_only") => Ok(Mode::LogOnly),
-        Some(other) => Err(validation_error("mode", vec![format!("'{other}' is not enforce or log_only")])),
+        Some(other) => {
+            Err(validation_error("mode", vec![format!("'{other}' is not enforce or log_only")]))
+        }
     }
 }
 
@@ -1635,7 +1658,10 @@ pub async fn create_rule(
     if count >= oxploy_domain::edge::limits::RULES_PER_PROJECT {
         return Err(validation_error(
             "rules",
-            vec![format!("a project holds at most {} rules", oxploy_domain::edge::limits::RULES_PER_PROJECT)],
+            vec![format!(
+                "a project holds at most {} rules",
+                oxploy_domain::edge::limits::RULES_PER_PROJECT
+            )],
         ));
     }
     let stamp = now_rfc3339();
@@ -2185,9 +2211,7 @@ pub async fn purge_cache(
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-pub async fn list_signatures(
-    auth: AuthUser,
-) -> Result<Json<serde_json::Value>, ApiError> {
+pub async fn list_signatures(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(PermAction::Read, ResourceType::Project)?;
     Ok(Json(serde_json::json!({
         "signatures": oxploy_domain::signatures::SIGNATURES,
@@ -2251,7 +2275,14 @@ mod tests {
             allow_emails: vec!["ada@example.com".to_owned()],
             allow_groups: Vec::new(),
         });
-        let login = decide_edge(&config, &view("/"), true, GateOutcome::Login, "/.oxploy/api/v1/edge/entry?rd=x", None);
+        let login = decide_edge(
+            &config,
+            &view("/"),
+            true,
+            GateOutcome::Login,
+            "/.oxploy/api/v1/edge/entry?rd=x",
+            None,
+        );
         assert_eq!(login.status, 401);
         assert_eq!(login.decision, "gate_login");
         let denied = decide_edge(&config, &view("/"), true, GateOutcome::Deny, "", None);
@@ -2267,7 +2298,8 @@ mod tests {
         let mut config = loaded();
         config.settings.attack_mode_enabled = true;
         let page = ChallengePage { html: "<html>challenge</html>".to_owned() };
-        let challenged = decide_edge(&config, &view("/"), false, GateOutcome::Allow, "", Some(&page));
+        let challenged =
+            decide_edge(&config, &view("/"), false, GateOutcome::Allow, "", Some(&page));
         assert_eq!(challenged.status, 401);
         assert_eq!(challenged.decision, "challenge");
         let cleared = decide_edge(&config, &view("/"), true, GateOutcome::Allow, "", Some(&page));
@@ -2281,8 +2313,19 @@ mod tests {
         config.settings.cache_version = 7;
         config.settings.cache_ttl_secs = 60;
         let asset = decide_edge(&config, &view("/app.js"), false, GateOutcome::Allow, "", None);
-        assert!(asset.headers.iter().any(|(name, value)| name == "X-Oxploy-Cache-Version" && value == "7"));
-        assert!(asset.headers.iter().any(|(name, value)| name == "X-Oxploy-Cache-Control" && value.contains("max-age=60")));
+        assert!(
+            asset
+                .headers
+                .iter()
+                .any(|(name, value)| name == "X-Oxploy-Cache-Version" && value == "7")
+        );
+        assert!(
+            asset
+                .headers
+                .iter()
+                .any(|(name, value)| name == "X-Oxploy-Cache-Control"
+                    && value.contains("max-age=60"))
+        );
         let page = decide_edge(&config, &view("/"), false, GateOutcome::Allow, "", None);
         assert!(!page.headers.iter().any(|(name, _)| name == "X-Oxploy-Cache-Version"));
     }
@@ -2318,7 +2361,8 @@ mod tests {
             allow_emails: Vec::new(),
             allow_groups: Vec::new(),
         });
-        let outcome = decide_edge(&config, &view("/admin"), false, GateOutcome::Login, "/entry", None);
+        let outcome =
+            decide_edge(&config, &view("/admin"), false, GateOutcome::Login, "/entry", None);
         assert_eq!(outcome.decision, "block");
         assert_eq!(outcome.status, 403);
     }
@@ -2330,8 +2374,14 @@ mod tests {
             safe_redirect("https://app.example.com/x?y=1", "app.example.com"),
             "https://app.example.com/x?y=1"
         );
-        assert_eq!(safe_redirect("https://evil.example/phish", "app.example.com"), "https://app.example.com/");
+        assert_eq!(
+            safe_redirect("https://evil.example/phish", "app.example.com"),
+            "https://app.example.com/"
+        );
         assert_eq!(safe_redirect("//evil.example", "app.example.com"), "https://app.example.com/");
-        assert_eq!(safe_redirect("javascript:alert(1)", "app.example.com"), "https://app.example.com/");
+        assert_eq!(
+            safe_redirect("javascript:alert(1)", "app.example.com"),
+            "https://app.example.com/"
+        );
     }
 }

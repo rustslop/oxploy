@@ -130,16 +130,16 @@ impl Field {
     /// Whether the field needs the GeoIP table.
     #[must_use]
     pub const fn geo(self) -> bool {
-        matches!(
-            self,
-            Field::Country | Field::Continent | Field::Asn | Field::IsHostingProvider
-        )
+        matches!(self, Field::Country | Field::Continent | Field::Asn | Field::IsHostingProvider)
     }
 
     /// Whether comparisons on the field always ignore case.
     #[must_use]
     pub const fn always_case_insensitive(self) -> bool {
-        matches!(self, Field::Host | Field::Method | Field::Country | Field::Continent | Field::BotClass)
+        matches!(
+            self,
+            Field::Host | Field::Method | Field::Country | Field::Continent | Field::BotClass
+        )
     }
 }
 
@@ -495,24 +495,30 @@ fn valid_header_name(name: &str) -> bool {
 
 const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 const CONTINENTS: &[&str] = &["AF", "AN", "AS", "EU", "NA", "OC", "SA"];
-const BOT_CLASSES: &[&str] =
-    &["human", "search_engine", "ai_crawler", "ai_agent", "unknown_bot"];
+const BOT_CLASSES: &[&str] = &["human", "search_engine", "ai_crawler", "ai_agent", "unknown_bot"];
 
 fn validate_condition(c: &Condition, issues: &mut Vec<RuleIssue>) {
     let at = |issues: &mut Vec<RuleIssue>, msg: String| issues.push(RuleIssue::at(&c.id, msg));
     if c.id.chars().count() > limits::NODE_ID_LENGTH {
-        at(issues, format!("node id '{}' is longer than {} characters", c.id, limits::NODE_ID_LENGTH));
-    }
-    if !operators_for(c.field).contains(&c.op) {
         at(
             issues,
-            format!("{} does not accept '{}'", c.field.label(), c.op.label()),
+            format!("node id '{}' is longer than {} characters", c.id, limits::NODE_ID_LENGTH),
         );
+    }
+    if !operators_for(c.field).contains(&c.op) {
+        at(issues, format!("{} does not accept '{}'", c.field.label(), c.op.label()));
     }
     if c.field.keyed() {
         match c.key.as_deref().map(str::trim) {
             Some(k) if !k.is_empty() => {}
-            _ => at(issues, format!("a {} needs a key (which {} to test)", c.field.label(), c.field.label().to_lowercase())),
+            _ => at(
+                issues,
+                format!(
+                    "a {} needs a key (which {} to test)",
+                    c.field.label(),
+                    c.field.label().to_lowercase()
+                ),
+            ),
         }
     } else if c.key.as_ref().is_some_and(|k| !k.trim().is_empty()) {
         at(issues, format!("{} takes no key", c.field.label()));
@@ -555,11 +561,16 @@ fn validate_condition(c: &Condition, issues: &mut Vec<RuleIssue>) {
             Operator::Glob => {
                 let wild = v.bytes().filter(|b| *b == b'*' || *b == b'?').count();
                 if wild > limits::GLOB_WILDCARDS {
-                    at(issues, format!("glob '{v}' has more than {} wildcards", limits::GLOB_WILDCARDS));
+                    at(
+                        issues,
+                        format!("glob '{v}' has more than {} wildcards", limits::GLOB_WILDCARDS),
+                    );
                 }
             }
             Operator::Regex => {
-                if regex_pattern(v, c.case_insensitive || c.field.always_case_insensitive()).is_err() {
+                if regex_pattern(v, c.case_insensitive || c.field.always_case_insensitive())
+                    .is_err()
+                {
                     at(issues, format!("'{v}' is not a valid regex"));
                 }
             }
@@ -569,9 +580,7 @@ fn validate_condition(c: &Condition, issues: &mut Vec<RuleIssue>) {
             Field::Method if !METHODS.contains(&v.to_ascii_uppercase().as_str()) => {
                 at(issues, format!("'{v}' is not an HTTP method"));
             }
-            Field::Country
-                if !(v.len() == 2 && v.bytes().all(|b| b.is_ascii_alphabetic())) =>
-            {
+            Field::Country if !(v.len() == 2 && v.bytes().all(|b| b.is_ascii_alphabetic())) => {
                 at(issues, format!("'{v}' is not a two-letter country code"));
             }
             Field::Continent if !CONTINENTS.contains(&v.to_ascii_uppercase().as_str()) => {
@@ -618,39 +627,54 @@ pub fn validate_rule(name: &str, expression: &Group, action: &Action) -> Vec<Rul
     if name.is_empty() {
         issues.push(RuleIssue::all("the rule needs a name"));
     } else if name.chars().count() > limits::NAME_LENGTH {
-        issues.push(RuleIssue::all(format!("the name is longer than {} characters", limits::NAME_LENGTH)));
+        issues.push(RuleIssue::all(format!(
+            "the name is longer than {} characters",
+            limits::NAME_LENGTH
+        )));
     }
     let conditions = expression.children.iter().map(count_conditions).sum::<usize>();
     if conditions == 0 {
         issues.push(RuleIssue::all("the rule tests nothing: add at least one condition"));
     } else if conditions > limits::CONDITIONS_PER_RULE {
-        issues.push(RuleIssue::all(format!("at most {} conditions are allowed", limits::CONDITIONS_PER_RULE)));
+        issues.push(RuleIssue::all(format!(
+            "at most {} conditions are allowed",
+            limits::CONDITIONS_PER_RULE
+        )));
     }
     validate_group(expression, 1, &mut issues);
     match action {
         Action::Block { status, body } => {
             if !(400..=599).contains(status) {
-                issues.push(RuleIssue::all(format!("a block status must be 400–599, not {status}")));
+                issues
+                    .push(RuleIssue::all(format!("a block status must be 400–599, not {status}")));
             }
             if body.len() > limits::BLOCK_BODY_BYTES {
-                issues.push(RuleIssue::all(format!("the block body is longer than {} bytes", limits::BLOCK_BODY_BYTES)));
+                issues.push(RuleIssue::all(format!(
+                    "the block body is longer than {} bytes",
+                    limits::BLOCK_BODY_BYTES
+                )));
             }
         }
         Action::Redirect { target, status } => {
             if !matches!(status, 301 | 302 | 303 | 307 | 308) {
-                issues.push(RuleIssue::all(format!("a redirect status must be 301, 302, 303, 307 or 308, not {status}")));
+                issues.push(RuleIssue::all(format!(
+                    "a redirect status must be 301, 302, 303, 307 or 308, not {status}"
+                )));
             }
             let t = target.trim();
             if t.is_empty() || t.len() > 1024 {
                 issues.push(RuleIssue::all("the redirect target is empty or too long"));
-            } else if !(t.starts_with('/') || t.starts_with("http://") || t.starts_with("https://")) {
+            } else if !(t.starts_with('/') || t.starts_with("http://") || t.starts_with("https://"))
+            {
                 issues.push(RuleIssue::all("the redirect target must be a path or an http(s) URL"));
             }
         }
         Action::Rewrite { target_path, headers } => {
             if let Some(p) = target_path {
                 if !p.starts_with('/') || p.len() > 1024 {
-                    issues.push(RuleIssue::all("the rewrite path must start with / and be at most 1024 characters"));
+                    issues.push(RuleIssue::all(
+                        "the rewrite path must start with / and be at most 1024 characters",
+                    ));
                 }
             }
             if target_path.is_none() && headers.is_empty() {
@@ -661,7 +685,8 @@ pub fn validate_rule(name: &str, expression: &Group, action: &Action) -> Vec<Rul
                     issues.push(RuleIssue::all(format!("'{name}' is not a header name")));
                 }
                 if value.len() > limits::VALUE_BYTES {
-                    issues.push(RuleIssue::all(format!("the value of header '{name}' is too long")));
+                    issues
+                        .push(RuleIssue::all(format!("the value of header '{name}' is too long")));
                 }
             }
         }
@@ -777,7 +802,9 @@ impl GeoTable {
                 country: cell(1).map(|s| s.to_ascii_uppercase()),
                 continent: cell(2).map(|s| s.to_ascii_uppercase()),
                 asn: cell(3).map(ToOwned::to_owned),
-                hosting: cell(4).is_some_and(|s| matches!(s.to_ascii_lowercase().as_str(), "true" | "1" | "yes")),
+                hosting: cell(4).is_some_and(|s| {
+                    matches!(s.to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+                }),
             };
             table.rows.push((net, prefix, facts));
         }
@@ -862,11 +889,8 @@ impl RequestView {
             Some((p, q)) => (p.to_owned(), q.to_owned()),
             None => (raw_uri.to_owned(), String::new()),
         };
-        let query = if query.is_empty() && !raw_query.is_empty() {
-            parse_query(&raw_query)
-        } else {
-            query
-        };
+        let query =
+            if query.is_empty() && !raw_query.is_empty() { parse_query(&raw_query) } else { query };
         RequestView {
             host: host.trim().to_ascii_lowercase(),
             path: normalize_path(&raw_path),
@@ -1438,7 +1462,10 @@ mod tests {
             Action::Block { status: 403, body: String::new() },
         );
         let ev = evaluate_rules(std::slice::from_ref(&r), &req());
-        assert_eq!(ev.decision, Decision::Block { status: 403, body: "Blocked by an edge rule.".to_owned() });
+        assert_eq!(
+            ev.decision,
+            Decision::Block { status: 403, body: "Blocked by an edge rule.".to_owned() }
+        );
         assert_eq!(ev.matched_rule_id.as_deref(), Some("admin"));
         // Live and dry run are the same function; compile once, same answer.
         let program = Program::compile(r).expect("compiles");
@@ -1452,13 +1479,19 @@ mod tests {
             all(vec![cond(Field::Ip, Operator::InCidr, &["203.0.113.0/24", "198.51.100.0/24"])]),
             Action::Block { status: 403, body: String::new() },
         );
-        assert!(matches!(evaluate_rules(std::slice::from_ref(&ip_rule), &req()).decision, Decision::Block { .. }));
+        assert!(matches!(
+            evaluate_rules(std::slice::from_ref(&ip_rule), &req()).decision,
+            Decision::Block { .. }
+        ));
         let country_rule = rule(
             "country",
             all(vec![cond(Field::Country, Operator::In, &["de", "NL"])]),
             Action::Block { status: 451, body: String::new() },
         );
-        assert!(matches!(evaluate_rules(std::slice::from_ref(&country_rule), &req()).decision, Decision::Block { status: 451, .. }));
+        assert!(matches!(
+            evaluate_rules(std::slice::from_ref(&country_rule), &req()).decision,
+            Decision::Block { status: 451, .. }
+        ));
         let hosting = rule(
             "hosting",
             all(vec![cond(Field::IsHostingProvider, Operator::Eq, &["true"])]),
@@ -1484,19 +1517,22 @@ mod tests {
             },
             Action::Block { status: 403, body: String::new() },
         );
-        assert_eq!(evaluate_rules(std::slice::from_ref(&none_rule), &view).decision, Decision::Allow);
+        assert_eq!(
+            evaluate_rules(std::slice::from_ref(&none_rule), &view).decision,
+            Decision::Allow
+        );
         let mut header_cond = match cond(Field::Header, Operator::Eq, &["ON"]) {
             Expression::Condition(c) => c,
             other => panic!("expected condition, got {other:?}"),
         };
         header_cond.key = Some("x-flag".to_owned());
-        let header_rule = rule(
-            "hdr",
-            all(vec![Expression::Condition(header_cond)]),
-            Action::Challenge,
-        );
+        let header_rule =
+            rule("hdr", all(vec![Expression::Condition(header_cond)]), Action::Challenge);
         // Header values compare case-sensitively unless flagged.
-        assert_eq!(evaluate_rules(std::slice::from_ref(&header_rule), &view).decision, Decision::Allow);
+        assert_eq!(
+            evaluate_rules(std::slice::from_ref(&header_rule), &view).decision,
+            Decision::Allow
+        );
         let mut header_cond2 = match &header_rule.expression.children[0] {
             Expression::Condition(c) => c.clone(),
             other => panic!("expected condition, got {other:?}"),
@@ -1504,7 +1540,10 @@ mod tests {
         header_cond2.case_insensitive = true;
         let mut header_rule2 = header_rule.clone();
         header_rule2.expression.children[0] = Expression::Condition(header_cond2);
-        assert_eq!(evaluate_rules(std::slice::from_ref(&header_rule2), &view).decision, Decision::Challenge);
+        assert_eq!(
+            evaluate_rules(std::slice::from_ref(&header_rule2), &view).decision,
+            Decision::Challenge
+        );
     }
 
     #[test]
@@ -1525,13 +1564,19 @@ mod tests {
         };
         q.key = Some("debug".to_owned());
         let query_rule = rule("q", all(vec![Expression::Condition(q)]), Action::Log);
-        assert_eq!(evaluate_rules(std::slice::from_ref(&query_rule), &view).logged_rule_ids, vec!["q".to_owned()]);
+        assert_eq!(
+            evaluate_rules(std::slice::from_ref(&query_rule), &view).logged_rule_ids,
+            vec!["q".to_owned()]
+        );
         let regex_rule = rule(
             "re",
             all(vec![cond(Field::UserAgent, Operator::Regex, &["Mozilla/"])]),
             Action::Rewrite { target_path: Some("/v2".to_owned()), headers: BTreeMap::new() },
         );
-        assert!(matches!(evaluate_rules(std::slice::from_ref(&regex_rule), &view).decision, Decision::Rewrite { .. }));
+        assert!(matches!(
+            evaluate_rules(std::slice::from_ref(&regex_rule), &view).decision,
+            Decision::Rewrite { .. }
+        ));
     }
 
     #[test]
@@ -1540,13 +1585,31 @@ mod tests {
         let bad_cidr = all(vec![cond(Field::Ip, Operator::InCidr, &["999.0.0.0/24"])]);
         assert!(!validate_rule("x", &bad_cidr, &Action::Allow).is_empty());
         let bad_op = all(vec![cond(Field::Method, Operator::Contains, &["GET"])]);
-        assert!(validate_rule("x", &bad_op, &Action::Allow).iter().any(|i| i.message.contains("does not accept")));
+        assert!(
+            validate_rule("x", &bad_op, &Action::Allow)
+                .iter()
+                .any(|i| i.message.contains("does not accept"))
+        );
         let no_key = all(vec![cond(Field::Header, Operator::Exists, &[])]);
-        assert!(validate_rule("x", &no_key, &Action::Allow).iter().any(|i| i.message.contains("needs a key")));
+        assert!(
+            validate_rule("x", &no_key, &Action::Allow)
+                .iter()
+                .any(|i| i.message.contains("needs a key"))
+        );
         let good = all(vec![cond(Field::Path, Operator::StartsWith, &["/admin"])]);
-        assert!(validate_rule("x", &good, &Action::Block { status: 200, body: String::new() }).iter().any(|i| i.message.contains("400")));
-        assert!(validate_rule("", &good, &Action::Allow).iter().any(|i| i.message.contains("name")));
-        assert!(validate_rule("x", &all(vec![]), &Action::Allow).iter().any(|i| i.message.contains("tests nothing")));
+        assert!(
+            validate_rule("x", &good, &Action::Block { status: 200, body: String::new() })
+                .iter()
+                .any(|i| i.message.contains("400"))
+        );
+        assert!(
+            validate_rule("", &good, &Action::Allow).iter().any(|i| i.message.contains("name"))
+        );
+        assert!(
+            validate_rule("x", &all(vec![]), &Action::Allow)
+                .iter()
+                .any(|i| i.message.contains("tests nothing"))
+        );
         let bad_country = all(vec![cond(Field::Country, Operator::Eq, &["NLD"])]);
         assert!(!validate_rule("x", &bad_country, &Action::Allow).is_empty());
         let bad_regex = all(vec![cond(Field::Path, Operator::Regex, &["/("])]);

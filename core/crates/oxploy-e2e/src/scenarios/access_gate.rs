@@ -58,7 +58,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("A user outside the allow-list gets 403; inside, the app answers");
         let session = api.cookie_header().unwrap_or_default();
-        let outside = proxy_request(env, "GET", &app.host(), "/hello", &[], &[session.clone()], None).await?;
+        let outside =
+            proxy_request(env, "GET", &app.host(), "/hello", &[], &[session.clone()], None).await?;
         env.eq("the admin (not listed) gets 403", outside.status, 403);
         let gate = api
             .put(
@@ -71,10 +72,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 }),
             )
             .await?;
-        env.is("the gate now lists the admin", (200..300).contains(&gate.code()), || gate.problem());
+        env.is("the gate now lists the admin", (200..300).contains(&gate.code()), || {
+            gate.problem()
+        });
         let mut inside = 0;
         for _ in 0..10 {
-            let answer = proxy_request(env, "GET", &app.host(), "/hello", &[], &[session.clone()], None).await?;
+            let answer =
+                proxy_request(env, "GET", &app.host(), "/hello", &[], &[session.clone()], None)
+                    .await?;
             inside = answer.status;
             if inside == 200 {
                 break;
@@ -97,7 +102,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 }),
             )
             .await?;
-        env.is("the Cloudflare gate is stored", (200..300).contains(&gate.code()), || gate.problem());
+        env.is("the Cloudflare gate is stored", (200..300).contains(&gate.code()), || {
+            gate.problem()
+        });
         let forged_headers = [(
             "Cf-Access-Jwt-Assertion".to_owned(),
             "eyJhbGciOiJSUzI1NiIsImtpZCI6ImZvcmdlZCJ9.eyJlbWFpbCI6ImFkYUBleGFtcGxlLmNvbSIsImF1ZCI6ImUyZS1hdWRpZW5jZSJ9.forgedsignature".to_owned(),
@@ -105,7 +112,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let mut forged_status = 0;
         for _ in 0..10 {
             let answer =
-                proxy_request(env, "GET", &app.host(), "/hello", &forged_headers, &[], None).await?;
+                proxy_request(env, "GET", &app.host(), "/hello", &forged_headers, &[], None)
+                    .await?;
             forged_status = answer.status;
             if forged_status == 403 {
                 break;

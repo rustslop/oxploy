@@ -282,13 +282,12 @@ pub async fn edge_forward_auth_service(
     let Some(app) = find_application_by_id(db, application_id).await.map_err(load)? else {
         return Ok(None);
     };
-    let project_id = oxploy_infra::db::entities::environment::Entity::find_by_id(
-        app.environment_id.clone(),
-    )
-    .one(db)
-    .await
-    .map_err(load)?
-    .map(|env| env.project_id);
+    let project_id =
+        oxploy_infra::db::entities::environment::Entity::find_by_id(app.environment_id.clone())
+            .one(db)
+            .await
+            .map_err(load)?
+            .map(|env| env.project_id);
     let Some(project_id) = project_id else { return Ok(None) };
     let has_rules = edge_rule::Entity::find()
         .filter(edge_rule::Column::ProjectId.eq(project_id.clone()))
@@ -303,9 +302,7 @@ pub async fn edge_forward_auth_service(
         .await
         .map_err(load)?
         .iter()
-        .any(|s| {
-            s.attack_mode_enabled || s.signature_mode != "off" || s.cache_enabled
-        });
+        .any(|s| s.attack_mode_enabled || s.signature_mode != "off" || s.cache_enabled);
     let gate_on = access_gate::Entity::find()
         .filter(access_gate::Column::ApplicationId.eq(application_id.to_owned()))
         .filter(access_gate::Column::Enabled.eq(true))

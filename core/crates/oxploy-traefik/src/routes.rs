@@ -360,15 +360,18 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
                 prefixes: vec!["/.oxploy".to_owned()],
             }),
         );
-        for (i, route) in app_routes.routes.iter().enumerate().filter(|(_, r)| r.edge_forward_auth) {
+        for (i, route) in app_routes.routes.iter().enumerate().filter(|(_, r)| r.edge_forward_auth)
+        {
             let mut entry_router = TraefikRouter::new(
                 format!("{} && PathPrefix(`/.oxploy/`)", host_rule_for(&route.host)),
                 panel_service.clone(),
             );
-            entry_router.entrypoints = vec![route
-                .custom_entrypoint
-                .clone()
-                .unwrap_or_else(|| oxploy_domain::traefik::entrypoint(route.https).to_owned())];
+            entry_router.entrypoints = vec![
+                route
+                    .custom_entrypoint
+                    .clone()
+                    .unwrap_or_else(|| oxploy_domain::traefik::entrypoint(route.https).to_owned()),
+            ];
             if route.https {
                 entry_router.tls = match route.certificate {
                     oxploy_proxy::ProxyCertificate::LetsEncrypt => {

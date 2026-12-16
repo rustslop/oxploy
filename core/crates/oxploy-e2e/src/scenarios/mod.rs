@@ -8,7 +8,6 @@
 
 pub mod access_gate;
 pub mod access_log_toggle;
-pub mod attack_mode;
 pub mod acme_management;
 pub mod adopt_container;
 pub mod ai_suggest_bundled;
@@ -29,6 +28,7 @@ pub mod app_redeploy_zero_downtime;
 pub mod app_rollback;
 pub mod app_stop_start_delete;
 pub mod app_zip_upload;
+pub mod attack_mode;
 pub mod backup_engines;
 pub mod backup_history;
 pub mod backup_options;

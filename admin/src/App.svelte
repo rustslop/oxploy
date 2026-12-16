@@ -73,6 +73,7 @@
 		"/dashboard/deployments/queue": lazy(() => import("./lib/pages/DeploymentQueue.svelte")),
 		"/dashboard/docker": lazy(() => import("./lib/pages/Docker.svelte")),
 		"/dashboard/monitoring": lazy(() => import("./lib/pages/Monitoring.svelte")),
+		"/dashboard/observability": lazy(() => import("./lib/pages/Observability.svelte")),
 		"/dashboard/schedules": lazy(() => import("./lib/pages/Schedules.svelte")),
 		"/dashboard/swarm": lazy(() => import("./lib/pages/Swarm.svelte")),
 		"/dashboard/access-logs": lazy(() => import("./lib/pages/AccessLogs.svelte")),

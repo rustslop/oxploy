@@ -226,6 +226,10 @@ impl JobScheduler {
             warn!(error = %e, "failed to register application health monitor cron");
         }
 
+        if let Err(e) = self.register_observability_cron().await {
+            warn!(error = %e, "failed to register observability cron");
+        }
+
         // What a GitHub App may do (GIT-016): every few hours, on every
         // account that is for an App. Not tracked in `job_ids` either, so no
         // sweep or remove path touches it.
@@ -596,6 +600,29 @@ impl JobScheduler {
             .await
             .map_err(|e| JobError::Other(format!("failed to add traffic analytics cron: {e}")))?;
         info!("registered traffic analytics collector cron ({})", crate::traffic::COLLECT_CRON);
+        Ok(())
+    }
+
+    /// Register the application-observability tick (P23): uptime checks,
+    /// cron check-in judgement, error rules, retention, alarms.
+    #[instrument(skip(self))]
+    pub async fn register_observability_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+        let job = Job::new_async(crate::observability::TICK_CRON, move |_uuid, _l| {
+            let db = db.clone();
+            Box::pin(async move {
+                match crate::observability::tick(&db).await {
+                    Ok(_) => {}
+                    Err(e) => warn!(error = %e, "observability tick failed"),
+                }
+            })
+        })
+        .map_err(|e| JobError::Other(format!("failed to build observability cron: {e}")))?;
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add observability cron: {e}")))?;
+        info!("registered observability cron ({})", crate::observability::TICK_CRON);
         Ok(())
     }
 

@@ -626,6 +626,7 @@ pub async fn create_notification(
         swarm_unhealthy: Set(false),
         version_mismatch: Set(false),
         weekly_digest: Set(false),
+        observability_alarm: Set(false),
         notification_type: Set(notification_type),
         created_at: Set(now_rfc3339()),
         updated_at: Set(now_rfc3339()),

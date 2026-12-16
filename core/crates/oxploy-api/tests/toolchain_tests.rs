@@ -182,8 +182,12 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 /// of it in the same commit, or fails that test.
 // 581 (master 578 +3): the three P09 test binaries (managed_dns,
 // cloudflare_tunnel, proxy_switch) carry the identity suites' crate-root
-// allowance each, like every other API wire suite.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 581;
+// allowance each, like every other API wire suite. 582 on 2026-12-16 for
+// P23: the observability wire suite (`observability_p23_tests.rs`) carries
+// the crate-root test allowance like every other API wire suite; the 23
+// allowances P23 first added elsewhere (entity missing_docs files and
+// three cast/expect allowances) were removed in code instead.
+const ALLOW_ATTRIBUTE_BASELINE: usize = 582;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:

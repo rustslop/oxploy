@@ -1618,6 +1618,8 @@ export interface components {
 			"high_disk_usage"?: boolean | null;
 			/** A newer image exists for an application that checks for one (NTF-027). */
 			"image_update_available"?: boolean | null;
+			/** An application-observability alarm fired or resolved (APM-015). */
+			"observability_alarm"?: boolean | null;
 			/** The proxy of a server stopped answering and the watchdog restarted it (PRX-019). */
 			"proxy_down"?: boolean | null;
 			/** The proxy of a server runs an older version than the recommended one (PRX-011). */
@@ -4330,6 +4332,8 @@ export interface components {
 			"image_update_available"?: boolean | null;
 			"name"?: string | null;
 			"notification_type"?: string | null;
+			/** An application-observability alarm fired or resolved (APM-015). */
+			"observability_alarm"?: boolean | null;
 			/** The proxy of a server stopped answering and the watchdog restarted it (PRX-019). */
 			"proxy_down"?: boolean | null;
 			/** The proxy of a server runs an older version than the recommended one (PRX-011). */
@@ -4826,6 +4830,8 @@ export const operations: Record<string, Operation> = {
 	"patch /api-keys/{id}": { request: null, response: null },
 	"post /api-keys/{id}/revoke": { request: null, response: null },
 	"get /api/openapi.json": { request: null, response: null },
+	"post /api/{sid}/envelope/": { request: null, response: null },
+	"post /api/{sid}/store/": { request: null, response: null },
 	"get /applications": { request: null, response: "PaginatedResponse_ApplicationResponse" },
 	"post /applications": { request: null, response: "ApplicationResponse" },
 	"post /applications/adopt": { request: "AdoptContainerRequest", response: null },
@@ -5316,6 +5322,16 @@ export const operations: Record<string, Operation> = {
 	"get /health": { request: null, response: null },
 	"post /imports": { request: null, response: null },
 	"post /imports/preview": { request: null, response: null },
+	"get /ingest/{sid}/analytics.js": { request: null, response: null },
+	"post /ingest/{sid}/analytics/collect": { request: null, response: null },
+	"post /ingest/{sid}/cron/{slug}": { request: null, response: null },
+	"post /ingest/{sid}/envelope": { request: null, response: null },
+	"post /ingest/{sid}/logs": { request: null, response: null },
+	"post /ingest/{sid}/replay": { request: null, response: null },
+	"post /ingest/{sid}/request-logs": { request: null, response: null },
+	"post /ingest/{sid}/revenue/{provider}": { request: null, response: null },
+	"post /ingest/{sid}/store": { request: null, response: null },
+	"post /ingest/{sid}/v1/{signal}": { request: null, response: null },
 	"get /invitations/{token}": { request: null, response: null },
 	"post /invitations/{token}/accept": { request: null, response: null },
 	"post /invitations/{token}/decline": { request: null, response: null },
@@ -5742,6 +5758,40 @@ export const operations: Record<string, Operation> = {
 	"get /projects/{id}/edge-settings": { request: null, response: null },
 	"put /projects/{id}/edge-settings": { request: "UpdateSettingsRequest", response: null },
 	"get /projects/{id}/home-stats": { request: null, response: "ProjectHomeStats" },
+	"get /projects/{id}/observability": { request: null, response: null },
+	"put /projects/{id}/observability": { request: null, response: null },
+	"get /projects/{id}/observability/alarms": { request: null, response: null },
+	"post /projects/{id}/observability/alarms/{aid}/silence": { request: null, response: null },
+	"get /projects/{id}/observability/analytics": { request: null, response: null },
+	"get /projects/{id}/observability/cron-monitors": { request: null, response: null },
+	"post /projects/{id}/observability/cron-monitors": { request: null, response: null },
+	"delete /projects/{id}/observability/cron-monitors/{cid}": { request: null, response: null },
+	"get /projects/{id}/observability/dashboards": { request: null, response: null },
+	"post /projects/{id}/observability/dashboards": { request: null, response: null },
+	"delete /projects/{id}/observability/dashboards/{did}": { request: null, response: null },
+	"get /projects/{id}/observability/error-alerts": { request: null, response: null },
+	"post /projects/{id}/observability/error-alerts": { request: null, response: null },
+	"delete /projects/{id}/observability/error-alerts/{rid}": { request: null, response: null },
+	"get /projects/{id}/observability/errors": { request: null, response: null },
+	"patch /projects/{id}/observability/errors/{gid}": { request: null, response: null },
+	"get /projects/{id}/observability/logs": { request: null, response: null },
+	"get /projects/{id}/observability/metrics": { request: null, response: null },
+	"get /projects/{id}/observability/monitors": { request: null, response: null },
+	"post /projects/{id}/observability/monitors": { request: null, response: null },
+	"delete /projects/{id}/observability/monitors/{mid}": { request: null, response: null },
+	"patch /projects/{id}/observability/monitors/{mid}": { request: null, response: null },
+	"post /projects/{id}/observability/monitors/{mid}/check": { request: null, response: null },
+	"get /projects/{id}/observability/replays": { request: null, response: null },
+	"get /projects/{id}/observability/requests": { request: null, response: null },
+	"get /projects/{id}/observability/revenue": { request: null, response: null },
+	"get /projects/{id}/observability/status-pages": { request: null, response: null },
+	"post /projects/{id}/observability/status-pages": { request: null, response: null },
+	"delete /projects/{id}/observability/status-pages/{pid}": { request: null, response: null },
+	"get /projects/{id}/observability/status-pages/{pid}": { request: null, response: null },
+	"patch /projects/{id}/observability/status-pages/{pid}": { request: null, response: null },
+	"post /projects/{id}/observability/status-pages/{pid}/incidents": { request: null, response: null },
+	"patch /projects/{id}/observability/status-pages/{pid}/incidents/{iid}": { request: null, response: null },
+	"get /projects/{id}/observability/traces": { request: null, response: null },
 	"get /projects/{projectId}/environments": { request: null, response: "PaginatedResponse_EnvironmentResponse" },
 	"post /projects/{projectId}/environments": { request: "CreateEnvironmentRequest", response: "EnvironmentResponse" },
 	"get /ready": { request: null, response: null },
@@ -6115,6 +6165,7 @@ export const operations: Record<string, Operation> = {
 	"get /sso/{provider_id}/callback": { request: null, response: null },
 	"get /sso/{provider_id}/login": { request: null, response: null },
 	"get /sso/{provider_id}/metadata": { request: null, response: null },
+	"get /status/{slug}": { request: null, response: null },
 	"get /swarm/apps/{service_id}": { request: null, response: null },
 	"get /swarm/apps/{service_id}/stats": { request: null, response: null },
 	"get /swarm/configs": { request: null, response: "PaginatedResponse_ConfigSummary" },

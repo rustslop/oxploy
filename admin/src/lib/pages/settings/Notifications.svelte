@@ -68,6 +68,7 @@
 		swarm_unhealthy: { label: "Swarm Unhealthy", description: "Trigger the action when Docker Swarm has unhealthy nodes or degraded services." },
 		version_mismatch: { label: "Version Mismatch", description: "Trigger the action when the version of a server agent or component differs from the panel's." },
 		weekly_digest: { label: "Weekly Digest", description: "Send the summary of the week to the channel, on its schedule." },
+		observability_alarm: { label: "Observability Alarm", description: "Tell the channel when an application-observability alarm fires (uptime, cron, or error rule) and when it resolves." },
 	} satisfies EventText;
 	const eventLabels = Object.entries(EVENTS) as [NotificationEventKey, EventText[NotificationEventKey]][];
 

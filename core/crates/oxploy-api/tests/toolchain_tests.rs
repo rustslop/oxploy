@@ -194,7 +194,11 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 // 635 on 2026-12-16 after merging P26 (AI gateway, assistant, agents,
 // sandboxes): P26 adds missing_docs on its new router/entity modules and
 // too_many_arguments on two infra service functions on top of the P20 tree.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 635;
+// 655 on 2026-12-16 after merging P24 (app services) onto the P20+P26
+// tree: P24 adds missing_docs allowances on its six app-service entity
+// models on top of the P26 baseline; combined count confirmed by the merged
+// tree.
+const ALLOW_ATTRIBUTE_BASELINE: usize = 655;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:

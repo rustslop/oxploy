@@ -25,12 +25,12 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 604 | 524 | 55 | 25 | 87% |
+| **All reference features** | 604 | 527 | 58 | 19 | 87% |
 | Dokploy | 314 | 300 | 11 | 3 | 96% |
 | Coolify | 344 | 327 | 10 | 7 | 95% |
 | Komodo | 84 | 73 | 11 | 0 | 87% |
 | Pier | 108 | 90 | 10 | 8 | 83% |
-| Temps | 129 | 85 | 30 | 14 | 66% |
+| Temps | 129 | 88 | 33 | 8 | 68% |
 | Ployer | 38 | 38 | 0 | 0 | 100% |
 | Oxploy engineering (O) | 317 | 306 | 8 | 3 | 97% |
 
@@ -64,7 +64,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P21 | [Agents, mesh and federation](plans/21-mesh-federation.md) | 7 | 13 | 0 | 13 | 0 | 0% | 84 | P18 |
 | P22 | [Developer tools](plans/22-developer-tools.md) | 6 | 12 | 0 | 0 | 12 | 0% | 57 | P18 |
 | P23 | [Application observability](plans/23-app-observability.md) | 7 | 16 | 11 | 5 | 0 | 69% | 31 | P18 |
-| P24 | [Application services](plans/24-app-services.md) | 3 | 6 | 0 | 0 | 6 | 0% | 19 | P18, P23 |
+| P24 | [Application services](plans/24-app-services.md) | 3 | 6 | 3 | 3 | 0 | 50% | 19 | P18, P23 |
 | P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 0 | 9 | 0 | 0% | 27 | P18 |
 | P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 2 | 7 | 0 | 22% | 53 | P18, P23 |
 

@@ -534,6 +534,10 @@ const PUBLIC_ROUTES: &[&str] = &[
     // Public by design (P26): a sandbox preview URL carries its own random
     // preview token; disabled previews answer 403 without a session.
     "/sandbox-preview/{preview_id}/{token}",
+    // Public by design (P24): email tracking pixel and click redirect;
+    // the token is the credential.
+    "/app-services/v1/track/open/{token}",
+    "/app-services/v1/track/click/{token}",
 ];
 
 #[tokio::test]

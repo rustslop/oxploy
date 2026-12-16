@@ -195,6 +195,7 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | OXPLOY_E2E_RUNTIME | unset (Swarm) | `swarm` or `standalone`: the runtime the scenarios deploy on (P04.S04) |
 | OXPLOY_E2E_BIND | unset (a free loopback port) | Where the E2E server under test listens, such as 0.0.0.0:3000; an address other machines reach exposes its admin console to them, in front of a privileged Docker host |
 | OXPLOY_E2E_SOAK_MINUTES | 30 | How many minutes the soak scenario loops (P18.S04); 1440 on the test bed |
+| OXPLOY_E2E_SMTP_HOST | 127.0.0.1 | SMTP host the transactional_email E2E scenario uses for the in-process sink (P24.S01) |
 
 ### Metrics agent (read by `oxploy-agent` in its container; `POST /servers/{id}/agent/install` sets the first three)
 

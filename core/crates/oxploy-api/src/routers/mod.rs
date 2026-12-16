@@ -14,6 +14,7 @@ pub mod ai_assistant;
 pub mod ai_gateway;
 pub mod api_key;
 pub mod app_health;
+pub mod app_services;
 pub mod application;
 pub mod audit_log;
 pub mod auth;
@@ -281,6 +282,29 @@ fn build_health_routes(rate_limit: bool) -> Router<AppState> {
     routes.layer(tower_governor::GovernorLayer::new(governor_conf))
 }
 
+/// Public/SDK app-services routes (P24): service-token authenticated SDK and tracking.
+fn app_services_public_routes(_state: &AppState) -> Router<AppState> {
+    Router::new()
+        .route("/app-services/v1/{project_id}/email/send", post(app_services::sdk_send_email))
+        .route("/app-services/v1/{project_id}/kv", get(app_services::sdk_kv_list))
+        .route(
+            "/app-services/v1/{project_id}/kv/{key}",
+            get(app_services::sdk_kv_get)
+                .put(app_services::sdk_kv_put)
+                .delete(app_services::sdk_kv_delete),
+        )
+        .route("/app-services/v1/{project_id}/kv/{key}/incr", post(app_services::sdk_kv_incr))
+        .route("/app-services/v1/{project_id}/blob", get(app_services::sdk_blob_list))
+        .route(
+            "/app-services/v1/{project_id}/blob/{key}",
+            get(app_services::sdk_blob_get)
+                .put(app_services::sdk_blob_put)
+                .delete(app_services::sdk_blob_delete),
+        )
+        .route("/app-services/v1/{project_id}/flags", get(app_services::sdk_flags_snapshot))
+        .route("/app-services/v1/track/open/{token}", get(app_services::track_open))
+        .route("/app-services/v1/track/click/{token}", get(app_services::track_click))
+}
 /// Public observability ingest (P23): OTLP, Sentry, analytics, replay,
 /// agent logs, request lines, cron check-ins and revenue webhooks, under
 /// a 10 MiB body cap. Authenticated by ingest key or webhook signature
@@ -744,8 +768,33 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/projects/{id}/observability/revenue", get(observability::revenue_report))
         .route("/projects/{id}/observability/requests", get(observability::request_report))
+        // Application services (P24): email, KV, blob, flags and SDK.
+        .route(
+            "/projects/{id}/services",
+            get(app_services::get_settings).put(app_services::update_settings),
+        )
+        .route("/projects/{id}/services/email/dkim/generate", post(app_services::generate_dkim))
+        .route(
+            "/projects/{id}/services/email/messages",
+            get(app_services::list_messages).post(app_services::send_email_management),
+        )
+        .route(
+            "/projects/{id}/services/email/messages/{msg_id}/events",
+            get(app_services::list_message_events).post(app_services::record_email_event),
+        )
+        .route("/projects/{id}/services/kv", get(app_services::kv_list_management))
+        .route("/projects/{id}/services/blob", get(app_services::blob_list_management))
+        .route(
+            "/projects/{id}/services/flags",
+            get(app_services::list_flags).post(app_services::create_flag),
+        )
+        .route(
+            "/projects/{id}/services/flags/{flag_id}",
+            patch(app_services::update_flag).delete(app_services::delete_flag),
+        )
         .route("/status/{slug}", get(observability_ingest::public_status))
         .merge(observability_ingest_routes(state))
+        .merge(app_services_public_routes(state))
         .route("/servers/{id}/security", get(server::security))
         .route("/servers/public-ip", get(server::public_ip))
         .route("/servers/{id}/build", post(server::build_servers))

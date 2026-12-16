@@ -345,9 +345,10 @@ mod tests {
             screenshot_argv("https://x.test").last().map(String::as_str),
             Some("https://x.test")
         );
-        assert!(
-            screenshot_argv("https://x.test").join(" ").contains("--screenshot=/tmp/ox-shot.png")
-        );
+        let argv = screenshot_argv("https://x.test");
+        assert_eq!(argv.first().map(String::as_str), Some("node"));
+        assert_eq!(argv.get(1).map(String::as_str), Some("-e"));
+        assert!(argv.iter().any(|arg| arg.contains("puppeteer")));
     }
 
     #[test]

@@ -34,19 +34,24 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
         env.section("A script runs in its container and calls the panel API");
-        let created = api.post("automation/actions", json!({
-            "name": "hello-action",
-            "runtime": "python",
-            "script": "print('hello-from-action')
+        let created = api
+            .post(
+                "automation/actions",
+                json!({
+                    "name": "hello-action",
+                    "runtime": "python",
+                    "script": "print('hello-from-action')
 try:
     r = client.get('/api/v1/applications')
     print('api-ok' if isinstance(r, (dict, list)) else 'api-other:' + str(type(r)))
 except Exception as e:
     print('api-unreachable:' + str(e)[:120])",
-            "timeout_secs": 120,
-            "memory_limit": "256m",
-            "cpu_limit": "0.5",
-        })).await?;
+                    "timeout_secs": 120,
+                    "memory_limit": "256m",
+                    "cpu_limit": "0.5",
+                }),
+            )
+            .await?;
         let created: Value = created.decode()?;
         let id = env.need(
             "action id",

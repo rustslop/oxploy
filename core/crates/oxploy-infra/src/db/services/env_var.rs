@@ -38,6 +38,10 @@ pub const ORGANIZATION: &str = "organization";
 /// `resource_type` of the variables of a server.
 pub const SERVER: &str = "server";
 
+/// `resource_type` of a project group (P22.S05): several services of one
+/// repository sharing variables, read under each member application.
+pub const PROJECT_GROUP: &str = "project_group";
+
 /// The prefix of a value sealed with the data key.
 const ENC_PREFIX: &str = "enc:";
 

@@ -24,6 +24,8 @@ croner = { workspace = true }
 chrono-tz = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
+base64 = { workspace = true }
+ulid = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }
 bollard = { workspace = true }

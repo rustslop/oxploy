@@ -4554,6 +4554,7 @@ dependencies = [
  "oxploy-cloud",
  "oxploy-domain",
  "oxploy-e2e",
+ "oxploy-import",
  "oxploy-infra",
  "oxploy-jobs",
  "oxploy-monitoring",
@@ -4573,6 +4574,7 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "serde_yaml",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "tempfile",
  "time",
@@ -4771,6 +4773,7 @@ dependencies = [
 name = "oxploy-jobs"
 version = "0.1.4"
 dependencies = [
+ "base64 0.22.1",
  "bollard",
  "chrono",
  "chrono-tz",
@@ -4801,6 +4804,7 @@ dependencies = [
  "tokio-cron-scheduler",
  "tracing",
  "tracing-subscriber",
+ "ulid",
  "uuid",
  "wiremock",
 ]

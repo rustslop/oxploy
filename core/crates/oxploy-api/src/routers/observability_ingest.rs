@@ -1282,6 +1282,60 @@ fn html_escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+fn render_status_page(value: &Value, accept: &str) -> axum::response::Response {
+    if !accept.contains("text/html") && !accept.is_empty() && accept != "*/*" {
+        return Json(value.clone()).into_response();
+    }
+    // Default to HTML for browser/custom-domain requests; JSON when asked.
+    if accept.contains("application/json") && !accept.contains("text/html") {
+        return Json(value.clone()).into_response();
+    }
+    let title = html_escape(value.get("title").and_then(Value::as_str).unwrap_or("Status"));
+    let overall =
+        html_escape(value.get("overall_status").and_then(Value::as_str).unwrap_or("unknown"));
+    let mut monitors_html = String::new();
+    if let Some(monitors) = value.get("monitors").and_then(Value::as_array) {
+        for m in monitors {
+            let name = html_escape(m.get("name").and_then(Value::as_str).unwrap_or_default());
+            let st = html_escape(m.get("status").and_then(Value::as_str).unwrap_or("unknown"));
+            let _ = write!(monitors_html, "<li>{name}: {st}</li>");
+        }
+    }
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title></head><body><h1>{title}</h1><p>Overall: {overall}</p><ul>{monitors_html}</ul></body></html>"
+    );
+    Html(html).into_response()
+}
+
+/// A published status page whose custom domain is `host`, if any.
+pub(crate) async fn published_status_page_by_domain(
+    state: &AppState,
+    host: &str,
+) -> Result<Option<status_page::Model>, ApiError> {
+    let host = oxploy_domain::managed_dns::normalize_host(host);
+    if host.is_empty() {
+        return Ok(None);
+    }
+    Ok(status_page::Entity::find()
+        .filter(status_page::Column::Domain.eq(host))
+        .filter(status_page::Column::Published.eq(true))
+        .one(&state.db)
+        .await?)
+}
+
+/// Serve the public status page for a custom domain host, when one is published there.
+pub(crate) async fn public_status_for_host(
+    state: &AppState,
+    host: &str,
+    accept: &str,
+) -> Result<Option<axum::response::Response>, ApiError> {
+    let Some(page) = published_status_page_by_domain(state, host).await? else {
+        return Ok(None);
+    };
+    let value = public_status_value(state, &page).await?;
+    Ok(Some(render_status_page(&value, accept)))
+}
+
 /// `GET /status/{slug}`: the public status page. No login; an
 /// unpublished (or unknown) page is a 404 and exposes nothing.
 #[instrument(skip_all)]
@@ -1301,24 +1355,7 @@ pub async fn public_status(
     }
     let value = public_status_value(&state, &page).await?;
     let accept = headers.get("accept").and_then(|v| v.to_str().ok()).unwrap_or_default();
-    if accept.contains("text/html") {
-        let title = html_escape(value.get("title").and_then(Value::as_str).unwrap_or("Status"));
-        let overall =
-            html_escape(value.get("overall_status").and_then(Value::as_str).unwrap_or("unknown"));
-        let mut monitors_html = String::new();
-        if let Some(monitors) = value.get("monitors").and_then(Value::as_array) {
-            for m in monitors {
-                let name = html_escape(m.get("name").and_then(Value::as_str).unwrap_or_default());
-                let st = html_escape(m.get("status").and_then(Value::as_str).unwrap_or("unknown"));
-                let _ = write!(monitors_html, "<li>{name}: {st}</li>");
-            }
-        }
-        let html = format!(
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title></head><body><h1>{title}</h1><p>Overall: {overall}</p><ul>{monitors_html}</ul></body></html>"
-        );
-        return Ok(Html(html).into_response());
-    }
-    Ok(Json(value).into_response())
+    Ok(render_status_page(&value, accept))
 }
 
 #[cfg(test)]

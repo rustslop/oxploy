@@ -91,6 +91,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 && routes[0]["errors"] == 1,
             || format!("{report}"),
         );
+        env.is(
+            "the request report carries collector rollups (OBS-019 merge)",
+            report.get("collector_stats_by_route").is_some_and(Value::is_array),
+            || format!("{report}"),
+        );
         Ok(())
     })
 }

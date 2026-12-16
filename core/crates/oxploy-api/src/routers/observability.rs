@@ -23,7 +23,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::{
     alarm, analytics_event, cron_monitor, error_alert_rule, error_event, error_group,
     obs_dashboard, obs_request_log, obs_settings, otel_log, otel_metric, otel_span, project,
-    revenue_event, session_replay, status_incident, status_page, uptime_monitor,
+    revenue_event, session_replay, status_incident, status_page, traffic_rollup, uptime_monitor,
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, QuerySelect,
@@ -1581,6 +1581,7 @@ pub async fn create_status_page(
         return Err(refused("slug", "must be 1 to 64 letters, digits, '-' or '_'".to_owned()));
     }
     let at = now();
+    let domain = body.domain.as_deref().map(oxploy_domain::managed_dns::normalize_host).filter(|s| !s.is_empty());
     let row = status_page::ActiveModel {
         id: Set(new_id()),
         settings_id: Set(settings.id.clone()),
@@ -1588,7 +1589,7 @@ pub async fn create_status_page(
         slug: Set(body.slug.trim().to_owned()),
         title: Set(body.title.trim().to_owned()),
         description: Set(body.description.clone()),
-        domain: Set(body.domain.clone()),
+        domain: Set(domain),
         published: Set(body.published),
         monitor_ids: Set(json!(body.monitor_ids)),
         created_at: Set(at),
@@ -1596,6 +1597,11 @@ pub async fn create_status_page(
     }
     .insert(&state.db)
     .await?;
+    if row.published && row.domain.is_some() {
+        if let Err(e) = super::panel_domain::sync_panel_routes(&state).await {
+            tracing::warn!(error = %e, "failed to sync proxy routes for a status page domain");
+        }
+    }
     Ok(Json(page_view(&row)))
 }
 
@@ -1722,9 +1728,12 @@ pub async fn update_status_page(
     if let Some(v) = body.description {
         active.description = Set(Some(v));
     }
+    let domain_changed = body.domain.is_some();
     if let Some(v) = body.domain {
-        active.domain = Set(Some(v));
+        let v = oxploy_domain::managed_dns::normalize_host(&v);
+        active.domain = Set(if v.is_empty() { None } else { Some(v) });
     }
+    let published_changed = body.published.is_some();
     if let Some(v) = body.published {
         active.published = Set(v);
     }
@@ -1733,6 +1742,11 @@ pub async fn update_status_page(
     }
     active.updated_at = Set(now());
     let saved = active.update(&state.db).await?;
+    if domain_changed || published_changed {
+        if let Err(e) = super::panel_domain::sync_panel_routes(&state).await {
+            tracing::warn!(error = %e, "failed to sync proxy routes for a status page domain");
+        }
+    }
     Ok(Json(page_view(&saved)))
 }
 
@@ -1747,7 +1761,13 @@ pub async fn delete_status_page(
     let proj = project_for(&auth, &state, &id, Action::Delete).await?;
     let settings = require_settings(&state, &proj).await?;
     let row = page_of(&state, &settings, &pid).await?;
+    let had_domain = row.published && row.domain.is_some();
     row.delete(&state.db).await?;
+    if had_domain {
+        if let Err(e) = super::panel_domain::sync_panel_routes(&state).await {
+            tracing::warn!(error = %e, "failed to sync proxy routes for a status page domain");
+        }
+    }
     Ok(Json(json!({ "deleted": true })))
 }
 
@@ -1907,7 +1927,8 @@ pub struct RequestsQuery {
 }
 
 /// `GET /projects/{id}/observability/requests`: per-route request stats
-/// from pushed proxy lines, plus the recent lines themselves.
+/// from pushed proxy lines, plus the recent lines themselves, merged with
+/// the panel's Traefik/Caddy collector rollups (OBS-019) for the same routes.
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/observability/requests", operation_id = "observability_request_report", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn request_report(
@@ -1924,6 +1945,7 @@ pub async fn request_report(
         .limit(5000)
         .all(&state.db)
         .await?;
+    // (count, errors, latency_sum_ms, source)
     let mut by_route: BTreeMap<(String, String), (usize, usize, i64)> = BTreeMap::new();
     for row in &rows {
         let entry = by_route.entry((row.method.clone(), row.route.clone())).or_default();
@@ -1933,6 +1955,36 @@ pub async fn request_report(
         }
         entry.2 += i64::from(row.latency_ms);
     }
+
+    // Merge the panel's own Traefik/Caddy collector rollups (OBS-019).
+    // These are per-server path aggregates; fold path-dimension totals into
+    // the report so the panel's built-in collector is not a separate silo.
+    let rollups = traffic_rollup::Entity::find()
+        .filter(traffic_rollup::Column::Dimension.eq("path"))
+        .filter(traffic_rollup::Column::Grain.eq("hourly"))
+        .all(&state.db)
+        .await
+        .unwrap_or_default();
+    let mut collector_by_route: BTreeMap<String, (usize, usize, i64)> = BTreeMap::new();
+    for row in &rollups {
+        let route = row.value.clone();
+        let entry = collector_by_route.entry(route.clone()).or_default();
+        let count = usize::try_from(row.requests).unwrap_or(0);
+        entry.0 += count;
+        entry.1 += usize::try_from(row.s4xx + row.s5xx).unwrap_or(0);
+        entry.2 += row.duration_ms_sum;
+        // Merge into the main stats as method-less (collector) route totals.
+        let key = ("*".to_owned(), route);
+        let main = by_route.entry(key).or_insert((0, 0, 0));
+        // Only add collector numbers when there is no pushed line for this route
+        // to avoid double-counting; collector is surfaced separately regardless.
+        if main.0 == 0 {
+            main.0 += count;
+            main.1 += usize::try_from(row.s4xx + row.s5xx).unwrap_or(0);
+            main.2 += row.duration_ms_sum;
+        }
+    }
+
     let mut stats: Vec<Value> = by_route
         .into_iter()
         .map(|((method, route), (count, errors, latency_sum))| {
@@ -1943,9 +1995,23 @@ pub async fn request_report(
         })
         .collect();
     stats.sort_by_key(|s| std::cmp::Reverse(s.get("count").and_then(Value::as_u64).unwrap_or(0)));
+
+    let mut collector_stats: Vec<Value> = collector_by_route
+        .into_iter()
+        .map(|(route, (count, errors, latency_sum))| {
+            json!({
+                "route": route, "count": count, "errors": errors,
+                "avg_latency_ms": if count == 0 { 0 } else { latency_sum / i64::try_from(count).unwrap_or(1) },
+                "source": "traefik_collector",
+            })
+        })
+        .collect();
+    collector_stats.sort_by_key(|s| std::cmp::Reverse(s.get("count").and_then(Value::as_u64).unwrap_or(0)));
+
     let limit = query.limit.unwrap_or(100).clamp(1, 1000);
     Ok(Json(json!({
         "stats_by_route": stats,
+        "collector_stats_by_route": collector_stats,
         "entries": rows.iter().take(limit).map(|r| json!({
             "id": r.id, "method": r.method, "route": r.route, "path": r.path,
             "status_code": r.status_code, "latency_ms": r.latency_ms,

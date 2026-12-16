@@ -447,10 +447,11 @@ pub struct TlsAskQuery {
 }
 
 /// Every host the proxy may get a certificate for on demand: each enabled
-/// domain, or a name under its wildcard, each address of the panel, and the
-/// auth domain of every server that runs an auth service.
+/// domain, or a name under its wildcard, each address of the panel, the
+/// auth domain of every server that runs an auth service, and each published
+/// status page custom domain (APM-013).
 async fn known_hosts(db: &sea_orm::DatabaseConnection) -> Result<Vec<String>, ApiError> {
-    use oxploy_infra::db::entities::{domain, forward_auth_settings};
+    use oxploy_infra::db::entities::{domain, forward_auth_settings, status_page};
     let domains = domain::Entity::find()
         .filter(domain::Column::Enabled.eq(true))
         .all(db)
@@ -464,11 +465,17 @@ async fn known_hosts(db: &sea_orm::DatabaseConnection) -> Result<Vec<String>, Ap
         .await
         .map(|serving| serving.addresses)
         .map_err(|e| ApiError::Internal(format!("failed to read the panel's addresses: {e}")))?;
+    let status_pages = status_page::Entity::find()
+        .filter(status_page::Column::Published.eq(true))
+        .all(db)
+        .await
+        .map_err(|e| ApiError::Internal(format!("failed to read the status pages: {e}")))?;
     let hosts = domains
         .into_iter()
         .map(|d| d.host)
         .chain(auth.into_iter().map(|s| s.auth_domain))
-        .chain(panel);
+        .chain(panel)
+        .chain(status_pages.into_iter().filter_map(|p| p.domain));
     Ok(hosts.map(|h| normalize_host(&h)).filter(|h| !h.is_empty()).collect())
 }
 

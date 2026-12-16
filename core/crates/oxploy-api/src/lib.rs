@@ -105,8 +105,6 @@ pub(crate) fn build_app(state: state::AppState, with_mcp: bool) -> axum::Router 
     let api = api.layer(axum::middleware::from_fn(error::shape_problem_json));
 
     let ws = routers::build_ws_router(state.clone());
-    let admin_dir = state.config.admin_dir.clone();
-
     let cors = build_cors_layer(&state.config.admin_url);
     let trace = tower_http::trace::TraceLayer::new_for_http();
     let compression = tower_http::compression::CompressionLayer::new();
@@ -134,7 +132,7 @@ pub(crate) fn build_app(state: state::AppState, with_mcp: bool) -> axum::Router 
         .merge(routers::npm_registry::routes(state.clone()))
         .merge(routers::plugins::proxy_routes(state.clone()))
         .merge(ws)
-        .fallback(move |req| serve_admin_spa(req, admin_dir.clone()))
+        .fallback(serve_admin_spa)
         // Counts each request for `GET /metrics` (OBS-013). Of the layers
         // that act, it is the outermost, so it times the whole of a request.
         .layer(axum::middleware::from_fn_with_state(
@@ -160,10 +158,10 @@ fn is_api_path(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/")
 }
 
-/// Serve the admin SPA static files.
+/// Serve the admin SPA static files, or a status page custom domain.
 async fn serve_admin_spa(
+    axum::extract::State(state): axum::extract::State<crate::state::AppState>,
     req: axum::extract::Request,
-    admin_dir: std::path::PathBuf,
 ) -> axum::response::Response {
     use axum::body::Body;
     use axum::response::IntoResponse;
@@ -174,6 +172,19 @@ async fn serve_admin_spa(
             .into_response();
     }
 
+    // A published status page custom domain is served by the panel itself
+    // (APM-013): the proxy routes the domain here and the panel answers it.
+    if let Some(host) = req.headers().get(http::header::HOST).and_then(|v| v.to_str().ok()) {
+        let host = host.rsplit_once(':').map_or(host, |(h, port)| if port.chars().all(|c| c.is_ascii_digit()) { h } else { host });
+        let accept = req.headers().get(http::header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("text/html");
+        match routers::observability_ingest::public_status_for_host(&state, host, accept).await {
+            Ok(Some(response)) => return response,
+            Ok(None) => {}
+            Err(err) => return err.into_response(),
+        }
+    }
+
+    let admin_dir = state.config.admin_dir.clone();
     let path = req.uri().path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
 

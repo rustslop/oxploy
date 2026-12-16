@@ -1,0 +1,94 @@
+import { expect, test } from "@playwright/test";
+import { open, stack } from "./stack";
+
+test("observability page shows an ingested trace, metrics and logs", async ({ page }) => {
+	test.setTimeout(180_000);
+
+	// Enable observability on the stack project and ingest a real OTLP-shaped trace.
+	const settings = await page.request.get(
+		stack.url + "/api/v1/projects/" + stack.project + "/observability",
+	);
+	expect(settings.ok(), await settings.text()).toBe(true);
+	const enabled = await page.request.put(
+		stack.url + "/api/v1/projects/" + stack.project + "/observability",
+		{
+			data: {
+				enabled: true,
+				otel_enabled: true,
+				log_search_enabled: true,
+				rotate_key: true,
+			},
+		},
+	);
+	expect(enabled.ok(), await enabled.text()).toBe(true);
+	const body = (await enabled.json()) as { ingest_key?: string; id?: string };
+	const key = body.ingest_key;
+	const sid = body.id;
+	expect(key, "ingest key returned").toBeTruthy();
+	expect(sid, "settings id returned").toBeTruthy();
+
+	const now = String(Date.now() * 1_000_000);
+	const trace = {
+		resourceSpans: [
+			{
+				resource: { attributes: [{ key: "service.name", value: { stringValue: "shop-api" } }] },
+				scopeSpans: [
+					{
+						spans: [
+							{
+								traceId: "0af7651916cd43dd8448eb211c80319c",
+								spanId: "b7ad6b7169203331",
+								name: "GET /checkout",
+								kind: 2,
+								startTimeUnixNano: now,
+								endTimeUnixNano: String(Number(now) + 5_000_000),
+								status: { code: 1 },
+							},
+							{
+								traceId: "0af7651916cd43dd8448eb211c80319c",
+								spanId: "c7ad6b7169203332",
+								parentSpanId: "b7ad6b7169203331",
+								name: "ai.chat",
+								kind: 3,
+								startTimeUnixNano: String(Number(now) + 1_000_000),
+								endTimeUnixNano: String(Number(now) + 4_000_000),
+								attributes: [
+									{ key: "gen_ai.system", value: { stringValue: "openai" } },
+									{ key: "gen_ai.request.model", value: { stringValue: "gpt-4.1" } },
+								],
+								status: { code: 1 },
+							},
+						],
+					},
+				],
+			},
+		],
+	};
+	const ingest = await page.request.post(stack.url + "/api/v1/ingest/" + sid + "/v1/traces", {
+		headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+		data: trace,
+	});
+	expect(ingest.ok(), await ingest.text()).toBe(true);
+
+	const logs = await page.request.post(stack.url + "/api/v1/ingest/" + sid + "/logs", {
+		headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+		data: { logs: [{ body: "checkout started", severity: "INFO", service: "shop-api" }] },
+	});
+	expect(logs.ok(), await logs.text()).toBe(true);
+
+	await open(page, "dashboard/observability");
+	await expect(page.getByRole("heading", { name: "Observability", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+
+	// Traces explorer shows the ingested trace and its GenAI flag.
+	await expect(page.getByText("GET /checkout", { exact: true }).first()).toBeVisible({
+		timeout: 30_000,
+	});
+	await expect(page.getByText("gen_ai", { exact: true }).first()).toBeVisible();
+
+	// Logs are searchable in the UI.
+	await page.getByPlaceholder("Search log bodies…").fill("checkout");
+	await page.getByRole("button", { name: "Search" }).click();
+	await expect(page.getByText("checkout started").first()).toBeVisible({ timeout: 30_000 });
+});

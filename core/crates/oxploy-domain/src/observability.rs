@@ -19,6 +19,24 @@ use sha2::{Digest, Sha256};
 /// One object attribute, as telemetry carries it: a key and a JSON value.
 pub type Attrs = Vec<(String, Value)>;
 
+/// A regex that never matches, for the infallible fallback of the
+/// constant patterns below: a typo there degrades redaction to a no-op
+/// pattern instead of a panic on the ingest path.
+#[allow(clippy::expect_used)] // "a^" is a valid regex by construction
+fn never_matches() -> regex::Regex {
+    regex::Regex::new("a^").expect("a^ always compiles")
+}
+
+/// A u64 nanosecond timestamp folded into an i64 without wrapping.
+fn nano_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// A small u64 (a kind or severity number) folded into an i32.
+fn small_i32(value: u64) -> i32 {
+    i32::try_from(value).unwrap_or(0)
+}
+
 /// A span decoded from an OTLP trace payload.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpanIn {
@@ -250,7 +268,7 @@ fn numberish() -> &'static regex::Regex {
         regex::Regex::new(
             r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{12,}\b|\b\d{1,3}(?:\.\d{1,3}){3}\b|\b[\w.+-]+@[\w-]+\.[\w.]+\b|\b\d+(?:\.\d+)?\b",
         )
-        .unwrap_or_else(|_| regex::Regex::new("$^").unwrap_or_else(|_| regex::Regex::new("a^").expect("never matches")))
+        .unwrap_or_else(|_| never_matches())
     })
 }
 
@@ -282,7 +300,7 @@ pub fn error_fingerprint(
 fn secret_assignment() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        regex::Regex::new(r#"(?i)\b(password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization|cookie|session|client[_-]?secret)(\s*[:=]\s*)("[^"]*"|[^\s",;]+)"#).unwrap_or_else(|_| regex::Regex::new("$^").expect("never matches"))
+        regex::Regex::new(r#"(?i)\b(password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization|cookie|session|client[_-]?secret)(\s*[:=]\s*)("[^"]*"|[^\s",;]+)"#).unwrap_or_else(|_| never_matches())
     })
 }
 
@@ -290,7 +308,7 @@ fn bearer_token() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| {
         regex::Regex::new(r"(?i)\bbearer\s+[A-Za-z0-9._~+/\-=]+")
-            .unwrap_or_else(|_| regex::Regex::new("$^").expect("never matches"))
+            .unwrap_or_else(|_| never_matches())
     })
 }
 
@@ -298,12 +316,13 @@ fn card_number() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     RE.get_or_init(|| {
         regex::Regex::new(r"\b(?:\d[ -]?){13,19}\b")
-            .unwrap_or_else(|_| regex::Regex::new("$^").expect("never matches"))
+            .unwrap_or_else(|_| never_matches())
     })
 }
 
-/// Mask secrets in a log line or error text before it is stored or shown:
-/// assignments to password/secret/token-shaped keys, bearer tokens, and
+/// Mask secrets in a log line before it is stored or shown.
+///
+/// Assignments to password/secret/token-shaped keys, bearer tokens, and
 /// card-shaped digit runs. APM-011's redaction, applied at ingest.
 pub fn redact_text(text: &str) -> String {
     let assigned = secret_assignment().replace_all(text, |caps: &regex::Captures<'_>| {
@@ -340,7 +359,7 @@ fn input_value() -> &'static regex::Regex {
         regex::Regex::new(
             r#"(?i)\bvalue\s*=\s*"[^"]*"|\bvalue\s*=\s*'[^']*'|\bvalue\s*=\s*[^\s>]+"#,
         )
-        .unwrap_or_else(|_| regex::Regex::new("$^").expect("never matches"))
+        .unwrap_or_else(|_| never_matches())
     })
 }
 
@@ -357,11 +376,12 @@ fn mask_string(value: &str) -> String {
     numberish().replace_all(value, "#").to_string()
 }
 
-/// Mask a session-replay payload in place, before storage: form field
-/// values live in rrweb snapshots (nodes tagged INPUT/TEXTAREA/SELECT) and
-/// in incremental input events (source 5), and keys naming a secret never
-/// survive. Text a person typed is gone from the stored data, not merely
-/// hidden by the player (APM-004 acceptance).
+/// Mask a session-replay payload in place, before storage.
+///
+/// Form field values live in rrweb snapshots (nodes tagged
+/// INPUT/TEXTAREA/SELECT) and in incremental input events (source 5),
+/// and keys naming a secret never survive. Text a person typed is gone
+/// from the stored data, not merely hidden by the player (APM-004).
 pub fn mask_replay_events(events: &mut Value) {
     walk_replay(events);
 }
@@ -376,7 +396,9 @@ fn walk_replay(node: &mut Value) {
             let mut keys: Vec<String> = map.keys().cloned().collect();
             for key in &mut keys {
                 let lower = key.to_ascii_lowercase();
-                let value = map.get_mut(key.as_str()).expect("key listed");
+                let Some(value) = map.get_mut(key.as_str()) else {
+                    continue;
+                };
                 let sensitive = REPLAY_SENSITIVE_KEYS.contains(&lower.as_str())
                     || is_form && matches!(key.as_str(), "value" | "text" | "checkedValue")
                     || key == "value" && source == Some(5)
@@ -592,15 +614,17 @@ pub fn spans_from_json(body: &Value) -> Vec<SpanIn> {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned),
                     name: span.get("name").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                    kind: span.get("kind").and_then(Value::as_i64).unwrap_or(0) as i32,
+                    kind: i32::try_from(span.get("kind").and_then(Value::as_i64).unwrap_or(0)).unwrap_or(0),
                     start_unix_nano: nano_of(span, "startTimeUnixNano"),
                     end_unix_nano: nano_of(span, "endTimeUnixNano"),
                     attributes: attrs,
-                    status_code: span
-                        .get("status")
-                        .and_then(|s| s.get("code"))
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0) as i32,
+                    status_code: i32::try_from(
+                        span.get("status")
+                            .and_then(|s| s.get("code"))
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                    )
+                    .unwrap_or(0),
                     service_name: service.clone(),
                 });
             }
@@ -691,10 +715,13 @@ pub fn logs_from_json(body: &Value) -> Vec<LogIn> {
                 };
                 out.push(LogIn {
                     timestamp_unix_nano: nano_of(record, "timeUnixNano"),
-                    severity_number: record
-                        .get("severityNumber")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(0) as i32,
+                    severity_number: i32::try_from(
+                        record
+                            .get("severityNumber")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0),
+                    )
+                    .unwrap_or(0),
                     severity_text: record
                         .get("severityText")
                         .and_then(Value::as_str)
@@ -756,7 +783,7 @@ fn parse_fields(bytes: &[u8]) -> Vec<(u32, Wire)> {
         let Some(tag) = read_varint(bytes, &mut at) else {
             break;
         };
-        let field = (tag >> 3) as u32;
+        let field = u32::try_from(tag >> 3).unwrap_or(0);
         match tag & 0x7 {
             0 => {
                 let Some(v) = read_varint(bytes, &mut at) else { break };
@@ -791,7 +818,7 @@ fn parse_fields(bytes: &[u8]) -> Vec<(u32, Wire)> {
     out
 }
 
-fn fields_of<'a>(fields: &'a [(u32, Wire)], number: u32) -> impl Iterator<Item = &'a Wire> + 'a {
+fn fields_of(fields: &[(u32, Wire)], number: u32) -> impl Iterator<Item = &Wire> + '_ {
     fields.iter().filter(move |(n, _)| *n == number).map(|(_, w)| w)
 }
 
@@ -807,9 +834,8 @@ fn first_str(fields: &[(u32, Wire)], number: u32) -> String {
 fn first_varint(fields: &[(u32, Wire)], number: u32) -> u64 {
     fields_of(fields, number)
         .find_map(|w| match w {
-            Wire::Varint(v) => Some(*v),
+            Wire::Varint(v) | Wire::Fixed64(v) => Some(*v),
             Wire::Fixed32(v) => Some(u64::from(*v)),
-            Wire::Fixed64(v) => Some(*v),
             Wire::Len(_) => None,
         })
         .unwrap_or(0)
@@ -818,8 +844,7 @@ fn first_varint(fields: &[(u32, Wire)], number: u32) -> u64 {
 fn first_fixed64(fields: &[(u32, Wire)], number: u32) -> u64 {
     fields_of(fields, number)
         .find_map(|w| match w {
-            Wire::Fixed64(v) => Some(*v),
-            Wire::Varint(v) => Some(*v),
+            Wire::Varint(v) | Wire::Fixed64(v) => Some(*v),
             _ => None,
         })
         .unwrap_or(0)
@@ -845,7 +870,7 @@ fn any_value(fields: &[(u32, Wire)]) -> Value {
     }
     for wire in fields_of(fields, 3) {
         if let Wire::Varint(v) = wire {
-            return json!(*v as i64);
+            return json!(nano_i64(*v));
         }
     }
     for wire in fields_of(fields, 4) {
@@ -853,7 +878,7 @@ fn any_value(fields: &[(u32, Wire)]) -> Value {
             return json!(f64::from_bits(*v));
         }
     }
-    for wire in fields_of(fields, 5) {
+    if let Some(wire) = fields_of(fields, 5).next() {
         let inner = sub_fields(wire);
         let items: Vec<Value> = fields_of(&inner, 1)
             .map(|w| match w {
@@ -863,7 +888,7 @@ fn any_value(fields: &[(u32, Wire)]) -> Value {
             .collect();
         return Value::Array(items);
     }
-    for wire in fields_of(fields, 6) {
+    if let Some(wire) = fields_of(fields, 6).next() {
         let inner = sub_fields(wire);
         let mut map = serde_json::Map::new();
         for kv in fields_of(&inner, 1) {
@@ -925,13 +950,13 @@ pub fn spans_from_proto(bytes: &[u8]) -> Vec<SpanIn> {
                     span_id: hex_of(fields_of(&span, 2).next()),
                     parent_span_id: if parent.is_empty() { None } else { Some(parent) },
                     name: first_str(&span, 5),
-                    kind: first_varint(&span, 6) as i32,
-                    start_unix_nano: first_fixed64(&span, 7) as i64,
-                    end_unix_nano: first_fixed64(&span, 8) as i64,
+                    kind: small_i32(first_varint(&span, 6)),
+                    start_unix_nano: nano_i64(first_fixed64(&span, 7)),
+                    end_unix_nano: nano_i64(first_fixed64(&span, 8)),
                     attributes: kv_attrs(&span, 9),
                     status_code: fields_of(&span, 15)
                         .next()
-                        .map_or(0, |w| first_varint(&sub_fields(w), 3) as i32),
+                        .map_or(0, |w| small_i32(first_varint(&sub_fields(w), 3))),
                     service_name: service.clone(),
                 });
             }
@@ -940,6 +965,7 @@ pub fn spans_from_proto(bytes: &[u8]) -> Vec<SpanIn> {
     out
 }
 
+#[allow(clippy::cast_precision_loss)] // sfixed64 counters: f64 is the metric value type
 fn number_point(
     fields: &[(u32, Wire)],
     name: &str,
@@ -956,16 +982,16 @@ fn number_point(
     }
     for wire in fields_of(fields, 6) {
         if let Wire::Fixed64(v) = wire {
-            value = (*v as i64) as f64;
+            value = nano_i64(*v) as f64;
         }
     }
     out.push(MetricIn {
         name: name.to_owned(),
         unit: unit.to_owned(),
         kind: kind.to_owned(),
-        timestamp_unix_nano: first_fixed64(fields, 3) as i64,
+        timestamp_unix_nano: nano_i64(first_fixed64(fields, 3)),
         value,
-        count: Some(first_fixed64(fields, 4) as i64),
+        count: Some(nano_i64(first_fixed64(fields, 4))),
         attributes: kv_attrs(fields, 7),
         service_name: service.clone(),
     });
@@ -1006,9 +1032,9 @@ pub fn metrics_from_proto(bytes: &[u8]) -> Vec<MetricIn> {
                                     name: name.clone(),
                                     unit: unit.clone(),
                                     kind: kind.to_owned(),
-                                    timestamp_unix_nano: first_fixed64(&point, 3) as i64,
+                                    timestamp_unix_nano: nano_i64(first_fixed64(&point, 3)),
                                     value: sum.unwrap_or(0.0),
-                                    count: Some(first_fixed64(&point, 4) as i64),
+                                    count: Some(nano_i64(first_fixed64(&point, 4))),
                                     attributes: kv_attrs(
                                         &point,
                                         if kind == "histogram" { 9 } else { 7 },
@@ -1046,8 +1072,8 @@ pub fn logs_from_proto(bytes: &[u8]) -> Vec<LogIn> {
                 let trace = hex_of(fields_of(&record, 9).next());
                 let span = hex_of(fields_of(&record, 10).next());
                 out.push(LogIn {
-                    timestamp_unix_nano: first_fixed64(&record, 1) as i64,
-                    severity_number: first_varint(&record, 2) as i32,
+                    timestamp_unix_nano: nano_i64(first_fixed64(&record, 1)),
+                    severity_number: small_i32(first_varint(&record, 2)),
                     severity_text: first_str(&record, 3),
                     body: body_text,
                     attributes: kv_attrs(&record, 6),
@@ -1177,6 +1203,7 @@ mod tests {
         assert!(validate_outbound_url("https://user:pass@example.com/").is_err());
     }
 
+    #[allow(clippy::cast_possible_truncation)] // fixture payloads are tiny
     fn len_field(number: u32, payload: &[u8]) -> Vec<u8> {
         let mut out = vec![(number << 3 | 2) as u8];
         out.push(payload.len() as u8);
@@ -1188,6 +1215,7 @@ mod tests {
         len_field(number, text.as_bytes())
     }
 
+    #[allow(clippy::cast_possible_truncation)] // fixture field numbers are tiny
     fn fixed64_field(number: u32, value: u64) -> Vec<u8> {
         let mut out = vec![(number << 3 | 1) as u8];
         out.extend_from_slice(&value.to_le_bytes());

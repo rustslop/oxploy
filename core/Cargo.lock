@@ -4553,6 +4553,7 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "jsonwebtoken 9.3.1",
+ "lettre",
  "oxploy-auth",
  "oxploy-cloud",
  "oxploy-domain",

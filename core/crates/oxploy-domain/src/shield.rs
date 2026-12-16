@@ -305,8 +305,9 @@ mod tests {
         let challenge = issue();
         let solution = grind(&challenge, 10);
         assert!(proof_of_work_ok(&challenge, solution, 10));
-        let clearance = redeem_challenge(KEY, &challenge, solution, "proj1", "visitorA", NOW + 5)
-            .expect("redeems");
+        let redeemed = redeem_challenge(KEY, &challenge, solution, "proj1", "visitorA", NOW + 5);
+        assert!(redeemed.is_ok(), "redeems: {redeemed:?}");
+        let clearance = redeemed.unwrap_or_default();
         assert!(verify_clearance(KEY, &clearance, "proj1", "visitorA", NOW + 60));
         // A day later it has expired.
         assert!(!verify_clearance(
@@ -328,8 +329,9 @@ mod tests {
             Err(ShieldError::WrongBinding)
         );
         // And a clearance minted for A does not clear B.
-        let clearance = redeem_challenge(KEY, &challenge, solution, "proj1", "visitorA", NOW + 5)
-            .expect("redeems");
+        let redeemed = redeem_challenge(KEY, &challenge, solution, "proj1", "visitorA", NOW + 5);
+        assert!(redeemed.is_ok(), "redeems: {redeemed:?}");
+        let clearance = redeemed.unwrap_or_default();
         assert!(!verify_clearance(KEY, &clearance, "proj1", "visitorB", NOW + 60));
         assert!(!verify_clearance(KEY, &clearance, "other-project", "visitorA", NOW + 60));
     }

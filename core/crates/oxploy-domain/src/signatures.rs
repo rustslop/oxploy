@@ -288,9 +288,9 @@ mod tests {
 
     #[test]
     fn ordinary_traffic_matches_nothing() {
-        assert!(find_signatures("/", "", "Mozilla/5.0 (X11; Linux x86_64)").is_empty());
-        assert!(find_signatures("/blog/hello-world", "page=2", "Mozilla/5.0").is_empty());
-        assert!(find_signatures("/api/v1/users", "", "MyApp/1.0").is_empty());
+        assert_eq!(find_signatures("/", "", "Mozilla/5.0 (X11; Linux x86_64)"), []);
+        assert_eq!(find_signatures("/blog/hello-world", "page=2", "Mozilla/5.0"), []);
+        assert_eq!(find_signatures("/api/v1/users", "", "MyApp/1.0"), []);
     }
 
     #[test]

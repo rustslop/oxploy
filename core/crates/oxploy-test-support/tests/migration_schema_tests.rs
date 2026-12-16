@@ -325,6 +325,12 @@ async fn assert_entities_match_live_schema(db: &DatabaseConnection) {
         uptime_check::Entity,
         uptime_monitor::Entity,
         wireguard_mesh::Entity,
+        app_blob_object::Entity,
+        app_email_event::Entity,
+        app_email_message::Entity,
+        app_feature_flag::Entity,
+        app_kv_entry::Entity,
+        app_service_settings::Entity,
     );
 
     let live = live_columns(db).await;

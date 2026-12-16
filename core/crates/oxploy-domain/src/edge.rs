@@ -1,7 +1,9 @@
-//! Edge rules (P25.S01, EDG-001/EDG-002): a pure evaluator that matches a
-//! request against a project's rules and decides allow, block, redirect,
-//! rewrite, challenge or log — the same code the dry-run endpoint and the
-//! forward-auth hook run, so the two always agree.
+//! Edge rules (P25.S01, EDG-001/EDG-002).
+//!
+//! A pure evaluator that matches a request against a project's rules and
+//! decides allow, block, redirect, rewrite, challenge or log — the same
+//! code the dry-run endpoint and the forward-auth hook run, so the two
+//! always agree.
 //!
 //! The wire format and behaviour follow Temps' `temps-edge-rules`
 //! (ADR-089), Copyright Temps Contributors, licensed MIT OR Apache-2.0;
@@ -82,64 +84,61 @@ pub enum Field {
 impl Field {
     /// Every field, for docs and tests.
     pub const ALL: [Field; 15] = [
-        Field::Ip,
-        Field::Country,
-        Field::Continent,
-        Field::Asn,
-        Field::IsHostingProvider,
-        Field::Host,
-        Field::Path,
-        Field::RawPath,
-        Field::Method,
-        Field::Query,
-        Field::Header,
-        Field::Cookie,
-        Field::UserAgent,
-        Field::Ja4,
-        Field::BotClass,
+        Self::Ip,
+        Self::Country,
+        Self::Continent,
+        Self::Asn,
+        Self::IsHostingProvider,
+        Self::Host,
+        Self::Path,
+        Self::RawPath,
+        Self::Method,
+        Self::Query,
+        Self::Header,
+        Self::Cookie,
+        Self::UserAgent,
+        Self::Ja4,
+        Self::BotClass,
     ];
 
     /// The plain-English label of the field.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Field::Ip => "Client IP",
-            Field::Country => "Country",
-            Field::Continent => "Continent",
-            Field::Asn => "Network (ASN)",
-            Field::IsHostingProvider => "Hosting provider network",
-            Field::Host => "Host",
-            Field::Path => "Path",
-            Field::RawPath => "Raw path",
-            Field::Method => "Method",
-            Field::Query => "Query parameter",
-            Field::Header => "Header",
-            Field::Cookie => "Cookie",
-            Field::UserAgent => "User agent",
-            Field::Ja4 => "TLS fingerprint (JA4)",
-            Field::BotClass => "Bot class",
+            Self::Ip => "Client IP",
+            Self::Country => "Country",
+            Self::Continent => "Continent",
+            Self::Asn => "Network (ASN)",
+            Self::IsHostingProvider => "Hosting provider network",
+            Self::Host => "Host",
+            Self::Path => "Path",
+            Self::RawPath => "Raw path",
+            Self::Method => "Method",
+            Self::Query => "Query parameter",
+            Self::Header => "Header",
+            Self::Cookie => "Cookie",
+            Self::UserAgent => "User agent",
+            Self::Ja4 => "TLS fingerprint (JA4)",
+            Self::BotClass => "Bot class",
         }
     }
 
     /// Whether the field tests a named item (`key` is required).
     #[must_use]
     pub const fn keyed(self) -> bool {
-        matches!(self, Field::Query | Field::Header | Field::Cookie)
+        matches!(self, Self::Query | Self::Header | Self::Cookie)
     }
 
     /// Whether the field needs the GeoIP table.
     #[must_use]
     pub const fn geo(self) -> bool {
-        matches!(self, Field::Country | Field::Continent | Field::Asn | Field::IsHostingProvider)
+        matches!(self, Self::Country | Self::Continent | Self::Asn | Self::IsHostingProvider)
     }
 
     /// Whether comparisons on the field always ignore case.
     #[must_use]
     pub const fn always_case_insensitive(self) -> bool {
-        matches!(
-            self,
-            Field::Host | Field::Method | Field::Country | Field::Continent | Field::BotClass
-        )
+        matches!(self, Self::Host | Self::Method | Self::Country | Self::Continent | Self::BotClass)
     }
 }
 
@@ -173,29 +172,29 @@ impl Operator {
     /// Operators whose `values` are a list.
     #[must_use]
     pub const fn is_list(self) -> bool {
-        matches!(self, Operator::In | Operator::InCidr)
+        matches!(self, Self::In | Self::InCidr)
     }
 
     /// Operators that take no value.
     #[must_use]
     pub const fn is_presence(self) -> bool {
-        matches!(self, Operator::Exists | Operator::NotExists)
+        matches!(self, Self::Exists | Self::NotExists)
     }
 
     /// The plain-English label of the operator.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Operator::Eq => "is",
-            Operator::In => "is any of",
-            Operator::InCidr => "is in",
-            Operator::StartsWith => "starts with",
-            Operator::EndsWith => "ends with",
-            Operator::Contains => "contains",
-            Operator::Glob => "matches pattern",
-            Operator::Regex => "matches regex",
-            Operator::Exists => "exists",
-            Operator::NotExists => "does not exist",
+            Self::Eq => "is",
+            Self::In => "is any of",
+            Self::InCidr => "is in",
+            Self::StartsWith => "starts with",
+            Self::EndsWith => "ends with",
+            Self::Contains => "contains",
+            Self::Glob => "matches pattern",
+            Self::Regex => "matches regex",
+            Self::Exists => "exists",
+            Self::NotExists => "does not exist",
         }
     }
 }
@@ -203,21 +202,44 @@ impl Operator {
 /// Which operators a field accepts: its typing rules on write.
 #[must_use]
 pub fn operators_for(field: Field) -> &'static [Operator] {
-    use Operator::*;
-    const STRING_OPS: &[Operator] = &[StartsWith, Eq, In, EndsWith, Contains, Glob, Regex];
-    const KEYED_OPS: &[Operator] = &[Exists, NotExists, Eq, In, Contains, Glob, Regex];
+    const STRING_OPS: &[Operator] = &[
+        Operator::StartsWith,
+        Operator::Eq,
+        Operator::In,
+        Operator::EndsWith,
+        Operator::Contains,
+        Operator::Glob,
+        Operator::Regex,
+    ];
+    const KEYED_OPS: &[Operator] = &[
+        Operator::Exists,
+        Operator::NotExists,
+        Operator::Eq,
+        Operator::In,
+        Operator::Contains,
+        Operator::Glob,
+        Operator::Regex,
+    ];
     match field {
         Field::Path | Field::UserAgent => STRING_OPS,
-        Field::RawPath => &[Contains, Glob, Regex],
-        Field::Host => &[Eq, In, EndsWith, Glob],
-        Field::Method => &[Eq, In],
-        Field::Ip => &[InCidr],
-        Field::Country | Field::Asn | Field::Ja4 | Field::BotClass => &[Eq, In],
-        Field::Continent => &[Eq, In],
-        Field::IsHostingProvider => &[Eq],
+        Field::RawPath => &[Operator::Contains, Operator::Glob, Operator::Regex],
+        Field::Host => &[Operator::Eq, Operator::In, Operator::EndsWith, Operator::Glob],
+        Field::Method => &[Operator::Eq, Operator::In],
+        Field::Ip => &[Operator::InCidr],
+        Field::Country | Field::Continent | Field::Asn | Field::Ja4 | Field::BotClass => {
+            &[Operator::Eq, Operator::In]
+        }
+        Field::IsHostingProvider => &[Operator::Eq],
         Field::Header => KEYED_OPS,
-        Field::Query => &[Exists, NotExists, Eq, Contains, Glob, Regex],
-        Field::Cookie => &[Exists, NotExists, Eq],
+        Field::Query => &[
+            Operator::Exists,
+            Operator::NotExists,
+            Operator::Eq,
+            Operator::Contains,
+            Operator::Glob,
+            Operator::Regex,
+        ],
+        Field::Cookie => &[Operator::Exists, Operator::NotExists, Operator::Eq],
     }
 }
 
@@ -338,12 +360,12 @@ impl Action {
     #[must_use]
     pub const fn kind(&self) -> ActionKind {
         match self {
-            Action::Block { .. } => ActionKind::Block,
-            Action::Allow => ActionKind::Allow,
-            Action::Challenge => ActionKind::Challenge,
-            Action::Redirect { .. } => ActionKind::Redirect,
-            Action::Rewrite { .. } => ActionKind::Rewrite,
-            Action::Log => ActionKind::Log,
+            Self::Block { .. } => ActionKind::Block,
+            Self::Allow => ActionKind::Allow,
+            Self::Challenge => ActionKind::Challenge,
+            Self::Redirect { .. } => ActionKind::Redirect,
+            Self::Rewrite { .. } => ActionKind::Rewrite,
+            Self::Log => ActionKind::Log,
         }
     }
 }
@@ -371,12 +393,12 @@ impl ActionKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            ActionKind::Block => "block",
-            ActionKind::Allow => "allow",
-            ActionKind::Challenge => "challenge",
-            ActionKind::Redirect => "redirect",
-            ActionKind::Rewrite => "rewrite",
-            ActionKind::Log => "log",
+            Self::Block => "block",
+            Self::Allow => "allow",
+            Self::Challenge => "challenge",
+            Self::Redirect => "redirect",
+            Self::Rewrite => "rewrite",
+            Self::Log => "log",
         }
     }
 }
@@ -396,8 +418,8 @@ impl Mode {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Mode::Enforce => "enforce",
-            Mode::LogOnly => "log_only",
+            Self::Enforce => "enforce",
+            Self::LogOnly => "log_only",
         }
     }
 
@@ -405,8 +427,8 @@ impl Mode {
     #[must_use]
     pub fn parse(value: &str) -> Option<Mode> {
         match value {
-            "enforce" => Some(Mode::Enforce),
-            "log_only" => Some(Mode::LogOnly),
+            "enforce" => Some(Self::Enforce),
+            "log_only" => Some(Self::LogOnly),
             _ => None,
         }
     }
@@ -473,7 +495,7 @@ pub fn assign_ids(group: &mut Group) {
         }
     }
     if group.id.is_empty() {
-        group.id = "root".to_owned();
+        group.id.push_str("root");
     }
     let mut next = 0u32;
     for child in &mut group.children {
@@ -567,12 +589,11 @@ fn validate_condition(c: &Condition, issues: &mut Vec<RuleIssue>) {
                     );
                 }
             }
-            Operator::Regex => {
+            Operator::Regex
                 if regex_pattern(v, c.case_insensitive || c.field.always_case_insensitive())
-                    .is_err()
-                {
-                    at(issues, format!("'{v}' is not a valid regex"));
-                }
+                    .is_err() =>
+            {
+                at(issues, format!("'{v}' is not a valid regex"))
             }
             _ => {}
         }
@@ -670,12 +691,12 @@ pub fn validate_rule(name: &str, expression: &Group, action: &Action) -> Vec<Rul
             }
         }
         Action::Rewrite { target_path, headers } => {
-            if let Some(p) = target_path {
-                if !p.starts_with('/') || p.len() > 1024 {
-                    issues.push(RuleIssue::all(
-                        "the rewrite path must start with / and be at most 1024 characters",
-                    ));
-                }
+            if let Some(p) = target_path
+                && (!p.starts_with('/') || p.len() > 1024)
+            {
+                issues.push(RuleIssue::all(
+                    "the rewrite path must start with / and be at most 1024 characters",
+                ));
             }
             if target_path.is_none() && headers.is_empty() {
                 issues.push(RuleIssue::all("a rewrite needs a new path or at least one header"));
@@ -769,8 +790,10 @@ pub struct GeoFacts {
     pub hosting: bool,
 }
 
-/// A GeoIP table parsed from a CSV file the user provides: one row per
-/// CIDR, `cidr,country,continent,asn,hosting` (`hosting` is `true`/`1`).
+/// A GeoIP table parsed from a CSV file the user provides.
+///
+/// One row per CIDR, `cidr,country,continent,asn,hosting` (`hosting` is
+/// `true`/`1`).
 /// `#` lines and a header row are skipped; a bad row is skipped, with the
 /// count reported by [`GeoTable::skipped`].
 #[derive(Debug, Clone, Default)]
@@ -973,15 +996,12 @@ fn percent_decode(text: &str, plus_as_space: bool) -> String {
         match bytes[i] {
             b'%' if i + 2 < bytes.len() => {
                 let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-                match u8::from_str_radix(hex, 16) {
-                    Ok(byte) => {
-                        out.push(byte);
-                        i += 3;
-                    }
-                    Err(_) => {
-                        out.push(bytes[i]);
-                        i += 1;
-                    }
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    out.push(byte);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
                 }
             }
             b'+' if plus_as_space => {

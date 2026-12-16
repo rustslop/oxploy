@@ -1,7 +1,9 @@
-//! Delivery profiles (P25.S04, EDG-007/EDG-008): how a domain's traffic
-//! reaches the server — directly, through the Cloudflare Tunnel of the
-//! server (DNS-008), or through another ingress connector the operator
-//! runs (Tailscale Funnel, ngrok, or a custom upstream URL).
+//! Delivery profiles (P25.S04, EDG-007/EDG-008).
+//!
+//! How a domain's traffic reaches the server — directly, through the
+//! Cloudflare Tunnel of the server (DNS-008), or through another ingress
+//! connector the operator runs (Tailscale Funnel, ngrok, or a custom
+//! upstream URL).
 //!
 //! The profile is stored on the domain row; the check that says whether
 //! the choice works (DNS resolves here, the tunnel connector runs, the
@@ -28,9 +30,9 @@ impl DeliveryProfile {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            DeliveryProfile::Direct => "direct",
-            DeliveryProfile::Tunnel => "tunnel",
-            DeliveryProfile::Connector => "connector",
+            Self::Direct => "direct",
+            Self::Tunnel => "tunnel",
+            Self::Connector => "connector",
         }
     }
 
@@ -38,9 +40,9 @@ impl DeliveryProfile {
     #[must_use]
     pub fn parse(value: &str) -> Option<DeliveryProfile> {
         match value {
-            "direct" => Some(DeliveryProfile::Direct),
-            "tunnel" => Some(DeliveryProfile::Tunnel),
-            "connector" => Some(DeliveryProfile::Connector),
+            "direct" => Some(Self::Direct),
+            "tunnel" => Some(Self::Tunnel),
+            "connector" => Some(Self::Connector),
             _ => None,
         }
     }
@@ -65,10 +67,10 @@ impl ConnectorKind {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            ConnectorKind::CloudflareTunnel => "cloudflare_tunnel",
-            ConnectorKind::Tailscale => "tailscale",
-            ConnectorKind::Ngrok => "ngrok",
-            ConnectorKind::Custom => "custom",
+            Self::CloudflareTunnel => "cloudflare_tunnel",
+            Self::Tailscale => "tailscale",
+            Self::Ngrok => "ngrok",
+            Self::Custom => "custom",
         }
     }
 
@@ -76,10 +78,10 @@ impl ConnectorKind {
     #[must_use]
     pub fn parse(value: &str) -> Option<ConnectorKind> {
         match value {
-            "cloudflare_tunnel" => Some(ConnectorKind::CloudflareTunnel),
-            "tailscale" => Some(ConnectorKind::Tailscale),
-            "ngrok" => Some(ConnectorKind::Ngrok),
-            "custom" => Some(ConnectorKind::Custom),
+            "cloudflare_tunnel" => Some(Self::CloudflareTunnel),
+            "tailscale" => Some(Self::Tailscale),
+            "ngrok" => Some(Self::Ngrok),
+            "custom" => Some(Self::Custom),
             _ => None,
         }
     }

@@ -1,7 +1,8 @@
-//! Known exploit signatures (P25.S02, EDG-004): a table of probe paths
-//! and scanner user agents that are never part of a healthy app's
-//! traffic. Off by default; a project turns the table on in `block` mode
-//! (answer 403) or `log_only` mode (record and allow).
+//! Known exploit signatures (P25.S02, EDG-004).
+//!
+//! A table of probe paths and scanner user agents that are never part of
+//! a healthy app's traffic. Off by default; a project turns the table on
+//! in `block` mode (answer 403) or `log_only` mode (record and allow).
 //!
 //! The entries are the well-known probe paths scanners have used for
 //! years (`.env`, `.git`, WordPress admin, actuator endpoints, …) plus

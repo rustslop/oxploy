@@ -154,7 +154,27 @@
 	let gateEmails = $state("");
 	let gateGroups = $state("");
 	let gateLoadedFor = $state("");
-	const gate = useQuery(() => (gateAppId ? edgeApi.getGate(gateAppId) : null));
+	const gate = useQuery(async () =>
+		gateAppId
+			? edgeApi.getGate(gateAppId)
+			: {
+					configured: false,
+					application_id: "",
+					enabled: false,
+					mode: null,
+					provider_id: null,
+					team_domain: null,
+					audience: null,
+					allow_emails: [],
+					allow_groups: [],
+				},
+	);
+	$effect(() => {
+		if (gateAppId) {
+			gateLoadedFor = "";
+			void gate.refetch();
+		}
+	});
 	$effect(() => {
 		if (gate.data && gateLoadedFor !== gateAppId) {
 			gateLoadedFor = gateAppId;
@@ -196,7 +216,10 @@
 	let deliveryConnector = $state("");
 	let deliveryUpstream = $state("");
 	let deliveryText = $state("");
-	const delivery = useQuery(() => (deliveryDomainId ? edgeApi.getDelivery(deliveryDomainId) : null));
+	const delivery = useQuery(async () => (deliveryDomainId ? edgeApi.getDelivery(deliveryDomainId) : null));
+	$effect(() => {
+		if (deliveryDomainId) void delivery.refetch();
+	});
 	$effect(() => {
 		if (delivery.data) {
 			deliveryProfile = delivery.data.profile;

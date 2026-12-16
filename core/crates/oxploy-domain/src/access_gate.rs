@@ -27,8 +27,8 @@ impl GateMode {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            GateMode::Panel => "panel",
-            GateMode::CloudflareAccess => "cloudflare_access",
+            Self::Panel => "panel",
+            Self::CloudflareAccess => "cloudflare_access",
         }
     }
 
@@ -36,8 +36,8 @@ impl GateMode {
     #[must_use]
     pub fn parse(value: &str) -> Option<GateMode> {
         match value {
-            "panel" => Some(GateMode::Panel),
-            "cloudflare_access" => Some(GateMode::CloudflareAccess),
+            "panel" => Some(Self::Panel),
+            "cloudflare_access" => Some(Self::CloudflareAccess),
             _ => None,
         }
     }
@@ -63,8 +63,10 @@ pub enum GateDecision {
     Deny,
 }
 
-/// Whether `email` or `groups` satisfies an allow-list: an email entry
-/// matches exactly (case-insensitively) or as a `*@domain` pattern; a
+/// Whether `email` or `groups` satisfies an allow-list.
+///
+/// An email entry matches exactly (case-insensitively) or as a
+/// `*@domain` pattern; a
 /// group entry matches any of the user's groups. An empty list allows
 /// any signed-in user.
 #[must_use]
@@ -75,11 +77,10 @@ pub fn user_allowed(allow_emails: &[String], allow_groups: &[String], user: &Gat
     let email = user.email.to_ascii_lowercase();
     let email_ok = allow_emails.iter().any(|entry| {
         let entry = entry.trim().to_ascii_lowercase();
-        if let Some(domain) = entry.strip_prefix("*@") {
-            email.rsplit('@').next().is_some_and(|d| d == domain)
-        } else {
-            email == entry
-        }
+        entry.strip_prefix("*@").map_or_else(
+            || email == entry,
+            |domain| email.rsplit('@').next().is_some_and(|actual| actual == domain),
+        )
     });
     let group_ok = allow_groups
         .iter()

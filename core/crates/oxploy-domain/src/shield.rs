@@ -75,18 +75,14 @@ pub fn visitor_id(client_ip: &str, user_agent: &str) -> String {
 fn mac_bytes(key: &[u8], payload: &str) -> Vec<u8> {
     // HMAC accepts any key length, so the error branch is unreachable in
     // practice; fall back to a plain keyed hash rather than panicking.
-    match HmacSha256::new_from_slice(key) {
-        Ok(mut mac) => {
-            mac.update(payload.as_bytes());
-            mac.finalize().into_bytes().to_vec()
-        }
-        Err(_) => {
-            let mut hasher = Sha256::new();
-            hasher.update(key);
-            hasher.update(payload.as_bytes());
-            hasher.finalize().to_vec()
-        }
+    if let Ok(mut mac) = HmacSha256::new_from_slice(key) {
+        mac.update(payload.as_bytes());
+        return mac.finalize().into_bytes().to_vec();
     }
+    let mut hasher = Sha256::new();
+    hasher.update(key);
+    hasher.update(payload.as_bytes());
+    hasher.finalize().to_vec()
 }
 
 fn sign(key: &[u8], payload: &str) -> String {

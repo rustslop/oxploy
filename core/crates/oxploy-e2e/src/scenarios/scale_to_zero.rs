@@ -83,6 +83,23 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await?;
         env.eq("scale-to-zero is configured", &configured.code(), &200);
 
+        // Diagnostics for the origin path: the saved server of the app,
+        // and whether the runner itself can reach the published port.
+        let saved = api.get(&format!("applications/{app_id}")).await?;
+        let saved_server =
+            body_of(&saved.body)["server_id"].as_str().unwrap_or_default().to_owned();
+        env.is("the app is saved on node B", saved_server == server.id, || {
+            format!("server_id is {saved_server:?}, node B is {}", server.id)
+        });
+        let direct = reqwest::get(format!("http://{}:18080/", server.address)).await;
+        let direct_ok = match &direct {
+            Ok(resp) => resp.status().is_success(),
+            Err(_) => false,
+        };
+        env.is("the runner can reach the published origin port on node B", direct_ok, || {
+            format!("direct GET to node B failed: {direct:?}")
+        });
+
         env.section("The first request wakes and is answered");
         let first = api.get(&format!("/activator/{app_id}/")).await?;
         env.is(

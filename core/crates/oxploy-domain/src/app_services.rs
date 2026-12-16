@@ -231,7 +231,7 @@ pub fn evaluate_flag(
     match kind {
         FlagKind::Boolean => true,
         FlagKind::Percentage => {
-            let pct = percentage.clamp(0, 100) as u32;
+            let pct = percentage.clamp(0, 100).cast_unsigned();
             if pct == 0 {
                 return false;
             }

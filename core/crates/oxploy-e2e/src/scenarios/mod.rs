@@ -129,6 +129,12 @@ pub mod telemetry_provider;
 pub mod template_bundled_deploy;
 pub mod template_coolify_uptime_kuma;
 pub mod traefik_discovery;
+pub mod otel_ingest;
+pub mod log_search;
+pub mod sentry_ingest;
+pub mod session_replay;
+pub mod uptime_status_page;
+pub mod web_analytics;
 pub mod traffic_trusted_proxies;
 pub mod two_node_agent_metrics;
 pub mod two_node_app_deploy;
@@ -1024,6 +1030,36 @@ pub fn all() -> Vec<Scenario> {
             "Behind a trusted proxy the visitor is the client, and failed starts warn as they should",
             traffic_trusted_proxies::run,
         ),
+        Scenario::runnable(
+            "otel_ingest",
+            "An OTel-shaped trace is stored and viewed end to end, a wrong key refused, and ingest over budget a counted 429",
+            otel_ingest::run,
+        ),
+        Scenario::runnable(
+            "sentry_ingest",
+            "A Sentry-shaped envelope groups by fingerprint, counts repeats, and its alert rule fires once in its throttle",
+            sentry_ingest::run,
+        ),
+        Scenario::runnable(
+            "web_analytics",
+            "Generated analytics traffic counts in summary, funnel and vitals, with bots flagged and filtered",
+            web_analytics::run,
+        ),
+        Scenario::runnable(
+            "session_replay",
+            "A replay segment stores with typed form input masked and plays back",
+            session_replay::run,
+        ),
+        Scenario::runnable(
+            "log_search",
+            "A pushed log line is searchable with its secret redacted, and proxy lines group into per-route request stats",
+            log_search::run,
+        ),
+        Scenario::runnable(
+            "uptime_status_page",
+            "A down monitor alarms and shows as an outage on the public page, recovery resolves both, and a late cron alerts then resolves on check-in",
+            uptime_status_page::run,
+        ),
     ]
 }
 
@@ -1244,6 +1280,12 @@ mod tests {
         expected.push("container_cpu_usage");
         expected.push("proxy_switch_traffic");
         expected.push("traffic_trusted_proxies");
+        expected.push("otel_ingest");
+        expected.push("sentry_ingest");
+        expected.push("web_analytics");
+        expected.push("session_replay");
+        expected.push("log_search");
+        expected.push("uptime_status_page");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

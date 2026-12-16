@@ -185,7 +185,7 @@ async fn alert_history_api_coverage_and_digest_endpoints() {
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["any_channel_configured"], false);
     assert_eq!(body["routed_count"], 0);
-    assert_eq!(body["total_events"], 25);
+    assert_eq!(body["total_events"], 26);
     let unrouted: Vec<&str> =
         body["unrouted_events"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
     assert!(unrouted.contains(&"backup_failed"), "unrouted list: {body}");

@@ -100,6 +100,7 @@ async fn seed_sink_channel(db: &DatabaseConnection, endpoint: &str) {
         swarm_unhealthy: off.clone(),
         version_mismatch: off.clone(),
         weekly_digest: off,
+        observability_alarm: off,
         notification_type: Set(NotificationType::Custom),
         created_at: Set("2026-12-11T00:00:00Z".to_owned()),
         updated_at: Set("2026-12-11T00:00:00Z".to_owned()),

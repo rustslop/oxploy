@@ -2632,6 +2632,66 @@ export interface ResourceTraffic {
 	unique_visitors: number;
 }
 
+export type ObsSettings = {
+	id: string;
+	project_id: string;
+	enabled: boolean;
+	otel_enabled: boolean;
+	analytics_enabled: boolean;
+	error_tracking_enabled: boolean;
+	replay_enabled: boolean;
+	revenue_enabled: boolean;
+	log_search_enabled: boolean;
+	ingest_key: string | null;
+	revenue_secret_set: boolean;
+	revenue_provider: string;
+	monthly_budget_bytes: number;
+	ingest_bytes_month: number;
+	dropped_events: number;
+	retention_days: number;
+	replay_retention_days: number;
+	mask_replay: boolean;
+	hash_ips: boolean;
+	filter_bots: boolean;
+};
+
+export type ObsTraceRow = { trace_id: string; span_count: number; name: string; service_name: string | null; duration_ns: number; has_error: boolean; has_genai: boolean; start_unix_nano: number };
+export type ObsErrorGroup = { id: string; title: string; culprit: string; level: string; count: number; status: string; last_seen: string };
+export type ObsMonitor = { id: string; name: string; url: string; enabled: boolean; last_status: string | null; last_status_code: number | null; last_checked_at: string | null };
+export type ObsAlarm = { id: string; kind: string; name: string; severity: string; status: string; message: string; fired_at: string };
+export type ObsAnalyticsSummary = { totals: { pageviews: number; visitors: number; sessions: number; events: number; bot_events: number; bot_events_filtered: number }; pages: { name: string; count: number }[]; sources: { name: string; count: number }[] };
+
+export const observabilityApi = {
+	settings: (projectId: string) => apiFetch<ObsSettings>(`/projects/${projectId}/observability`),
+	updateSettings: (projectId: string, body: Record<string, unknown>) =>
+		apiFetch<ObsSettings>(`/projects/${projectId}/observability`, { method: "PUT", body: JSON.stringify(body) }),
+	traces: (projectId: string) =>
+		apiFetch<{ traces: ObsTraceRow[] }>(`/projects/${projectId}/observability/traces?limit=100`),
+	errors: (projectId: string) =>
+		apiFetch<{ groups: ObsErrorGroup[] }>(`/projects/${projectId}/observability/errors`),
+	updateErrorGroup: (projectId: string, groupId: string, status: string) =>
+		apiFetch(`/projects/${projectId}/observability/errors/${groupId}`, { method: "PATCH", body: JSON.stringify({ status }) }),
+	logs: (projectId: string, q: string) =>
+		apiFetch<{ logs: { id: string; body: string; severity_text: string; service_name: string | null; ingested_at: string }[] }>(
+			`/projects/${projectId}/observability/logs?limit=100${q ? `&q=${encodeURIComponent(q)}` : ""}`,
+		),
+	analytics: (projectId: string) =>
+		apiFetch<ObsAnalyticsSummary>(`/projects/${projectId}/observability/analytics`),
+	monitors: (projectId: string) =>
+		apiFetch<{ monitors: ObsMonitor[] }>(`/projects/${projectId}/observability/monitors`),
+	createMonitor: (projectId: string, body: { name: string; url: string; interval_secs: number }) =>
+		apiFetch<ObsMonitor>(`/projects/${projectId}/observability/monitors`, { method: "POST", body: JSON.stringify(body) }),
+	checkMonitor: (projectId: string, monitorId: string) =>
+		apiFetch(`/projects/${projectId}/observability/monitors/${monitorId}/check`, { method: "POST" }),
+	alarms: (projectId: string) =>
+		apiFetch<{ alarms: ObsAlarm[] }>(`/projects/${projectId}/observability/alarms`),
+	silenceAlarm: (projectId: string, alarmId: string) =>
+		apiFetch(`/projects/${projectId}/observability/alarms/${alarmId}/silence`, { method: "POST", body: JSON.stringify({ silence_secs: 3600 }) }),
+	revenue: (projectId: string) =>
+		apiFetch<{ totals_by_currency: Record<string, number>; count: number }>(`/projects/${projectId}/observability/revenue`),
+	requests: (projectId: string) =>
+		apiFetch<{ stats_by_route: { method: string; route: string; count: number; errors: number; avg_latency_ms: number }[] }>(`/projects/${projectId}/observability/requests`),
+};
 export const trafficApi = {
 	server: (serverId: string) => apiFetch<ServerTrafficSettings>(`/servers/${encodeURIComponent(serverId)}/traffic`),
 	updateServer: (serverId: string, body: { enabled?: boolean; ip_mode?: string; trusted_proxies?: string[] }) =>

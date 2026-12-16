@@ -81,6 +81,7 @@ notification.api_token_expiring	public	a flag that says a token is about to end
 passkey.credential_id	public	the id a passkey sends in clear when it signs in
 passkey.public_key	public	the half of a key pair that is meant to be shared
 postgres.database_password	encrypted	opened with the data key when a backup connects: routers/backup.rs:1098
+obs_settings.revenue_secret_hash	encrypted	sealed with the data key before it is stored (the column name is a leftover of the first design): crypto::encrypt_value at routers/observability.rs:395 (update_settings), and a secret is refused while no data key is set; opened with decrypt_value to verify a revenue webhook signature in routers/observability_ingest.rs (revenue_webhook)
 postgres.env	encrypted	every extra value sealed as KEY=enc:... before it is stored: seal_extra_env_text at oxploy-infra/src/db/services/env_var.rs:355 (routers/database.rs:1009, written by set_env at oxploy-infra/src/databases/store.rs:220); opened with decrypt_stored at oxploy-jobs/src/db_deploy.rs:130 before the container starts
 project.env	public	never written with a value: writes are the empty string at create and a copy on duplicate (oxploy-infra/src/db/services/core.rs:184 and :366)
 redirect.unique_config_key	public	a small integer (or NULL) that names the Traefik middleware of a redirect: oxploy-traefik/src/middleware.rs:294
@@ -97,6 +98,7 @@ server.cloudflare_tunnel_token	encrypted	sealed with the data key before it is s
 server_certificate.private_key	encrypted	sealed with the data key before it is stored: oxploy-infra/src/server/ca.rs:383
 server_import.privateKey	encrypted	sealed with the data key before it is stored: oxploy-infra/src/server/transfer.rs:762 (seal at :246)
 session.token	hashed	a SHA-256 hash of the session token is stored: routers/admin.rs:82
+session_replay.session_key	hashed	a SHA-256 hash of the client session id, salted with the project settings id (routers/observability_ingest.rs:865 replay_ingest); the raw id is never stored
 setup_token.token_hash	hashed	a SHA-256 hash of the token is stored: oxploy-infra/src/setup.rs:174 and :215
 ssh_key.private_key	encrypted	sealed with the data key before it is stored: routers/ssh_key.rs:144 and :206
 ssh_key.public_key	public	the half of a key pair that is meant to be shared

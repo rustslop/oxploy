@@ -29,6 +29,7 @@ pub mod github_app;
 mod instance;
 pub mod job;
 pub mod monitoring;
+pub mod observability;
 pub mod preset;
 pub mod proxy_ops;
 pub mod proxy_reconcile;

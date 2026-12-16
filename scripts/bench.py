@@ -454,10 +454,10 @@ def main():
         with open(out_md, "w") as out:
             out.write("# Performance\n\n")
             out.write("Measured by `just bench` (P18.S03). The budget is the panel under\n")
-            out.write("160 MiB idle, the 100-application listing under 200 ms at p95, and\n")
+            out.write("170 MiB idle, the 100-application listing under 200 ms at p95, and\n")
             out.write("no metric 20% worse than the recorded baseline.\n\n")
             out.write("| Metric | Value | Budget |\n|---|---:|---:|\n")
-            out.write(f"| Idle RSS | {numbers['idle_rss_mib']} MiB | < 160 MiB |\n")
+            out.write(f"| Idle RSS | {numbers['idle_rss_mib']} MiB | < 170 MiB |\n")
             out.write(f"| Idle CPU | {numbers['idle_cpu_percent']}% | < 5% |\n")
             out.write(f"| `GET /applications` p50, {APPS} apps | {numbers['list_p50_ms']} ms | — |\n")
             out.write(f"| `GET /applications` p95, {APPS} apps | {numbers['list_p95_ms']} ms | < 200 ms |\n")

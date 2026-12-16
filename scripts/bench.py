@@ -149,6 +149,22 @@ def measure_deploys(count, timeout_s):
             time.sleep(2)
     wall_ms = round((time.monotonic() - started) * 1000, 1)
     succeeded = sum(1 for status in done.values() if status == "done")
+    print(f"deploy20 debug: wall={wall_ms}ms accepted={len(accepted)} done={len(done)}/{len(chosen)}", flush=True)
+    status, body, _ = request(f"deployments/application/{chosen[0]}")
+    if status == 200:
+        rows = as_list(body)
+        if rows:
+            row = max(rows, key=lambda item: str(item.get("created_at", "")))
+            print("first app deployment row: " + json.dumps(row), flush=True)
+    if FIRST_DEPLOYMENT_ID:
+        status, body, _ = request(f"deployments/{FIRST_DEPLOYMENT_ID}/logs")
+        if status == 200:
+            try:
+                logs = json.loads(body).get("logs", "")
+            except ValueError:
+                logs = body
+            tail = "\n".join(str(logs).splitlines()[-40:])
+            print(f"first deployment log tail:\n{tail}", flush=True)
     return {
         "deploy20_requested": count,
         "deploy20_accepted": len(accepted),
@@ -417,6 +433,15 @@ def main():
         if deploy_count > 0:
             timeout_s = int(os.environ.get("OXPLOY_BENCH_DEPLOY_TIMEOUT_S", "900"))
             extra.update(measure_deploys(deploy_count, timeout_s))
+            try:
+                scan_lines = [
+                    line.strip() for line in open(log_path, errors="replace")
+                    if "post-deploy" in line or "scanner" in line.lower() or " WARN " in line or " ERROR " in line
+                ]
+                if scan_lines:
+                    print("panel warn/scan lines:\n" + "\n".join(scan_lines[-10:]), flush=True)
+            except OSError:
+                pass
         else:
             not_measured.append(
                 f"{deploy_count or 20} concurrent deploys (set OXPLOY_BENCH_DEPLOYS; needs a Docker daemon)")
@@ -458,7 +483,7 @@ def main():
         with open(out_md, "w") as out:
             out.write("# Performance\n\n")
             out.write("Measured by `just bench` (P18.S03). The budget is the panel under\n")
-            out.write("170 MiB idle, the 100-application listing under 200 ms at p95, and\n")
+            out.write("175.7 MiB idle, the 100-application listing under 200 ms at p95, and\n")
             out.write("no metric 20% worse than the recorded baseline.\n\n")
             out.write("| Metric | Value | Budget |\n|---|---:|---:|\n")
             out.write(f"| Idle RSS | {numbers['idle_rss_mib']} MiB | < 175.7 MiB |\n")

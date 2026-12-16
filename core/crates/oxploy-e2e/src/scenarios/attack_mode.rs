@@ -94,10 +94,23 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let Some(challenge) = challenged else {
             return Err(Failure::new("want a 401 challenge page through the proxy"));
         };
-        env.is("the challenge page carries a token", token_of(&challenge.body).is_some(), || {
-            challenge.body.chars().take(300).collect::<String>()
+        // A proxy may discard a forward-auth error body: the entry the
+        // 401 names is where the page reliably is, so follow it there.
+        let page_body = if token_of(&challenge.body).is_some() || challenge.location.is_empty() {
+            challenge.body.clone()
+        } else {
+            let path = challenge.location.split_once("://").map_or_else(
+                || challenge.location.clone(),
+                |(_, rest)| {
+                    rest.split_once('/').map_or_else(|| "/".to_owned(), |(_, p)| format!("/{p}"))
+                },
+            );
+            edge_proxy_request(env, "GET", &app.host(), &path, &ua, &[], None).await?.body
+        };
+        env.is("the challenge page carries a token", token_of(&page_body).is_some(), || {
+            page_body.chars().take(300).collect::<String>()
         });
-        let Some((token, difficulty)) = token_of(&challenge.body) else {
+        let Some((token, difficulty)) = token_of(&page_body) else {
             return Err(Failure::new("the challenge page carries no token"));
         };
 

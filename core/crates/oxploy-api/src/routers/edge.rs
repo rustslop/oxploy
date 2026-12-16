@@ -329,6 +329,10 @@ pub fn decide_edge(
                     headers: vec![
                         ("X-Oxploy-Edge-Decision".to_owned(), "challenge".to_owned()),
                         ("Content-Type".to_owned(), "text/html; charset=utf-8".to_owned()),
+                        // The entry, not the body, is what a browser can
+                        // rely on: a proxy may discard a forward-auth
+                        // error body but keeps the Location.
+                        ("Location".to_owned(), gate_entry_url.to_owned()),
                     ],
                     body: page.html.clone(),
                     decision: "challenge".to_owned(),
@@ -394,6 +398,7 @@ pub fn decide_edge(
             headers: vec![
                 ("X-Oxploy-Edge-Decision".to_owned(), "challenge".to_owned()),
                 ("Content-Type".to_owned(), "text/html; charset=utf-8".to_owned()),
+                ("Location".to_owned(), gate_entry_url.to_owned()),
             ],
             body: page.html.clone(),
             decision: "challenge".to_owned(),

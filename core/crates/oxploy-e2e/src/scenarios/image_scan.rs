@@ -78,7 +78,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .send(
                 reqwest::Method::POST,
                 &format!("deployments/{deployment_id}/screenshot"),
-                Some(json!({ "url": null }).to_string()),
+                Some(json!({ "url": "https://example.com" }).to_string()),
                 Duration::from_secs(300),
             )
             .await?;

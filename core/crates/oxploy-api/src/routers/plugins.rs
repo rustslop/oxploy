@@ -555,7 +555,7 @@ async fn proxy_handler_inner(
         }
     };
     if !row.enabled {
-        return json_error(axum::http::StatusCode::NOT_FOUND, "the plugin is not running");
+        return json_error(axum::http::StatusCode::BAD_GATEWAY, "the plugin is not running");
     }
     if !permissions_of(&row).iter().any(|permission| permission == "http:proxy") {
         return json_error(

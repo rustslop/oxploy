@@ -625,7 +625,10 @@ async fn send_email_inner(
     let plain_body = if body.text.is_empty() { body.html.clone() } else { body.text.clone() };
     let html_body = if tracking_enabled && !body.html.is_empty() {
         // inject open pixel
-        format!(r#"{}<img src="/api/app-services/v1/track/open/{}" width="1" height="1" alt="" />"#, body.html, tracking_token)
+        format!(
+            r#"{}<img src="/api/app-services/v1/track/open/{}" width="1" height="1" alt="" />"#,
+            body.html, tracking_token
+        )
     } else {
         body.html.clone()
     };

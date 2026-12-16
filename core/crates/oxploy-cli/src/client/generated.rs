@@ -8074,6 +8074,32 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostAppServicesV1ByProjectIdEmailSend`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostAppServicesV1ByProjectIdEmailSendParams {
+        pub project_id: String,
+    }
+
+    #[doc = "`POST /app-services/v1/{project_id}/email/send` POST /app-services/v1/{project_id}/email/send (SDK)"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAppServicesV1ByProjectIdEmailSend;
+    impl Operation for PostAppServicesV1ByProjectIdEmailSend {
+        type Params = PostAppServicesV1ByProjectIdEmailSendParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/app-services/v1/{project_id}/email/send";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The query of `GetApplications`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct GetApplicationsQuery {
@@ -32665,6 +32691,190 @@ pub mod operations {
         const METHOD: Method = Method::Get;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/projects/{id}/observability/traces";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdServices`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdServicesParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/services` GET /projects/{id}/services"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdServices;
+    impl Operation for GetProjectsByIdServices {
+        type Params = GetProjectsByIdServicesParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/services";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PutProjectsByIdServices`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PutProjectsByIdServicesParams {
+        pub id: String,
+    }
+
+    #[doc = "`PUT /projects/{id}/services` PUT /projects/{id}/services"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PutProjectsByIdServices;
+    impl Operation for PutProjectsByIdServices {
+        type Params = PutProjectsByIdServicesParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Put;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/services";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdServicesEmailDkimGenerate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdServicesEmailDkimGenerateParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/services/email/dkim/generate` POST /projects/{id}/services/email/dkim/generate"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdServicesEmailDkimGenerate;
+    impl Operation for PostProjectsByIdServicesEmailDkimGenerate {
+        type Params = PostProjectsByIdServicesEmailDkimGenerateParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/services/email/dkim/generate";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdServicesEmailMessages`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdServicesEmailMessagesParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/services/email/messages` GET /projects/{id}/services/email/messages"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdServicesEmailMessages;
+    impl Operation for GetProjectsByIdServicesEmailMessages {
+        type Params = GetProjectsByIdServicesEmailMessagesParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/services/email/messages";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdServicesEmailMessages`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdServicesEmailMessagesParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/services/email/messages` POST /projects/{id}/services/email/messages (management send)"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdServicesEmailMessages;
+    impl Operation for PostProjectsByIdServicesEmailMessages {
+        type Params = PostProjectsByIdServicesEmailMessagesParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/services/email/messages";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdServicesEmailMessagesByMsgIdEvents`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdServicesEmailMessagesByMsgIdEventsParams {
+        pub id: String,
+        pub msg_id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/services/email/messages/{msg_id}/events` GET /projects/{id}/services/email/messages/{msg_id}/events"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdServicesEmailMessagesByMsgIdEvents;
+    impl Operation for GetProjectsByIdServicesEmailMessagesByMsgIdEvents {
+        type Params = GetProjectsByIdServicesEmailMessagesByMsgIdEventsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/services/email/messages/{msg_id}/events";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdServicesEmailMessagesByMsgIdEvents`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdServicesEmailMessagesByMsgIdEventsParams {
+        pub id: String,
+        pub msg_id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/services/email/messages/{msg_id}/events` POST /projects/{id}/services/email/messages/{msg_id}/events (record bounce/delivery)"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdServicesEmailMessagesByMsgIdEvents;
+    impl Operation for PostProjectsByIdServicesEmailMessagesByMsgIdEvents {
+        type Params = PostProjectsByIdServicesEmailMessagesByMsgIdEventsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/services/email/messages/{msg_id}/events";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);

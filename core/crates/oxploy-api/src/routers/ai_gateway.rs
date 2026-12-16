@@ -126,6 +126,7 @@ async fn ensure_project(state: &AppState, project_id: &str) -> Result<oxploy_inf
 
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-gateway/providers", operation_id = "ai_gateway_create_provider", tag = "ai-gateway", params(("id" = String, Path)), request_body = CreateProviderRequest, responses((status = 200, body = ProviderResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Create provider.
 pub async fn create_provider(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -142,6 +143,7 @@ pub async fn create_provider(
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-gateway/providers", operation_id = "ai_gateway_list_providers", tag = "ai-gateway", params(("id" = String, Path)), responses((status = 200, body = Vec<ProviderResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// List providers.
 pub async fn list_providers(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>) -> Result<Json<Vec<ProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     ensure_project(&state, &project_id).await?;
@@ -151,6 +153,7 @@ pub async fn list_providers(auth: AuthUser, State(state): State<AppState>, Path(
 
 #[instrument(skip_all)]
 #[utoipa::path(delete, path = "/projects/{id}/ai-gateway/providers/{provider_id}", operation_id = "ai_gateway_delete_provider", tag = "ai-gateway", params(("id" = String, Path), ("provider_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Delete provider.
 pub async fn delete_provider(auth: AuthUser, State(state): State<AppState>, Path((project_id, provider_id)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Settings)?;
     ensure_project(&state, &project_id).await?;
@@ -162,6 +165,7 @@ pub async fn delete_provider(auth: AuthUser, State(state): State<AppState>, Path
 
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-gateway/keys", operation_id = "ai_gateway_create_key", tag = "ai-gateway", params(("id" = String, Path)), request_body = CreateKeyRequest, responses((status = 200, body = CreatedKeyResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Create key.
 pub async fn create_key(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>, Json(body): Json<CreateKeyRequest>) -> Result<Json<CreatedKeyResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Settings)?;
     body.validate()?;
@@ -172,6 +176,7 @@ pub async fn create_key(auth: AuthUser, State(state): State<AppState>, Path(proj
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-gateway/keys", operation_id = "ai_gateway_list_keys", tag = "ai-gateway", params(("id" = String, Path)), responses((status = 200, body = Vec<KeyResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// List keys.
 pub async fn list_keys(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>) -> Result<Json<Vec<KeyResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     ensure_project(&state, &project_id).await?;
@@ -181,6 +186,7 @@ pub async fn list_keys(auth: AuthUser, State(state): State<AppState>, Path(proje
 
 #[instrument(skip_all)]
 #[utoipa::path(delete, path = "/projects/{id}/ai-gateway/keys/{key_id}", operation_id = "ai_gateway_delete_key", tag = "ai-gateway", params(("id" = String, Path), ("key_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Delete key.
 pub async fn delete_key(auth: AuthUser, State(state): State<AppState>, Path((project_id, key_id)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Settings)?;
     ensure_project(&state, &project_id).await?;
@@ -192,6 +198,7 @@ pub async fn delete_key(auth: AuthUser, State(state): State<AppState>, Path((pro
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-gateway/keys/{key_id}/usage", operation_id = "ai_gateway_key_usage", tag = "ai-gateway", params(("id" = String, Path), ("key_id" = String, Path)), responses((status = 200, body = Vec<UsageResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Key usage.
 pub async fn key_usage(auth: AuthUser, State(state): State<AppState>, Path((project_id, key_id)): Path<(String, String)>) -> Result<Json<Vec<UsageResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     ensure_project(&state, &project_id).await?;
@@ -279,16 +286,19 @@ async fn proxy_openai_compatible(
 }
 
 #[instrument(skip_all)]
+/// V1 chat completions.
 pub async fn v1_chat_completions(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Result<Response, ApiError> {
     proxy_openai_compatible(state, headers, "chat/completions", body).await
 }
 
 #[instrument(skip_all)]
+/// V1 embeddings.
 pub async fn v1_embeddings(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Result<Response, ApiError> {
     proxy_openai_compatible(state, headers, "embeddings", body).await
 }
 
 #[instrument(skip_all)]
+/// V1 responses.
 pub async fn v1_responses(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<Value>) -> Result<Response, ApiError> {
     proxy_openai_compatible(state, headers, "responses", body).await
 }

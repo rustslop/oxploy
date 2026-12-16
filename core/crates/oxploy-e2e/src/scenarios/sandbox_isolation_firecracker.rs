@@ -1,7 +1,7 @@
 //! Firecracker sandbox (P26.S05): returns 422 when KVM unavailable.
 
 use futures_util::future::BoxFuture;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::steps::project;
 use crate::Failure;

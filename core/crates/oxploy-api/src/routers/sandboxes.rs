@@ -69,6 +69,7 @@ pub struct CreateSandboxRequest {
 
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/sandboxes", operation_id = "sandbox_create", tag = "sandboxes", params(("id" = String, Path)), request_body = CreateSandboxRequest, responses((status = 200, body = SandboxResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Create sandbox.
 pub async fn create_sandbox(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>, Json(body): Json<CreateSandboxRequest>) -> Result<Json<SandboxResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
@@ -133,6 +134,7 @@ async fn provision_docker_sandbox(_state: &AppState, model: oxploy_infra::db::en
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/sandboxes", operation_id = "sandbox_list", tag = "sandboxes", params(("id" = String, Path)), responses((status = 200, body = Vec<SandboxResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// List sandboxes.
 pub async fn list_sandboxes(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>) -> Result<Json<Vec<SandboxResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
@@ -142,6 +144,7 @@ pub async fn list_sandboxes(auth: AuthUser, State(state): State<AppState>, Path(
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/sandboxes/{sandbox_id}", operation_id = "sandbox_get", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), responses((status = 200, body = SandboxResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Get sandbox.
 pub async fn get_sandbox(auth: AuthUser, State(state): State<AppState>, Path((project_id, sandbox_id)): Path<(String, String)>) -> Result<Json<SandboxResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
@@ -159,6 +162,7 @@ pub struct ExecRequest {
 
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/sandboxes/{sandbox_id}/exec", operation_id = "sandbox_exec", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), request_body = ExecRequest, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Exec sandbox.
 pub async fn exec_sandbox(auth: AuthUser, State(state): State<AppState>, Path((project_id, sandbox_id)): Path<(String, String)>, Json(body): Json<ExecRequest>) -> Result<Json<Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
@@ -195,6 +199,7 @@ async fn stop_container(state: &AppState, sbx: &oxploy_infra::db::entities::sand
 
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/sandboxes/{sandbox_id}/stop", operation_id = "sandbox_stop", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), responses((status = 200, body = SandboxResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Stop sandbox.
 pub async fn stop_sandbox(auth: AuthUser, State(state): State<AppState>, Path((project_id, sandbox_id)): Path<(String, String)>) -> Result<Json<SandboxResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
@@ -224,6 +229,7 @@ pub struct PreviewResponse {
 
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/sandboxes/{sandbox_id}/preview", operation_id = "sandbox_preview_create", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), request_body = PreviewRequest, responses((status = 200, body = PreviewResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Create preview.
 pub async fn create_preview(auth: AuthUser, State(state): State<AppState>, Path((project_id, sandbox_id)): Path<(String, String)>, Json(body): Json<PreviewRequest>) -> Result<Json<PreviewResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
@@ -239,6 +245,7 @@ pub async fn create_preview(auth: AuthUser, State(state): State<AppState>, Path(
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/sandbox-preview/{preview_id}/{token}", operation_id = "sandbox_preview_access", tag = "sandboxes", params(("preview_id" = String, Path), ("token" = String, Path)), responses((status = 200, body = Object)))]
+/// Access preview.
 pub async fn access_preview(State(state): State<AppState>, Path((_preview_id, token)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
     if !sandboxes_enabled() {
         return Err(ApiError::Forbidden("Sandbox previews are disabled".into()));

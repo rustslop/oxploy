@@ -1,7 +1,7 @@
 //! AI assistant (P26.S02): read-only chat over project data, pending actions.
 
 use futures_util::future::BoxFuture;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::steps::project;
 use crate::Failure;

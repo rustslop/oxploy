@@ -71,6 +71,7 @@ fn looks_like_action(question: &str) -> Option<&'static str> {
 
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-assistant/chat", operation_id = "ai_assistant_chat", tag = "ai-assistant", params(("id" = String, Path)), request_body = ChatRequest, responses((status = 200, body = ChatResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Chat.
 pub async fn chat(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>, Json(body): Json<ChatRequest>) -> Result<Json<ChatResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     body.validate()?;
@@ -146,6 +147,7 @@ Evidence:
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-assistant/actions", operation_id = "ai_assistant_list_actions", tag = "ai-assistant", params(("id" = String, Path)), responses((status = 200, body = Vec<PendingActionResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// List actions.
 pub async fn list_actions(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>) -> Result<Json<Vec<PendingActionResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
@@ -155,6 +157,7 @@ pub async fn list_actions(auth: AuthUser, State(state): State<AppState>, Path(pr
 
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-assistant/actions/{action_id}/approve", operation_id = "ai_assistant_approve_action", tag = "ai-assistant", params(("id" = String, Path), ("action_id" = String, Path)), responses((status = 200, body = PendingActionResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Approve action.
 pub async fn approve_action(auth: AuthUser, State(state): State<AppState>, Path((project_id, action_id)): Path<(String, String)>) -> Result<Json<PendingActionResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
@@ -167,6 +170,7 @@ pub async fn approve_action(auth: AuthUser, State(state): State<AppState>, Path(
 
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-assistant/actions/{action_id}/reject", operation_id = "ai_assistant_reject_action", tag = "ai-assistant", params(("id" = String, Path), ("action_id" = String, Path)), responses((status = 200, body = PendingActionResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Reject action.
 pub async fn reject_action(auth: AuthUser, State(state): State<AppState>, Path((project_id, action_id)): Path<(String, String)>) -> Result<Json<PendingActionResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
@@ -191,6 +195,7 @@ pub struct SkillResponse { pub id: String, pub name: String, pub content: String
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-assistant/skills", operation_id = "ai_assistant_list_skills", tag = "ai-assistant", params(("id" = String, Path)), responses((status = 200, body = Vec<SkillResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// List skills.
 pub async fn list_skills(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>) -> Result<Json<Vec<SkillResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
@@ -200,6 +205,7 @@ pub async fn list_skills(auth: AuthUser, State(state): State<AppState>, Path(pro
 
 #[instrument(skip_all)]
 #[utoipa::path(put, path = "/projects/{id}/ai-assistant/skills", operation_id = "ai_assistant_upsert_skill", tag = "ai-assistant", params(("id" = String, Path)), request_body = UpsertSkillRequest, responses((status = 200, body = SkillResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Upsert skill.
 pub async fn upsert_skill(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>, Json(body): Json<UpsertSkillRequest>) -> Result<Json<SkillResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
@@ -218,6 +224,7 @@ pub struct SetupResponse {
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-assistant/setup", operation_id = "ai_assistant_setup", tag = "ai-assistant", params(("id" = String, Path)), responses((status = 200, body = SetupResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Setup info.
 pub async fn setup_info(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>) -> Result<Json<SetupResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;

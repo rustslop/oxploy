@@ -40,6 +40,7 @@ fn wf_resp(m: oxploy_infra::db::entities::ai_agent_workflow::Model) -> WorkflowR
 
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-agents/workflows", operation_id = "ai_agents_create_workflow", tag = "ai-agents", params(("id" = String, Path)), request_body = CreateWorkflowRequest, responses((status = 200, body = WorkflowResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Create workflow.
 pub async fn create_workflow(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>, Json(body): Json<CreateWorkflowRequest>) -> Result<Json<WorkflowResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
@@ -50,6 +51,7 @@ pub async fn create_workflow(auth: AuthUser, State(state): State<AppState>, Path
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-agents/workflows", operation_id = "ai_agents_list_workflows", tag = "ai-agents", params(("id" = String, Path)), responses((status = 200, body = Vec<WorkflowResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// List workflows.
 pub async fn list_workflows(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>) -> Result<Json<Vec<WorkflowResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
@@ -80,6 +82,7 @@ fn tool_allowed(allowlist: &Value, tool: &str) -> bool {
 
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-agents/workflows/{workflow_id}/runs", operation_id = "ai_agents_run_workflow", tag = "ai-agents", params(("id" = String, Path), ("workflow_id" = String, Path)), request_body = RunWorkflowRequest, responses((status = 200, body = RunResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Run workflow.
 pub async fn run_workflow(auth: AuthUser, State(state): State<AppState>, Path((project_id, workflow_id)): Path<(String, String)>, Json(body): Json<RunWorkflowRequest>) -> Result<Json<RunResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
@@ -148,6 +151,7 @@ pub async fn run_workflow(auth: AuthUser, State(state): State<AppState>, Path((p
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-agents/workflows/{workflow_id}/runs", operation_id = "ai_agents_list_runs", tag = "ai-agents", params(("id" = String, Path), ("workflow_id" = String, Path)), responses((status = 200, body = Vec<RunResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// List runs.
 pub async fn list_runs(auth: AuthUser, State(state): State<AppState>, Path((project_id, workflow_id)): Path<(String, String)>) -> Result<Json<Vec<RunResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
@@ -159,6 +163,7 @@ pub async fn list_runs(auth: AuthUser, State(state): State<AppState>, Path((proj
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-agents/runs/{run_id}", operation_id = "ai_agents_get_run", tag = "ai-agents", params(("id" = String, Path), ("run_id" = String, Path)), responses((status = 200, body = RunResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Get run.
 pub async fn get_run(auth: AuthUser, State(state): State<AppState>, Path((project_id, run_id)): Path<(String, String)>) -> Result<Json<RunResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;
@@ -183,6 +188,7 @@ pub struct McpServerResponse { pub id: String, pub name: String, pub url: String
 
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-agents/mcp-servers", operation_id = "ai_agents_create_mcp_server", tag = "ai-agents", params(("id" = String, Path)), request_body = CreateMcpServerRequest, responses((status = 200, body = McpServerResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// Create mcp server.
 pub async fn create_mcp_server(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>, Json(body): Json<CreateMcpServerRequest>) -> Result<Json<McpServerResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
@@ -193,6 +199,7 @@ pub async fn create_mcp_server(auth: AuthUser, State(state): State<AppState>, Pa
 
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/ai-agents/mcp-servers", operation_id = "ai_agents_list_mcp_servers", tag = "ai-agents", params(("id" = String, Path)), responses((status = 200, body = Vec<McpServerResponse>)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+/// List mcp servers.
 pub async fn list_mcp_servers(auth: AuthUser, State(state): State<AppState>, Path(project_id): Path<String>) -> Result<Json<Vec<McpServerResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     ensure_project(&state, &project_id).await?;

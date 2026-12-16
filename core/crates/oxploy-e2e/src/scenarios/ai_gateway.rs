@@ -1,7 +1,7 @@
 //! AI gateway (P26.S01): provider/key CRUD and proxy contract.
 
 use futures_util::future::BoxFuture;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::steps::project;
 use crate::Failure;

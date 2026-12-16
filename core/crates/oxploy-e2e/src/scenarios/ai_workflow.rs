@@ -42,38 +42,38 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         );
 
         env.section("Budget enforcement");
-        let wf2 = api.post(&format!("projects/{project_id}/ai-agents/workflows"), json!({"name":"tight","trigger_kind":"manual","budget_cents":1,"tool_allowlist":["open_pr"]})).await?;
-        let wf2_json: Value = wf2.decode()?;
-        let wf2_id =
-            env.need("wf2 id", wf2_json.get("id").and_then(Value::as_str).map(str::to_owned))?;
-        let run2 = api
+        let tight_wf = api.post(&format!("projects/{project_id}/ai-agents/workflows"), json!({"name":"tight","trigger_kind":"manual","budget_cents":1,"tool_allowlist":["open_pr"]})).await?;
+        let tight_wf_json: Value = tight_wf.decode()?;
+        let tight_wf_id =
+            env.need("tight_wf id", tight_wf_json.get("id").and_then(Value::as_str).map(str::to_owned))?;
+        let tight_run = api
             .post(
-                &format!("projects/{project_id}/ai-agents/workflows/{wf2_id}/runs"),
+                &format!("projects/{project_id}/ai-agents/workflows/{tight_wf_id}/runs"),
                 json!({"event":{"kind":"manual"},"requested_tool":"open_pr"}),
             )
             .await?;
-        let run2_json: Value = run2.decode()?;
+        let tight_run_json: Value = tight_run.decode()?;
         env.eq(
             "budget exceeded",
-            run2_json.get("status").and_then(Value::as_str).unwrap_or_default(),
+            tight_run_json.get("status").and_then(Value::as_str).unwrap_or_default(),
             "budget_exceeded",
         );
 
         env.section("Allowlist denies tool");
-        let wf3 = api.post(&format!("projects/{project_id}/ai-agents/workflows"), json!({"name":"deny","trigger_kind":"manual","budget_cents":100,"tool_allowlist":["read_logs"]})).await?;
-        let wf3_json: Value = wf3.decode()?;
-        let wf3_id =
-            env.need("wf3 id", wf3_json.get("id").and_then(Value::as_str).map(str::to_owned))?;
-        let run3 = api
+        let deny_wf = api.post(&format!("projects/{project_id}/ai-agents/workflows"), json!({"name":"deny","trigger_kind":"manual","budget_cents":100,"tool_allowlist":["read_logs"]})).await?;
+        let deny_wf_json: Value = deny_wf.decode()?;
+        let deny_wf_id =
+            env.need("deny_wf id", deny_wf_json.get("id").and_then(Value::as_str).map(str::to_owned))?;
+        let deny_run = api
             .post(
-                &format!("projects/{project_id}/ai-agents/workflows/{wf3_id}/runs"),
+                &format!("projects/{project_id}/ai-agents/workflows/{deny_wf_id}/runs"),
                 json!({"event":{"kind":"manual"},"requested_tool":"open_pr"}),
             )
             .await?;
-        let run3_json: Value = run3.decode()?;
+        let deny_run_json: Value = deny_run.decode()?;
         env.eq(
             "tool denied",
-            run3_json.get("status").and_then(Value::as_str).unwrap_or_default(),
+            deny_run_json.get("status").and_then(Value::as_str).unwrap_or_default(),
             "tool_denied",
         );
         Ok(())

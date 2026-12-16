@@ -18,12 +18,14 @@ fn new_id(prefix: &str) -> String {
     format!("{prefix}_{}", Uuid::new_v4())
 }
 
+/// Hash secret.
 pub fn hash_secret(value: &str) -> String {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(value.as_bytes());
     hex::encode(digest)
 }
 
+/// Make gateway key.
 pub fn make_gateway_key() -> (String, String, String) {
     let raw = format!("oxk_{}", Uuid::new_v4().simple());
     let prefix = raw.chars().take(12).collect::<String>();
@@ -33,6 +35,8 @@ pub fn make_gateway_key() -> (String, String, String) {
 
 // --- Providers ---
 
+/// Create provider.
+#[allow(clippy::too_many_arguments)]
 pub async fn create_provider(
     db: &DatabaseConnection,
     project_id: String,
@@ -60,6 +64,7 @@ pub async fn create_provider(
     m.insert(db).await
 }
 
+/// List providers.
 pub async fn list_providers(
     db: &DatabaseConnection,
     project_id: &str,
@@ -71,6 +76,7 @@ pub async fn list_providers(
         .await
 }
 
+/// Find provider.
 pub async fn find_provider(
     db: &DatabaseConnection,
     id: &str,
@@ -78,6 +84,7 @@ pub async fn find_provider(
     ai_gateway_provider::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
+/// Delete provider.
 pub async fn delete_provider(db: &DatabaseConnection, id: &str) -> Result<bool, DbErr> {
     let res = ai_gateway_provider::Entity::delete_by_id(id.to_owned()).exec(db).await?;
     Ok(res.rows_affected > 0)
@@ -85,6 +92,8 @@ pub async fn delete_provider(db: &DatabaseConnection, id: &str) -> Result<bool, 
 
 // --- Keys ---
 
+/// Create key.
+#[allow(clippy::too_many_arguments)]
 pub async fn create_key(
     db: &DatabaseConnection,
     project_id: String,
@@ -115,6 +124,7 @@ pub async fn create_key(
     Ok((model, raw))
 }
 
+/// List keys.
 pub async fn list_keys(
     db: &DatabaseConnection,
     project_id: &str,
@@ -126,6 +136,7 @@ pub async fn list_keys(
         .await
 }
 
+/// Find key by hash.
 pub async fn find_key_by_hash(
     db: &DatabaseConnection,
     hash: &str,
@@ -133,6 +144,7 @@ pub async fn find_key_by_hash(
     ai_gateway_key::Entity::find().filter(ai_gateway_key::Column::KeyHash.eq(hash)).one(db).await
 }
 
+/// Find key.
 pub async fn find_key(
     db: &DatabaseConnection,
     id: &str,
@@ -140,11 +152,14 @@ pub async fn find_key(
     ai_gateway_key::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
+/// Delete key.
 pub async fn delete_key(db: &DatabaseConnection, id: &str) -> Result<bool, DbErr> {
     let res = ai_gateway_key::Entity::delete_by_id(id.to_owned()).exec(db).await?;
     Ok(res.rows_affected > 0)
 }
 
+/// Record usage.
+#[allow(clippy::too_many_arguments)]
 pub async fn record_usage(
     db: &DatabaseConnection,
     project_id: String,
@@ -183,6 +198,7 @@ pub async fn record_usage(
     Ok(usage)
 }
 
+/// Usage for key.
 pub async fn usage_for_key(
     db: &DatabaseConnection,
     key_id: &str,
@@ -194,6 +210,7 @@ pub async fn usage_for_key(
         .await
 }
 
+/// Usage totals for key.
 pub async fn usage_totals_for_key(
     db: &DatabaseConnection,
     key_id: &str,
@@ -206,6 +223,7 @@ pub async fn usage_totals_for_key(
 
 // --- Pending actions (assistant) ---
 
+/// Create pending action.
 pub async fn create_pending_action(
     db: &DatabaseConnection,
     project_id: String,
@@ -228,6 +246,7 @@ pub async fn create_pending_action(
     m.insert(db).await
 }
 
+/// List pending actions.
 pub async fn list_pending_actions(
     db: &DatabaseConnection,
     project_id: &str,
@@ -239,6 +258,7 @@ pub async fn list_pending_actions(
         .await
 }
 
+/// Find pending action.
 pub async fn find_pending_action(
     db: &DatabaseConnection,
     id: &str,
@@ -246,6 +266,7 @@ pub async fn find_pending_action(
     ai_pending_action::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
+/// Decide pending action.
 pub async fn decide_pending_action(
     db: &DatabaseConnection,
     id: &str,
@@ -266,6 +287,7 @@ pub async fn decide_pending_action(
 
 // --- Skills ---
 
+/// Upsert skill.
 pub async fn upsert_skill(
     db: &DatabaseConnection,
     project_id: String,
@@ -295,6 +317,7 @@ pub async fn upsert_skill(
     m.insert(db).await
 }
 
+/// List skills.
 pub async fn list_skills(
     db: &DatabaseConnection,
     project_id: &str,
@@ -308,6 +331,7 @@ pub async fn list_skills(
 
 // --- Agent workflows / runs / MCP servers ---
 
+/// Create workflow.
 pub async fn create_workflow(
     db: &DatabaseConnection,
     project_id: String,
@@ -334,6 +358,7 @@ pub async fn create_workflow(
     m.insert(db).await
 }
 
+/// List workflows.
 pub async fn list_workflows(
     db: &DatabaseConnection,
     project_id: &str,
@@ -345,6 +370,7 @@ pub async fn list_workflows(
         .await
 }
 
+/// Find workflow.
 pub async fn find_workflow(
     db: &DatabaseConnection,
     id: &str,
@@ -352,6 +378,7 @@ pub async fn find_workflow(
     ai_agent_workflow::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
+/// Create run.
 pub async fn create_run(
     db: &DatabaseConnection,
     workflow: &ai_agent_workflow::Model,
@@ -374,6 +401,7 @@ pub async fn create_run(
     m.insert(db).await
 }
 
+/// Finish run.
 pub async fn finish_run(
     db: &DatabaseConnection,
     id: &str,
@@ -396,6 +424,7 @@ pub async fn finish_run(
     Ok(Some(active.update(db).await?))
 }
 
+/// List runs.
 pub async fn list_runs(
     db: &DatabaseConnection,
     workflow_id: &str,
@@ -407,6 +436,7 @@ pub async fn list_runs(
         .await
 }
 
+/// Find run.
 pub async fn find_run(
     db: &DatabaseConnection,
     id: &str,
@@ -414,6 +444,7 @@ pub async fn find_run(
     ai_agent_run::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
+/// Append workflow memory.
 pub async fn append_workflow_memory(
     db: &DatabaseConnection,
     workflow_id: &str,
@@ -435,6 +466,7 @@ pub async fn append_workflow_memory(
     Ok(Some(active.update(db).await?))
 }
 
+/// Create mcp server.
 pub async fn create_mcp_server(
     db: &DatabaseConnection,
     project_id: String,
@@ -456,6 +488,7 @@ pub async fn create_mcp_server(
     m.insert(db).await
 }
 
+/// List mcp servers.
 pub async fn list_mcp_servers(
     db: &DatabaseConnection,
     project_id: &str,
@@ -467,6 +500,7 @@ pub async fn list_mcp_servers(
         .await
 }
 
+/// Find mcp server.
 pub async fn find_mcp_server(
     db: &DatabaseConnection,
     id: &str,
@@ -476,6 +510,8 @@ pub async fn find_mcp_server(
 
 // --- Sandboxes ---
 
+/// Create sandbox.
+#[allow(clippy::too_many_arguments)]
 pub async fn create_sandbox(
     db: &DatabaseConnection,
     project_id: String,
@@ -507,6 +543,7 @@ pub async fn create_sandbox(
     m.insert(db).await
 }
 
+/// List sandboxes.
 pub async fn list_sandboxes(
     db: &DatabaseConnection,
     project_id: &str,
@@ -518,6 +555,7 @@ pub async fn list_sandboxes(
         .await
 }
 
+/// Find sandbox.
 pub async fn find_sandbox(
     db: &DatabaseConnection,
     id: &str,
@@ -525,6 +563,7 @@ pub async fn find_sandbox(
     sandbox::Entity::find_by_id(id.to_owned()).one(db).await
 }
 
+/// Set sandbox status.
 pub async fn set_sandbox_status(
     db: &DatabaseConnection,
     id: &str,
@@ -542,6 +581,7 @@ pub async fn set_sandbox_status(
     Ok(Some(active.update(db).await?))
 }
 
+/// Create sandbox preview.
 pub async fn create_sandbox_preview(
     db: &DatabaseConnection,
     sandbox_id: String,
@@ -567,6 +607,7 @@ pub async fn create_sandbox_preview(
     Ok((model, token.to_owned()))
 }
 
+/// List sandbox previews.
 pub async fn list_sandbox_previews(
     db: &DatabaseConnection,
     sandbox_id: &str,
@@ -577,6 +618,7 @@ pub async fn list_sandbox_previews(
         .await
 }
 
+/// Find sandbox preview by token.
 pub async fn find_sandbox_preview_by_token(
     db: &DatabaseConnection,
     token: &str,
@@ -588,6 +630,7 @@ pub async fn find_sandbox_preview_by_token(
         .await
 }
 
+/// Count active sandboxes.
 pub async fn count_active_sandboxes(db: &DatabaseConnection) -> Result<u64, DbErr> {
     sandbox::Entity::find().filter(sandbox::Column::Status.eq("running")).count(db).await
 }

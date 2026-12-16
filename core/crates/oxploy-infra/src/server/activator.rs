@@ -77,15 +77,13 @@ impl ActivatorRegistry {
     /// with release_wait when the wake settles (success or timeout).
     #[must_use]
     pub fn admit(&self, application_id: &str, config: &ScaleToZeroConfig) -> ActivatorAdmission {
-        let admission = {
-            let mut apps = lock(&self.apps);
-            let state = apps.entry(application_id.to_owned()).or_default();
-            let admission = activator_admit(state.awake, state.waiting, config.max_waiting);
-            if admission == ActivatorAdmission::Hold {
-                state.waiting += 1;
-            }
-            admission
-        };
+        let mut apps = lock(&self.apps);
+        let state = apps.entry(application_id.to_owned()).or_default();
+        let admission = activator_admit(state.awake, state.waiting, config.max_waiting);
+        if admission == ActivatorAdmission::Hold {
+            state.waiting += 1;
+        }
+        drop(apps);
         admission
     }
 
@@ -103,7 +101,7 @@ impl ActivatorRegistry {
     pub async fn wait_for_wake(&self, application_id: &str, timeout: Duration) -> bool {
         let (tx, rx) = tokio::sync::oneshot::channel();
         lock(&self.holds).entry(application_id.to_owned()).or_default().push(tx);
-        if let Ok(Ok(())) = tokio::time::timeout(timeout, rx).await {
+        if matches!(tokio::time::timeout(timeout, rx).await, Ok(Ok(()))) {
             return true;
         }
         // Timed out: forget our sender so mark_awake does not try it.
@@ -123,6 +121,7 @@ impl ActivatorRegistry {
             let state = apps.entry(application_id.to_owned()).or_default();
             state.awake = true;
             state.last_request_at = Some(now);
+            drop(apps);
         }
         let waiters = { lock(&self.holds).remove(application_id).unwrap_or_default() };
         for tx in waiters {
@@ -173,11 +172,8 @@ impl ActivatorRegistry {
     /// while the origin is down, and says so in its headers.
     #[must_use]
     pub fn cache_get_stale(&self, application_id: &str, key: &str) -> Option<CacheEntry> {
-        let entry = {
-            let apps = lock(&self.apps);
-            apps.get(application_id)?.cache.get(key).cloned()
-        };
-        entry
+        let apps = lock(&self.apps);
+        apps.get(application_id)?.cache.get(key).cloned()
     }
 
     /// Store a response in the edge cache, evicting oldest entries until

@@ -154,7 +154,7 @@ pub async fn list_procedures(
     let total = paginator.num_items().await?;
     #[allow(unused_variables)]
     let page = params.page.max(1);
-    let rows = paginator.fetch_page(page - 1).await?;
+    let rows = paginator.fetch_page(u64::try_from(page - 1).unwrap_or(0)).await?;
     Ok(Json(PaginatedResponse::new(
         rows.into_iter().map(ProcedureResponse::from).collect(),
         &params,

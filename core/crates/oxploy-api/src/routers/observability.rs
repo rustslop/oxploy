@@ -1601,10 +1601,11 @@ pub async fn create_status_page(
     }
     .insert(&state.db)
     .await?;
-    if row.published && row.domain.is_some() {
-        if let Err(e) = super::panel_domain::sync_panel_routes(&state).await {
-            tracing::warn!(error = ?e, "failed to sync proxy routes for a status page domain");
-        }
+    if row.published
+        && row.domain.is_some()
+        && let Err(e) = super::panel_domain::sync_panel_routes(&state).await
+    {
+        tracing::warn!(error = ?e, "failed to sync proxy routes for a status page domain");
     }
     Ok(Json(page_view(&row)))
 }
@@ -1746,10 +1747,10 @@ pub async fn update_status_page(
     }
     active.updated_at = Set(now());
     let saved = active.update(&state.db).await?;
-    if domain_changed || published_changed {
-        if let Err(e) = super::panel_domain::sync_panel_routes(&state).await {
-            tracing::warn!(error = ?e, "failed to sync proxy routes for a status page domain");
-        }
+    if (domain_changed || published_changed)
+        && let Err(e) = super::panel_domain::sync_panel_routes(&state).await
+    {
+        tracing::warn!(error = ?e, "failed to sync proxy routes for a status page domain");
     }
     Ok(Json(page_view(&saved)))
 }
@@ -1767,10 +1768,10 @@ pub async fn delete_status_page(
     let row = page_of(&state, &settings, &pid).await?;
     let had_domain = row.published && row.domain.is_some();
     row.delete(&state.db).await?;
-    if had_domain {
-        if let Err(e) = super::panel_domain::sync_panel_routes(&state).await {
-            tracing::warn!(error = ?e, "failed to sync proxy routes for a status page domain");
-        }
+    if had_domain
+        && let Err(e) = super::panel_domain::sync_panel_routes(&state).await
+    {
+        tracing::warn!(error = ?e, "failed to sync proxy routes for a status page domain");
     }
     Ok(Json(json!({ "deleted": true })))
 }
@@ -1930,8 +1931,9 @@ pub struct RequestsQuery {
     pub limit: Option<usize>,
 }
 
-/// `GET /projects/{id}/observability/requests`: per-route request stats
-/// from pushed proxy lines, plus the recent lines themselves, merged with
+/// `GET /projects/{id}/observability/requests`: per-route request stats.
+///
+/// From pushed proxy lines, plus the recent lines themselves, merged with
 /// the panel's Traefik/Caddy collector rollups (OBS-019) for the same routes.
 #[instrument(skip_all)]
 #[utoipa::path(get, path = "/projects/{id}/observability/requests", operation_id = "observability_request_report", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]

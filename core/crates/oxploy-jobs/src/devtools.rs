@@ -55,20 +55,16 @@ pub fn scanner_binds() -> Vec<String> {
 /// The headless-browser shell line for one screenshot. The browser binary
 /// is whichever the image provides; $1 is the address, passed as an
 /// argument.
-const SCREENSHOT_SCRIPT: &str = "B=$(command -v chromium-browser || command -v chromium || \
-    command -v google-chrome-stable || command -v google-chrome); \
-    \"$B\" --headless --no-sandbox --disable-gpu --hide-scrollbars \
-    --screenshot=/tmp/ox-shot.png --window-size=1280,800 \"$1\" && \
-    base64 /tmp/ox-shot.png | tr -d '\\n'";
+const SCREENSHOT_SCRIPT: &str = "const p=require('puppeteer');(async()=>{const b=await p.launch({args:['--no-sandbox','--disable-gpu']});const page=await b.newPage();await page.setViewport({width:1280,height:800});await page.goto(process.argv[process.argv.length-1],{waitUntil:'load',timeout:20000});const buf=await page.screenshot({type:'png'});await b.close();process.stdout.write(buf.toString('base64'));})().catch(e=>{console.error(e.message);process.exit(1);});";";
 
 /// The arguments of the screenshot container for one address.
 #[must_use]
 pub fn screenshot_argv(url: &str) -> Vec<String> {
     vec![
-        "sh".to_owned(),
-        "-c".to_owned(),
+        "node".to_owned(),
+        "-e".to_owned(),
         SCREENSHOT_SCRIPT.to_owned(),
-        "sh".to_owned(),
+        "--".to_owned(),
         url.to_owned(),
     ]
 }

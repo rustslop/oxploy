@@ -26,10 +26,7 @@ async fn wait_terminal(env: &Env, api: &crate::api::ApiClient, run_id: &str) -> 
         })
         .await;
     let answer = api.get(&format!("automation/runs/{run_id}")).await;
-    match answer {
-        Ok(a) => a.decode().unwrap_or_default(),
-        Err(_) => Value::Null,
-    }
+    answer.map_or(Value::Null, |a| a.decode().unwrap_or_default())
 }
 
 /// The scenario (see the module docs).

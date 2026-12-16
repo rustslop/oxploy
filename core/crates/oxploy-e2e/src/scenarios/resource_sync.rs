@@ -1,6 +1,7 @@
-//! Resource sync (P20.S05, AUT-005..008): a TOML document diffs,
-//! applies, and a second diff is empty; a resource not in the file
-//! survives while deletes are off. Also proves config export/copy/import
+//! Resource sync (P20.S05, AUT-005..008): diff, apply, and config export/copy/import.
+//!
+//! A TOML document diffs, applies, and a second diff is empty; a resource not in
+//! the file survives while deletes are off. Also proves config export/copy/import
 //! on the real stack.
 use super::steps::{image_app, project};
 use crate::Failure;

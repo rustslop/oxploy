@@ -7,7 +7,7 @@ use futures_util::future::BoxFuture;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::steps::{WHOAMI, create_domain_raw, deploy, image_app, proxy_request};
+use super::steps::{WHOAMI, create_domain_raw, deploy, edge_proxy_request, image_app};
 use crate::Failure;
 use crate::env::Env;
 
@@ -82,7 +82,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let ua = [("User-Agent".to_owned(), "e2e-browser".to_owned())];
         let mut challenged = None;
         for _ in 0..15 {
-            let answer = proxy_request(env, "GET", &app.host(), "/hello", &ua, &[], None).await?;
+            let answer =
+                edge_proxy_request(env, "GET", &app.host(), "/hello", &ua, &[], None).await?;
             if answer.status == 401 {
                 challenged = Some(answer);
                 break;
@@ -100,7 +101,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("Solving it earns clearance");
         let solution = grind(&token, difficulty);
         let rd = format!("http://{}/hello", app.host());
-        let solved = proxy_request(
+        let solved = edge_proxy_request(
             env,
             "POST",
             &app.host(),
@@ -128,11 +129,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("The cleared visitor reaches the app; another visitor does not");
         let reached =
-            proxy_request(env, "GET", &app.host(), "/hello", &ua, &clearance, None).await?;
+            edge_proxy_request(env, "GET", &app.host(), "/hello", &ua, &clearance, None).await?;
         env.eq("the app answers the cleared visitor", reached.status, 200);
         let other_ua = [("User-Agent".to_owned(), "e2e-other-visitor".to_owned())];
         let replayed =
-            proxy_request(env, "GET", &app.host(), "/hello", &other_ua, &clearance, None).await?;
+            edge_proxy_request(env, "GET", &app.host(), "/hello", &other_ua, &clearance, None)
+                .await?;
         env.eq("a replayed clearance from another visitor is challenged", replayed.status, 401);
         Ok(())
     })

@@ -7,7 +7,9 @@
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
-use super::steps::{WHOAMI, create_domain_raw, deploy, domain_id_of, image_app, proxy_request};
+use super::steps::{
+    WHOAMI, create_domain_raw, deploy, domain_id_of, edge_proxy_request, image_app,
+};
 use crate::Failure;
 use crate::env::Env;
 
@@ -75,7 +77,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("switching back to direct is stored", (200..300).contains(&back.code()), || {
             back.problem()
         });
-        let served = proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
+        let served = edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
         env.eq("the domain keeps serving after the switches", served.status, 200);
 
         env.section("Asset cache: version signal, manual purge, deploy purge");
@@ -90,7 +92,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let mut signalled = false;
         for _ in 0..15 {
             let answer =
-                proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None).await?;
+                edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
+                    .await?;
             signalled = answer.status == 200
                 && answer.body.to_ascii_lowercase().contains("x-oxploy-cache-version");
             if signalled {

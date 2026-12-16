@@ -463,7 +463,7 @@ fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, P
     // (`host`:4180) makes Caddy read two upstreams, the second with
     // an empty host, so any port other than the upstream's own 80
     // was never dialled (live on `proxy_switch_routes`).
-    let _ = writeln!(out, "\t\t\t\treverse_proxy {} {{", token(upstream)?);
+    let _ = writeln!(out, "\t\t\treverse_proxy {}", token(&format!("{upstream}:{}", route.port))?);
     out.push_str("\t\t}\n");
     out.push_str("\t}\n");
     Ok(out)

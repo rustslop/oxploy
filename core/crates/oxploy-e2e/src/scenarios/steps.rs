@@ -2727,7 +2727,7 @@ mod tests {
 
 /// What the proxy answered.
 #[derive(Debug, Clone)]
-pub struct ProxyAnswer {
+pub struct EdgeProxyAnswer {
     pub status: u16,
     pub location: String,
     pub body: String,
@@ -2735,7 +2735,7 @@ pub struct ProxyAnswer {
 }
 
 /// One request through the proxy to `host` at `path`.
-pub async fn proxy_request(
+pub async fn edge_proxy_request(
     env: &Env,
     method: &str,
     host: &str,
@@ -2782,5 +2782,5 @@ pub async fn proxy_request(
         .map(|pair| pair.trim().to_owned())
         .collect();
     let body = response.text().await.unwrap_or_default();
-    Ok(ProxyAnswer { status, location, body, set_cookies })
+    Ok(EdgeProxyAnswer { status, location, body, set_cookies })
 }

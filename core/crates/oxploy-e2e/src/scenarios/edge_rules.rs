@@ -6,7 +6,7 @@
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
-use super::steps::{WHOAMI, create_domain_raw, deploy, image_app, proxy_request};
+use super::steps::{WHOAMI, create_domain_raw, deploy, edge_proxy_request, image_app};
 use crate::Failure;
 use crate::env::Env;
 
@@ -89,9 +89,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let mut blocked = false;
         let mut allowed = false;
         for _ in 0..15 {
-            let admin = proxy_request(env, "GET", &app.host(), "/admin", &[], &[], None).await?;
+            let admin =
+                edge_proxy_request(env, "GET", &app.host(), "/admin", &[], &[], None).await?;
             blocked = admin.status == 403 && admin.body.contains("Nope");
-            let hello = proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
+            let hello =
+                edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
             allowed = hello.status == 200;
             if blocked && allowed {
                 break;
@@ -141,7 +143,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
         let mut sig_blocked = false;
         for _ in 0..15 {
-            let probe = proxy_request(env, "GET", &app.host(), "/.env", &[], &[], None).await?;
+            let probe =
+                edge_proxy_request(env, "GET", &app.host(), "/.env", &[], &[], None).await?;
             sig_blocked = probe.status == 403;
             if sig_blocked {
                 break;
@@ -160,7 +163,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
         let mut logged = false;
         for _ in 0..15 {
-            let probe = proxy_request(env, "GET", &app.host(), "/.env", &[], &[], None).await?;
+            let probe =
+                edge_proxy_request(env, "GET", &app.host(), "/.env", &[], &[], None).await?;
             if probe.status == 200 {
                 let hits = api.get(&format!("projects/{}/edge-hits?limit=30", project.id)).await?;
                 logged = hits.body.contains("env-file");

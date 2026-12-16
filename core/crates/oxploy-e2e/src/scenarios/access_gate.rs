@@ -5,7 +5,7 @@
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
-use super::steps::{WHOAMI, create_domain_raw, deploy, image_app, proxy_request};
+use super::steps::{WHOAMI, create_domain_raw, deploy, edge_proxy_request, image_app};
 use crate::Failure;
 use crate::env::Env;
 
@@ -47,7 +47,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the gate is stored", (200..300).contains(&gate.code()), || gate.problem());
         let mut anon = None;
         for _ in 0..15 {
-            let answer = proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
+            let answer =
+                edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
             anon = Some(answer.status);
             if anon == Some(401) {
                 break;
@@ -59,7 +60,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("A user outside the allow-list gets 403; inside, the app answers");
         let session = api.cookie_header().unwrap_or_default();
         let outside =
-            proxy_request(env, "GET", &app.host(), "/hello", &[], &[session.clone()], None).await?;
+            edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[session.clone()], None)
+                .await?;
         env.eq("the admin (not listed) gets 403", outside.status, 403);
         let gate = api
             .put(
@@ -77,9 +79,16 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
         let mut inside = 0;
         for _ in 0..10 {
-            let answer =
-                proxy_request(env, "GET", &app.host(), "/hello", &[], &[session.clone()], None)
-                    .await?;
+            let answer = edge_proxy_request(
+                env,
+                "GET",
+                &app.host(),
+                "/hello",
+                &[],
+                &[session.clone()],
+                None,
+            )
+            .await?;
             inside = answer.status;
             if inside == 200 {
                 break;
@@ -112,7 +121,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let mut forged_status = 0;
         for _ in 0..10 {
             let answer =
-                proxy_request(env, "GET", &app.host(), "/hello", &forged_headers, &[], None)
+                edge_proxy_request(env, "GET", &app.host(), "/hello", &forged_headers, &[], None)
                     .await?;
             forged_status = answer.status;
             if forged_status == 403 {
@@ -121,7 +130,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
         env.eq("a forged Access JWT is refused (403)", forged_status, 403);
-        let no_token = proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
+        let no_token =
+            edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
         env.eq("no Access token is sent to sign in (401)", no_token.status, 401);
         Ok(())
     })

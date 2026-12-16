@@ -101,7 +101,8 @@ test("observability page shows an ingested trace, metrics and logs", async ({ pa
 	await expect(page.getByText("gen_ai", { exact: true }).first()).toBeVisible();
 
 	// Logs are searchable in the UI.
-	await page.getByPlaceholder("Search log bodies…").fill("checkout");
-	await page.getByRole("button", { name: "Search" }).click();
+	const logSearch = page.getByPlaceholder("Search log bodies…");
+	await logSearch.fill("checkout");
+	await logSearch.locator("..").getByRole("button", { name: "Search" }).click();
 	await expect(page.getByText("checkout started").first()).toBeVisible({ timeout: 30_000 });
 });

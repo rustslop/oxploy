@@ -1,3 +1,4 @@
+#![allow(missing_docs)]
 //! Application services (P24): email, KV, blob, feature flags and SDK.
 //!
 //! Per-project settings carry one service token (the SDK credential).

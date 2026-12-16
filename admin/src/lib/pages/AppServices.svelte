@@ -145,7 +145,7 @@
 
 	<Card class="p-4 space-y-3">
 		<div class="font-medium">Email messages</div>
-		<ResourceTable columns={msgCols} rows={messagesQuery.data?.items ?? []} keyField="id" empty="No messages yet." />
+		<ResourceTable columns={msgCols} rows={messagesQuery.data?.items ?? []} emptyText="No messages yet." />
 	</Card>
 
 	<Card class="p-4 space-y-3">
@@ -157,16 +157,16 @@
 			<div><Label>Percentage</Label><Input type="number" bind:value={flagPct} /></div>
 		</div>
 		<Button onclick={() => createFlagMut.mutate()} disabled={createFlagMut.isPending || !flagKey}>Create flag</Button>
-		<ResourceTable columns={flagCols} rows={flagsQuery.data?.items ?? []} keyField="id" empty="No flags yet." />
+		<ResourceTable columns={flagCols} rows={flagsQuery.data?.items ?? []} emptyText="No flags yet." />
 	</Card>
 
 	<Card class="p-4 space-y-3">
 		<div class="font-medium flex items-center gap-2"><Key class="h-4 w-4" />KV keys</div>
-		<ResourceTable columns={[{label:"Key", value:(r:any)=>r.key, class:"font-mono text-xs"},{label:"Value", value:(r:any)=>r.value},{label:"Expires", value:(r:any)=>r.expires_at ?? ""}]} rows={kvQuery.data?.items ?? []} keyField="key" empty="No keys yet." />
+		<ResourceTable columns={[{label:"Key", value:(r:any)=>r.key, class:"font-mono text-xs"},{label:"Value", value:(r:any)=>r.value},{label:"Expires", value:(r:any)=>r.expires_at ?? ""}]} rows={(kvQuery.data?.items ?? []).map((r:any) => ({...r, id: r.key}))} emptyText="No keys yet." />
 	</Card>
 
 	<Card class="p-4 space-y-3">
 		<div class="font-medium">Blob objects</div>
-		<ResourceTable columns={[{label:"Key", value:(r:any)=>r.key, class:"font-mono text-xs"},{label:"Type", value:(r:any)=>r.content_type},{label:"Size", value:(r:any)=>r.size_bytes}]} rows={blobQuery.data?.items ?? []} keyField="key" empty="No objects yet." />
+		<ResourceTable columns={[{label:"Key", value:(r:any)=>r.key, class:"font-mono text-xs"},{label:"Type", value:(r:any)=>r.content_type},{label:"Size", value:(r:any)=>r.size_bytes}]} rows={(blobQuery.data?.items ?? []).map((r:any) => ({...r, id: r.key}))} emptyText="No objects yet." />
 	</Card>
 </div>

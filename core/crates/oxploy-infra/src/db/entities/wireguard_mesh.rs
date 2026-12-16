@@ -1,7 +1,5 @@
 //! The one panel-wide WireGuard mesh row (MSH-004, P21.S02).
 
-#![allow(missing_docs)]
-
 use sea_orm::entity::prelude::*;
 
 /// Row of wireguard_mesh.
@@ -9,9 +7,13 @@ use sea_orm::entity::prelude::*;
 #[sea_orm(table_name = "wireguard_mesh")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
+    /// Unique id.
     pub id: String,
+    /// UDP port the mesh listens on.
     pub listen_port: i32,
+    /// Whether this is enabled.
     pub enabled: bool,
+    /// When the row was last written, seconds since the epoch.
     pub updated_at: i64,
 }
 

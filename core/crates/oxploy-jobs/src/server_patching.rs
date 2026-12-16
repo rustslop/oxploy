@@ -489,7 +489,6 @@ async fn docker_ready(ctx: &ServerContext) -> Result<(usize, usize), InfraError>
 
 /// Check the updates waiting on every server that has a row, keep what was
 /// found on each, and tell the channels of a change.
-#[allow(clippy::large_futures)]
 #[instrument(skip_all)]
 pub async fn check_pass(db: &DatabaseConnection) {
     let servers = match find_all_servers(db).await {
@@ -501,7 +500,7 @@ pub async fn check_pass(db: &DatabaseConnection) {
     };
     let mut changed = 0usize;
     for server in &servers {
-        if check_one(db, server).await {
+        if Box::pin(check_one(db, server)).await {
             changed += 1;
         }
     }

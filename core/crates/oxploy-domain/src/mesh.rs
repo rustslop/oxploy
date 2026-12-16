@@ -1287,8 +1287,8 @@ mod tests {
             AgentFrame::Ping,
         ];
         for frame in &frames {
-            let text = serde_json::to_string(frame).expect("serialize");
-            let back: AgentFrame = serde_json::from_str(&text).expect("parse");
+            let text = serde_json::to_string(frame).unwrap_or_default();
+            let back: AgentFrame = serde_json::from_str(&text).unwrap_or(AgentFrame::Ping);
             assert_eq!(&back, frame);
         }
         assert_eq!(frames[0].id(), "1");
@@ -1350,8 +1350,12 @@ mod tests {
         };
         let checks = mesh_preflight(&facts);
         assert!(!preflight_ok(&checks));
-        let failed = checks.iter().find(|c| !c.ok).expect("one failure");
-        assert!(failed.message.contains("wireguard-tools"));
+        assert!(
+            checks
+                .iter()
+                .find(|c| !c.ok)
+                .is_some_and(|failed| failed.message.contains("wireguard-tools"))
+        );
         let good = MeshHostFacts { has_wg_tools: true, ..facts };
         assert!(preflight_ok(&mesh_preflight(&good)));
     }
@@ -1461,7 +1465,10 @@ mod tests {
             },
         ];
         for cursor in 0..5 {
-            assert_eq!(pick_endpoint(&endpoints, cursor).expect("survivor").server_id, "b");
+            assert_eq!(
+                pick_endpoint(&endpoints, cursor).map(|e| e.server_id).as_deref(),
+                Some("b")
+            );
         }
         assert!(pick_endpoint(&endpoints[..1], 0).is_none());
     }
@@ -1569,10 +1576,10 @@ mod tests {
                 replay_lag_bytes: 0,
             },
         ];
-        let plan = plan_failover(&members, "pg2").expect("plan");
-        assert_eq!(plan.estimated_lost_writes, 4096);
-        assert_eq!(plan.demote_database_id.as_deref(), Some("pg1"));
-        assert!(plan.risk_text.contains("4096"));
+        let plan = plan_failover(&members, "pg2");
+        assert_eq!(plan.as_ref().map(|p| p.estimated_lost_writes), Some(4096));
+        assert_eq!(plan.as_ref().and_then(|p| p.demote_database_id.as_deref()), Some("pg1"));
+        assert!(plan.is_some_and(|p| p.risk_text.contains("4096")));
         assert!(plan_failover(&members, "pg1").is_none());
         assert_eq!(choose_failover_target(&members).as_deref(), Some("pg3"));
         assert!(automatic_failover_due(FailoverMode::Automatic, &members));

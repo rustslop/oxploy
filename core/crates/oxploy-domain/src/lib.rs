@@ -44,7 +44,6 @@
 //! - [`agent`] - What the metrics agent pushes to the panel: readings of a host and of its containers
 
 #![warn(missing_docs)]
-#![cfg_attr(test, allow(clippy::expect_used, clippy::unwrap_used))]
 
 pub mod agent;
 pub mod build_options;

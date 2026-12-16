@@ -1918,7 +1918,7 @@ async fn cloud_api_fake_hetzner_body(base: &str) {
     // CLD-007 status sync: when the stand-in starts saying the server is
     // off, the two-minute pass keeps that on the row, and GET answers it.
     assert_eq!(raw_http_get(base, "/__set_off").await, "ok");
-    oxploy_jobs::cloud_provision::status_pass(&state.db).await;
+    Box::pin(oxploy_jobs::cloud_provision::status_pass(&state.db)).await;
     {
         use sea_orm::EntityTrait;
         let row = oxploy_infra::db::entities::server::Entity::find_by_id(server_id.clone())
@@ -2145,7 +2145,7 @@ async fn run_provision_job_to_ssh_wait(
 
 async fn assert_cloud_status_off(state: &AppState, server_id: &str, cloud_id: &str) {
     use sea_orm::EntityTrait;
-    oxploy_jobs::cloud_provision::status_pass(&state.db).await;
+    Box::pin(oxploy_jobs::cloud_provision::status_pass(&state.db)).await;
     let row = oxploy_infra::db::entities::server::Entity::find_by_id(server_id.to_owned())
         .one(&state.db)
         .await
@@ -2381,7 +2381,7 @@ async fn cloud_api_fake_vultr_body(base: &str) {
         );
     }
     assert_eq!(raw_http_get(base, "/__set_off").await, "ok");
-    assert_cloud_status_off(&state, &server_id, "inst-1").await;
+    Box::pin(assert_cloud_status_off(&state, &server_id, "inst-1")).await;
     let deleted =
         close_job_and_delete_cloud(&state, &server_id, &job_id, base, "DELETE /instances/inst")
             .await;
@@ -2538,7 +2538,7 @@ async fn cloud_api_fake_digitalocean_body(base: &str) {
         assert_eq!(create["user_data"], json!(script_text), "{create}");
     }
     assert_eq!(raw_http_get(base, "/__set_off").await, "ok");
-    assert_cloud_status_off(&state, &server_id, "99").await;
+    Box::pin(assert_cloud_status_off(&state, &server_id, "99")).await;
     let deleted =
         close_job_and_delete_cloud(&state, &server_id, &job_id, base, "DELETE /droplets/99").await;
     assert_eq!(deleted["cloud_server_note"], json!(null), "{deleted}");
@@ -2732,7 +2732,7 @@ async fn cloud_api_fake_hostinger_body(base: &str) {
         assert_eq!(create["setup"]["post_install_script_id"], json!(9), "{create}");
     }
     assert_eq!(raw_http_get(base, "/__set_off").await, "ok");
-    assert_cloud_status_off(&state, &server_id, "77").await;
+    Box::pin(assert_cloud_status_off(&state, &server_id, "77")).await;
     let deleted = close_job_and_delete_cloud(
         &state,
         &server_id,

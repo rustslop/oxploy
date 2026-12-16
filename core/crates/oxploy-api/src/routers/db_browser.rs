@@ -493,7 +493,7 @@ pub async fn table_structure<S: EngineStore>(
     let (engine, item, client) = open_editor::<S>(&auth, &state, &id, Action::Read).await?;
     let family = client.family;
     let database = checked_database(family, &item, params.database.as_deref())?;
-    let schema = checked_schema(family, params.schema.as_deref())?;
+    let _ = checked_schema(family, params.schema.as_deref())?;
     let table = params
         .table
         .as_deref()

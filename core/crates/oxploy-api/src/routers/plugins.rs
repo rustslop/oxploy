@@ -531,6 +531,7 @@ fn json_error(status: axum::http::StatusCode, message: &str) -> Response {
 }
 
 /// Forward one panel request to the plugin process behind /x/<name>.
+#[allow(clippy::too_many_arguments)]
 async fn proxy_handler_inner(
     state: AppState,
     session: MaybeAuthUser,

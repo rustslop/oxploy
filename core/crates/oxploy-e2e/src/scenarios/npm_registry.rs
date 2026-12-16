@@ -48,7 +48,9 @@ fn npmrc(registry_url: &str, token: &str) -> String {
         .trim_start_matches("https://")
         .trim_end_matches('/');
     let registry = registry_url.trim_end_matches('/');
-    format!("registry={registry}/\n//{host_port}/:_authToken={token}\n//{host_port}:_authToken={token}\n")
+    format!(
+        "registry={registry}/\n//{host_port}/:_authToken={token}\n//{host_port}:_authToken={token}\n"
+    )
 }
 
 /// The scenario.

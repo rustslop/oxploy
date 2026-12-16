@@ -1037,8 +1037,11 @@ async fn publish(
             }
         }
     }
-    // npm unpublish of a single version sends a PUT with that version removed.
-    if !incoming_versions.is_empty() {
+    // npm unpublish of a single version sends a PUT with that version removed
+    // (the versions map has no attachments; it may be empty when the last
+    // version is removed). A real publish carries the tarball attachment and
+    // must not prune the other versions.
+    if attachments.is_empty() && value.get("versions").is_some_and(serde_json::Value::is_object) {
         let existing = npm_package_version::Entity::find()
             .filter(npm_package_version::Column::PackageName.eq(package.to_owned()))
             .all(&state.db)
@@ -1221,7 +1224,10 @@ async fn dist_tag_op(
                 return npm_error(axum::http::StatusCode::BAD_REQUEST, "the body is not JSON");
             }
         };
-        let version = value.get("version").and_then(serde_json::Value::as_str).unwrap_or_default();
+        let version = match &value {
+            serde_json::Value::String(text) => text.as_str(),
+            _ => value.get("version").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        };
         if version.is_empty() {
             return npm_error(axum::http::StatusCode::BAD_REQUEST, "the body holds no version");
         }

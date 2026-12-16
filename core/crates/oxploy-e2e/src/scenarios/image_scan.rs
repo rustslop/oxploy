@@ -86,7 +86,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         if let Some(cookie) = api.cookie_header() {
             let url = format!(
                 "{}/deployments/{deployment_id}/screenshot",
-                env.url().trim_end_matches('/')
+                env.api_base().trim_end_matches('/')
             );
             match reqwest::Client::new().get(&url).header("Cookie", cookie).send().await {
                 Ok(response) => {

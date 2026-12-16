@@ -34,7 +34,7 @@ fn now() -> chrono::NaiveDateTime {
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct GroupResponse {
+pub struct ProjectGroupResponse {
     pub id: String,
     pub project_id: String,
     pub name: String,
@@ -45,8 +45,8 @@ pub struct GroupResponse {
     pub updated_at: String,
 }
 
-fn group_response(row: project_group::Model) -> GroupResponse {
-    GroupResponse {
+fn group_response(row: project_group::Model) -> ProjectGroupResponse {
+    ProjectGroupResponse {
         id: row.id,
         project_id: row.project_id,
         name: row.name,
@@ -126,7 +126,7 @@ pub struct CreateGroupRequest {
     operation_id = "project_groups_create",
     tag = "project",
     request_body = Object,
-    responses((status = OK, body = GroupResponse)),
+    responses((status = OK, body = ProjectGroupResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_group(
@@ -134,7 +134,7 @@ pub async fn create_group(
     axum::extract::State(state): axum::extract::State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<CreateGroupRequest>,
-) -> Result<Json<GroupResponse>, ApiError> {
+) -> Result<Json<ProjectGroupResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Project)?;
     project::Entity::find_by_id(id.clone())
         .one(&state.db)
@@ -175,14 +175,14 @@ pub async fn create_group(
     params(("id" = String, Path)),
     operation_id = "project_groups_list",
     tag = "project",
-    responses((status = OK, body = Vec<GroupResponse>)),
+    responses((status = OK, body = Vec<ProjectGroupResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_groups(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
-) -> Result<Json<Vec<GroupResponse>>, ApiError> {
+) -> Result<Json<Vec<ProjectGroupResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Project)?;
     let rows = project_group::Entity::find()
         .filter(project_group::Column::ProjectId.eq(id))
@@ -201,14 +201,14 @@ pub async fn list_groups(
     params(("id" = String, Path)),
     operation_id = "project_groups_get",
     tag = "project",
-    responses((status = OK, body = GroupResponse)),
+    responses((status = OK, body = ProjectGroupResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_group(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
-) -> Result<Json<GroupResponse>, ApiError> {
+) -> Result<Json<ProjectGroupResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Project)?;
     Ok(Json(group_response(load_group(&state, &id).await?)))
 }
@@ -231,7 +231,7 @@ pub struct UpdateGroupRequest {
     operation_id = "project_groups_update",
     tag = "project",
     request_body = Object,
-    responses((status = OK, body = GroupResponse)),
+    responses((status = OK, body = ProjectGroupResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_group(
@@ -239,7 +239,7 @@ pub async fn update_group(
     axum::extract::State(state): axum::extract::State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<UpdateGroupRequest>,
-) -> Result<Json<GroupResponse>, ApiError> {
+) -> Result<Json<ProjectGroupResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Project)?;
     let row = load_group(&state, &id).await?;
     let mut active = row.clone().into_active_model();
@@ -306,7 +306,7 @@ pub struct AddMemberRequest {
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct MemberResponse {
+pub struct ProjectGroupMemberResponse {
     pub application_id: String,
     pub name: String,
     pub app_name: String,
@@ -322,7 +322,7 @@ pub struct MemberResponse {
     operation_id = "project_groups_add_member",
     tag = "project",
     request_body = Object,
-    responses((status = OK, body = MemberResponse)),
+    responses((status = OK, body = ProjectGroupMemberResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn add_member(
@@ -330,7 +330,7 @@ pub async fn add_member(
     axum::extract::State(state): axum::extract::State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<AddMemberRequest>,
-) -> Result<Json<MemberResponse>, ApiError> {
+) -> Result<Json<ProjectGroupMemberResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Project)?;
     let group = load_group(&state, &id).await?;
     let app = application::Entity::find_by_id(body.application_id.clone())
@@ -357,7 +357,7 @@ pub async fn add_member(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     if let Some(member) = existing {
         if member.group_id == id {
-            return Ok(Json(MemberResponse {
+            return Ok(Json(ProjectGroupMemberResponse {
                 application_id: app.application_id.clone(),
                 name: app.name.clone(),
                 app_name: app.app_name.clone(),
@@ -389,7 +389,7 @@ pub async fn add_member(
         }
         active.update(&state.db).await.map_err(|e| ApiError::Internal(e.to_string()))?;
     }
-    Ok(Json(MemberResponse {
+    Ok(Json(ProjectGroupMemberResponse {
         application_id: app.application_id,
         name: app.name,
         app_name: app.app_name,
@@ -430,14 +430,14 @@ pub async fn remove_member(
     params(("id" = String, Path)),
     operation_id = "project_groups_list_members",
     tag = "project",
-    responses((status = OK, body = Vec<MemberResponse>)),
+    responses((status = OK, body = Vec<ProjectGroupMemberResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_members(
     auth: AuthUser,
     axum::extract::State(state): axum::extract::State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
-) -> Result<Json<Vec<MemberResponse>>, ApiError> {
+) -> Result<Json<Vec<ProjectGroupMemberResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Project)?;
     let _ = load_group(&state, &id).await?;
     let members = project_group_member::Entity::find()
@@ -450,7 +450,7 @@ pub async fn list_members(
         if let Ok(Some(app)) =
             application::Entity::find_by_id(member.application_id.clone()).one(&state.db).await
         {
-            out.push(MemberResponse {
+            out.push(ProjectGroupMemberResponse {
                 application_id: app.application_id,
                 name: app.name,
                 app_name: app.app_name,

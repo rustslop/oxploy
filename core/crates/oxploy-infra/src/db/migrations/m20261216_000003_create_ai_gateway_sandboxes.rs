@@ -13,7 +13,7 @@ pub struct Migration;
 const UP: &[&str] = &[
     "CREATE TABLE ai_gateway_provider (
         id TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL REFERENCES project("projectId") ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES project(\"projectId\") ON DELETE CASCADE,
         organization_id TEXT NOT NULL,
         name TEXT NOT NULL,
         kind TEXT NOT NULL DEFAULT 'openai_compatible',
@@ -27,7 +27,7 @@ const UP: &[&str] = &[
     "CREATE INDEX ix_ai_gateway_provider_project ON ai_gateway_provider (project_id)",
     "CREATE TABLE ai_gateway_key (
         id TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL REFERENCES project("projectId") ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES project(\"projectId\") ON DELETE CASCADE,
         organization_id TEXT NOT NULL,
         name TEXT NOT NULL,
         key_hash TEXT NOT NULL UNIQUE,
@@ -59,7 +59,7 @@ const UP: &[&str] = &[
     "CREATE INDEX ix_ai_gateway_usage_project_time ON ai_gateway_usage (project_id, created_at)",
     "CREATE TABLE ai_pending_action (
         id TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL REFERENCES project("projectId") ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES project(\"projectId\") ON DELETE CASCADE,
         requested_by TEXT NOT NULL,
         kind TEXT NOT NULL,
         payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -72,7 +72,7 @@ const UP: &[&str] = &[
     "CREATE INDEX ix_ai_pending_action_project ON ai_pending_action (project_id, status)",
     "CREATE TABLE ai_skill (
         id TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL REFERENCES project("projectId") ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES project(\"projectId\") ON DELETE CASCADE,
         name TEXT NOT NULL,
         content TEXT NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -81,7 +81,7 @@ const UP: &[&str] = &[
     )",
     "CREATE TABLE ai_agent_workflow (
         id TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL REFERENCES project("projectId") ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES project(\"projectId\") ON DELETE CASCADE,
         name TEXT NOT NULL,
         trigger_kind TEXT NOT NULL DEFAULT 'manual',
         trigger_config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -110,7 +110,7 @@ const UP: &[&str] = &[
     "CREATE INDEX ix_ai_agent_run_workflow ON ai_agent_run (workflow_id, started_at)",
     "CREATE TABLE ai_mcp_server (
         id TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL REFERENCES project("projectId") ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES project(\"projectId\") ON DELETE CASCADE,
         name TEXT NOT NULL,
         url TEXT NOT NULL,
         allowlist_json JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -121,7 +121,7 @@ const UP: &[&str] = &[
     )",
     "CREATE TABLE sandbox (
         id TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL REFERENCES project("projectId") ON DELETE CASCADE,
+        project_id TEXT NOT NULL REFERENCES project(\"projectId\") ON DELETE CASCADE,
         provider TEXT NOT NULL DEFAULT 'docker',
         status TEXT NOT NULL DEFAULT 'pending',
         image TEXT NOT NULL,

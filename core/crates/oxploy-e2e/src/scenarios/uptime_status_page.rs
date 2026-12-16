@@ -1,5 +1,5 @@
 //! Uptime, status pages, cron monitors and alarms (P23.S06, APM-012-015).
-
+//!
 //! A down monitor opens an alarm shown as an outage on the published page
 //! (an unpublished page is 404 with no login); repointing it at a healthy
 //! URL and checking resolves both. A cron monitor past its interval goes

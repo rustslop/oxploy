@@ -1,5 +1,5 @@
 //! Session replay (P23.S04, APM-004).
-
+//!
 //! Segments sent to the ingest are stored masked: a typed form value is
 //! gone from the stored events, while ordinary page text survives, and the
 //! session plays back from the stored segments.

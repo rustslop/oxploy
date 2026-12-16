@@ -1,5 +1,5 @@
 //! OpenTelemetry ingest (P23.S01, APM-008/009/010).
-
+//!
 //! OTLP/JSON in the shape a real SDK sends lands as spans, the trace is
 //! viewed end to end with its GenAI span flagged, a wrong key is refused,
 //! and ingest over the monthly budget is a counted 429.

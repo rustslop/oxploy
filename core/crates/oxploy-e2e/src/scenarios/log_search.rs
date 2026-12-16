@@ -1,5 +1,5 @@
 //! Central log search and request analytics (P23.S05, APM-011/016).
-
+//!
 //! Agent log lines are redacted (a password in the line never reaches
 //! search results) and searchable, and pushed proxy lines group into
 //! per-route request stats with ids folded to :id.

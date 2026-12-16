@@ -1,5 +1,5 @@
 //! Web analytics (P23.S03, APM-001/002/003).
-
+//!
 //! Generated pageviews, custom events and a performance entry count in the
 //! summary, a funnel over view/signup/pay drops off correctly, Core Web
 //! Vitals aggregate, and bot traffic is flagged and filtered.

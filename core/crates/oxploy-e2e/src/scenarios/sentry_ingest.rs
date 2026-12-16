@@ -1,5 +1,5 @@
 //! Sentry-compatible error ingest (P23.S02, APM-006/007).
-
+//!
 //! An envelope in the shape an unmodified Sentry SDK sends groups by
 //! fingerprint: two occurrences with different ids in their messages are
 //! one group with count two, and its alert rule fires once in its throttle.

@@ -1,6 +1,8 @@
-//! Application observability jobs (P23): the tick that checks uptime
-//! monitors, judges cron check-ins, evaluates error alert rules, applies
-//! retention, and fires or resolves alarms through P13 notifications.
+//! Application observability jobs (P23).
+//!
+//! The tick that checks uptime monitors, judges cron check-ins,
+//! evaluates error alert rules, applies retention, and fires or
+//! resolves alarms through P13 notifications.
 //!
 //! One pass ([`tick`]) does, per project settings row: delete data past
 //! its retention window, run every HTTP monitor that is due and record
@@ -81,10 +83,9 @@ pub fn monitor_due(
     interval_secs: i32,
     now: OffsetDateTime,
 ) -> bool {
-    match last_checked_at {
-        None => true,
-        Some(last) => now >= last + Duration::seconds(i64::from(interval_secs.max(10))),
-    }
+    last_checked_at.map_or(true, |last| {
+        now >= last + Duration::seconds(i64::from(interval_secs.max(10)))
+    })
 }
 
 fn alarm_message(
@@ -293,7 +294,7 @@ async fn run_http_check(
     let started = std::time::Instant::now();
     match client.request(method, monitor.url.clone()).send().await {
         Ok(resp) => {
-            let code = resp.status().as_u16() as i32;
+            let code = i32::from(resp.status().as_u16());
             let latency = i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX);
             let ok = status_matches(monitor.expected_status, code);
             (ok, Some(code), latency, if ok { None } else { Some(format!("status {code}")) })
@@ -418,7 +419,7 @@ pub async fn tick(db: &DatabaseConnection) -> JobResult<TickReport> {
         match retention_sweep(db, settings).await {
             Ok(n) => report.rows_retained_deleted += n,
             Err(e) => {
-                warn!(error = %e, settings_id = %settings.id, "observability retention failed")
+                warn!(error = %e, settings_id = %settings.id, "observability retention failed");
             }
         }
         // Uptime monitors.
@@ -538,6 +539,7 @@ pub async fn tick(db: &DatabaseConnection) -> JobResult<TickReport> {
     Ok(report)
 }
 
+#[allow(clippy::cast_precision_loss)] // check counts are small; the fraction is a display value
 /// A map of monitor id to its last-24h uptime fraction, for status pages:
 /// checks that answered divided by checks made. A monitor with no checks
 /// in the window is absent from the map.

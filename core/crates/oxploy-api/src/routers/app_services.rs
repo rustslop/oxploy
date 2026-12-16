@@ -15,7 +15,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
-use lettre::message::{Mailbox, Message, MultiPart, SinglePart, header as mail_header};
+use lettre::message::{Mailbox, Message, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use oxploy_domain::app_services as svc;
@@ -625,7 +625,7 @@ async fn send_email_inner(
     let plain_body = if body.text.is_empty() { body.html.clone() } else { body.text.clone() };
     let html_body = if tracking_enabled && !body.html.is_empty() {
         // inject open pixel
-        format!("{}<img src="/api/app-services/v1/track/open/{}" width="1" height="1" alt="" />", body.html, tracking_token)
+        format!(r#"{}<img src="/api/app-services/v1/track/open/{}" width="1" height="1" alt="" />"#, body.html, tracking_token)
     } else {
         body.html.clone()
     };

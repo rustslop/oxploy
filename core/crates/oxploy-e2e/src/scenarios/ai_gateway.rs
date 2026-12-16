@@ -35,9 +35,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let app = Router::new()
             .route("/embeddings", post(fake_embeddings))
             .route("/chat/completions", post(fake_chat));
-        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| Failure::new(format!("bind: {e}")))?;
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| Failure::new(format!("bind: {e}")))?;
         let addr = listener.local_addr().map_err(|e| Failure::new(format!("addr: {e}")))?;
-        let _handle = tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+        let _handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
         let provider_url = format!("http://{addr}");
 
         let api = env.api()?;
@@ -75,29 +79,57 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("Embeddings proxy response (AIX-009)");
         let http = reqwest::Client::new();
-        let emb = http.post(format!("{}/ai-gateway/v1/embeddings", env.api_base().trim_end_matches('/')))
+        let emb = http
+            .post(format!("{}/ai-gateway/v1/embeddings", env.api_base().trim_end_matches('/')))
             .bearer_auth(&secret)
             .json(&json!({"model":"fake-embed","input":"hello"}))
-            .send().await.map_err(|e| Failure::new(format!("embeddings: {e}")))?;
+            .send()
+            .await
+            .map_err(|e| Failure::new(format!("embeddings: {e}")))?;
         env.eq("embeddings status", &emb.status().as_u16(), &200u16);
-        let emb_json: Value = emb.json().await.map_err(|e| Failure::new(format!("emb json: {e}")))?;
-        env.is("embedding vector present", emb_json.get("data").and_then(|d| d.get(0)).and_then(|d| d.get("embedding")).is_some_and(Value::is_array), || format!("bad embeddings: {emb_json}"));
-        env.is("embeddings usage present", emb_json.get("usage").is_some(), || "missing usage".to_owned());
+        let emb_json: Value =
+            emb.json().await.map_err(|e| Failure::new(format!("emb json: {e}")))?;
+        env.is(
+            "embedding vector present",
+            emb_json
+                .get("data")
+                .and_then(|d| d.get(0))
+                .and_then(|d| d.get("embedding"))
+                .is_some_and(Value::is_array),
+            || format!("bad embeddings: {emb_json}"),
+        );
+        env.is("embeddings usage present", emb_json.get("usage").is_some(), || {
+            "missing usage".to_owned()
+        });
 
         env.section("Chat completions proxy still works");
-        let chat = http.post(format!("{}/ai-gateway/v1/chat/completions", env.api_base().trim_end_matches('/')))
+        let chat = http
+            .post(format!(
+                "{}/ai-gateway/v1/chat/completions",
+                env.api_base().trim_end_matches('/')
+            ))
             .bearer_auth(&secret)
             .json(&json!({"model":"fake-chat","messages":[{"role":"user","content":"hi"}]}))
-            .send().await.map_err(|e| Failure::new(format!("chat: {e}")))?;
+            .send()
+            .await
+            .map_err(|e| Failure::new(format!("chat: {e}")))?;
         env.eq("chat status", &chat.status().as_u16(), &200u16);
-        let chat_json: Value = chat.json().await.map_err(|e| Failure::new(format!("chat json: {e}")))?;
-        env.is("chat choice present", chat_json.get("choices").is_some_and(Value::is_array), || format!("bad chat: {chat_json}"));
+        let chat_json: Value =
+            chat.json().await.map_err(|e| Failure::new(format!("chat json: {e}")))?;
+        env.is(
+            "chat choice present",
+            chat_json.get("choices").is_some_and(Value::is_array),
+            || format!("bad chat: {chat_json}"),
+        );
 
         env.section("Usage recorded");
-        let usage = api.get(&format!("projects/{project_id}/ai-gateway/keys/{key_id}/usage")).await?;
+        let usage =
+            api.get(&format!("projects/{project_id}/ai-gateway/keys/{key_id}/usage")).await?;
         env.eq("usage status", &usage.code(), &200);
         let usage_json: Value = usage.decode()?;
-        env.is("usage has records", usage_json.as_array().is_some_and(|a| !a.is_empty()), || format!("no usage: {usage_json}"));
+        env.is("usage has records", usage_json.as_array().is_some_and(|a| !a.is_empty()), || {
+            format!("no usage: {usage_json}")
+        });
         Ok(())
     })
 }

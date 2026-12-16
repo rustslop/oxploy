@@ -72,15 +72,35 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("list skills", &skills.code(), &200);
         let skills_json: Value = skills.decode()?;
         let skills_text = serde_json::to_string(&skills_json).unwrap_or_default();
-        env.is("skill present", skills_text.contains("deploy-fix"), || format!("missing skill: {skills_json}"));
+        env.is("skill present", skills_text.contains("deploy-fix"), || {
+            format!("missing skill: {skills_json}")
+        });
 
         env.section("Agent setup guidance (AIX-007)");
         let setup = api.get(&format!("projects/{project_id}/ai-assistant/setup")).await?;
         env.eq("setup status", &setup.code(), &200);
         let setup_json: Value = setup.decode()?;
-        env.eq("setup project", setup_json.get("project_id").and_then(Value::as_str).unwrap_or_default(), project_id.as_str());
-        env.is("setup has gateway base url", setup_json.get("gateway_base_url").and_then(Value::as_str).is_some_and(|s| s.contains("ai-gateway")), || format!("bad setup: {setup_json}"));
-        env.is("setup has scoped key guidance", setup_json.get("note").and_then(Value::as_str).is_some_and(|s| s.to_lowercase().contains("dedicated")), || format!("missing note: {setup_json}"));
+        env.eq(
+            "setup project",
+            setup_json.get("project_id").and_then(Value::as_str).unwrap_or_default(),
+            project_id.as_str(),
+        );
+        env.is(
+            "setup has gateway base url",
+            setup_json
+                .get("gateway_base_url")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.contains("ai-gateway")),
+            || format!("bad setup: {setup_json}"),
+        );
+        env.is(
+            "setup has scoped key guidance",
+            setup_json
+                .get("note")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.to_lowercase().contains("dedicated")),
+            || format!("missing note: {setup_json}"),
+        );
         Ok(())
     })
 }

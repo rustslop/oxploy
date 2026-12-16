@@ -311,22 +311,29 @@ async fn serve(State(state): State<Arc<Mutex<FakeState>>>, request: Request) -> 
             let mut state = lock(&state);
             let number = (state.comments.len() as u64) + (state.pulls.len() as u64) + 1;
             let base_url = state.base_url.clone();
-            let title = payload.get("title").and_then(Value::as_str).unwrap_or("Agent PR").to_owned();
-            state.pulls.insert((org.to_string(), proj.to_string(), number), PullConfig {
-                title: title.clone(),
-                head_ref: "agent/fix".to_owned(),
-                head_sha: "deadbeef".to_owned(),
-                head_full_name: format!("{org}/{proj}"),
-                base_ref: "main".to_owned(),
-                author: "oxploy-agent".to_owned(),
-            });
+            let title =
+                payload.get("title").and_then(Value::as_str).unwrap_or("Agent PR").to_owned();
+            state.pulls.insert(
+                (org.to_string(), proj.to_string(), number),
+                PullConfig {
+                    title: title.clone(),
+                    head_ref: "agent/fix".to_owned(),
+                    head_sha: "deadbeef".to_owned(),
+                    head_full_name: format!("{org}/{proj}"),
+                    base_ref: "main".to_owned(),
+                    author: "oxploy-agent".to_owned(),
+                },
+            );
             drop(state);
-            json_reply(StatusCode::CREATED, &json!({
-                "number": number,
-                "pull_request_url": format!("{base_url}/{org}/{proj}/pull/{number}"),
-                "html_url": format!("{base_url}/{org}/{proj}/pull/{number}"),
-                "title": title,
-            }))
+            json_reply(
+                StatusCode::CREATED,
+                &json!({
+                    "number": number,
+                    "pull_request_url": format!("{base_url}/{org}/{proj}/pull/{number}"),
+                    "html_url": format!("{base_url}/{org}/{proj}/pull/{number}"),
+                    "title": title,
+                }),
+            )
         }
         [org, proj, "info", "refs"] if method == Method::GET => {
             git_advertise(&state, &headers, org, repo_name(proj))

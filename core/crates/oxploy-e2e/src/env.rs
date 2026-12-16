@@ -2241,7 +2241,10 @@ impl Env {
             // listens on 0.0.0.0 in e2e so that gateway path works.
             ("OXPLOY_API_URL".to_owned(), format!("http://host.docker.internal:{}", self.api_port)),
             // Sandbox feature flags (P26): disabled by default; e2e can opt in.
-            ("OXPLOY_SANDBOXES_ENABLED".to_owned(), std::env::var("OXPLOY_SANDBOXES_ENABLED").unwrap_or_else(|_| "false".to_owned())),
+            (
+                "OXPLOY_SANDBOXES_ENABLED".to_owned(),
+                std::env::var("OXPLOY_SANDBOXES_ENABLED").unwrap_or_else(|_| "false".to_owned()),
+            ),
             // The panel is a process on this host, not a container on the
             // shared network: the proxy inside the throwaway host reaches
             // it at the host daemon's bridge gateway (the address its
@@ -2257,7 +2260,9 @@ impl Env {
                 ),
             ),
         ];
-        if let Ok(v) = std::env::var("OXPLOY_FIRECRACKER_BIN") { env.push(("OXPLOY_FIRECRACKER_BIN".to_owned(), v)); }
+        if let Ok(v) = std::env::var("OXPLOY_FIRECRACKER_BIN") {
+            env.push(("OXPLOY_FIRECRACKER_BIN".to_owned(), v));
+        }
         if self.options.standalone {
             env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));
         }

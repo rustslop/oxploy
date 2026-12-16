@@ -6,6 +6,8 @@
 //! explicitly enabled per sandbox and requires a random access token. No node
 //! hosts sandboxes until OXPLOY_SANDBOXES_ENABLED=true is set.
 
+#![allow(missing_docs)]
+
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;

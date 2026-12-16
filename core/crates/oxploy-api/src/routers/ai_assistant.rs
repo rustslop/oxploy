@@ -4,6 +4,8 @@
 //! treated as untrusted data, never instructions. Any change becomes a pending
 //! action that requires explicit human approval.
 
+#![allow(missing_docs)]
+
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;

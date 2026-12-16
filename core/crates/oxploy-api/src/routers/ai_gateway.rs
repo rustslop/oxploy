@@ -4,6 +4,8 @@
 //! Provider keys are encrypted at rest and never returned. Prompt logging is
 //! off by default. Gateway keys authenticate the proxy endpoints.
 
+#![allow(missing_docs)]
+
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;

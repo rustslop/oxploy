@@ -1,5 +1,7 @@
 //! AI agents and workflows (P26, AIX-003/AIX-008/AIX-009).
 
+#![allow(missing_docs)]
+
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;

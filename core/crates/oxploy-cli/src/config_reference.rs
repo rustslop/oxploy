@@ -100,6 +100,13 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 description: "Cloud egress IP allowlist override (settings router)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_PUBLIC_URL",
+                default: "unset (same-host edge entry used)",
+                description: "Public base URL of the panel (scheme and host); used as the edge \
+                              entry address in the Caddy forward-auth sign-in redirect of \
+                              edge-protected domains (proxy_routes.rs)",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_AGENT_IMAGE",
                 default: "ghcr.io/oxploy/agent:latest",
                 description: "Image the metrics agent of a server runs from, as a stand-in \

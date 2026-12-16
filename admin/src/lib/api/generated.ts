@@ -1588,8 +1588,9 @@ export interface components {
 			"project_id": string;
 		};
 		"EvaluateRequest": {
-			/** Narrow to one environment; absent evaluates every rule. */
+			/** Narrow to one environment; absent evaluates every rule. The environment id. */
 			"environment_id"?: string | null;
+			/** The sample. */
 			"sample": components["schemas"]["SampleRequest"];
 		};
 		"EventFlags": {
@@ -3396,19 +3397,19 @@ export interface components {
 			"data": string;
 		};
 		"RuleRequest": {
-			/** What a match does, tagged by `type`. */
+			/** What a match does, tagged by `type`. The action. */
 			"action": Record<string, unknown>;
-			/** Whether the rule runs. */
+			/** Whether the rule runs. The enabled. */
 			"enabled"?: boolean | null;
-			/** The environment the rule applies to; `null`/absent for every environment of the project. */
+			/** The environment the rule applies to; `null`/absent for every environment of the project. The environment id. */
 			"environment_id"?: string | null;
-			/** The match expression (a root group), in the domain wire format. */
+			/** The match expression (a root group), in the domain wire format. The expression. */
 			"expression": Record<string, unknown>;
-			/** `enforce` or `log_only`. */
+			/** `enforce` or `log_only`. The mode. */
 			"mode"?: string | null;
 			/** The rule name (shown in the UI and the description). */
 			"name": string;
-			/** Evaluation order (lower first); appended at the end when absent. */
+			/** Evaluation order (lower first); appended at the end when absent. The position. */
 			"position"?: number | null;
 		};
 		"RunServiceRequest": {
@@ -3435,22 +3436,37 @@ export interface components {
 			"SAMLResponse": string;
 		};
 		"SamplePair": {
+			/** The name. */
 			"name": string;
+			/** The value. */
 			"value": string;
 		};
 		"SampleRequest": {
+			/** The asn. */
 			"asn"?: string | null;
+			/** The bot class. */
 			"bot_class"?: string | null;
+			/** The client ip. */
 			"client_ip"?: string | null;
+			/** The continent. */
 			"continent"?: string | null;
+			/** The cookies. */
 			"cookies"?: components["schemas"]["SamplePair"][];
+			/** The country. */
 			"country"?: string | null;
+			/** The headers. */
 			"headers"?: components["schemas"]["SamplePair"][];
+			/** The host. */
 			"host"?: string | null;
+			/** The hosting provider. */
 			"hosting_provider"?: boolean | null;
+			/** The ja4. */
 			"ja4"?: string | null;
+			/** The method. */
 			"method"?: string | null;
+			/** The path. */
 			"path"?: string | null;
+			/** The query. */
 			"query"?: components["schemas"]["SamplePair"][];
 		};
 		"SaveAiCustomProvidersRequest": {
@@ -4171,11 +4187,11 @@ export interface components {
 			"updateAvailable": boolean;
 		};
 		"UpdateDeliveryRequest": {
-			/** `cloudflare_tunnel`, `tailscale`, `ngrok` or `custom`. */
+			/** `cloudflare_tunnel`, `tailscale`, `ngrok` or `custom`. The connector. */
 			"connector"?: string | null;
 			/** `direct`, `tunnel` or `connector`. */
 			"profile": string;
-			/** The upstream URL for a `custom` connector. */
+			/** The upstream URL for a `custom` connector. The upstream. */
 			"upstream"?: string | null;
 		};
 		"UpdateDeploymentQueueLimitRequest": {
@@ -4459,14 +4475,19 @@ export interface components {
 			"group_ids"?: string[] | null;
 		};
 		"UpdateSettingsRequest": {
+			/** The attack difficulty. */
 			"attack_difficulty"?: number | null;
+			/** The attack mode enabled. */
 			"attack_mode_enabled"?: boolean | null;
+			/** The cache enabled. */
 			"cache_enabled"?: boolean | null;
+			/** The cache ttl secs. */
 			"cache_ttl_secs"?: number | null;
+			/** The fail open. */
 			"fail_open"?: boolean | null;
-			/** GeoIP CSV path the country rules read (`""` clears it). */
+			/** GeoIP CSV path the country rules read (`""` clears it). The geoip path. */
 			"geoip_path"?: string | null;
-			/** `off`, `log_only` or `block`. */
+			/** `off`, `log_only` or `block`. The signature mode. */
 			"signature_mode"?: string | null;
 		};
 		"UpdateSshKeyRequest": {
@@ -4633,19 +4654,19 @@ export interface components {
 			"server_id"?: string | null;
 		};
 		"UpsertGateRequest": {
-			/** Allowed emails or `*@domain` patterns. */
+			/** Allowed emails or `*@domain` patterns. The allow emails. */
 			"allow_emails"?: string[];
-			/** Allowed group names. */
+			/** Allowed group names. The allow groups. */
 			"allow_groups"?: string[];
-			/** The `aud` a valid Access JWT must carry (cloudflare_access). */
+			/** The `aud` a valid Access JWT must carry (cloudflare_access). The audience. */
 			"audience"?: string | null;
-			/** Whether the gate runs. */
+			/** Whether the gate runs. The enabled. */
 			"enabled"?: boolean;
 			/** `panel` or `cloudflare_access`. */
 			"mode": string;
-			/** Panel SSO provider slug (panel mode, optional). */
+			/** Panel SSO provider slug (panel mode, optional). The provider id. */
 			"provider_id"?: string | null;
-			/** Cloudflare team domain (cloudflare_access mode). */
+			/** Cloudflare team domain (cloudflare_access mode). The team domain. */
 			"team_domain"?: string | null;
 		};
 		"UpsertOAuthProviderRequest": {
@@ -4672,8 +4693,11 @@ export interface components {
 			"two_factor_enabled": boolean;
 		};
 		"ValidateRuleRequest": {
+			/** The action. */
 			"action": Record<string, unknown>;
+			/** The expression. */
 			"expression": Record<string, unknown>;
+			/** The name. */
 			"name": string;
 		};
 		"VaultProviderResponse": {

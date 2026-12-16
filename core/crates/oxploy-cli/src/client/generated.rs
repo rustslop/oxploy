@@ -2456,9 +2456,10 @@ pub mod schemas {
     #[doc = "Request body of the dry run."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct EvaluateRequest {
-        #[doc = "Narrow to one environment; absent evaluates every rule."]
+        #[doc = "Narrow to one environment; absent evaluates every rule. The environment id."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub environment_id: Option<String>,
+        #[doc = "The sample."]
         pub sample: SampleRequest,
     }
 
@@ -5060,22 +5061,22 @@ pub mod schemas {
     #[doc = "Request body of a rule create/update."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct RuleRequest {
-        #[doc = "What a match does, tagged by `type`."]
+        #[doc = "What a match does, tagged by `type`. The action."]
         pub action: serde_json::Value,
-        #[doc = "Whether the rule runs."]
+        #[doc = "Whether the rule runs. The enabled."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub enabled: Option<bool>,
-        #[doc = "The environment the rule applies to; `null`/absent for every environment of the project."]
+        #[doc = "The environment the rule applies to; `null`/absent for every environment of the project. The environment id."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub environment_id: Option<String>,
-        #[doc = "The match expression (a root group), in the domain wire format."]
+        #[doc = "The match expression (a root group), in the domain wire format. The expression."]
         pub expression: serde_json::Value,
-        #[doc = "`enforce` or `log_only`."]
+        #[doc = "`enforce` or `log_only`. The mode."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub mode: Option<String>,
         #[doc = "The rule name (shown in the UI and the description)."]
         pub name: String,
-        #[doc = "Evaluation order (lower first); appended at the end when absent."]
+        #[doc = "Evaluation order (lower first); appended at the end when absent. The position."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub position: Option<i64>,
     }
@@ -5118,37 +5119,52 @@ pub mod schemas {
     #[doc = "One name/value pair of a dry-run sample."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct SamplePair {
+        #[doc = "The name."]
         pub name: String,
+        #[doc = "The value."]
         pub value: String,
     }
 
     #[doc = "A sample request for the dry run."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct SampleRequest {
+        #[doc = "The asn."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub asn: Option<String>,
+        #[doc = "The bot class."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub bot_class: Option<String>,
+        #[doc = "The client ip."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub client_ip: Option<String>,
+        #[doc = "The continent."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub continent: Option<String>,
+        #[doc = "The cookies."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub cookies: Option<Vec<SamplePair>>,
+        #[doc = "The country."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub country: Option<String>,
+        #[doc = "The headers."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub headers: Option<Vec<SamplePair>>,
+        #[doc = "The host."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub host: Option<String>,
+        #[doc = "The hosting provider."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub hosting_provider: Option<bool>,
+        #[doc = "The ja4."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub ja4: Option<String>,
+        #[doc = "The method."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub method: Option<String>,
+        #[doc = "The path."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub path: Option<String>,
+        #[doc = "The query."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub query: Option<Vec<SamplePair>>,
     }
@@ -6285,12 +6301,12 @@ pub mod schemas {
     #[doc = "Request body of a delivery update."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct UpdateDeliveryRequest {
-        #[doc = "`cloudflare_tunnel`, `tailscale`, `ngrok` or `custom`."]
+        #[doc = "`cloudflare_tunnel`, `tailscale`, `ngrok` or `custom`. The connector."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub connector: Option<String>,
         #[doc = "`direct`, `tunnel` or `connector`."]
         pub profile: String,
-        #[doc = "The upstream URL for a `custom` connector."]
+        #[doc = "The upstream URL for a `custom` connector. The upstream."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub upstream: Option<String>,
     }
@@ -6833,20 +6849,25 @@ pub mod schemas {
     #[doc = "Request body of a settings update (every field optional)."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct UpdateSettingsRequest {
+        #[doc = "The attack difficulty."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub attack_difficulty: Option<i64>,
+        #[doc = "The attack mode enabled."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub attack_mode_enabled: Option<bool>,
+        #[doc = "The cache enabled."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub cache_enabled: Option<bool>,
+        #[doc = "The cache ttl secs."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub cache_ttl_secs: Option<i64>,
+        #[doc = "The fail open."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub fail_open: Option<bool>,
-        #[doc = "GeoIP CSV path the country rules read (`\"\"` clears it)."]
+        #[doc = "GeoIP CSV path the country rules read (`\"\"` clears it). The geoip path."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub geoip_path: Option<String>,
-        #[doc = "`off`, `log_only` or `block`."]
+        #[doc = "`off`, `log_only` or `block`. The signature mode."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub signature_mode: Option<String>,
     }
@@ -7133,24 +7154,24 @@ pub mod schemas {
     #[doc = "Request body of a gate upsert."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct UpsertGateRequest {
-        #[doc = "Allowed emails or `*@domain` patterns."]
+        #[doc = "Allowed emails or `*@domain` patterns. The allow emails."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub allow_emails: Option<Vec<String>>,
-        #[doc = "Allowed group names."]
+        #[doc = "Allowed group names. The allow groups."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub allow_groups: Option<Vec<String>>,
-        #[doc = "The `aud` a valid Access JWT must carry (cloudflare_access)."]
+        #[doc = "The `aud` a valid Access JWT must carry (cloudflare_access). The audience."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub audience: Option<String>,
-        #[doc = "Whether the gate runs."]
+        #[doc = "Whether the gate runs. The enabled."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub enabled: Option<bool>,
         #[doc = "`panel` or `cloudflare_access`."]
         pub mode: String,
-        #[doc = "Panel SSO provider slug (panel mode, optional)."]
+        #[doc = "Panel SSO provider slug (panel mode, optional). The provider id."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub provider_id: Option<String>,
-        #[doc = "Cloudflare team domain (cloudflare_access mode)."]
+        #[doc = "Cloudflare team domain (cloudflare_access mode). The team domain."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub team_domain: Option<String>,
     }
@@ -7199,8 +7220,11 @@ pub mod schemas {
     #[doc = "Request body of the validate preview."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ValidateRuleRequest {
+        #[doc = "The action."]
         pub action: serde_json::Value,
+        #[doc = "The expression."]
         pub expression: serde_json::Value,
+        #[doc = "The name."]
         pub name: String,
     }
 

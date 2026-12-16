@@ -226,6 +226,12 @@ impl JobScheduler {
             warn!(error = %e, "failed to register application health monitor cron");
         }
 
+        // Scale-to-zero tick (P21.S06): every minute, stop applications idle
+        // past their timeout. Not tracked in job_ids, like the sampler.
+        if let Err(e) = self.register_scale_to_zero_cron().await {
+            warn!(error = %e, "failed to register scale-to-zero tick cron");
+        }
+
         // What a GitHub App may do (GIT-016): every few hours, on every
         // account that is for an App. Not tracked in `job_ids` either, so no
         // sweep or remove path touches it.
@@ -521,6 +527,28 @@ impl JobScheduler {
     /// Register the live status poller, every [`crate::reconcile::POLL_INTERVAL`].
     ///
     /// Brings each application's, compose's and database's status up to date
+
+    /// The scale-to-zero tick (P21.S06): every minute.
+    #[instrument(skip(self))]
+    pub async fn register_scale_to_zero_cron(&self) -> Result<(), JobError> {
+        let db = self.db.clone();
+        let job = Job::new_async("0 * * * * *", move |_uuid, _l| {
+            let db = db.clone();
+            Box::pin(async move {
+                let stopped = crate::scale_to_zero::run_tick(&db).await;
+                if stopped > 0 {
+                    info!(stopped, "scale-to-zero stopped idle applications");
+                }
+            })
+        })
+        .map_err(|e| JobError::Other(format!("failed to build scale-to-zero cron: {e}")))?;
+        self.inner
+            .add(job)
+            .await
+            .map_err(|e| JobError::Other(format!("failed to add scale-to-zero cron: {e}")))?;
+        Ok(())
+    }
+
     /// from what runs, tells the channels of each change, and stops what
     /// reached the restart limit (RUN-032, RUN-033).
     #[instrument(skip(self))]

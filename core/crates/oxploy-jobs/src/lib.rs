@@ -41,6 +41,7 @@ pub mod redact;
 pub mod restore;
 pub mod restore_plan;
 pub mod rollback;
+pub mod scale_to_zero;
 pub mod schedule_history;
 pub mod scheduler;
 pub mod secrets;

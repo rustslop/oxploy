@@ -2728,9 +2728,13 @@ mod tests {
 /// What the proxy answered.
 #[derive(Debug, Clone)]
 pub struct EdgeProxyAnswer {
+    /// HTTP status.
     pub status: u16,
+    /// `Location` header, when one came back.
     pub location: String,
+    /// Response body.
     pub body: String,
+    /// `Set-Cookie` name=value pairs, for the next request.
     pub set_cookies: Vec<String>,
 }
 

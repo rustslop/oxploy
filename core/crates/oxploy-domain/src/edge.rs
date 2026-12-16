@@ -1419,7 +1419,7 @@ pub fn describe_rule(rule: &RuleDefinition) -> String {
 mod tests {
     use super::*;
 
-    fn req() -> Self {
+    fn req() -> RequestView {
         let mut headers = BTreeMap::new();
         headers.insert("User-Agent".to_owned(), "Mozilla/5.0".to_owned());
         headers.insert("X-Flag".to_owned(), "on".to_owned());

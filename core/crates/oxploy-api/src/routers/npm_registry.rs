@@ -854,19 +854,36 @@ async fn serve_tarball(
 
 fn attachments_of(body: &serde_json::Value) -> BTreeMap<String, Vec<u8>> {
     let mut out = BTreeMap::new();
-    if let Some(items) = body.get("_attachments").and_then(serde_json::Value::as_array) {
+    let Some(attachments) = body.get("_attachments") else {
+        return out;
+    };
+    let decode = |data: &str| -> Vec<u8> {
+        base64::engine::general_purpose::STANDARD
+            .decode(data.trim())
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(data.trim()))
+            .unwrap_or_default()
+    };
+    if let Some(items) = attachments.as_array() {
         for item in items {
             let name = item.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
             let data = item.get("data").and_then(serde_json::Value::as_str).unwrap_or("");
             if name.is_empty() || data.is_empty() {
                 continue;
             }
-            let decoded = base64::engine::general_purpose::STANDARD
-                .decode(data)
-                .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(data))
-                .unwrap_or_default();
-            if decoded.len() <= MAX_TARBALL_BYTES {
+            let decoded = decode(data);
+            if !decoded.is_empty() && decoded.len() <= MAX_TARBALL_BYTES {
                 out.insert(name.to_owned(), decoded);
+            }
+        }
+    } else if let Some(map) = attachments.as_object() {
+        for (name, item) in map {
+            let data = item.get("data").and_then(serde_json::Value::as_str).unwrap_or("");
+            if data.is_empty() {
+                continue;
+            }
+            let decoded = decode(data);
+            if !decoded.is_empty() && decoded.len() <= MAX_TARBALL_BYTES {
+                out.insert(name.clone(), decoded);
             }
         }
     }

@@ -236,9 +236,8 @@ impl SqlClient {
         }
         Ok(String::from_utf8_lossy(&output.stdout)
             .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned)
+            .map(|line| line.trim_end_matches('').to_owned())
+            .filter(|line| !line.trim().is_empty())
             .collect())
     }
 }

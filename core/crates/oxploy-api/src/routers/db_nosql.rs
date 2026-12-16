@@ -312,9 +312,8 @@ pub async fn list_documents<S: EngineStore>(
     let skip = (page - 1).saturating_mul(page_size);
     let started = Instant::now();
     let script = format!(
-        "const c = db.getSiblingDB({}).getCollection({}); \
-         print(\"OXCOUNT:\" + c.countDocuments()); \
-         print(JSON.stringify(c.find().skip({skip}).limit({page_size}).toArray()));\n",
+        "const c = db.getSiblingDB({}).getCollection({});          const oxCount = c.countDocuments();          const oxDocs = c.find().skip({skip}).limit({page_size}).toArray();          print("OXCOUNT:" + JSON.stringify(oxCount));          print("OXDOCS:" + JSON.stringify(oxDocs));
+",
         js_string(&database),
         js_string(&collection)
     );
@@ -342,20 +341,24 @@ pub async fn list_documents<S: EngineStore>(
     }
     let text = output.stdout.clone();
     let mut count: Option<i64> = None;
-    let mut json_start: Option<usize> = None;
+    let mut documents = serde_json::Value::Null;
     for line in text.lines() {
-        if let Some(rest) = line.trim().strip_prefix("OXCOUNT:") {
-            count = rest.trim().parse::<i64>().ok();
-        } else if line.trim_start().starts_with('[') {
-            json_start = text.find(line.trim()).or_else(|| text.find('['));
-            break;
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("OXCOUNT:") {
+            count = serde_json::from_str::<i64>(rest.trim()).ok().or_else(|| rest.trim().parse::<i64>().ok());
+        } else if let Some(rest) = trimmed.strip_prefix("OXDOCS:") {
+            documents = serde_json::from_str::<serde_json::Value>(rest.trim())
+                .unwrap_or(serde_json::Value::Null);
         }
     }
-    let documents = match json_start.and_then(|at| text.get(at..)) {
-        Some(json) => serde_json::from_str::<serde_json::Value>(json.trim())
-            .unwrap_or(serde_json::Value::Null),
-        None => serde_json::Value::Null,
-    };
+    if documents.is_null() {
+        if let (Some(start), Some(end)) = (text.find('['), text.rfind(']')) {
+            if end >= start {
+                documents = serde_json::from_str::<serde_json::Value>(&text[start..=end])
+                    .unwrap_or(serde_json::Value::Null);
+            }
+        }
+    }
     log_best_effort(
         &state,
         log_entry(

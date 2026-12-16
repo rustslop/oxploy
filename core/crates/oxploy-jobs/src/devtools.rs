@@ -55,11 +55,11 @@ pub fn scanner_binds() -> Vec<String> {
 /// The headless-browser shell line for one screenshot. The browser binary
 /// is whichever the image provides; $1 is the address, passed as an
 /// argument.
-const SCREENSHOT_SCRIPT: &str = "B=$(command -v chromium || command -v chromium-browser || \
-    command -v google-chrome || command -v google-chrome-stable); \
-    \"$B\" --headless=new --no-sandbox --disable-gpu --hide-scrollbars \
+const SCREENSHOT_SCRIPT: &str = "B=$(command -v chromium-browser || command -v chromium || \
+    command -v google-chrome-stable || command -v google-chrome); \
+    \"$B\" --headless --no-sandbox --disable-gpu --hide-scrollbars \
     --screenshot=/tmp/ox-shot.png --window-size=1280,800 \"$1\" && \
-    base64 /tmp/ox-shot.png";
+    base64 /tmp/ox-shot.png | tr -d '\\n'";
 
 /// The arguments of the screenshot container for one address.
 #[must_use]

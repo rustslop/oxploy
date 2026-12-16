@@ -23,8 +23,8 @@ use garde::Validate;
 use oxploy_domain::automation::{ProcedureStep, validate_stages};
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::{
-    automation_action, automation_procedure, automation_repo, automation_run,
-    automation_schedule, automation_webhook, resource_sync,
+    automation_action, automation_procedure, automation_repo, automation_run, automation_schedule,
+    automation_webhook, resource_sync,
 };
 use oxploy_infra::db::services::core::generate_id;
 use sea_orm::{
@@ -40,22 +40,15 @@ use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 
 fn ts(value: OffsetDateTime) -> String {
-    value
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_default()
+    value.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
 }
 
 fn ts_opt(value: &Option<OffsetDateTime>) -> Option<String> {
-    value.map(|v| {
-        v.format(&time::format_description::well_known::Rfc3339)
-            .unwrap_or_default()
-    })
+    value.map(|v| v.format(&time::format_description::well_known::Rfc3339).unwrap_or_default())
 }
 
 fn validation(field: &str, message: String) -> ApiError {
-    ApiError::Validation {
-        fields: std::iter::once((field.to_owned(), vec![message])).collect(),
-    }
+    ApiError::Validation { fields: std::iter::once((field.to_owned(), vec![message])).collect() }
 }
 
 fn api_url(state: &AppState) -> String {
@@ -495,15 +488,33 @@ pub async fn update_action(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("action {id} not found")))?;
     let mut active: automation_action::ActiveModel = model.into();
-    if let Some(v) = body.name { active.name = Set(v); }
-    if let Some(v) = body.description { active.description = Set(Some(v)); }
-    if let Some(v) = body.runtime { active.runtime = Set(v); }
-    if let Some(v) = body.script { active.script = Set(v); }
-    if let Some(v) = body.image { active.image = Set(Some(v)); }
-    if let Some(v) = body.timeout_secs { active.timeout_secs = Set(v); }
-    if let Some(v) = body.memory_limit { active.memory_limit = Set(Some(v)); }
-    if let Some(v) = body.cpu_limit { active.cpu_limit = Set(Some(v)); }
-    if let Some(v) = body.enabled { active.enabled = Set(v); }
+    if let Some(v) = body.name {
+        active.name = Set(v);
+    }
+    if let Some(v) = body.description {
+        active.description = Set(Some(v));
+    }
+    if let Some(v) = body.runtime {
+        active.runtime = Set(v);
+    }
+    if let Some(v) = body.script {
+        active.script = Set(v);
+    }
+    if let Some(v) = body.image {
+        active.image = Set(Some(v));
+    }
+    if let Some(v) = body.timeout_secs {
+        active.timeout_secs = Set(v);
+    }
+    if let Some(v) = body.memory_limit {
+        active.memory_limit = Set(Some(v));
+    }
+    if let Some(v) = body.cpu_limit {
+        active.cpu_limit = Set(Some(v));
+    }
+    if let Some(v) = body.enabled {
+        active.enabled = Set(v);
+    }
     active.updated_at = Set(OffsetDateTime::now_utc());
     Ok(Json(ActionResponse::from(active.update(&state.db).await?)))
 }
@@ -521,10 +532,7 @@ pub async fn delete_action(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Automation)?;
-    automation_action::Entity::delete_by_id(id)
-        .exec(&state.db)
-        .await
-        .map_err(ApiError::from)?;
+    automation_action::Entity::delete_by_id(id).exec(&state.db).await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -875,9 +883,18 @@ async fn check_schedule_target(
     target_id: &str,
 ) -> Result<(), ApiError> {
     let found = match target_type {
-        "procedure" => automation_procedure::Entity::find_by_id(target_id.to_owned()).one(&state.db).await?.is_some(),
-        "action" => automation_action::Entity::find_by_id(target_id.to_owned()).one(&state.db).await?.is_some(),
-        "repo" => automation_repo::Entity::find_by_id(target_id.to_owned()).one(&state.db).await?.is_some(),
+        "procedure" => automation_procedure::Entity::find_by_id(target_id.to_owned())
+            .one(&state.db)
+            .await?
+            .is_some(),
+        "action" => automation_action::Entity::find_by_id(target_id.to_owned())
+            .one(&state.db)
+            .await?
+            .is_some(),
+        "repo" => automation_repo::Entity::find_by_id(target_id.to_owned())
+            .one(&state.db)
+            .await?
+            .is_some(),
         other => {
             return Err(validation(
                 "target_type",
@@ -1013,10 +1030,7 @@ pub async fn delete_automation_schedule(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Automation)?;
-    automation_schedule::Entity::delete_by_id(id)
-        .exec(&state.db)
-        .await
-        .map_err(ApiError::from)?;
+    automation_schedule::Entity::delete_by_id(id).exec(&state.db).await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1179,13 +1193,27 @@ pub async fn update_repo(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("repo {id} not found")))?;
     let mut active: automation_repo::ActiveModel = model.into();
-    if let Some(v) = body.name { active.name = Set(v); }
-    if let Some(v) = body.server_id { active.server_id = Set(Some(v).filter(|s| !s.is_empty())); }
-    if let Some(v) = body.git_url { active.git_url = Set(v); }
-    if let Some(v) = body.branch { active.branch = Set(Some(v).filter(|s| !s.is_empty())); }
-    if let Some(v) = body.repo_path { active.repo_path = Set(Some(v).filter(|s| !s.is_empty())); }
-    if let Some(v) = body.script { active.script = Set(v); }
-    if let Some(v) = body.enabled { active.enabled = Set(v); }
+    if let Some(v) = body.name {
+        active.name = Set(v);
+    }
+    if let Some(v) = body.server_id {
+        active.server_id = Set(Some(v).filter(|s| !s.is_empty()));
+    }
+    if let Some(v) = body.git_url {
+        active.git_url = Set(v);
+    }
+    if let Some(v) = body.branch {
+        active.branch = Set(Some(v).filter(|s| !s.is_empty()));
+    }
+    if let Some(v) = body.repo_path {
+        active.repo_path = Set(Some(v).filter(|s| !s.is_empty()));
+    }
+    if let Some(v) = body.script {
+        active.script = Set(v);
+    }
+    if let Some(v) = body.enabled {
+        active.enabled = Set(v);
+    }
     active.updated_at = Set(OffsetDateTime::now_utc());
     Ok(Json(RepoResponse::from(active.update(&state.db).await?)))
 }
@@ -1203,10 +1231,7 @@ pub async fn delete_repo(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Automation)?;
-    automation_repo::Entity::delete_by_id(id)
-        .exec(&state.db)
-        .await
-        .map_err(ApiError::from)?;
+    automation_repo::Entity::delete_by_id(id).exec(&state.db).await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1330,7 +1355,11 @@ pub struct UpdateSyncRequest {
     pub delete_enabled: Option<bool>,
 }
 
-fn check_sync_source(source_type: &str, git_url: &Option<String>, toml_text: &Option<String>) -> Result<(), ApiError> {
+fn check_sync_source(
+    source_type: &str,
+    git_url: &Option<String>,
+    toml_text: &Option<String>,
+) -> Result<(), ApiError> {
     match source_type {
         "git" => {
             if git_url.as_deref().is_none_or(|s| s.trim().is_empty()) {
@@ -1441,15 +1470,33 @@ pub async fn update_sync(
     let toml_text = body.toml_text.clone().or_else(|| model.toml_text.clone());
     check_sync_source(&source_type, &git_url, &toml_text)?;
     let mut active: resource_sync::ActiveModel = model.into();
-    if let Some(v) = body.name { active.name = Set(v); }
-    if let Some(v) = body.source_type { active.source_type = Set(v); }
-    if let Some(v) = body.git_url { active.git_url = Set(Some(v).filter(|s| !s.is_empty())); }
-    if let Some(v) = body.branch { active.branch = Set(Some(v).filter(|s| !s.is_empty())); }
-    if let Some(v) = body.repo_path { active.repo_path = Set(Some(v).filter(|s| !s.is_empty())); }
-    if let Some(v) = body.server_id { active.server_id = Set(Some(v).filter(|s| !s.is_empty())); }
-    if let Some(v) = body.toml_text { active.toml_text = Set(Some(v)); }
-    if let Some(v) = body.auto_apply { active.auto_apply = Set(v); }
-    if let Some(v) = body.delete_enabled { active.delete_enabled = Set(v); }
+    if let Some(v) = body.name {
+        active.name = Set(v);
+    }
+    if let Some(v) = body.source_type {
+        active.source_type = Set(v);
+    }
+    if let Some(v) = body.git_url {
+        active.git_url = Set(Some(v).filter(|s| !s.is_empty()));
+    }
+    if let Some(v) = body.branch {
+        active.branch = Set(Some(v).filter(|s| !s.is_empty()));
+    }
+    if let Some(v) = body.repo_path {
+        active.repo_path = Set(Some(v).filter(|s| !s.is_empty()));
+    }
+    if let Some(v) = body.server_id {
+        active.server_id = Set(Some(v).filter(|s| !s.is_empty()));
+    }
+    if let Some(v) = body.toml_text {
+        active.toml_text = Set(Some(v));
+    }
+    if let Some(v) = body.auto_apply {
+        active.auto_apply = Set(v);
+    }
+    if let Some(v) = body.delete_enabled {
+        active.delete_enabled = Set(v);
+    }
     active.updated_at = Set(OffsetDateTime::now_utc());
     Ok(Json(SyncResponse::from(active.update(&state.db).await?)))
 }
@@ -1467,10 +1514,7 @@ pub async fn delete_sync(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Automation)?;
-    resource_sync::Entity::delete_by_id(id)
-        .exec(&state.db)
-        .await
-        .map_err(ApiError::from)?;
+    resource_sync::Entity::delete_by_id(id).exec(&state.db).await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1497,9 +1541,10 @@ pub async fn preview_sync(
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("sync {id} not found")))?;
-    let diff = oxploy_jobs::automation_sync::compute_preview(&state.db, &sync, &state.config.data_dir)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let diff =
+        oxploy_jobs::automation_sync::compute_preview(&state.db, &sync, &state.config.data_dir)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     let mut applied = false;
     if sync.auto_apply {
         let fresh = resource_sync::Entity::find_by_id(id.clone())
@@ -1515,10 +1560,7 @@ pub async fn preview_sync(
             .map_err(|e| ApiError::Internal(e.to_string()))?;
         applied = true;
     }
-    Ok(Json(SyncPreviewResponse {
-        diff: serde_json::to_value(&diff).unwrap_or_default(),
-        applied,
-    }))
+    Ok(Json(SyncPreviewResponse { diff: serde_json::to_value(&diff).unwrap_or_default(), applied }))
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -1547,9 +1589,10 @@ pub async fn apply_sync(
         organization_id: sync.organization_id.clone(),
         owner_user_id: auth.user_id(),
     };
-    let report = oxploy_jobs::automation_sync::apply_sync(&state.db, &sync, &opts, &state.config.data_dir)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let report =
+        oxploy_jobs::automation_sync::apply_sync(&state.db, &sync, &opts, &state.config.data_dir)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(SyncApplyResponse { applied: serde_json::to_value(&report).unwrap_or_default() }))
 }
 
@@ -1575,9 +1618,10 @@ pub async fn commit_back_sync(
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("sync {id} not found")))?;
-    let commit = oxploy_jobs::automation_sync::commit_back(&state.db, &sync, &state.config.data_dir)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let commit =
+        oxploy_jobs::automation_sync::commit_back(&state.db, &sync, &state.config.data_dir)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(Json(SyncCommitBackResponse { commit }))
 }
 
@@ -1726,14 +1770,17 @@ pub async fn create_webhook(
         other => {
             return Err(validation(
                 "target_type",
-                format!("unknown webhook target '{other}' (expected procedure, action, repo, application or compose)"),
+                format!(
+                    "unknown webhook target '{other}' (expected procedure, action, repo, application or compose)"
+                ),
             ));
         }
     }
     let secret = match &body.secret {
         Some(s) => s.clone(),
-        None => oxploy_auth::api_key::generate_api_key("whsec")
-            .map_err(|e| ApiError::Internal(format!("failed to generate the webhook secret: {e}")))?,
+        None => oxploy_auth::api_key::generate_api_key("whsec").map_err(|e| {
+            ApiError::Internal(format!("failed to generate the webhook secret: {e}"))
+        })?,
     };
     let encrypted = crate::crypto::encrypt_value(state.encryption_key.as_deref(), &secret)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -1771,10 +1818,7 @@ pub async fn delete_webhook(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Automation)?;
-    automation_webhook::Entity::delete_by_id(id)
-        .exec(&state.db)
-        .await
-        .map_err(ApiError::from)?;
+    automation_webhook::Entity::delete_by_id(id).exec(&state.db).await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1827,8 +1871,9 @@ pub async fn trigger_webhook(
     if !webhook.enabled {
         return Err(ApiError::Forbidden("this webhook is disabled".into()));
     }
-    let secret = crate::crypto::decrypt_value(state.encryption_key.as_deref(), &webhook.secret_encrypted)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let secret =
+        crate::crypto::decrypt_value(state.encryption_key.as_deref(), &webhook.secret_encrypted)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
     let signature = headers
         .get("x-oxploy-signature")
         .or_else(|| headers.get("x-hub-signature-256"))
@@ -1896,11 +1941,16 @@ pub async fn trigger_webhook(
             (Some(run), job)
         }
         "application" => {
-            let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &webhook.target_id)
-                .await?
-                .ok_or_else(|| ApiError::NotFound(format!("application {} not found", webhook.target_id)))?;
-            let enqueued = super::application::enqueue_application_deploy(&state, &app, actor)
-                .await?;
+            let app = oxploy_infra::db::services::core::find_application_by_id(
+                &state.db,
+                &webhook.target_id,
+            )
+            .await?
+            .ok_or_else(|| {
+                ApiError::NotFound(format!("application {} not found", webhook.target_id))
+            })?;
+            let enqueued =
+                super::application::enqueue_application_deploy(&state, &app, actor).await?;
             (Some(enqueued.deployment_id), enqueued.job_ids.into_iter().next().unwrap_or_default())
         }
         "compose" => {
@@ -1976,7 +2026,9 @@ pub async fn export_config(
     Json(body): Json<ExportRequest>,
 ) -> Result<Json<ExportResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
-    let entries = if body.all.unwrap_or(false) || body.resources.as_ref().is_none_or(|r| r.is_empty()) {
+    let entries = if body.all.unwrap_or(false)
+        || body.resources.as_ref().is_none_or(|r| r.is_empty())
+    {
         let org = match body.organization_id.as_deref().filter(|s| !s.is_empty()) {
             Some(id) => Some(id.to_owned()),
             None => None,
@@ -2127,12 +2179,13 @@ pub struct ConfigTypesResponse {
     responses((status = OK, body = ConfigTypesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-pub async fn config_types(
-    auth: AuthUser,
-) -> Result<Json<ConfigTypesResponse>, ApiError> {
+pub async fn config_types(auth: AuthUser) -> Result<Json<ConfigTypesResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
     Ok(Json(ConfigTypesResponse {
-        types: oxploy_jobs::automation_config::CONFIG_RESOURCE_TYPES.iter().map(|s| (*s).to_owned()).collect(),
+        types: oxploy_jobs::automation_config::CONFIG_RESOURCE_TYPES
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
         version: oxploy_domain::automation::RESOURCE_TOML_VERSION,
     }))
 }
@@ -2155,21 +2208,33 @@ mod tests {
         if oxploy_test_support::skip_without_database().await {
             return;
         }
-        use oxploy_infra::db::entities::enums::{ApplicationStatus, BuildType, CertificateType, SourceType};
+        use oxploy_infra::db::entities::enums::{
+            ApplicationStatus, BuildType, CertificateType, SourceType,
+        };
         use oxploy_infra::db::services::core as core_svc;
         use sea_orm::EntityTrait as _;
 
         let db = oxploy_test_support::db::create_test_db().await;
         oxploy_test_support::fixtures::seed_user_org(&db, "user-rt", "org-rt").await.unwrap();
-        let project = core_svc::create_project(&db, "Roundtrip".into(), "org-rt".into()).await.unwrap();
-        let environment = core_svc::create_environment(&db, "production".into(), project.project_id.clone()).await.unwrap();
+        let project =
+            core_svc::create_project(&db, "Roundtrip".into(), "org-rt".into()).await.unwrap();
+        let environment =
+            core_svc::create_environment(&db, "production".into(), project.project_id.clone())
+                .await
+                .unwrap();
         let app = core_svc::find_all_applications(&db).await.unwrap();
         assert!(app.is_empty());
-        let created = core_svc::create_application(&db, "Payments".into(), "payments".into(), environment.environment_id.clone())
-            .await
-            .unwrap();
+        let created = core_svc::create_application(
+            &db,
+            "Payments".into(),
+            "payments".into(),
+            environment.environment_id.clone(),
+        )
+        .await
+        .unwrap();
         // Seed a secret-bearing app: env with a password line, a build secret.
-        let mut active: oxploy_infra::db::entities::application::ActiveModel = created.clone().into();
+        let mut active: oxploy_infra::db::entities::application::ActiveModel =
+            created.clone().into();
         active.env = Set(Some("PUBLIC=1\nDB_PASSWORD=hunter2-secret\nPLAIN=ok".into()));
         active.build_secrets = Set(Some("BUILD_SECRET=topsecret-value".into()));
         active.docker_image = Set(Some("nginx:1.27".into()));
@@ -2179,7 +2244,8 @@ mod tests {
         let _ = CertificateType::None;
         active.update(&db).await.unwrap();
 
-        let entries = oxploy_jobs::automation_config::export_all(&db, Some("org-rt")).await.unwrap();
+        let entries =
+            oxploy_jobs::automation_config::export_all(&db, Some("org-rt")).await.unwrap();
         let doc = oxploy_domain::automation::ResourceDocument::new(entries);
         let text = oxploy_jobs::automation_config::document_to_toml(&doc).unwrap();
         assert!(!text.contains("hunter2-secret"), "export leaks a secret: {text}");
@@ -2200,15 +2266,25 @@ mod tests {
         )
         .await;
         assert!(report.errors.is_empty(), "import errors: {:?}", report.errors);
-        assert!(report.created.iter().any(|(t, _, _)| t == "application"), "application recreated: {report:?}");
+        assert!(
+            report.created.iter().any(|(t, _, _)| t == "application"),
+            "application recreated: {report:?}"
+        );
         let recreated = oxploy_infra::db::entities::application::Entity::find()
-            .filter(ColumnTrait::eq(oxploy_infra::db::entities::application::Column::AppName, "payments"))
+            .filter(ColumnTrait::eq(
+                oxploy_infra::db::entities::application::Column::AppName,
+                "payments",
+            ))
             .one(&db2)
             .await
             .unwrap()
             .expect("the payments application was recreated");
         assert_eq!(recreated.docker_image.as_deref(), Some("nginx:1.27"));
-        assert_eq!(recreated.application_status, ApplicationStatus::Idle, "a recreated resource starts idle");
+        assert_eq!(
+            recreated.application_status,
+            ApplicationStatus::Idle,
+            "a recreated resource starts idle"
+        );
         assert!(
             recreated.env.as_deref().is_none_or(|e| !e.contains("hunter2-secret")),
             "no secret value crossed over"
@@ -2236,7 +2312,11 @@ mod tests {
             .unwrap()
             .expect("the copy exists");
         assert_eq!(copy.app_name, "payments-copy");
-        assert_eq!(copy.application_status, ApplicationStatus::Idle, "a copy starts with no running state");
+        assert_eq!(
+            copy.application_status,
+            ApplicationStatus::Idle,
+            "a copy starts with no running state"
+        );
     }
 
     /// P20.S05 acceptance, diff half: a diff lists creates, updates and
@@ -2251,10 +2331,21 @@ mod tests {
         use oxploy_infra::db::services::core as core_svc;
         let db = oxploy_test_support::db::create_test_db().await;
         oxploy_test_support::fixtures::seed_user_org(&db, "user-sync", "org-sync").await.unwrap();
-        let project = core_svc::create_project(&db, "SyncProj".into(), "org-sync".into()).await.unwrap();
-        let environment = core_svc::create_environment(&db, "production".into(), project.project_id.clone()).await.unwrap();
+        let project =
+            core_svc::create_project(&db, "SyncProj".into(), "org-sync".into()).await.unwrap();
+        let environment =
+            core_svc::create_environment(&db, "production".into(), project.project_id.clone())
+                .await
+                .unwrap();
         // A survivor that is not in the desired document.
-        let survivor = core_svc::create_application(&db, "Survivor".into(), "survivor".into(), environment.environment_id.clone()).await.unwrap();
+        let survivor = core_svc::create_application(
+            &db,
+            "Survivor".into(),
+            "survivor".into(),
+            environment.environment_id.clone(),
+        )
+        .await
+        .unwrap();
         let _ = survivor;
 
         let desired_toml = r#"
@@ -2280,14 +2371,22 @@ organization_name = "Test Org"
         assert!(report.created.iter().any(|(_, n, _)| n == "desired-app"));
 
         // Second diff against the panel is empty for the desired resource.
-        let existing = oxploy_jobs::automation_config::export_all(&db, Some("org-sync")).await.unwrap();
+        let existing =
+            oxploy_jobs::automation_config::export_all(&db, Some("org-sync")).await.unwrap();
         let diff = oxploy_domain::automation::compute_diff(&doc.resources, &existing, false);
-        assert!(diff.creates.is_empty() && diff.updates.is_empty(), "second diff not empty: {diff:?}");
+        assert!(
+            diff.creates.is_empty() && diff.updates.is_empty(),
+            "second diff not empty: {diff:?}"
+        );
         assert!(diff.deletes.is_empty(), "deletes off by default");
         // The survivor is still there.
-        let survivor_row = oxploy_infra::db::services::core::find_application_by_id(&db, &survivor.application_id)
-            .await
-            .unwrap();
-        assert!(survivor_row.is_some(), "a resource not in the file survives while deletes are off");
+        let survivor_row =
+            oxploy_infra::db::services::core::find_application_by_id(&db, &survivor.application_id)
+                .await
+                .unwrap();
+        assert!(
+            survivor_row.is_some(),
+            "a resource not in the file survives while deletes are off"
+        );
     }
 }

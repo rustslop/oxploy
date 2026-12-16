@@ -26,15 +26,12 @@ use oxploy_domain::service_dependency::ServiceRef;
 use oxploy_domain::transfer::TransferResourceKind;
 use oxploy_infra::db::entities::enums::{JobKind, JobStatus};
 use oxploy_infra::db::entities::{
-    application, automation_action, automation_procedure, automation_repo, automation_run,
-    compose,
+    application, automation_action, automation_procedure, automation_repo, automation_run, compose,
 };
 use oxploy_infra::db::services::core::generate_id;
 use oxploy_infra::process::ProcessExecutor;
 use oxploy_infra::server::ServerContext;
-use sea_orm::{
-    ActiveModelTrait, DatabaseConnection, EntityTrait, Set,
-};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use tracing::{instrument, warn};
@@ -182,7 +179,9 @@ async fn set_run_status(
     error: Option<&str>,
     stage_results: Option<serde_json::Value>,
 ) {
-    let Some(model) = automation_run::Entity::find_by_id(run_id.to_owned()).one(db).await.ok().flatten() else {
+    let Some(model) =
+        automation_run::Entity::find_by_id(run_id.to_owned()).one(db).await.ok().flatten()
+    else {
         return;
     };
     let mut active: automation_run::ActiveModel = model.into();
@@ -236,7 +235,8 @@ pub async fn enqueue_procedure(
     data_dir: &str,
     api_url: Option<&str>,
 ) -> JobResult<(String, String)> {
-    let run_id = new_run(db, "procedure", Some(procedure_id), None, None, None, actor_user_id).await?;
+    let run_id =
+        new_run(db, "procedure", Some(procedure_id), None, None, None, actor_user_id).await?;
     let payload = ProcedureJob {
         run_id: run_id.clone(),
         procedure_id: Some(procedure_id.to_owned()),
@@ -326,8 +326,11 @@ pub async fn enqueue_repo(
     data_dir: &str,
 ) -> JobResult<(String, String)> {
     let run_id = new_run(db, "repo", None, None, Some(repo_id), None, actor_user_id).await?;
-    let payload =
-        RepoJob { run_id: run_id.clone(), repo_id: repo_id.to_owned(), data_dir: data_dir.to_owned() };
+    let payload = RepoJob {
+        run_id: run_id.clone(),
+        repo_id: repo_id.to_owned(),
+        data_dir: data_dir.to_owned(),
+    };
     let job = crate::queue::enqueue(
         db,
         NewJob::new(JobKind::AutomationRepo, &payload, None, actor_of(actor_user_id, false))
@@ -361,8 +364,14 @@ pub async fn preview_batch(
         "application" => {
             let mut out = Vec::new();
             for app in application::Entity::find().all(db).await? {
-                if name_pattern_matches(pattern, &app.name) || name_pattern_matches(pattern, &app.app_name) {
-                    out.push(BatchMatch { id: app.application_id, name: app.name, app_name: app.app_name });
+                if name_pattern_matches(pattern, &app.name)
+                    || name_pattern_matches(pattern, &app.app_name)
+                {
+                    out.push(BatchMatch {
+                        id: app.application_id,
+                        name: app.name,
+                        app_name: app.app_name,
+                    });
                 }
             }
             Ok(out)
@@ -370,13 +379,17 @@ pub async fn preview_batch(
         "compose" => {
             let mut out = Vec::new();
             for c in compose::Entity::find().all(db).await? {
-                if name_pattern_matches(pattern, &c.name) || name_pattern_matches(pattern, &c.app_name) {
+                if name_pattern_matches(pattern, &c.name)
+                    || name_pattern_matches(pattern, &c.app_name)
+                {
                     out.push(BatchMatch { id: c.compose_id, name: c.name, app_name: c.app_name });
                 }
             }
             Ok(out)
         }
-        _ => Err(JobError::Other(format!("unknown batch kind '{kind}' (expected application or compose)"))),
+        _ => Err(JobError::Other(format!(
+            "unknown batch kind '{kind}' (expected application or compose)"
+        ))),
     }
 }
 
@@ -415,7 +428,8 @@ pub async fn cancel_run(db: &DatabaseConnection, run_id: &str) -> JobResult<bool
         collect(results, &mut job_ids);
     }
     if job_ids.is_empty() {
-        set_run_status(db, run_id, "cancelled", None, Some("cancelled before it started"), None).await;
+        set_run_status(db, run_id, "cancelled", None, Some("cancelled before it started"), None)
+            .await;
         return Ok(true);
     }
     let mut models = Vec::new();
@@ -439,7 +453,9 @@ async fn wait_child_job(
 ) -> JobResult<JobStatus> {
     loop {
         cancel.check()?;
-        let Some(job) = crate::queue::find_job(db, job_id).await.map_err(|e| JobError::Other(e.to_string()))? else {
+        let Some(job) =
+            crate::queue::find_job(db, job_id).await.map_err(|e| JobError::Other(e.to_string()))?
+        else {
             return Err(JobError::Other(format!("child job {job_id} vanished")));
         };
         match job.status {
@@ -475,43 +491,50 @@ async fn run_step(
     match step.kind.as_str() {
         "deploy_application" | "deploy_compose" => {
             let is_app = step.kind == "deploy_application";
-            let targets: Vec<(TransferResourceKind, String, String)> =
-                if let Some(id) = step.application_id.as_deref().filter(|s| !s.is_empty()) {
-                    vec![(TransferResourceKind::Application, id.to_owned(), id.to_owned())]
-                } else if let Some(id) = step.compose_id.as_deref().filter(|s| !s.is_empty()) {
-                    vec![(TransferResourceKind::Compose, id.to_owned(), id.to_owned())]
-                } else if let Some(pattern) = step.name_pattern.as_deref() {
-                    // Patterns expand here, at run time, so the batch
-                    // acts on what matches when it runs.
-                    match preview_batch(&db, if is_app { "application" } else { "compose" }, pattern)
-                        .await
-                    {
-                        Ok(matches) => matches
-                            .into_iter()
-                            .map(|m| {
-                                (
-                                    if is_app {
-                                        TransferResourceKind::Application
-                                    } else {
-                                        TransferResourceKind::Compose
-                                    },
-                                    m.id,
-                                    m.app_name,
-                                )
-                            })
-                            .collect(),
-                        Err(e) => return fail(e.to_string(), None),
-                    }
-                } else {
-                    return fail("no target".into(), None);
-                };
+            let targets: Vec<(TransferResourceKind, String, String)> = if let Some(id) =
+                step.application_id.as_deref().filter(|s| !s.is_empty())
+            {
+                vec![(TransferResourceKind::Application, id.to_owned(), id.to_owned())]
+            } else if let Some(id) = step.compose_id.as_deref().filter(|s| !s.is_empty()) {
+                vec![(TransferResourceKind::Compose, id.to_owned(), id.to_owned())]
+            } else if let Some(pattern) = step.name_pattern.as_deref() {
+                // Patterns expand here, at run time, so the batch
+                // acts on what matches when it runs.
+                match preview_batch(&db, if is_app { "application" } else { "compose" }, pattern)
+                    .await
+                {
+                    Ok(matches) => matches
+                        .into_iter()
+                        .map(|m| {
+                            (
+                                if is_app {
+                                    TransferResourceKind::Application
+                                } else {
+                                    TransferResourceKind::Compose
+                                },
+                                m.id,
+                                m.app_name,
+                            )
+                        })
+                        .collect(),
+                    Err(e) => return fail(e.to_string(), None),
+                }
+            } else {
+                return fail("no target".into(), None);
+            };
             let actor = actor_of(actor_user_id.as_deref(), false);
             let mut job_ids = Vec::new();
             let mut outputs = Vec::new();
             for (kind, id, display) in targets {
                 let service = ServiceRef::new(kind, id);
-                match crate::dependencies::queue_dependent(&db, &data_dir, &service, &[], actor.clone())
-                    .await
+                match crate::dependencies::queue_dependent(
+                    &db,
+                    &data_dir,
+                    &service,
+                    &[],
+                    actor.clone(),
+                )
+                .await
                 {
                     Ok((_deployment_id, job_id)) => {
                         job_ids.push(job_id.clone());
@@ -571,9 +594,13 @@ async fn run_step(
             }
         }
         "deploy_database" => {
-            let (Some(engine_slug), Some(id)) = (step.database_type.as_deref(), step.database_id.as_deref())
+            let (Some(engine_slug), Some(id)) =
+                (step.database_type.as_deref(), step.database_id.as_deref())
             else {
-                return fail("a deploy_database step needs database_type and database_id".into(), None);
+                return fail(
+                    "a deploy_database step needs database_type and database_id".into(),
+                    None,
+                );
             };
             let Some(engine) = oxploy_infra::databases::Engine::parse(engine_slug) else {
                 return fail(format!("unknown database engine '{engine_slug}'"), None);
@@ -593,8 +620,14 @@ async fn run_step(
                 oxploy_infra::databases::Engine::Postgis => TransferResourceKind::Postgis,
                 oxploy_infra::databases::Engine::Timescaledb => TransferResourceKind::Timescaledb,
                 oxploy_infra::databases::Engine::Rustfs => TransferResourceKind::Rustfs,
-                oxploy_infra::databases::Engine::Cassandra | oxploy_infra::databases::Engine::Scylladb => {
-                    return fail(format!("deploy steps do not queue {engine_slug} through the dependency cascade yet"), None);
+                oxploy_infra::databases::Engine::Cassandra
+                | oxploy_infra::databases::Engine::Scylladb => {
+                    return fail(
+                        format!(
+                            "deploy steps do not queue {engine_slug} through the dependency cascade yet"
+                        ),
+                        None,
+                    );
                 }
             };
             let actor = actor_of(actor_user_id.as_deref(), false);
@@ -638,12 +671,28 @@ async fn run_step(
             };
             match automation_action::Entity::find_by_id(action_id.to_owned()).one(&db).await {
                 Ok(Some(action)) => {
-                    match run_scripted_action(&db, &action, None, &data_dir, api_url.as_deref(), cancel).await {
+                    match run_scripted_action(
+                        &db,
+                        &action,
+                        None,
+                        &data_dir,
+                        api_url.as_deref(),
+                        cancel,
+                    )
+                    .await
+                    {
                         Ok(outcome) => {
                             let ok = outcome.exit_code == Some(0) && outcome.error.is_none();
                             StepOutcome {
                                 label,
-                                status: if ok { "done" } else if cancel.is_stopped() { "cancelled" } else { "failed" }.into(),
+                                status: if ok {
+                                    "done"
+                                } else if cancel.is_stopped() {
+                                    "cancelled"
+                                } else {
+                                    "failed"
+                                }
+                                .into(),
                                 job_ids: Vec::new(),
                                 run_id: Some(outcome.run_id),
                                 output: Some(outcome.output),
@@ -725,21 +774,30 @@ pub async fn run_procedure(
         steps.clone()
     } else if let (Some(kind), Some(pattern)) = (&payload.batch_kind, &payload.batch_pattern) {
         vec![vec![ProcedureStep {
-            kind: if kind == "compose" { "deploy_compose".into() } else { "deploy_application".into() },
+            kind: if kind == "compose" {
+                "deploy_compose".into()
+            } else {
+                "deploy_application".into()
+            },
             label: Some(format!("batch {kind} by pattern '{pattern}'")),
             name_pattern: Some(pattern.clone()),
             ..Default::default()
         }]]
     } else if let Some(procedure_id) = &payload.procedure_id {
-        let Some(procedure) = automation_procedure::Entity::find_by_id(procedure_id.clone()).one(db).await? else {
+        let Some(procedure) =
+            automation_procedure::Entity::find_by_id(procedure_id.clone()).one(db).await?
+        else {
             set_run_status(db, &run_id, "failed", None, Some("procedure not found"), None).await;
-            return Err(JobError::NotFound { resource_type: "procedure".into(), id: procedure_id.clone() });
+            return Err(JobError::NotFound {
+                resource_type: "procedure".into(),
+                id: procedure_id.clone(),
+            });
         };
-        serde_json::from_value(procedure.stages.clone()).map_err(|e| {
-            JobError::Other(format!("the procedure's stages are not readable: {e}"))
-        })?
+        serde_json::from_value(procedure.stages.clone())
+            .map_err(|e| JobError::Other(format!("the procedure's stages are not readable: {e}")))?
     } else {
-        set_run_status(db, &run_id, "failed", None, Some("no procedure or batch named"), None).await;
+        set_run_status(db, &run_id, "failed", None, Some("no procedure or batch named"), None)
+            .await;
         return Err(JobError::Other("the job names no procedure".into()));
     };
 
@@ -933,33 +991,35 @@ async fn mint_scoped_token(
     let now_naive = chrono::Utc::now().naive_utc();
     let ttl = i64::from(timeout_secs.max(30)) + 120;
     let expires_at = now_naive + chrono::Duration::try_seconds(ttl).unwrap_or_default();
-    oxploy_infra::db::entities::api_key::Entity::insert(oxploy_infra::db::entities::api_key::ActiveModel {
-        id: Set(id.clone()),
-        name: Set(Some(format!("automation-run-{run_id}"))),
-        start: Set(Some(prefix.clone())),
-        prefix: Set(Some(prefix)),
-        key: Set(key_hash),
-        config_id: Set("default".to_owned()),
-        reference_id: Set(action.owner_user_id.clone()),
-        refill_interval: Set(None),
-        refill_amount: Set(None),
-        last_refill_at: Set(None),
-        enabled: Set(Some(true)),
-        rate_limit_enabled: Set(Some(false)),
-        rate_limit_time_window: Set(None),
-        rate_limit_max: Set(None),
-        request_count: Set(Some(0)),
-        remaining: Set(None),
-        last_request: Set(None),
-        expires_at: Set(Some(expires_at)),
-        created_at: Set(now_naive),
-        updated_at: Set(now_naive),
-        permissions: Set(None),
-        metadata: Set(None),
-        scopes: Set(Some(serde_json::json!(["read", "write", "deploy"]))),
-        legacy_root_warning: Set(false),
-        expiration_warning_sent_at: Set(None),
-    })
+    oxploy_infra::db::entities::api_key::Entity::insert(
+        oxploy_infra::db::entities::api_key::ActiveModel {
+            id: Set(id.clone()),
+            name: Set(Some(format!("automation-run-{run_id}"))),
+            start: Set(Some(prefix.clone())),
+            prefix: Set(Some(prefix)),
+            key: Set(key_hash),
+            config_id: Set("default".to_owned()),
+            reference_id: Set(action.owner_user_id.clone()),
+            refill_interval: Set(None),
+            refill_amount: Set(None),
+            last_refill_at: Set(None),
+            enabled: Set(Some(true)),
+            rate_limit_enabled: Set(Some(false)),
+            rate_limit_time_window: Set(None),
+            rate_limit_max: Set(None),
+            request_count: Set(Some(0)),
+            remaining: Set(None),
+            last_request: Set(None),
+            expires_at: Set(Some(expires_at)),
+            created_at: Set(now_naive),
+            updated_at: Set(now_naive),
+            permissions: Set(None),
+            metadata: Set(None),
+            scopes: Set(Some(serde_json::json!(["read", "write", "deploy"]))),
+            legacy_root_warning: Set(false),
+            expiration_warning_sent_at: Set(None),
+        },
+    )
     .exec(db)
     .await
     .map_err(JobError::Database)?;
@@ -984,7 +1044,10 @@ pub async fn run_scripted_action(
 ) -> JobResult<ScriptOutcome> {
     let run_id = match run_id {
         Some(id) => id.to_owned(),
-        None => new_run(db, "action", None, Some(&action.id), None, None, Some(&action.owner_user_id)).await?,
+        None => {
+            new_run(db, "action", None, Some(&action.id), None, None, Some(&action.owner_user_id))
+                .await?
+        }
     };
     set_run_status(db, &run_id, "running", None, None, None).await;
 
@@ -1060,18 +1123,12 @@ async fn run_in_container(
     env.insert("OXPLOY_TOKEN".into(), token.raw.clone());
     env.insert("OXPLOY_RUN_ID".into(), String::new());
 
-    let memory = action
-        .memory_limit
-        .as_deref()
-        .and_then(parse_memory_limit)
-        .unwrap_or(256 * 1024 * 1024);
-    let nano_cpus = action
-        .cpu_limit
-        .as_deref()
-        .and_then(parse_cpu_limit)
-        .unwrap_or(1_000_000_000);
+    let memory =
+        action.memory_limit.as_deref().and_then(parse_memory_limit).unwrap_or(256 * 1024 * 1024);
+    let nano_cpus = action.cpu_limit.as_deref().and_then(parse_cpu_limit).unwrap_or(1_000_000_000);
 
-    let container_name = format!("oxploy-action-{}", &generate_id().chars().take(12).collect::<String>());
+    let container_name =
+        format!("oxploy-action-{}", &generate_id().chars().take(12).collect::<String>());
     let body = bollard::models::ContainerCreateBody {
         image: Some(image.clone()),
         env: Some(env.into_iter().map(|(k, v)| format!("{k}={v}")).collect()),
@@ -1090,10 +1147,10 @@ async fn run_in_container(
         ..Default::default()
     };
 
-    let container_id = docker
-        .create_and_start_container_body(&container_name, body)
-        .await
-        .map_err(|e| JobError::Other(format!("could not start the action container ({image}): {e}")))?;
+    let container_id =
+        docker.create_and_start_container_body(&container_name, body).await.map_err(|e| {
+            JobError::Other(format!("could not start the action container ({image}): {e}"))
+        })?;
 
     let timeout = Duration::from_secs(u64::try_from(action.timeout_secs.max(1)).unwrap_or(300));
     let deadline = std::time::Instant::now() + timeout;
@@ -1136,22 +1193,14 @@ async fn run_in_container(
             run_id: String::new(),
             output: truncate(&output),
             exit_code,
-            error: Some(format!(
-                "the script was killed at its {}s limit",
-                timeout.as_secs()
-            )),
+            error: Some(format!("the script was killed at its {}s limit", timeout.as_secs())),
         });
     }
     let error = match exit_code {
         Some(0) | None => None,
         Some(code) => Some(format!("the script exited with code {code}")),
     };
-    Ok(ScriptOutcome {
-        run_id: String::new(),
-        output: truncate(&output),
-        exit_code,
-        error,
-    })
+    Ok(ScriptOutcome { run_id: String::new(), output: truncate(&output), exit_code, error })
 }
 
 /// Run an `automation_action` job.
@@ -1161,11 +1210,24 @@ pub async fn run_action_job(
     payload: ActionJob,
     cancel: &CancelScope,
 ) -> JobResult<serde_json::Value> {
-    let Some(action) = automation_action::Entity::find_by_id(payload.action_id.clone()).one(db).await? else {
+    let Some(action) =
+        automation_action::Entity::find_by_id(payload.action_id.clone()).one(db).await?
+    else {
         set_run_status(db, &payload.run_id, "failed", None, Some("action not found"), None).await;
-        return Err(JobError::NotFound { resource_type: "automation action".into(), id: payload.action_id });
+        return Err(JobError::NotFound {
+            resource_type: "automation action".into(),
+            id: payload.action_id,
+        });
     };
-    let outcome = run_scripted_action(db, &action, Some(&payload.run_id), &payload.data_dir, payload.api_url.as_deref(), cancel).await?;
+    let outcome = run_scripted_action(
+        db,
+        &action,
+        Some(&payload.run_id),
+        &payload.data_dir,
+        payload.api_url.as_deref(),
+        cancel,
+    )
+    .await?;
     if let Some(error) = &outcome.error {
         return Err(JobError::Other(format!("{error}: {}", outcome.output)));
     }
@@ -1183,11 +1245,16 @@ pub async fn run_repo_job(
     payload: RepoJob,
     cancel: &CancelScope,
 ) -> JobResult<serde_json::Value> {
-    let Some(repo) = automation_repo::Entity::find_by_id(payload.repo_id.clone()).one(db).await? else {
+    let Some(repo) = automation_repo::Entity::find_by_id(payload.repo_id.clone()).one(db).await?
+    else {
         set_run_status(db, &payload.run_id, "failed", None, Some("repo not found"), None).await;
-        return Err(JobError::NotFound { resource_type: "automation repo".into(), id: payload.repo_id });
+        return Err(JobError::NotFound {
+            resource_type: "automation repo".into(),
+            id: payload.repo_id,
+        });
     };
-    let outcome = run_repo_resource(db, &repo, Some(&payload.run_id), &payload.data_dir, cancel).await?;
+    let outcome =
+        run_repo_resource(db, &repo, Some(&payload.run_id), &payload.data_dir, cancel).await?;
     if let Some(error) = &outcome.error {
         return Err(JobError::Other(format!("{error}: {}", outcome.output)));
     }
@@ -1239,13 +1306,13 @@ async fn run_repo_inner(
     cancel: &CancelScope,
 ) -> JobResult<ScriptOutcome> {
     cancel.check()?;
-    let ctx = ServerContext::resolve(db, repo.server_id.as_deref()).await.map_err(JobError::Infra)?;
+    let ctx =
+        ServerContext::resolve(db, repo.server_id.as_deref()).await.map_err(JobError::Infra)?;
     let executor = ctx.executor();
-    let path = repo
-        .repo_path
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .map_or_else(|| format!("{}/repos/{}", data_dir.trim_end_matches('/'), repo.id), str::to_owned);
+    let path = repo.repo_path.as_deref().filter(|s| !s.trim().is_empty()).map_or_else(
+        || format!("{}/repos/{}", data_dir.trim_end_matches('/'), repo.id),
+        str::to_owned,
+    );
 
     let exec = |command: String| {
         let executor = executor.clone();
@@ -1347,7 +1414,9 @@ async fn exec_with_cancel<Fut>(
     what: &str,
 ) -> JobResult<oxploy_infra::process::ProcessOutput>
 where
-    Fut: std::future::Future<Output = Result<oxploy_infra::process::ProcessOutput, oxploy_infra::error::InfraError>>,
+    Fut: std::future::Future<
+            Output = Result<oxploy_infra::process::ProcessOutput, oxploy_infra::error::InfraError>,
+        >,
 {
     tokio::select! {
         result = work => result.map_err(JobError::Infra),

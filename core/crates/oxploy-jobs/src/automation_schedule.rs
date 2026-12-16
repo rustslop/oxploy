@@ -56,7 +56,8 @@ fn timezone_of(schedule: &automation_schedule::Model) -> chrono_tz::Tz {
 }
 
 fn to_offset(dt: DateTime<Utc>) -> OffsetDateTime {
-    OffsetDateTime::from_unix_timestamp(dt.timestamp()).unwrap_or_else(|_| OffsetDateTime::now_utc())
+    OffsetDateTime::from_unix_timestamp(dt.timestamp())
+        .unwrap_or_else(|_| OffsetDateTime::now_utc())
     // The cron due times this module stores are whole seconds, so the
     // sub-second part `from_unix_timestamp` drops is already zero.
 }
@@ -67,16 +68,26 @@ fn from_offset(dt: OffsetDateTime) -> DateTime<Utc> {
 
 /// The next fire time of a schedule after `after`, in its timezone.
 #[must_use]
-pub fn next_run(schedule: &automation_schedule::Model, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
+pub fn next_run(
+    schedule: &automation_schedule::Model,
+    after: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
     crate::timezone::next_run_in_timezone(&schedule.cron_expression, timezone_of(schedule), after)
         .map(|dt| dt.with_timezone(&Utc))
 }
 
 /// The last fire time of a schedule at or before `before`, in its timezone.
 #[must_use]
-pub fn last_due(schedule: &automation_schedule::Model, before: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    crate::timezone::previous_run_in_timezone(&schedule.cron_expression, timezone_of(schedule), before)
-        .map(|dt| dt.with_timezone(&Utc))
+pub fn last_due(
+    schedule: &automation_schedule::Model,
+    before: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    crate::timezone::previous_run_in_timezone(
+        &schedule.cron_expression,
+        timezone_of(schedule),
+        before,
+    )
+    .map(|dt| dt.with_timezone(&Utc))
 }
 
 /// Whether `schedule` is due at `now` and not yet accounted for:
@@ -106,14 +117,14 @@ pub async fn enqueue_target(
     let actor = schedule.created_by_user_id.as_deref();
     let (_run_id, job_id) = match schedule.target_type.as_str() {
         "procedure" => {
-            crate::automation::enqueue_procedure(db, &schedule.target_id, actor, data_dir, None).await?
+            crate::automation::enqueue_procedure(db, &schedule.target_id, actor, data_dir, None)
+                .await?
         }
         "action" => {
-            crate::automation::enqueue_action(db, &schedule.target_id, actor, data_dir, None).await?
+            crate::automation::enqueue_action(db, &schedule.target_id, actor, data_dir, None)
+                .await?
         }
-        "repo" => {
-            crate::automation::enqueue_repo(db, &schedule.target_id, actor, data_dir).await?
-        }
+        "repo" => crate::automation::enqueue_repo(db, &schedule.target_id, actor, data_dir).await?,
         other => {
             return Err(JobError::Other(format!(
                 "an automation schedule cannot target '{other}' (expected procedure, action or repo)"
@@ -180,10 +191,7 @@ pub async fn tick(
 /// of and marked accounted, never replayed. Returns the ids of the
 /// schedules that missed a run in the last 24 hours.
 #[instrument(skip(db))]
-pub async fn catch_up(
-    db: &DatabaseConnection,
-    now: DateTime<Utc>,
-) -> JobResult<Vec<String>> {
+pub async fn catch_up(db: &DatabaseConnection, now: DateTime<Utc>) -> JobResult<Vec<String>> {
     let whole = now.trunc_subsecs(0);
     let rows = automation_schedule::Entity::find()
         .filter(automation_schedule::Column::Enabled.eq(true))
@@ -240,8 +248,8 @@ mod tests {
             ("0 2 * * 1", "0 2 * * 1"),
         ];
         for (input, cron) in cases {
-            let parsed = parse_schedule(input)
-                .unwrap_or_else(|e| panic!("{input} should parse: {e}"));
+            let parsed =
+                parse_schedule(input).unwrap_or_else(|e| panic!("{input} should parse: {e}"));
             assert_eq!(parsed.cron, *cron, "input {input}");
         }
         assert!(parse_schedule("every day at lunchtime").is_err());
@@ -270,7 +278,8 @@ mod tests {
     /// due instant, not before, and not twice for the same run.
     #[test]
     fn schedule_due_at_controlled_instant() {
-        let at = |h: u32, m: u32, s: u32| Utc.with_ymd_and_hms(2026, 12, 16, h, m, s).expect("instant");
+        let at =
+            |h: u32, m: u32, s: u32| Utc.with_ymd_and_hms(2026, 12, 16, h, m, s).expect("instant");
         let schedule = schedule_at("0 3 * * *", None);
         assert!(!is_due(&schedule, at(2, 59, 0)), "03:00 daily is not due at 02:59");
         assert!(is_due(&schedule, at(3, 0, 0)), "due at 03:00");
@@ -346,9 +355,8 @@ mod tests {
         let again = tick(&db, "/tmp", due).await.expect("tick again");
         assert!(again.is_empty(), "the same run does not fire twice");
 
-        let jobs = crate::queue::list_jobs(&db, &crate::queue::JobFilter::default())
-            .await
-            .expect("jobs");
+        let jobs =
+            crate::queue::list_jobs(&db, &crate::queue::JobFilter::default()).await.expect("jobs");
         assert_eq!(jobs.len(), 1, "one procedure job was queued");
     }
 }

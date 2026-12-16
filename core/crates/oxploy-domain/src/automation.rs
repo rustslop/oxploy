@@ -329,10 +329,7 @@ pub fn changed_fields(
         .collect()
 }
 
-fn env_matches(
-    desired: Option<&serde_json::Value>,
-    current: Option<&serde_json::Value>,
-) -> bool {
+fn env_matches(desired: Option<&serde_json::Value>, current: Option<&serde_json::Value>) -> bool {
     match (desired.and_then(serde_json::Value::as_str), current.and_then(serde_json::Value::as_str))
     {
         (Some(d), Some(c)) => redact_env_text(d) == redact_env_text(c),
@@ -351,9 +348,9 @@ pub fn dependency_rank(resource_type: &str) -> usize {
         "environment" => 2,
         "server" | "registry" | "destination" | "ssh_key" | "custom_role" | "tag" => 3,
         "application" | "compose" => 4,
-        "postgres" | "mysql" | "mariadb" | "mongo" | "redis" | "libsql" | "keydb"
-        | "dragonfly" | "clickhouse" | "sqlite" | "valkey" | "postgis" | "timescaledb"
-        | "rustfs" | "cassandra" | "scylla" => 4,
+        "postgres" | "mysql" | "mariadb" | "mongo" | "redis" | "libsql" | "keydb" | "dragonfly"
+        | "clickhouse" | "sqlite" | "valkey" | "postgis" | "timescaledb" | "rustfs"
+        | "cassandra" | "scylla" => 4,
         "domain" | "backup" | "schedule" => 5,
         _ => 6,
     }
@@ -432,11 +429,7 @@ impl ProcedureStep {
             ));
         }
         let need = |present: bool, what: &str| {
-            if present {
-                Ok(())
-            } else {
-                Err(format!("a {} step needs {what}", self.kind))
-            }
+            if present { Ok(()) } else { Err(format!("a {} step needs {what}", self.kind)) }
         };
         match self.kind.as_str() {
             "deploy_application" => need(
@@ -454,18 +447,15 @@ impl ProcedureStep {
                     && self.database_id.as_deref().is_some_and(|s| !s.trim().is_empty()),
                 "database_type and database_id",
             ),
-            "run_action" => need(
-                self.action_id.as_deref().is_some_and(|s| !s.trim().is_empty()),
-                "action_id",
-            ),
-            "run_repo" => need(
-                self.repo_id.as_deref().is_some_and(|s| !s.trim().is_empty()),
-                "repo_id",
-            ),
-            "command" => need(
-                self.command.as_deref().is_some_and(|s| !s.trim().is_empty()),
-                "command",
-            ),
+            "run_action" => {
+                need(self.action_id.as_deref().is_some_and(|s| !s.trim().is_empty()), "action_id")
+            }
+            "run_repo" => {
+                need(self.repo_id.as_deref().is_some_and(|s| !s.trim().is_empty()), "repo_id")
+            }
+            "command" => {
+                need(self.command.as_deref().is_some_and(|s| !s.trim().is_empty()), "command")
+            }
             _ => Ok(()),
         }
     }
@@ -601,19 +591,13 @@ fn parse_english(input: &str) -> Option<Result<ParsedSchedule, String>> {
         if words.len() == 3 && (words[2] == "minutes" || words[2] == "hours") {
             if let Ok(n) = words[1].parse::<u32>() {
                 if words[2] == "minutes" && (1..60).contains(&n) {
-                    let cron = if n == 1 {
-                        "* * * * *".to_owned()
-                    } else {
-                        format!("*/{n} * * * *")
-                    };
+                    let cron =
+                        if n == 1 { "* * * * *".to_owned() } else { format!("*/{n} * * * *") };
                     return ok(cron, format!("every {n} minutes"));
                 }
                 if words[2] == "hours" && (1..24).contains(&n) {
-                    let cron = if n == 1 {
-                        "0 * * * *".to_owned()
-                    } else {
-                        format!("0 */{n} * * *")
-                    };
+                    let cron =
+                        if n == 1 { "0 * * * *".to_owned() } else { format!("0 */{n} * * *") };
                     return ok(cron, format!("every {n} hours"));
                 }
                 return Some(Err(format!(
@@ -699,9 +683,7 @@ fn parse_clock(time: &str) -> Result<(u32, u32), String> {
         Some(true) if hour == 12 => 12,
         Some(true) if (1..12).contains(&hour) => hour + 12,
         Some(false) if hour == 12 => 0,
-        Some(_) if hour > 12 => {
-            return Err(format!("'{time}': the hour must be 1-12 with am/pm"))
-        }
+        Some(_) if hour > 12 => return Err(format!("'{time}': the hour must be 1-12 with am/pm")),
         _ => hour,
     };
     if hour > 23 {
@@ -789,7 +771,17 @@ mod tests {
 
     #[test]
     fn schedule_english_rejects_bad_input() {
-        for input in ["", "  ", "not a schedule", "every day at 25:00", "61 * * * *", "* * * *", "every 90 minutes", "every month on day 31 at 02:00", "0 2 * * 9"] {
+        for input in [
+            "",
+            "  ",
+            "not a schedule",
+            "every day at 25:00",
+            "61 * * * *",
+            "* * * *",
+            "every 90 minutes",
+            "every month on day 31 at 02:00",
+            "0 2 * * 9",
+        ] {
             assert!(parse_schedule_expression(input).is_err(), "input {input:?} must be refused");
         }
     }
@@ -813,7 +805,10 @@ mod tests {
             serde_json::json!("PUBLIC=1\nDB_PASSWORD=hunter2\nTOKEN_XYZ=abc\nPLAIN=ok"),
         );
         redact_resource_fields("postgres", "payments", &mut fields);
-        assert_eq!(fields["database_password"], serde_json::json!("oxploy-secret://postgres/payments/database_password"));
+        assert_eq!(
+            fields["database_password"],
+            serde_json::json!("oxploy-secret://postgres/payments/database_password")
+        );
         assert_eq!(fields["name"], serde_json::json!("payments"));
         let env = fields["env"].as_str().expect("env text");
         assert!(env.contains("PUBLIC=1"), "{env}");
@@ -824,20 +819,27 @@ mod tests {
 
     #[test]
     fn sync_diff_lists_creates_updates_and_honours_delete_flag() {
-        let mk = |resource_type: &str, name: &str, fields: &[(&str, serde_json::Value)]| {
-            ResourceEntry {
+        let mk =
+            |resource_type: &str, name: &str, fields: &[(&str, serde_json::Value)]| ResourceEntry {
                 resource_type: resource_type.into(),
                 name: name.into(),
                 id: Some(format!("{name}-id")),
                 fields: fields.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect(),
-            }
-        };
+            };
         let existing = vec![
-            mk("application", "api", &[("name", serde_json::json!("API")), ("replicas", serde_json::json!(1))]),
+            mk(
+                "application",
+                "api",
+                &[("name", serde_json::json!("API")), ("replicas", serde_json::json!(1))],
+            ),
             mk("application", "old", &[("name", serde_json::json!("Old"))]),
         ];
         let desired = vec![
-            mk("application", "api", &[("name", serde_json::json!("API")), ("replicas", serde_json::json!(3))]),
+            mk(
+                "application",
+                "api",
+                &[("name", serde_json::json!("API")), ("replicas", serde_json::json!(3))],
+            ),
             mk("application", "web", &[("name", serde_json::json!("Web"))]),
         ];
         let diff = compute_diff(&desired, &existing, false);
@@ -852,7 +854,11 @@ mod tests {
         assert_eq!(diff.deletes[0].name, "old");
 
         let after = vec![
-            mk("application", "api", &[("name", serde_json::json!("API")), ("replicas", serde_json::json!(3))]),
+            mk(
+                "application",
+                "api",
+                &[("name", serde_json::json!("API")), ("replicas", serde_json::json!(3))],
+            ),
             mk("application", "web", &[("name", serde_json::json!("Web"))]),
             mk("application", "old", &[("name", serde_json::json!("Old"))]),
         ];

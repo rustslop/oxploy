@@ -62,9 +62,9 @@ pub async fn load_desired(
             automation_config::parse_document(text).map_err(config_err)
         }
         "git" => load_git_document(db, sync, data_dir).await,
-        other => Err(JobError::Other(format!(
-            "unknown sync source '{other}' (expected git or ui)"
-        ))),
+        other => {
+            Err(JobError::Other(format!("unknown sync source '{other}' (expected git or ui)")))
+        }
     }
 }
 
@@ -84,7 +84,8 @@ async fn checkout(
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| JobError::Other("a git sync needs git_url".into()))?
         .to_owned();
-    let ctx = ServerContext::resolve(db, sync.server_id.as_deref()).await.map_err(JobError::Infra)?;
+    let ctx =
+        ServerContext::resolve(db, sync.server_id.as_deref()).await.map_err(JobError::Infra)?;
     let dir = sync_clone_dir(sync, data_dir);
     let executor = ctx.executor();
     let probe = format!("if [ -d {}/.git ]; then echo present; fi", shell_quote(&dir));
@@ -142,11 +143,7 @@ async fn load_git_document(
     data_dir: &str,
 ) -> JobResult<ResourceDocument> {
     let (ctx, dir) = checkout(db, sync, data_dir).await?;
-    let rel = sync
-        .repo_path
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("oxploy.toml");
+    let rel = sync.repo_path.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("oxploy.toml");
     let full = format!("{}/{rel}", dir.trim_end_matches('/'));
     let executor = ctx.executor().clone();
     // A directory of TOML files or one file: ask the server which.
@@ -166,7 +163,8 @@ async fn load_git_document(
             let out = executor.exec(&list).await.map_err(JobError::Infra)?;
             let mut merged = ResourceDocument::new(Vec::new());
             for file in out.stdout.lines().filter(|l| !l.trim().is_empty()) {
-                let bytes = ctx.files().read(Path::new(file.trim())).await.map_err(JobError::Infra)?;
+                let bytes =
+                    ctx.files().read(Path::new(file.trim())).await.map_err(JobError::Infra)?;
                 let doc = automation_config::parse_document(&String::from_utf8_lossy(&bytes))
                     .map_err(config_err)?;
                 merged.resources.extend(doc.resources);
@@ -186,8 +184,9 @@ async fn existing_entries(
     db: &DatabaseConnection,
     sync: &resource_sync::Model,
 ) -> JobResult<Vec<oxploy_domain::automation::ResourceEntry>> {
-    let mut entries =
-        automation_config::export_all(db, sync.organization_id.as_deref()).await.map_err(config_err)?;
+    let mut entries = automation_config::export_all(db, sync.organization_id.as_deref())
+        .await
+        .map_err(config_err)?;
     entries.retain(|e| e.resource_type != "organization");
     Ok(entries)
 }
@@ -203,9 +202,8 @@ pub async fn compute_preview(
     let existing = existing_entries(db, sync).await?;
     let diff = compute_diff(&desired.resources, &existing, sync.delete_enabled);
     let mut active: resource_sync::ActiveModel = sync.clone().into();
-    active.pending_diff = Set(Some(
-        serde_json::to_value(&diff).map_err(|e| JobError::Other(e.to_string()))?,
-    ));
+    active.pending_diff =
+        Set(Some(serde_json::to_value(&diff).map_err(|e| JobError::Other(e.to_string()))?));
     active.updated_at = Set(now());
     active.update(db).await.map_err(JobError::Database)?;
     Ok(diff)
@@ -233,18 +231,16 @@ pub async fn apply_sync(
             };
             match automation_config::delete_resource(db, &delete.resource_type, id).await {
                 Ok(()) => {}
-                Err(e) => report.errors.push(format!(
-                    "delete {}/{}: {e}",
-                    delete.resource_type, delete.name
-                )),
+                Err(e) => report
+                    .errors
+                    .push(format!("delete {}/{}: {e}", delete.resource_type, delete.name)),
             }
         }
     }
 
     let mut active: resource_sync::ActiveModel = sync.clone().into();
-    active.pending_diff = Set(Some(
-        serde_json::to_value(&diff).map_err(|e| JobError::Other(e.to_string()))?,
-    ));
+    active.pending_diff =
+        Set(Some(serde_json::to_value(&diff).map_err(|e| JobError::Other(e.to_string()))?));
     active.last_applied_at = Set(Some(now()));
     active.updated_at = Set(now());
     if let Err(e) = active.update(db).await {
@@ -278,11 +274,7 @@ pub async fn commit_back(
     }
 
     let (ctx, dir) = checkout(db, sync, data_dir).await?;
-    let rel = sync
-        .repo_path
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("oxploy.toml");
+    let rel = sync.repo_path.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("oxploy.toml");
     let rel_path = if rel.ends_with(".toml") {
         rel.to_owned()
     } else {
@@ -292,10 +284,7 @@ pub async fn commit_back(
     let executor = ctx.executor().clone();
     let mkdir = format!("mkdir -p {}", shell_quote(&parent_dir(&full)));
     executor.exec(&mkdir).await.map_err(JobError::Infra)?;
-    ctx.files()
-        .write(Path::new(&full), text.as_bytes())
-        .await
-        .map_err(JobError::Infra)?;
+    ctx.files().write(Path::new(&full), text.as_bytes()).await.map_err(JobError::Infra)?;
 
     let commit = format!(
         "git -C {} add {} && git -C {} commit -m {}",
@@ -305,7 +294,8 @@ pub async fn commit_back(
         shell_quote("oxploy: sync resources from the panel")
     );
     let out = executor.exec(&commit).await.map_err(JobError::Infra)?;
-    if out.exit_code != 0 && !format!("{}{}", out.stdout, out.stderr).contains("nothing to commit") {
+    if out.exit_code != 0 && !format!("{}{}", out.stdout, out.stderr).contains("nothing to commit")
+    {
         return Err(JobError::Other(format!(
             "committing the sync export failed (exit {}): {}{}",
             out.exit_code, out.stdout, out.stderr
@@ -313,11 +303,7 @@ pub async fn commit_back(
     }
     if out.exit_code == 0 {
         let push_target = sync.branch.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("HEAD");
-        let push = format!(
-            "git -C {} push origin {}",
-            shell_quote(&dir),
-            shell_quote(push_target)
-        );
+        let push = format!("git -C {} push origin {}", shell_quote(&dir), shell_quote(push_target));
         let pushed = executor.exec(&push).await.map_err(JobError::Infra)?;
         if pushed.exit_code != 0 {
             return Err(JobError::Other(format!(
@@ -338,7 +324,8 @@ pub async fn run_sync_job(
     payload: SyncJob,
     actor_user_id: Option<&str>,
 ) -> JobResult<serde_json::Value> {
-    let Some(sync) = resource_sync::Entity::find_by_id(payload.sync_id.clone()).one(db).await? else {
+    let Some(sync) = resource_sync::Entity::find_by_id(payload.sync_id.clone()).one(db).await?
+    else {
         return Err(JobError::NotFound {
             resource_type: "resource sync".into(),
             id: payload.sync_id,

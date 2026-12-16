@@ -220,18 +220,19 @@ impl AgentHub {
                         let _ = tx.try_send(DockerEvent::Data(bytes));
                     }
                     (Some(_), Err(e)) => {
-                        warn!(server_id, session, error = %e, "undecodable Docker bytes from an agent")
+                        warn!(server_id, session, error = %e, "undecodable Docker bytes from an agent");
                     }
                     (None, _) => {
                         warn!(
                             server_id,
                             session, "Docker bytes for a session this panel did not open"
-                        )
+                        );
                     }
                 }
             }
             AgentFrame::DockerClose { session } => {
-                if let Some((_, tx)) = lock(&self.docker_sessions).remove(session) {
+                let removed = lock(&self.docker_sessions).remove(session);
+                if let Some((_, tx)) = removed {
                     let _ = tx.try_send(DockerEvent::Closed);
                 }
             }
@@ -247,7 +248,7 @@ impl AgentHub {
                         warn!(
                             server_id,
                             id, "an agent answered a request this panel is not waiting for"
-                        )
+                        );
                     }
                 }
             }
@@ -568,10 +569,10 @@ impl AgentSide {
                     Ok(bytes) => {
                         let target = PathBuf::from(&path);
                         let written = async {
-                            if let Some(parent) = target.parent() {
-                                if !parent.as_os_str().is_empty() {
-                                    tokio::fs::create_dir_all(parent).await?;
-                                }
+                            if let Some(parent) = target.parent()
+                                && !parent.as_os_str().is_empty()
+                            {
+                                tokio::fs::create_dir_all(parent).await?;
                             }
                             tokio::fs::write(&target, bytes).await
                         }

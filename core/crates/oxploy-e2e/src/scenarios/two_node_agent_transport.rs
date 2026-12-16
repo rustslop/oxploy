@@ -36,9 +36,8 @@ async fn play_agent(ws_url: String, token: String, stop_after: usize) -> Result<
     let mut answered = 0usize;
     while answered < stop_after {
         let next = tokio::time::timeout(Duration::from_secs(20), socket.next()).await;
-        let message = match next {
-            Ok(Some(Ok(message))) => message,
-            _ => return Err(format!("the panel sent nothing more after {answered} execs")),
+        let Ok(Some(Ok(message))) = next else {
+            return Err(format!("the panel sent nothing more after {answered} execs"));
         };
         let text = match &message {
             tokio_tungstenite::tungstenite::Message::Text(text) => text.to_string(),

@@ -134,7 +134,7 @@ pub async fn replay_lag_bytes(ctx: &ServerContext, container: &str) -> Result<u6
         "SELECT COALESCE(pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn())::bigint, 0)",
     )
     .await?;
-    Ok(answer.parse::<i64>().map_or(u64::MAX, |n| n.max(0) as u64))
+    Ok(answer.parse::<i64>().map_or(u64::MAX, |n| u64::try_from(n.max(0)).unwrap_or(0)))
 }
 
 /// Create or refresh the replication role on a primary.

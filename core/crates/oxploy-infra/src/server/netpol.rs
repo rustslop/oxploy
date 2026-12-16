@@ -24,10 +24,10 @@ fn addr_expr(address: &str) -> String {
     if address.contains('/') { address.trim().to_owned() } else { format!("{}/32", address.trim()) }
 }
 
-/// Render the nft script for one service port from its rules: source rules
-/// land in the input chain, destination rules in the output chain, and
-/// where the service has any policy at all the port ends default-deny
-/// (matching the evaluator in oxploy-domain).
+/// Render the nft script for one service port from its rules.
+///
+/// Source rules land in the input chain, destination rules in the output
+/// chain, and the port ends default-deny where a policy exists.
 #[must_use]
 pub fn render_nft(rules: &[NetpolRule], service_port: u16) -> String {
     let mut input: Vec<String> = Vec::new();

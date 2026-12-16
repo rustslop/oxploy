@@ -303,13 +303,29 @@ pub async fn delete_policy(
     Ok(Json(serde_json::json!({ "deleted": true, "id": id })))
 }
 
+/// One flow to decide (the API shape of a netpol flow).
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TestFlow {
+    /// Service the flow is headed to.
+    pub service: String,
+    /// Protocol of the flow.
+    pub protocol: String,
+    /// Destination port of the flow.
+    pub port: u16,
+    /// Source address of the flow.
+    pub source: String,
+    /// Destination address of the flow.
+    pub destination: String,
+}
+
 /// Request body of POST /network-policies/test.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::ToSchema)]
 pub struct TestPolicyRequest {
     /// One flow to decide.
-    pub flow: NetpolFlow,
+    pub flow: TestFlow,
 }
 
 /// POST /network-policies/test: explain the decision for one flow against
@@ -330,8 +346,15 @@ pub async fn test_policy(
     Json(body): Json<TestPolicyRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
-    let rules = enabled_rules(&state, &body.flow.service).await?;
-    let decision = evaluate_netpol(&rules, &body.flow);
+    let flow = NetpolFlow {
+        service: body.flow.service.clone(),
+        protocol: body.flow.protocol.clone(),
+        port: body.flow.port,
+        source: body.flow.source.clone(),
+        destination: body.flow.destination.clone(),
+    };
+    let rules = enabled_rules(&state, &flow.service).await?;
+    let decision = evaluate_netpol(&rules, &flow);
     Ok(Json(serde_json::json!({
         "allowed": decision.allowed,
         "matched_rule_id": decision.matched_rule_id,
@@ -827,9 +850,10 @@ pub async fn proxy_root(
     Path(id): Path<String>,
     request: axum::extract::Request,
 ) -> Result<Response, ApiError> {
-    let (parts, body) = request.into_parts();
-    let body = Bytes::from_request(body, &state).await.unwrap_or_default();
-    proxy_inner(&state, &id, parts.method, "/", &parts.headers, body).await
+    let method = request.method().clone();
+    let headers = request.headers().clone();
+    let body = Bytes::from_request(request, &state).await.unwrap_or_default();
+    proxy_inner(&state, &id, method, "/", &headers, body).await
 }
 
 /// Any method on /activator/{id}/{*path}: the activator proxy.
@@ -847,9 +871,10 @@ pub async fn proxy_path(
     Path((id, path)): Path<(String, String)>,
     request: axum::extract::Request,
 ) -> Result<Response, ApiError> {
-    let (parts, body) = request.into_parts();
-    let query = parts.uri.query().map(str::to_owned);
-    let body = Bytes::from_request(body, &state).await.unwrap_or_default();
+    let method = request.method().clone();
+    let headers = request.headers().clone();
+    let query = request.uri().query().map(str::to_owned);
+    let body = Bytes::from_request(request, &state).await.unwrap_or_default();
     let path_and_query = query.map_or_else(|| format!("/{path}"), |q| format!("/{path}?{q}"));
-    proxy_inner(&state, &id, parts.method, &path_and_query, &parts.headers, body).await
+    proxy_inner(&state, &id, method, &path_and_query, &headers, body).await
 }

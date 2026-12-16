@@ -438,9 +438,7 @@ async fn execute_failover(
                         .await
                         {
                             Ok(()) => rejoined = true,
-                            Err(e) => {
-                                rejoin_warning = Some(crate::routers::git_provider::detail_of(&e))
-                            }
+                            Err(e) => rejoin_warning = Some(e.to_string()),
                         }
                         ctx.close().await;
                     }
@@ -460,7 +458,7 @@ async fn execute_failover(
                     }
                 }
             }
-            Err(e) => rejoin_warning = Some(e.to_string()),
+            Err(e) => rejoin_warning = Some(crate::routers::git_provider::detail_of(&e)),
         }
     }
     Ok(serde_json::json!({

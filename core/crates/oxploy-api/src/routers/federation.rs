@@ -810,7 +810,7 @@ pub async fn promote_bundle(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<PromoteBundleRequest>,
-) -> Result<Json<PromotionBundle>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
     if !body.confirm {
         return Err(refused(
@@ -846,7 +846,8 @@ pub async fn promote_bundle(
         serde_json::json!({}),
     )
     .await;
-    Ok(Json(sign_promotion_bundle(payload, state.config.secret.as_bytes())))
+    let bundle = sign_promotion_bundle(payload, state.config.secret.as_bytes());
+    Ok(Json(serde_json::to_value(bundle).map_err(|e| ApiError::Internal(e.to_string()))?))
 }
 
 /// Request body of POST /federation/promote/import.
@@ -855,7 +856,7 @@ pub async fn promote_bundle(
 #[derive(utoipa::ToSchema)]
 pub struct PromoteImportRequest {
     /// The signed bundle from the exporting panel.
-    pub bundle: PromotionBundle,
+    pub bundle: serde_json::Value,
 }
 
 /// POST /federation/promote/import: verify a promotion bundle with this
@@ -877,7 +878,10 @@ pub async fn promote_import(
     Json(body): Json<PromoteImportRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Server)?;
-    if !verify_promotion_bundle(&body.bundle, state.config.secret.as_bytes()) {
+    let bundle: PromotionBundle = serde_json::from_value(body.bundle.clone()).map_err(|_| {
+        refused("bundle", "the bundle is not a promotion bundle of this format".to_owned())
+    })?;
+    if !verify_promotion_bundle(&bundle, state.config.secret.as_bytes()) {
         return Err(refused("bundle", "the promotion bundle signature does not match this panel: it was tampered with, or signed by another panel".to_owned()));
     }
     let Some(organization_id) = auth.organization_id() else {
@@ -887,8 +891,7 @@ pub async fn promote_import(
                 .to_owned(),
         ));
     };
-    let server_value =
-        body.bundle.payload.get("server").cloned().unwrap_or(serde_json::Value::Null);
+    let server_value = bundle.payload.get("server").cloned().unwrap_or(serde_json::Value::Null);
     let text = |field: &str| {
         server_value.get(field).and_then(|v| v.as_str()).unwrap_or_default().to_owned()
     };

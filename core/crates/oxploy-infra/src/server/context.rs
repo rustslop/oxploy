@@ -385,7 +385,7 @@ impl ServerContext {
             .and_then(|s| RuntimeTarget::parse(&s.runtime_target))
             .unwrap_or(RuntimeTarget::Swarm);
         let transport =
-            row.as_ref().map(|s| TransportKind::parse(&s.transport)).unwrap_or(TransportKind::Ssh);
+            row.as_ref().map_or(TransportKind::Ssh, |s| TransportKind::parse(&s.transport));
 
         // The agent transport (P21.S01): the agent dials the panel, so there
         // is no SSH session to open and no inbound port on the server to

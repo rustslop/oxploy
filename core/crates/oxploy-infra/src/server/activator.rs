@@ -77,12 +77,15 @@ impl ActivatorRegistry {
     /// with release_wait when the wake settles (success or timeout).
     #[must_use]
     pub fn admit(&self, application_id: &str, config: &ScaleToZeroConfig) -> ActivatorAdmission {
-        let mut apps = lock(&self.apps);
-        let state = apps.entry(application_id.to_owned()).or_default();
-        let admission = activator_admit(state.awake, state.waiting, config.max_waiting);
-        if admission == ActivatorAdmission::Hold {
-            state.waiting += 1;
-        }
+        let admission = {
+            let mut apps = lock(&self.apps);
+            let state = apps.entry(application_id.to_owned()).or_default();
+            let admission = activator_admit(state.awake, state.waiting, config.max_waiting);
+            if admission == ActivatorAdmission::Hold {
+                state.waiting += 1;
+            }
+            admission
+        };
         admission
     }
 
@@ -92,6 +95,7 @@ impl ActivatorRegistry {
         if let Some(state) = apps.get_mut(application_id) {
             state.waiting = state.waiting.saturating_sub(1);
         }
+        drop(apps);
     }
 
     /// Register a waiter for the wake of a service: the returned future
@@ -99,19 +103,17 @@ impl ActivatorRegistry {
     pub async fn wait_for_wake(&self, application_id: &str, timeout: Duration) -> bool {
         let (tx, rx) = tokio::sync::oneshot::channel();
         lock(&self.holds).entry(application_id.to_owned()).or_default().push(tx);
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(())) => true,
-            _ => {
-                // Timed out: forget the sender so mark_awake does not try.
-                let mut holds = lock(&self.holds);
-                if let Some(waiters) = holds.get_mut(application_id) {
-                    waiters.retain(|_| true);
-                    // Dropping the receiver side is enough: senders whose
-                    // receiver is gone fail silently in mark_awake.
-                }
-                false
+        if let Ok(Ok(())) = tokio::time::timeout(timeout, rx).await {
+            return true;
+        }
+        // Timed out: forget our sender so mark_awake does not try it.
+        {
+            let mut holds = lock(&self.holds);
+            if let Some(waiters) = holds.get_mut(application_id) {
+                waiters.retain(|tx| !tx.is_closed());
             }
         }
+        false
     }
 
     /// Mark a service awake: note the request, release every waiter.
@@ -122,7 +124,7 @@ impl ActivatorRegistry {
             state.awake = true;
             state.last_request_at = Some(now);
         }
-        let waiters = lock(&self.holds).remove(application_id).unwrap_or_default();
+        let waiters = { lock(&self.holds).remove(application_id).unwrap_or_default() };
         for tx in waiters {
             let _ = tx.send(());
         }
@@ -135,6 +137,7 @@ impl ActivatorRegistry {
         if let Some(state) = apps.get_mut(application_id) {
             state.awake = false;
         }
+        drop(apps);
     }
 
     /// Note a proxied request: the idle clock restarts here.
@@ -143,45 +146,54 @@ impl ActivatorRegistry {
         let state = apps.entry(application_id.to_owned()).or_default();
         state.awake = true;
         state.last_request_at = Some(now);
+        drop(apps);
     }
 
     /// Whether the service has been idle long enough to stop.
     #[must_use]
     pub fn idle_due(&self, application_id: &str, config: &ScaleToZeroConfig, now: i64) -> bool {
-        let last = lock(&self.apps)
-            .get(application_id)
-            .and_then(|s| if s.awake { s.last_request_at } else { None });
+        let last = {
+            let apps = lock(&self.apps);
+            apps.get(application_id).and_then(|s| if s.awake { s.last_request_at } else { None })
+        };
         should_scale_to_zero(last, now, config.idle_timeout_secs)
     }
 
     /// A fresh cached response for a key, where one is still fresh.
     #[must_use]
     pub fn cache_get(&self, application_id: &str, key: &str, now: i64) -> Option<CacheEntry> {
-        let apps = lock(&self.apps);
-        let entry = apps.get(application_id)?.cache.get(key)?;
-        cache_entry_fresh(entry.stored_at, entry.ttl_secs, now).then(|| entry.clone())
+        let entry = {
+            let apps = lock(&self.apps);
+            apps.get(application_id)?.cache.get(key)?.clone()
+        };
+        cache_entry_fresh(entry.stored_at, entry.ttl_secs, now).then_some(entry)
     }
 
     /// Any cached response for a key, fresh or stale: the edge serves stale
     /// while the origin is down, and says so in its headers.
     #[must_use]
     pub fn cache_get_stale(&self, application_id: &str, key: &str) -> Option<CacheEntry> {
-        lock(&self.apps).get(application_id)?.cache.get(key).cloned()
+        let entry = {
+            let apps = lock(&self.apps);
+            apps.get(application_id)?.cache.get(key).cloned()
+        };
+        entry
     }
 
     /// Store a response in the edge cache, evicting oldest entries until
     /// the per-application byte cap holds. A response larger than the cap
     /// is not stored.
     pub fn cache_put(&self, application_id: &str, key: &str, entry: CacheEntry, max_bytes: usize) {
-        let mut apps = lock(&self.apps);
-        let state = apps.entry(application_id.to_owned()).or_default();
-        if entry.body.len() > max_bytes {
+        let entry_len = entry.body.len();
+        if entry_len > max_bytes {
             return;
         }
-        if let Some(old) = state.cache.insert(key.to_owned(), entry.clone()) {
+        let mut apps = lock(&self.apps);
+        let state = apps.entry(application_id.to_owned()).or_default();
+        if let Some(old) = state.cache.insert(key.to_owned(), entry) {
             state.cache_bytes = state.cache_bytes.saturating_sub(old.body.len());
         }
-        state.cache_bytes += entry.body.len();
+        state.cache_bytes += entry_len;
         while state.cache_bytes > max_bytes {
             let oldest =
                 state.cache.iter().min_by_key(|(_, e)| e.stored_at).map(|(k, _)| k.clone());
@@ -190,7 +202,7 @@ impl ActivatorRegistry {
                 state.cache_bytes = state.cache_bytes.saturating_sub(evicted.body.len());
             }
         }
-        let _ = entry;
+        drop(apps);
     }
 
     /// Bytes currently held in the edge cache of one application.

@@ -47,7 +47,10 @@ fn bearer_credentials(authorization: Option<&str>) -> Option<&str> {
 }
 
 fn presented_token(headers: &HeaderMap) -> Option<&str> {
-    headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(bearer_credentials)
+    headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| bearer_credentials(Some(value)))
 }
 
 /// The server a transport request names, or the 422/404 the caller gets.

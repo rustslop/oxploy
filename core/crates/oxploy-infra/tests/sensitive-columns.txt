@@ -28,6 +28,19 @@ account.resetPasswordToken	hashed	a SHA-256 hash of the token is stored: routers
 agent_onboarding_key.token_hash	hashed	a SHA-256 hash of the single-use onboarding key is stored: routers/agent_transport.rs (issue_onboarding_key)
 ai.api_key	encrypted	opened with the data key when it is used: routers/ai.rs:705
 apikey.key	hashed	a SHA-256 hash of the key is stored: routers/api_key.rs:226 and :238
+app_blob_object.key	public	object key name chosen by the caller; not a secret (routers/app_services.rs blob handlers)
+app_blob_object.storage_key	reference	internal S3 object key derived from project + key; not a secret (routers/app_services.rs)
+app_email_message.tracking_token	plain	random per-message tracking token embedded in the tracking URL; bearer-like but sent to the recipient by design (routers/app_services.rs)
+app_feature_flag.key	public	feature flag name; not a secret (routers/app_services.rs)
+app_kv_entry.key	public	KV key name chosen by the caller; not a secret (routers/app_services.rs)
+app_kv_entry.value	plain	application data stored by the project SDK; app-owned content (routers/app_services.rs)
+app_service_settings.blob_access_key_id	plain	S3 access key identifier (not the secret); stored as configured (routers/app_services.rs)
+app_service_settings.blob_secret_key_encrypted	encrypted	sealed with the data key before it is stored: encrypt_secret in routers/app_services.rs
+app_service_settings.dkim_private_key_encrypted	encrypted	sealed with the data key before it is stored: encrypt_secret in routers/app_services.rs
+app_service_settings.service_token_hash	hashed	a SHA-256 hash of the per-project service token is stored (routers/app_services.rs, oxploy-domain app_services::sha256_hex)
+app_service_settings.ses_access_key_id	plain	SES access key identifier (not the secret); stored as configured (routers/app_services.rs)
+app_service_settings.ses_secret_key_encrypted	encrypted	sealed with the data key before it is stored: encrypt_secret in routers/app_services.rs
+app_service_settings.smtp_password_encrypted	encrypted	sealed with the data key before it is stored: encrypt_secret in routers/app_services.rs
 application.build_secrets	encrypted	sealed whole with the data key before it is stored: sealed_build_secrets at routers/application.rs:1867 (written at :2152, :3035, :4818); opened with decrypt_stored before parsing at oxploy-jobs/src/build.rs:375
 application.env	encrypted	every value sealed as KEY=enc:... before it is stored: sealed_export_text at oxploy-infra/src/db/services/env_var.rs:285 (routers/env_vars.rs:403; seal_env_text at routers/application.rs:3007); opened by env_var::variables (oxploy-infra/src/db/services/env_var.rs:190) and reveal_env at routers/application.rs:4768
 application.manualWebhookSecretBitbucket	encrypted	sealed with the data key before it is stored: routers/manual_webhook.rs:714 (assigned at :606)

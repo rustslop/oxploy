@@ -667,7 +667,7 @@ async fn await_origin(origin: &str, timeout: Duration) -> bool {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let url = format!("http://{origin}/");
-        if let Ok(_) = client.get(&url).timeout(Duration::from_secs(2)).send().await {
+        if client.get(&url).timeout(Duration::from_secs(2)).send().await.is_ok() {
             return true;
         }
         if tokio::time::Instant::now() >= deadline {
@@ -860,7 +860,7 @@ pub async fn proxy_root(
 #[instrument(skip_all, fields(application_id = %id))]
 #[utoipa::path(
     post,
-    path = "/activator/{id}/{*path}",
+    path = "/activator/{id}/{path}",
     operation_id = "mesh_activator_proxy",
     tag = "mesh",
     params(("id" = String, Path), ("path" = String, Path)),

@@ -387,9 +387,10 @@ pub async fn rotate_all_tokens(
     }))
 }
 
-/// Auth gate of the agent connect endpoint, extracted before the upgrade:
-/// an anonymous dial is refused 401 here, before the WebSocket upgrade
-/// validation could answer 400 for a request that is not an upgrade.
+/// Auth gate of the agent connect endpoint.
+///
+/// Extracted before the upgrade: an anonymous dial is refused 401 here,
+/// before the WebSocket upgrade validation could answer 400.
 #[derive(Debug)]
 pub struct AgentConnectGate;
 

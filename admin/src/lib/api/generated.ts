@@ -4864,7 +4864,7 @@ export interface Operation {
 /// Every operation of the document, as `METHOD /path`. The paths are served under `/api/v1`.
 export const operations: Record<string, Operation> = {
 	"post /activator/{id}": { request: null, response: null },
-	"post /activator/{id}/{*path}": { request: null, response: null },
+	"post /activator/{id}/{path}": { request: null, response: null },
 	"post /admin/impersonation/stop": { request: null, response: null },
 	"post /admin/setup": { request: "AdminSetupRequest", response: "AdminSetupResponse" },
 	"post /admin/users/{id}/ban": { request: "BanUserRequest", response: null },

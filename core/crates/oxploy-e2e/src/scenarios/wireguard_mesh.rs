@@ -202,13 +202,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 .iter()
                 .find(|entry| entry["server_id"].as_str() == Some(server.id.as_str()))
                 .cloned();
-            let (logical_name, service) = match entry {
-                Some(entry) => (
-                    entry["logical_name"].as_str().unwrap_or_default().to_owned(),
-                    entry["service"].as_str().unwrap_or_default().to_owned(),
-                ),
-                None => (String::new(), String::new()),
-            };
+            let (logical_name, service) = entry.map_or_else(
+                || (String::new(), String::new()),
+                |entry| {
+                    (
+                        entry["logical_name"].as_str().unwrap_or_default().to_owned(),
+                        entry["service"].as_str().unwrap_or_default().to_owned(),
+                    )
+                },
+            );
             env.is(
                 "the app on node B is listed with its logical name and mesh address",
                 logical_name.ends_with(".mesh.oxploy.internal")

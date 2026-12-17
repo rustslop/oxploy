@@ -203,9 +203,11 @@ pub mod preview_public_no_mounts;
 pub mod preview_public_no_secrets;
 pub mod preview_status_own;
 pub mod preview_teardown_race;
+pub mod real_host;
 pub mod server_bulk_actions;
 pub mod server_health_jobs;
 pub mod server_registries;
+pub mod server_security_tools;
 pub mod swarm_resources;
 pub mod swarm_service_update_auth;
 pub mod terminal_controls;
@@ -1246,6 +1248,11 @@ pub fn all() -> Vec<Scenario> {
             "P21.S07: a two-node Postgres cluster registers Experimental, reports live members, refuses a bad failover target unchanged",
             postgres_failover::run,
         ),
+        Scenario::runnable(
+            "server_security_tools",
+            "P11.S03 on a real systemd host: fail2ban ban/unban changes fail2ban-client status, bad sshd settings revert, Oxploy's own key is refused, sessions and failed logins are read and a session disconnects",
+            server_security_tools::run,
+        ),
     ]
 }
 
@@ -1503,6 +1510,7 @@ mod tests {
         expected.push("scale_to_zero");
         expected.push("edge_cache");
         expected.push("postgres_failover");
+        expected.push("server_security_tools");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

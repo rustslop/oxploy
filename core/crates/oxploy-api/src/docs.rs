@@ -315,6 +315,7 @@ use crate::state::AppState;
         crate::routers::access_gate::put_gate,
         crate::routers::access_gate::remove_gate,
         crate::routers::access_gate::sign_out,
+        crate::routers::edge::cache,
         crate::routers::edge::entry,
         crate::routers::edge::gate_return,
         crate::routers::edge::gate_handoff,

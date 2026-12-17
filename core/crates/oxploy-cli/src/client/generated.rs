@@ -23350,6 +23350,24 @@ pub mod operations {
         pub host: String,
     }
 
+    #[doc = "`GET /edge/cache` Proxy-level asset cache (P25.S04, EDG-009): serves cached static asset bodies before the origin when the project's cache is on."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetEdgeCache;
+    impl Operation for GetEdgeCache {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/edge/cache";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
+        }
+    }
+
     #[doc = "`GET /edge/challenge` Issue a challenge for API clients and scripts (P25.S02): the browser page embeds the same token; either way the solve endpoint is the only way to a clearance cookie."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetEdgeChallenge;

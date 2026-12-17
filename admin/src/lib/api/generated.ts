@@ -6219,6 +6219,7 @@ export const operations: Record<string, Operation> = {
 	"post /dragonfly/{id}/users": { request: null, response: "LogicalUser" },
 	"post /dragonfly/{id}/users/{name}/drop": { request: "DropRequest", response: null },
 	"post /dragonfly/{id}/users/{name}/privileges": { request: null, response: null },
+	"get /edge/cache": { request: null, response: null },
 	"get /edge/challenge": { request: null, response: null },
 	"post /edge/challenge/solve": { request: "SolveRequest", response: null },
 	"get /edge/entry": { request: null, response: null },

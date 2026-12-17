@@ -1826,6 +1826,14 @@ fn origin_response(
 /// never served from cache. Cache key includes project, version, host
 /// and URI, so purge-on-deploy (version bump) and project boundaries
 /// prevent stale or cross-project leakage.
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/edge/cache",
+    operation_id = "edge_cache",
+    tag = "edge",
+    responses((status = OK, description = "Cached asset response or fetched origin response")),
+)]
 pub async fn cache(
     State(state): State<AppState>,
     headers: HeaderMap,

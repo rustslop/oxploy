@@ -98,6 +98,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             )
             .await?;
         env.is("the cache is on", (200..300).contains(&settings.code()), || settings.problem());
+        // Redeploy so proxy routes (including the cache router) are definitely synced.
+        let status = deploy(env, &api, &app).await?;
+        env.eq("app redeploys for cache routing", status.as_str(), "done");
+        let _ = env.wait_service(&app.service(), "1/1", 30).await?;
         let before = cache_version(env, &api, &project.id).await;
 
         // First request: MISS (origin fetched) and body stored.

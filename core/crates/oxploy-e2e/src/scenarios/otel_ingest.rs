@@ -301,7 +301,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             let mut spans = Vec::new();
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_nanos() as u64);
+                .ok()
+                .and_then(|elapsed| u64::try_from(elapsed.as_nanos()).ok())
+                .unwrap_or(0);
             for index in 0..100u32 {
                 spans.push(json!({
                     "traceId": format!("{:032x}", u128::from(batch) * 1_000_000 + u128::from(index)),
@@ -336,8 +338,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
         }
         let elapsed = load_started.elapsed();
+        let accepted_float = f64::from(u32::try_from(accepted_spans).unwrap_or(u32::MAX));
         let spans_per_second =
-            if elapsed.is_zero() { 0.0 } else { accepted_spans as f64 / elapsed.as_secs_f64() };
+            if elapsed.is_zero() { 0.0 } else { accepted_float / elapsed.as_secs_f64() };
         env.is(
             "2000 spans over 20 OTLP batches are accepted",
             accepted_spans == 2000 && failed_batches == 0,

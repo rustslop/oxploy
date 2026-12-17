@@ -61,11 +61,9 @@ async fn check_import(
     api: &ApiClient,
     label: &str,
     body: &Value,
-    expected_project: &str,
-    expected_apps: usize,
-    expected_databases: usize,
-    skipped_needle: &str,
+    expected: (&str, usize, usize, &str),
 ) -> Result<(), Failure> {
+    let (expected_project, expected_apps, expected_databases, skipped_needle) = expected;
     let preview = api.post("imports/preview", body.clone()).await?;
     env.eq(&format!("{label}: preview answers 200"), &preview.code(), &200);
     let plan: Value = preview.decode().unwrap_or(Value::Null);
@@ -124,10 +122,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             &api,
             "kamal",
             &json!({"source_type": "kamal", "base_url": "", "token": "", "deploy": false, "content": KAMAL}),
-            "myapp",
-            1,
-            1,
-            "SECRET_KEY_BASE",
+            ("myapp", 1, 1, "SECRET_KEY_BASE"),
         )
         .await?;
         env.section("Kubernetes fixture");
@@ -136,10 +131,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             &api,
             "kubernetes",
             &json!({"source_type": "kubernetes", "base_url": "", "token": "", "deploy": false, "content": K8S}),
-            "prod",
-            1,
-            0,
-            "PersistentVolumeClaim",
+            ("prod", 1, 0, "PersistentVolumeClaim"),
         )
         .await?;
         env.section("Plain Docker fixture");
@@ -148,10 +140,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             &api,
             "docker",
             &json!({"source_type": "docker", "base_url": "", "token": "", "deploy": false, "content": DOCKER_COMPOSE}),
-            "docker-import",
-            1,
-            1,
-            "docker-web/build",
+            ("docker-import", 1, 1, "docker-web/build"),
         )
         .await?;
         env.section("CapRover fixture through a fake API");
@@ -160,10 +149,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             &api,
             "caprover",
             &json!({"source_type": "caprover", "base_url": fake_url, "token": "test-token", "deploy": false, "content": null}),
-            "caprover-import",
-            1,
-            1,
-            "hasPersistentData",
+            ("caprover-import", 1, 1, "hasPersistentData"),
         )
         .await?;
         env.section("Portainer fixture through a fake API");
@@ -172,10 +158,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             &api,
             "portainer",
             &json!({"source_type": "portainer", "base_url": fake_url, "token": "test-token", "deploy": false, "content": null}),
-            "shop",
-            1,
-            1,
-            "swarmy",
+            ("shop", 1, 1, "swarmy"),
         )
         .await?;
         fake.abort();

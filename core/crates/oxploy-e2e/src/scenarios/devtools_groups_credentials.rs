@@ -1,5 +1,6 @@
-//! Developer-tools P22 gaps proven through the panel API (DEV-010, DEV-013):
-//! project-group shared variables reach every member application on its next
+//! Developer-tools P22 gaps proven through the panel API (DEV-010, DEV-013).
+//!
+//! Project-group shared variables reach every member application on its next
 //! deploy, and credential detection is a live scan that redacts values and
 //! only verifies on demand (never dialing a database URL).
 

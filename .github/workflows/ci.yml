@@ -697,12 +697,18 @@ jobs:
         working-directory: core
         run: cargo build -p oxploy-cli
 
-      - name: Swarm for the deploy section
+      - name: Swarm and local registry for the deploy section
         # The panel deploys to the runner's Docker daemon; like `oxploy
-        # setup`, the bench host needs Swarm and the overlay network.
+        # setup`, the bench host needs Swarm and the overlay network. The
+        # deploy image is served by a local registry so public Docker Hub
+        # pull latency does not dominate concurrent-deploy wall time.
         run: |
           docker swarm init --advertise-addr 127.0.0.1
           docker network create --driver overlay --attachable oxploy-network
+          docker run -d --name bench-registry -p 5000:5000 registry:2
+          docker pull nginx:1.29
+          docker tag nginx:1.29 localhost:5000/nginx:1.29
+          docker push localhost:5000/nginx:1.29
 
       - name: Measure
         env:
@@ -712,6 +718,7 @@ jobs:
           OXPLOY_BENCH_MD: /tmp/bench.md
           OXPLOY_BENCH_DEPLOYS: "20"
           OXPLOY_BENCH_WS_STREAMS: "10"
+          OXPLOY_BENCH_IMAGE: localhost:5000/nginx:1.29
         run: python3 scripts/bench.py
 
       - name: Check the budget

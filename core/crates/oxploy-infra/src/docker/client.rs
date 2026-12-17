@@ -51,9 +51,9 @@ const CONTAINER_RUN_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 const VOLUME_HELPER_STDERR_LIMIT: usize = 65_536;
 
 /// How much of a one-off container's standard output is kept, whole message by whole
-/// message: a file read from an image (Cassandra's 125 KiB `cassandra.yaml`) must
-/// arrive entire, or the settings past the cut quietly vanish.
-const EXEC_CAPTURE_LIMIT: usize = 1 << 20;
+/// message: a file read from an image (Cassandra's 125 KiB `cassandra.yaml`) and a
+/// Trivy JSON report must arrive entire, or the settings/report past the cut vanish.
+const EXEC_CAPTURE_LIMIT: usize = 8 << 20;
 
 async fn collect_log_tail<S>(stream: S, max_bytes: usize) -> Result<String, InfraError>
 where

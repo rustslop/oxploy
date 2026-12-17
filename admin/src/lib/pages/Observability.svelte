@@ -38,6 +38,21 @@
 	const revenueQuery = useQuery(() => observabilityApi.revenue(projectId));
 	const dashboardsQuery = useQuery(() => observabilityApi.dashboards(projectId));
 
+	// useQuery fetches once on mount, so refetch every panel when the project changes.
+	let refreshedFor = $state("");
+	$effect(() => {
+		if (!projectId || refreshedFor === projectId) return;
+		refreshedFor = projectId;
+		settingsQuery.refetch();
+		tracesQuery.refetch();
+		errorsQuery.refetch();
+		analyticsQuery.refetch();
+		monitorsQuery.refetch();
+		alarmsQuery.refetch();
+		logsQuery.refetch();
+		revenueQuery.refetch();
+	});
+
 	let form = $state<ObsSettings | null>(null);
 	$effect(() => {
 		if (settingsQuery.data) form = { ...settingsQuery.data };

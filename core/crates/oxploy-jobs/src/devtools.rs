@@ -21,7 +21,7 @@ use oxploy_infra::db::entities::{deployment_screenshot, image_scan};
 use oxploy_infra::server::ServerContext;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryFilter,
-    Set,
+    QueryOrder, Set,
 };
 use tracing::warn;
 
@@ -73,6 +73,13 @@ fn now() -> chrono::NaiveDateTime {
     chrono::Utc::now().naive_utc()
 }
 
+/// One post-deploy scanner or screenshot at a time: a burst of deploys must
+/// not start many Trivy pulls and scans at once (P18.S03 performance budget).
+fn post_deploy_slot() -> &'static tokio::sync::Semaphore {
+    static SLOT: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| tokio::sync::Semaphore::new(1))
+}
+
 async fn finish_scan(
     db: &DatabaseConnection,
     row: image_scan::Model,
@@ -90,6 +97,57 @@ async fn finish_scan(
 
 /// Scan one deployed image with Trivy and store the result per deployment.
 pub async fn scan_image(
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    deployment_id: Option<&str>,
+    application_id: Option<&str>,
+    image: &str,
+) -> Result<image_scan::Model, String> {
+    let _slot = post_deploy_slot().acquire().await.ok();
+    scan_image_locked(db, ctx, deployment_id, application_id, image).await
+}
+
+/// Post-deploy scan: reuse a completed scan of the same image within 24h so a
+/// burst of deploys of one image runs Trivy once, not once per deployment.
+pub async fn scan_image_for_deploy(
+    db: &DatabaseConnection,
+    ctx: &ServerContext,
+    deployment_id: Option<&str>,
+    application_id: Option<&str>,
+    image: &str,
+) -> Result<image_scan::Model, String> {
+    let _slot = post_deploy_slot().acquire().await.ok();
+    let cutoff = now() - chrono::Duration::hours(24);
+    if let Ok(Some(prior)) = image_scan::Entity::find()
+        .filter(image_scan::Column::Image.eq(image.to_owned()))
+        .filter(image_scan::Column::Status.eq("done"))
+        .filter(image_scan::Column::CreatedAt.gt(cutoff))
+        .order_by_desc(image_scan::Column::CreatedAt)
+        .one(db)
+        .await
+    {
+        let at = now();
+        let row = image_scan::ActiveModel {
+            id: Set(ulid::Ulid::new().to_string()),
+            deployment_id: Set(deployment_id.map(str::to_owned)),
+            application_id: Set(application_id.map(str::to_owned)),
+            image: Set(image.to_owned()),
+            scanner: Set(prior.scanner),
+            status: Set("done".to_owned()),
+            summary: Set(prior.summary),
+            error: Set(None),
+            created_at: Set(at),
+            finished_at: Set(Some(at)),
+        }
+        .insert(db)
+        .await
+        .map_err(|e| format!("the reused scan row could not be made: {e}"))?;
+        return Ok(row);
+    }
+    scan_image_locked(db, ctx, deployment_id, application_id, image).await
+}
+
+async fn scan_image_locked(
     db: &DatabaseConnection,
     ctx: &ServerContext,
     deployment_id: Option<&str>,
@@ -196,6 +254,7 @@ pub async fn capture_screenshot(
     deployment_id: &str,
     url: &str,
 ) -> Result<deployment_screenshot::Model, String> {
+    let _slot = post_deploy_slot().acquire().await.ok();
     let relative = screenshot_relative_path(deployment_id);
     let existing = deployment_screenshot::Entity::find()
         .filter(deployment_screenshot::Column::DeploymentId.eq(deployment_id.to_owned()))
@@ -315,7 +374,7 @@ pub async fn after_successful_deploy(
         }
     };
     if let Err(problem) =
-        scan_image(db, &ctx, Some(deployment_id), Some(application_id), image).await
+        scan_image_for_deploy(db, &ctx, Some(deployment_id), Some(application_id), image).await
     {
         warn!(problem, deployment_id, image, "the post-deploy image scan failed");
     }

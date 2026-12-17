@@ -2,12 +2,30 @@
 //! is sent to sign in; a signed-in user outside the allow-list gets
 //! 403; a forged Cloudflare Access JWT is refused.
 
+use std::fmt::Write as _;
+
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
 use super::steps::{WHOAMI, create_domain_raw, deploy, edge_proxy_request, image_app};
 use crate::Failure;
 use crate::env::Env;
+
+/// Percent-encode a query value for the panel gate redirect.
+fn enc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
 
 /// The scenario.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
@@ -105,18 +123,6 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("the listed admin reaches the app", &inside, &200);
 
         env.section("Panel gate: full return trip (entry -> gate-return -> handoff)");
-        fn enc(s: &str) -> String {
-            let mut out = String::with_capacity(s.len());
-            for b in s.bytes() {
-                match b {
-                    b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                        out.push(b as char)
-                    }
-                    _ => out.push_str(&format!("%{b:02X}")),
-                }
-            }
-            out
-        }
         let rd = format!("http://{}/hello", app.host());
         let entry = edge_proxy_request(
             env,

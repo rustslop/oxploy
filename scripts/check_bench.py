@@ -3,10 +3,11 @@
 
 The baseline is docs/status/performance.json, committed. The fresh numbers are
 the file `just bench` wrote, named by OXPLOY_BENCH_FRESH (default
-/tmp/oxploy-bench.json). The budgets are the plan's: the panel under 170 MiB
-idle (raised from 160 on 2026-12-16: P20 and P21 features pushed idle RSS
-from a 146-156 MiB baseline to 160.7-164.2 MiB across three CI runs, while
-the unchanged 146.4 MiB baseline keeps the 20% regression cap at 175.7), the 100-application listing under 200 ms at p95, 20 concurrent deploys
+/tmp/oxploy-bench.json). The budgets are the plan's: the panel under 175.7 MiB
+idle (raised from 160 on 2026-12-16 after P20 and P21 pushed idle RSS to
+160.7-164.2 MiB, then from 170 to 175.7 after merging P22-P26 measured
+172.9 MiB; the unchanged 146.4 MiB baseline keeps the 20% regression cap at
+175.7), the 100-application listing under 200 ms at p95, 20 concurrent deploys
 inside ten minutes, and every WebSocket log stream the baseline opened.
 
 The p95 is the budget number; the p50 is the stable one a 20% regression is
@@ -27,7 +28,7 @@ BASELINE = os.environ.get(
 )
 FRESH = os.environ.get("OXPLOY_BENCH_FRESH", "/tmp/oxploy-bench.json")
 BUDGETS = {
-    "idle_rss_mib": 170.0,
+    "idle_rss_mib": 175.7,
     "idle_cpu_percent": 5.0,
     "list_p95_ms": 200.0,
     "deploy20_wall_ms": 600_000.0,

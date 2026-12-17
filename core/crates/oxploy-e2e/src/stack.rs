@@ -204,6 +204,10 @@ async fn bring_up(env: &mut Env) -> Result<(), Failure> {
     // cloudflared_lifecycle scenario uses.
     let node_b = env.node(crate::nodes::Node::B)?.clone();
     crate::scenarios::steps::ensure_cloudflared_fake(&node_b).await?;
+    if let Some(remote) = env.remote_container() {
+        let drain_dir = env.data_dir().join("log-drain").to_string_lossy().into_owned();
+        env.host_exec(&remote, &[], &["mkdir", "-p", &drain_dir]).await?;
+    }
     seed(env).await?;
     serves_the_spa(env).await
 }

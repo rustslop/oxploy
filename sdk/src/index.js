@@ -38,7 +38,7 @@ export class OxployAppServices {
   // ---- Feature flags ----
   async flagsSnapshot({ environment = 'production', subject = '' } = {}) {
     const q = new URLSearchParams({ environment, subject });
-    return this._json('GET', `/api/app-services/v1/${this.projectId}/flags?${q}`);
+    return this._json('GET', `/api/v1/app-services/v1/${this.projectId}/flags?${q}`);
   }
 
   async flagEnabled(key, opts = {}) {
@@ -48,26 +48,26 @@ export class OxployAppServices {
 
   // ---- KV ----
   async kvGet(key) {
-    return this._json('GET', `/api/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}`);
+    return this._json('GET', `/api/v1/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}`);
   }
   async kvPut(key, value, ttlSeconds) {
     const body = { value };
     if (ttlSeconds !== undefined) body.ttl_seconds = ttlSeconds;
-    return this._json('PUT', `/api/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}`, body);
+    return this._json('PUT', `/api/v1/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}`, body);
   }
   async kvDelete(key) {
-    return this._json('DELETE', `/api/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}`);
+    return this._json('DELETE', `/api/v1/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}`);
   }
   async kvIncr(key, by = 1) {
-    return this._json('POST', `/api/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}/incr`, { by });
+    return this._json('POST', `/api/v1/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}/incr`, { by });
   }
   async kvList() {
-    return this._json('GET', `/api/app-services/v1/${this.projectId}/kv`);
+    return this._json('GET', `/api/v1/app-services/v1/${this.projectId}/kv`);
   }
 
   // ---- Blob ----
   async blobPut(key, data, contentType = 'application/octet-stream') {
-    const res = await fetch(`${this.baseUrl}/api/app-services/v1/${this.projectId}/blob/${encodeURIComponent(key)}`, {
+    const res = await fetch(`${this.baseUrl}/api/v1/app-services/v1/${this.projectId}/blob/${encodeURIComponent(key)}`, {
       method: 'PUT',
       headers: this._headers({ 'content-type': contentType }),
       body: data,
@@ -78,7 +78,7 @@ export class OxployAppServices {
     return parsed;
   }
   async blobGet(key) {
-    const res = await fetch(`${this.baseUrl}/api/app-services/v1/${this.projectId}/blob/${encodeURIComponent(key)}`, {
+    const res = await fetch(`${this.baseUrl}/api/v1/app-services/v1/${this.projectId}/blob/${encodeURIComponent(key)}`, {
       method: 'GET',
       headers: this._headers(),
     });
@@ -87,10 +87,10 @@ export class OxployAppServices {
     return { data: Buffer.from(buf), contentType: res.headers.get('content-type') || '' };
   }
   async blobList() {
-    return this._json('GET', `/api/app-services/v1/${this.projectId}/blob`);
+    return this._json('GET', `/api/v1/app-services/v1/${this.projectId}/blob`);
   }
   async blobDelete(key) {
-    return this._json('DELETE', `/api/app-services/v1/${this.projectId}/blob/${encodeURIComponent(key)}`);
+    return this._json('DELETE', `/api/v1/app-services/v1/${this.projectId}/blob/${encodeURIComponent(key)}`);
   }
 
   // ---- Email ----
@@ -100,7 +100,7 @@ export class OxployAppServices {
     if (html !== undefined) body.html = html;
     if (from !== undefined) body.from = from;
     if (fromName !== undefined) body.from_name = fromName;
-    return this._json('POST', `/api/app-services/v1/${this.projectId}/email/send`, body);
+    return this._json('POST', `/api/v1/app-services/v1/${this.projectId}/email/send`, body);
   }
 
   // ---- Analytics (P23 ingest) ----

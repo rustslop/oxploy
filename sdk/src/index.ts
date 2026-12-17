@@ -40,7 +40,7 @@ export class OxployAppServices {
 
   async flagsSnapshot({ environment = 'production', subject = '' }: { environment?: string; subject?: string } = {}) {
     const q = new URLSearchParams({ environment, subject });
-    return this.json<any>('GET', `/api/app-services/v1/${this.projectId}/flags?${q}`);
+    return this.json<any>('GET', `/api/v1/app-services/v1/${this.projectId}/flags?${q}`);
   }
 
   async flagEnabled(key: string, opts: { environment?: string; subject?: string } = {}) {
@@ -48,30 +48,30 @@ export class OxployAppServices {
     return Boolean(snap?.evaluated?.[key]);
   }
 
-  async kvGet(key: string) { return this.json<any>('GET', `/api/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}`); }
+  async kvGet(key: string) { return this.json<any>('GET', `/api/v1/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}`); }
   async kvPut(key: string, value: string, ttlSeconds?: number) {
     const body: any = { value }; if (ttlSeconds !== undefined) body.ttl_seconds = ttlSeconds;
-    return this.json<any>('PUT', `/api/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}`, body);
+    return this.json<any>('PUT', `/api/v1/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}`, body);
   }
-  async kvDelete(key: string) { return this.json<any>('DELETE', `/api/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}`); }
-  async kvIncr(key: string, by = 1) { return this.json<any>('POST', `/api/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}/incr`, { by }); }
-  async kvList() { return this.json<any>('GET', `/api/app-services/v1/${this.projectId}/kv`); }
+  async kvDelete(key: string) { return this.json<any>('DELETE', `/api/v1/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}`); }
+  async kvIncr(key: string, by = 1) { return this.json<any>('POST', `/api/v1/app-services/v1/${this.projectId}/kv/${encodeURIComponent(key)}/incr`, { by }); }
+  async kvList() { return this.json<any>('GET', `/api/v1/app-services/v1/${this.projectId}/kv`); }
 
   async blobPut(key: string, data: BodyInit, contentType = 'application/octet-stream') {
-    const res = await fetch(`${this.baseUrl}/api/app-services/v1/${this.projectId}/blob/${encodeURIComponent(key)}`, { method: 'PUT', headers: this.headers({ 'content-type': contentType }), body: data });
+    const res = await fetch(`${this.baseUrl}/api/v1/app-services/v1/${this.projectId}/blob/${encodeURIComponent(key)}`, { method: 'PUT', headers: this.headers({ 'content-type': contentType }), body: data });
     const text = await res.text();
     const parsed = text ? JSON.parse(text) : null;
     if (!res.ok) throw new Error(`blobPut failed: ${res.status} ${text}`);
     return parsed;
   }
   async blobGet(key: string) {
-    const res = await fetch(`${this.baseUrl}/api/app-services/v1/${this.projectId}/blob/${encodeURIComponent(key)}`, { method: 'GET', headers: this.headers() });
+    const res = await fetch(`${this.baseUrl}/api/v1/app-services/v1/${this.projectId}/blob/${encodeURIComponent(key)}`, { method: 'GET', headers: this.headers() });
     if (!res.ok) throw new Error(`blobGet failed: ${res.status}`);
     const buf = await res.arrayBuffer();
     return { data: Buffer.from(buf), contentType: res.headers.get('content-type') || '' };
   }
-  async blobList() { return this.json<any>('GET', `/api/app-services/v1/${this.projectId}/blob`); }
-  async blobDelete(key: string) { return this.json<any>('DELETE', `/api/app-services/v1/${this.projectId}/blob/${encodeURIComponent(key)}`); }
+  async blobList() { return this.json<any>('GET', `/api/v1/app-services/v1/${this.projectId}/blob`); }
+  async blobDelete(key: string) { return this.json<any>('DELETE', `/api/v1/app-services/v1/${this.projectId}/blob/${encodeURIComponent(key)}`); }
 
   async emailSend(input: { to: string; subject: string; text?: string; html?: string; from?: string; fromName?: string }) {
     const body: any = { to: input.to, subject: input.subject };
@@ -79,7 +79,7 @@ export class OxployAppServices {
     if (input.html !== undefined) body.html = input.html;
     if (input.from !== undefined) body.from = input.from;
     if (input.fromName !== undefined) body.from_name = input.fromName;
-    return this.json<any>('POST', `/api/app-services/v1/${this.projectId}/email/send`, body);
+    return this.json<any>('POST', `/api/v1/app-services/v1/${this.projectId}/email/send`, body);
   }
 
   async analyticsTrack(event: string, properties: Record<string, unknown> = {}, { environment = 'production' }: { environment?: string } = {}) {

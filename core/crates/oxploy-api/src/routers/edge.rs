@@ -1620,8 +1620,10 @@ fn cache_lookup(key: &str) -> Option<CacheEntry> {
         if entry.stored_at.elapsed().as_secs() > entry.ttl_secs {
             guard.total_bytes = guard.total_bytes.saturating_sub(entry.body.len());
             guard.map.remove(key);
+            drop(guard);
             return None;
         }
+        drop(guard);
         entry
     };
     Some(entry)

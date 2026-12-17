@@ -379,18 +379,18 @@ mod tests {
 
     #[test]
     fn the_sshd_image_is_the_docker_in_docker_image_under_a_name_of_its_own() {
-        assert_eq!(sshd_image("docker:29-dind"), "oxploy-e2e/dind-sshd:29-dind-fwd2");
+        assert_eq!(sshd_image("docker:29-dind"), "oxploy-e2e/dind-sshd:29-dind-fwd3");
         assert_eq!(
             sshd_image("registry.example:5000/docker:28-dind"),
-            "oxploy-e2e/dind-sshd:28-dind-fwd2"
+            "oxploy-e2e/dind-sshd:28-dind-fwd3"
         );
         // Pinned by digest: the digest names the image then.
         assert_eq!(
             sshd_image("docker:29-dind@sha256:0123abcd"),
-            "oxploy-e2e/dind-sshd:0123abcd-fwd2"
+            "oxploy-e2e/dind-sshd:0123abcd-fwd3"
         );
-        assert_eq!(sshd_image("registry.example:5000/docker"), "oxploy-e2e/dind-sshd:latest-fwd2");
-        assert_eq!(sshd_image("docker"), "oxploy-e2e/dind-sshd:latest-fwd2", "no tag means latest");
+        assert_eq!(sshd_image("registry.example:5000/docker"), "oxploy-e2e/dind-sshd:latest-fwd3");
+        assert_eq!(sshd_image("docker"), "oxploy-e2e/dind-sshd:latest-fwd3", "no tag means latest");
     }
 
     #[test]

@@ -1881,10 +1881,7 @@ pub async fn cache(
     };
     let method_str =
         header_str(&headers, "x-forwarded-method").unwrap_or(method.as_str()).to_owned();
-    let uri_str = header_str(&headers, "x-forwarded-uri").map_or_else(
-        || uri.path_and_query().map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned()),
-        ToOwned::to_owned,
-    );
+    let uri_str = cache_original_uri(&headers, &uri);
     let cookies = parse_cookies(header_str(&headers, "cookie").unwrap_or_default());
     let mut req = RequestView::from_parts(
         &host,

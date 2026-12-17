@@ -63,7 +63,7 @@ test("the Log Drains page runs and removes a custom drain on the remote server",
 		)
 		.toBe(true);
 	await expect(page.getByText("Running", { exact: true })).toBeVisible({ timeout: 60_000 });
-	await expect(page.getByText("Fluent Bit configuration", { exact: true })).toBeVisible({
+	await expect(page.getByRole("cell", { name: "Fluent Bit configuration", exact: true })).toBeVisible({
 		timeout: 30_000,
 	});
 
@@ -73,7 +73,7 @@ test("the Log Drains page runs and removes a custom drain on the remote server",
 	});
 	await expect(page.locator("#drain-server")).toHaveValue(remote!.id, { timeout: 30_000 });
 	await expect(page.getByText("Running", { exact: true })).toBeVisible({ timeout: 60_000 });
-	await expect(page.getByText("Fluent Bit configuration", { exact: true })).toBeVisible({
+	await expect(page.getByRole("cell", { name: "Fluent Bit configuration", exact: true })).toBeVisible({
 		timeout: 30_000,
 	});
 

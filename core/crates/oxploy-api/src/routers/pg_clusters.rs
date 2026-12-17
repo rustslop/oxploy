@@ -3,10 +3,13 @@
 //! A cluster registers one primary Postgres and its replica members across
 //! nodes. Replication setup is an explicit, confirmed action per replica.
 //! Failover is manual first: the plan (with its plain data-loss estimate)
-//! is computed from live replay lag, the old primary is fenced read-only,
-//! the target is promoted, and the old primary rejoins as a replica -- or
-//! stays fenced, reported as such, where the rejoin fails. Automatic
-//! failover acts only behind its setting, through the same plan.
+//! is computed from live replay lag, the old primary is fenced read-only
+//! when it answers, the target is promoted, and the old primary rejoins as
+//! a replica -- or stays fenced, reported as such, where the rejoin fails.
+//! A killed old primary that does not answer does not block promotion: it
+//! is marked fenced, brought back read-only if its container can be
+//! restarted, and rejoined. Automatic failover acts only behind its
+//! setting, through the same plan.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -157,6 +160,7 @@ async fn refresh_member(
     state: &AppState,
     member: &database_cluster_member::Model,
 ) -> Result<PgMember, ApiError> {
+    let stored_role = PgRole::parse(&member.role);
     let (reachable, role, lag) = match postgres_of(state, &member.database_id).await {
         Ok(pg_row) => {
             let server_id = pg_row.server_id.clone().unwrap_or_else(|| member.server_id.clone());
@@ -176,22 +180,19 @@ async fn refresh_member(
                             None => PgRole::Unknown,
                         };
                         // A fenced row stays fenced until a rejoin proves otherwise.
-                        let role = if PgRole::parse(&member.role) == PgRole::Fenced {
-                            PgRole::Fenced
-                        } else {
-                            role
-                        };
+                        let role =
+                            if stored_role == PgRole::Fenced { PgRole::Fenced } else { role };
                         (role, lag)
                     } else {
-                        (PgRole::Unknown, u64::MAX)
+                        (stored_role, u64::MAX)
                     };
                     ctx.close().await;
                     (running, role, lag)
                 }
-                Err(_) => (false, PgRole::Unknown, u64::MAX),
+                Err(_) => (false, stored_role, u64::MAX),
             }
         }
-        Err(_) => (false, PgRole::Unknown, u64::MAX),
+        Err(_) => (false, stored_role, u64::MAX),
     };
     let mut active: database_cluster_member::ActiveModel = member.clone().into();
     active.reachable = Set(reachable);
@@ -346,47 +347,188 @@ pub struct FailoverRequest {
     pub confirm: bool,
 }
 
-async fn execute_failover(
-    state: &AppState,
-    cluster: &database_cluster::Model,
-    target_database_id: &str,
-) -> Result<serde_json::Value, ApiError> {
-    let rows = members_of(state, &cluster.id).await?;
-    let mut live: Vec<PgMember> = Vec::new();
+async fn live_members(state: &AppState, cluster_id: &str) -> Result<Vec<PgMember>, ApiError> {
+    let rows = members_of(state, cluster_id).await?;
+    let mut live = Vec::with_capacity(rows.len());
     for row in &rows {
         live.push(refresh_member(state, row).await?);
     }
-    let plan = plan_failover(&live, target_database_id).ok_or_else(|| {
-        ApiError::Conflict(format!(
-            "database {target_database_id} is not a reachable replica, so it cannot be promoted; nothing was changed"
-        ))
-    })?;
-    // Fence the old primary first: a partitioned primary that keeps
-    // accepting writes is the split-brain this ordering exists to prevent.
-    let password = replication_password()?;
-    if let Some(old_id) = plan.demote_database_id.clone() {
-        let old_pg = postgres_of(state, &old_id).await?;
-        if let Ok(ctx) = state.resolve_server(old_pg.server_id.as_deref()).await {
-            let fenced = pg_cluster::fence(&ctx, &old_pg.app_name).await;
-            ctx.close().await;
-            fenced.map_err(|e| ApiError::Upstream(format!("the old primary could not be fenced read-only, so the failover was refused: {e}")))?;
-        }
-        let rows_now = members_of(state, &cluster.id).await?;
-        if let Some(member) = rows_now.iter().find(|m| m.database_id == old_id) {
-            let mut active: database_cluster_member::ActiveModel = member.clone().into();
-            active.role = Set(PgRole::Fenced.as_str().to_owned());
-            active.updated_at = Set(now());
-            let _ = active.update(&state.db).await;
-        }
+    Ok(live)
+}
+
+async fn set_member_role(
+    state: &AppState,
+    cluster_id: &str,
+    database_id: &str,
+    role: PgRole,
+) -> Result<(), ApiError> {
+    let rows = members_of(state, cluster_id).await?;
+    if let Some(member) = rows.iter().find(|m| m.database_id == database_id) {
+        let mut active: database_cluster_member::ActiveModel = member.clone().into();
+        active.role = Set(role.as_str().to_owned());
+        active.updated_at = Set(now());
+        active.update(&state.db).await?;
     }
-    let target_pg = postgres_of(state, target_database_id).await?;
+    Ok(())
+}
+
+/// Fence the old primary before promotion when it answers. When it does not
+/// answer (killed or partitioned), promotion still proceeds: the member is
+/// marked fenced, and the rejoin path brings its stopped container back
+/// read-only. A reachable old primary that cannot be fenced refuses the
+/// failover, because it could still accept writes.
+async fn fence_old_primary(
+    state: &AppState,
+    cluster_id: &str,
+    live: &[PgMember],
+    old_id: &str,
+) -> Result<Option<String>, ApiError> {
+    let old_reachable = live.iter().find(|m| m.database_id == old_id).is_some_and(|m| m.reachable);
+    if old_reachable {
+        let old_pg = postgres_of(state, old_id).await?;
+        let ctx = state
+            .resolve_server(old_pg.server_id.as_deref())
+            .await
+            .map_err(|e| {
+                ApiError::Upstream(format!(
+                    "the old primary server could not be reached to fence it, so the failover was refused: {e}"
+                ))
+            })?;
+        let fenced = pg_cluster::fence(&ctx, &old_pg.app_name).await;
+        ctx.close().await;
+        fenced.map_err(|e| {
+            ApiError::Upstream(format!(
+                "the old primary could not be fenced read-only, so the failover was refused: {e}"
+            ))
+        })?;
+        set_member_role(state, cluster_id, old_id, PgRole::Fenced).await?;
+        Ok(None)
+    } else {
+        Ok(Some(
+            "the old primary did not answer, so it could not be fenced read-only before promotion; it was marked fenced only after promotion and is brought back as a replica"
+                .to_owned(),
+        ))
+    }
+}
+
+/// Promote the replica and refresh the replication role on it with the same
+/// password the old primary will rejoin with.
+async fn promote_replica(
+    state: &AppState,
+    target_pg: &postgres::Model,
+    password: &str,
+) -> Result<(), ApiError> {
     let target_ctx = state
         .resolve_server(target_pg.server_id.as_deref())
         .await
         .map_err(|e| ApiError::Upstream(format!("the target server could not be reached: {e}")))?;
     let promoted = pg_cluster::promote(&target_ctx, &target_pg.app_name).await;
+    let role_ready = if promoted.is_ok() {
+        pg_cluster::ensure_replication_role(&target_ctx, &target_pg.app_name, password).await
+    } else {
+        Ok(())
+    };
     target_ctx.close().await;
     promoted.map_err(|e| ApiError::Upstream(format!("the replica could not be promoted: {e}")))?;
+    role_ready.map_err(|e| {
+        ApiError::Upstream(format!(
+            "the replication role could not be ensured on the promoted replica: {e}"
+        ))
+    })?;
+    Ok(())
+}
+
+/// Rejoin the old primary as a replica of the new one. Failure leaves it
+/// fenced and says so, instead of pretending it rejoined.
+async fn rejoin_old_primary(
+    state: &AppState,
+    cluster_id: &str,
+    old_id: &str,
+    target_pg: &postgres::Model,
+    password: &str,
+) -> Result<(bool, Option<String>), ApiError> {
+    let source_password = match crate::crypto::decrypt_value(
+        state.encryption_key.as_deref(),
+        &target_pg.database_password,
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            return Ok((
+                false,
+                Some(format!(
+                    "the new primary's superuser password could not be read to rewind the old primary: {error}"
+                )),
+            ));
+        }
+    };
+    let old_pg = match postgres_of(state, old_id).await {
+        Ok(pg) => pg,
+        Err(e) => return Ok((false, Some(crate::routers::git_provider::detail_of(&e)))),
+    };
+    let new_host = match target_pg.server_id.as_deref() {
+        Some(server_id) => {
+            find_server_by_id(&state.db, server_id).await.ok().flatten().map_or_else(
+                || "127.0.0.1".to_owned(),
+                |s: server::Model| s.mesh_ip.clone().unwrap_or(s.ip_address),
+            )
+        }
+        None => "127.0.0.1".to_owned(),
+    };
+    let ctx = match state.resolve_server(old_pg.server_id.as_deref()).await {
+        Ok(ctx) => ctx,
+        Err(error) => {
+            return Ok((
+                false,
+                Some(format!("the old primary could not be reached to rejoin: {error}")),
+            ));
+        }
+    };
+    let port = u16::try_from(target_pg.external_port.unwrap_or(5432)).unwrap_or(5432);
+    let rejoined = pg_cluster::rejoin_as_replica(
+        &ctx,
+        &old_pg.app_name,
+        &new_host,
+        &target_pg.database_user,
+        &source_password,
+        password,
+        port,
+    )
+    .await;
+    ctx.close().await;
+    match rejoined {
+        Ok(()) => {
+            set_member_role(state, cluster_id, old_id, PgRole::Replica).await?;
+            Ok((true, None))
+        }
+        Err(error) => Ok((false, Some(error.to_string()))),
+    }
+}
+
+async fn execute_failover(
+    state: &AppState,
+    cluster: &database_cluster::Model,
+    target_database_id: &str,
+) -> Result<serde_json::Value, ApiError> {
+    let live = live_members(state, &cluster.id).await?;
+    let plan = plan_failover(&live, target_database_id).ok_or_else(|| {
+        ApiError::Conflict(format!(
+            "database {target_database_id} is not a reachable replica, so it cannot be promoted; nothing was changed"
+        ))
+    })?;
+    let password = replication_password()?;
+    let old_primary_reachable = plan
+        .demote_database_id
+        .as_ref()
+        .map(|id| live.iter().find(|m| &m.database_id == id).is_some_and(|m| m.reachable));
+    // Fence the old primary first when it answers: a partitioned primary
+    // that keeps accepting writes is the split-brain this ordering exists to
+    // prevent.
+    let fence_warning = match plan.demote_database_id.as_deref() {
+        Some(old_id) => fence_old_primary(state, &cluster.id, &live, old_id).await?,
+        None => None,
+    };
+    let target_pg = postgres_of(state, target_database_id).await?;
+    promote_replica(state, &target_pg, &password).await?;
     // Roles in the panel now follow the plan.
     let rows_now = members_of(state, &cluster.id).await?;
     for member in &rows_now {
@@ -407,65 +549,20 @@ async fn execute_failover(
     cluster_active.status = Set("failed-over".to_owned());
     cluster_active.updated_at = Set(now());
     let _ = cluster_active.update(&state.db).await;
-    // Rejoin the old primary as a replica of the new one. Failure leaves it
-    // fenced and says so, instead of pretending it rejoined.
-    let mut rejoined = false;
-    let mut rejoin_warning: Option<String> = None;
-    if let Some(old_id) = plan.demote_database_id.clone() {
-        match postgres_of(state, &old_id).await {
-            Ok(old_pg) => {
-                let new_host = match target_pg.server_id.as_deref() {
-                    Some(server_id) => {
-                        find_server_by_id(&state.db, server_id).await.ok().flatten().map_or_else(
-                            || "127.0.0.1".to_owned(),
-                            |s| s.mesh_ip.clone().unwrap_or(s.ip_address),
-                        )
-                    }
-                    None => "127.0.0.1".to_owned(),
-                };
-                match state.resolve_server(old_pg.server_id.as_deref()).await {
-                    Ok(ctx) => {
-                        let port =
-                            u16::try_from(target_pg.external_port.unwrap_or(5432)).unwrap_or(5432);
-                        match pg_cluster::rejoin_as_replica(
-                            &ctx,
-                            &old_pg.app_name,
-                            &new_host,
-                            &password,
-                            port,
-                        )
-                        .await
-                        {
-                            Ok(()) => rejoined = true,
-                            Err(e) => rejoin_warning = Some(e.to_string()),
-                        }
-                        ctx.close().await;
-                    }
-                    Err(e) => {
-                        rejoin_warning =
-                            Some(format!("the old primary could not be reached to rejoin: {e}"));
-                    }
-                }
-                if rejoined {
-                    let rows_now = members_of(state, &cluster.id).await?;
-                    if let Some(member) = rows_now.iter().find(|m| m.database_id == old_id) {
-                        let mut active: database_cluster_member::ActiveModel =
-                            member.clone().into();
-                        active.role = Set(PgRole::Replica.as_str().to_owned());
-                        active.updated_at = Set(now());
-                        let _ = active.update(&state.db).await;
-                    }
-                }
-            }
-            Err(e) => rejoin_warning = Some(crate::routers::git_provider::detail_of(&e)),
+    let (rejoined, rejoin_warning) = match plan.demote_database_id.as_deref() {
+        Some(old_id) => {
+            rejoin_old_primary(state, &cluster.id, old_id, &target_pg, &password).await?
         }
-    }
+        None => (false, None),
+    };
     Ok(serde_json::json!({
         "cluster_id": cluster.id,
         "promoted": target_database_id,
         "demoted": plan.demote_database_id,
         "estimated_lost_writes": plan.estimated_lost_writes,
         "risk_text": plan.risk_text,
+        "old_primary_reachable": old_primary_reachable,
+        "fence_warning": fence_warning,
         "old_primary_rejoined_as_replica": rejoined,
         "rejoin_warning": rejoin_warning,
         "experimental_note": PG_CLUSTER_EXPERIMENTAL_NOTE,

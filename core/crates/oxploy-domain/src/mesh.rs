@@ -1224,11 +1224,28 @@ pub fn plan_failover(members: &[PgMember], target_database_id: &str) -> Option<F
     }
     let old_primary =
         members.iter().find(|m| m.role == PgRole::Primary && m.database_id != target_database_id);
+    let risk_text = if old_primary.is_some_and(|m| !m.reachable) {
+        let mut text = if target.replay_lag_bytes == 0 {
+            "Write loss cannot be measured while the old primary is unreachable: the replica had replayed everything it received."
+                .to_owned()
+        } else {
+            format!(
+                "Up to {} bytes of writes the primary accepted may be lost: the replica had not replayed them when the primary went away.",
+                target.replay_lag_bytes
+            )
+        };
+        text.push_str(
+            " The old primary did not answer, so it could not be fenced and the loss cannot be measured fully; writes the replica never received may also be lost.",
+        );
+        text
+    } else {
+        failover_risk_text(target.replay_lag_bytes)
+    };
     Some(FailoverPlan {
         promote_database_id: target.database_id.clone(),
         demote_database_id: old_primary.map(|m| m.database_id.clone()),
         estimated_lost_writes: target.replay_lag_bytes,
-        risk_text: failover_risk_text(target.replay_lag_bytes),
+        risk_text,
     })
 }
 
@@ -1579,10 +1596,36 @@ mod tests {
         let plan = plan_failover(&members, "pg2");
         assert_eq!(plan.as_ref().map(|p| p.estimated_lost_writes), Some(4096));
         assert_eq!(plan.as_ref().and_then(|p| p.demote_database_id.as_deref()), Some("pg1"));
-        assert!(plan.is_some_and(|p| p.risk_text.contains("4096")));
+        assert!(plan.as_ref().is_some_and(|p| p.risk_text.contains("4096")));
+        assert!(plan.as_ref().is_some_and(|p| p.risk_text.contains("old primary did not answer")
+            && p.risk_text.contains("may also be lost")));
         assert!(plan_failover(&members, "pg1").is_none());
         assert_eq!(choose_failover_target(&members).as_deref(), Some("pg3"));
         assert!(automatic_failover_due(FailoverMode::Automatic, &members));
         assert!(!automatic_failover_due(FailoverMode::Manual, &members));
+    }
+
+    #[test]
+    fn failover_with_an_unreachable_primary_does_not_promise_zero_loss() {
+        let members = vec![
+            PgMember {
+                database_id: "pg1".into(),
+                server_id: "a".into(),
+                role: PgRole::Primary,
+                reachable: false,
+                replay_lag_bytes: u64::MAX,
+            },
+            PgMember {
+                database_id: "pg2".into(),
+                server_id: "b".into(),
+                role: PgRole::Replica,
+                reachable: true,
+                replay_lag_bytes: 0,
+            },
+        ];
+        let plan = plan_failover(&members, "pg2");
+        assert!(plan.as_ref().is_some_and(|p| p.risk_text.contains("cannot be measured")));
+        assert!(plan.as_ref().is_some_and(|p| p.risk_text.contains("may also be lost")));
+        assert!(plan.as_ref().is_some_and(|p| !p.risk_text.contains("No write loss is expected")));
     }
 }

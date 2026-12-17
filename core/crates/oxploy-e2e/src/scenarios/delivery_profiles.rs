@@ -97,27 +97,69 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await?;
         env.is("the cache is on", (200..300).contains(&settings.code()), || settings.problem());
         let before = cache_version(env, &api, &project.id).await;
-        let mut signalled = false;
+        let mut first: Option<(String, String)> = None;
         for _ in 0..15 {
             let answer =
                 edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
                     .await?;
-            signalled = answer.status == 200
-                && answer.body.to_ascii_lowercase().contains("x-oxploy-cache-version");
-            if signalled {
+            if answer.status == 200
+                && answer.body.to_ascii_lowercase().contains("x-oxploy-cache-version")
+            {
+                first = Some((answer.body, answer.cache));
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        env.is("a static asset carries the cache version to the app", signalled, || {
-            "want the whoami echo to show X-Oxploy-Cache-Version".to_owned()
-        });
+        match first {
+            Some((body, cache)) => {
+                env.pass("a static asset carries the cache version to the app");
+                env.eq("the first static asset is a cache miss", &cache, &"MISS".to_owned());
+                let second =
+                    edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
+                        .await?;
+                env.eq("the second static asset answers 200", &second.status, &200);
+                env.eq(
+                    "the second static asset is served from the cache",
+                    &second.cache,
+                    &"HIT".to_owned(),
+                );
+                env.eq("the cached answer is the stored body", &second.body, &body);
+            }
+            None => {
+                env.is("a static asset carries the cache version to the app", false, || {
+                    "want the whoami echo to show X-Oxploy-Cache-Version".to_owned()
+                });
+                env.is("the first static asset is a cache miss", false, || {
+                    "no proxy answer carried the cache version".to_owned()
+                });
+                env.is("the second static asset is served from the cache", false, || {
+                    "no proxy answer carried the cache version".to_owned()
+                });
+                env.is("the cached answer is the stored body", false, || {
+                    "no proxy answer carried the cache version".to_owned()
+                });
+            }
+        }
         let purge =
             api.post(&format!("projects/{}/edge-cache/purge", project.id), json!({})).await?;
         env.is("the manual purge answers", (200..300).contains(&purge.code()), || purge.problem());
         let after_purge = cache_version(env, &api, &project.id).await;
         env.is("the purge bumps the version", after_purge == before + 1, || {
             format!("before {before}, after {after_purge}")
+        });
+        let mut refetched = false;
+        for _ in 0..15 {
+            let answer =
+                edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
+                    .await?;
+            if answer.status == 200 && answer.cache == "MISS" {
+                refetched = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        env.is("the asset is fetched again after the purge", refetched, || {
+            "want a MISS after the version bump".to_owned()
         });
         let status = deploy(env, &api, &app).await?;
         env.eq("the app redeploys", status.as_str(), "done");
@@ -131,6 +173,20 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         }
         env.is("the deploy purges the cache again", after_deploy > after_purge, || {
             format!("after purge {after_purge}, after deploy {after_deploy}")
+        });
+        let mut refetched = false;
+        for _ in 0..15 {
+            let answer =
+                edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
+                    .await?;
+            if answer.status == 200 && answer.cache == "MISS" {
+                refetched = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        env.is("the deployed asset is fetched again after the deploy", refetched, || {
+            "want a MISS after the deploy's version bump".to_owned()
         });
         Ok(())
     })

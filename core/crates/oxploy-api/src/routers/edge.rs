@@ -1081,6 +1081,8 @@ pub async fn forward_auth(
     // Controllable test/ops fault injection (P25.S01, EDG-001): make the
     // hook behave as if the rule service failed, so the fail-open/closed
     // setting is exercised end to end without breaking the database.
+    let cache_headers = (settings.cache_enabled && is_static_asset(&req.path))
+        .then_some((settings.cache_version, settings.cache_ttl_secs));
     if settings.fault_inject.as_deref() == Some("load_error") {
         warn!(host = %host, "edge rule service fault injected");
         let (status, decision) =
@@ -1702,6 +1704,7 @@ async fn fetch_origin(
     method_str: &str,
     headers: &HeaderMap,
     host: &str,
+    cache_headers: Option<(i64, i32)>,
 ) -> Result<(u16, Option<String>, Vec<u8>), String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
@@ -1720,6 +1723,11 @@ async fn fetch_origin(
             req_builder = req_builder.header("accept", accept);
         }
         req_builder = req_builder.header("host", host);
+        if let Some((version, ttl)) = cache_headers {
+            req_builder = req_builder.header("x-oxploy-cache-version", version.to_string());
+            req_builder = req_builder
+                .header("x-oxploy-cache-control", format!("public, max-age={}", ttl.max(0)));
+        }
         // Prevent the proxy cache router from looping this fetch back to us.
         req_builder = req_builder.header("x-oxploy-cache-fetch", "origin");
         req_builder
@@ -1892,7 +1900,16 @@ pub async fn cache(
         }
         // fail-open: bypass cache, proxy to origin
         if let Some(origin) = origin_for_host(&state.db, &resolved).await {
-            return match fetch_origin(&origin, &uri_str, &method_str, &headers, &host).await {
+            return match fetch_origin(
+                &origin,
+                &uri_str,
+                &method_str,
+                &headers,
+                &host,
+                cache_headers,
+            )
+            .await
+            {
                 Ok((s, ct, b)) => origin_response(s, ct, b, "BYPASS"),
                 Err(error) => {
                     warn!(error = %error, "cache bypass origin fetch failed");
@@ -1919,7 +1936,16 @@ pub async fn cache(
                 });
             }
             if let Some(origin) = origin_for_host(&state.db, &resolved).await {
-                return match fetch_origin(&origin, &uri_str, &method_str, &headers, &host).await {
+                return match fetch_origin(
+                    &origin,
+                    &uri_str,
+                    &method_str,
+                    &headers,
+                    &host,
+                    cache_headers,
+                )
+                .await
+                {
                     Ok((s, ct, b)) => origin_response(s, ct, b, "BYPASS"),
                     Err(error) => {
                         warn!(error = %error, "cache bypass origin fetch failed");
@@ -1991,7 +2017,7 @@ pub async fn cache(
         if let Some(entry) = cache_lookup(&ckey) {
             return cache_response(&entry, true);
         }
-        match fetch_origin(&origin, &uri_str, &method_str, &headers, &host).await {
+        match fetch_origin(&origin, &uri_str, &method_str, &headers, &host, cache_headers).await {
             Ok((status, content_type, body)) => {
                 if (200..300).contains(&status) {
                     let entry = CacheEntry {
@@ -2012,7 +2038,7 @@ pub async fn cache(
             }
         }
     }
-    match fetch_origin(&origin, &uri_str, &method_str, &headers, &host).await {
+    match fetch_origin(&origin, &uri_str, &method_str, &headers, &host, cache_headers).await {
         Ok((status, content_type, body)) => origin_response(status, content_type, body, "BYPASS"),
         Err(error) => {
             warn!(error = %error, "cache bypass origin fetch failed");

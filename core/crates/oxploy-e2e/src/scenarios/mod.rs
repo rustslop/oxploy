@@ -207,6 +207,7 @@ pub mod real_host;
 pub mod server_bulk_actions;
 pub mod server_health_jobs;
 pub mod server_host_logs;
+pub mod server_patching;
 pub mod server_registries;
 pub mod server_security_tools;
 pub mod swarm_resources;
@@ -1259,6 +1260,11 @@ pub fn all() -> Vec<Scenario> {
             "P11.S11 on a real systemd host: the unit allow-list answers with systemd states, docker journal lines are read, and a unit off the list is refused 422",
             server_host_logs::run,
         ),
+        Scenario::runnable(
+            "server_patching",
+            "P11.S04 on a real systemd host: pending updates, one-package and all-package update jobs with logs, automatic security updates configured and restored, reboot validation",
+            server_patching::run,
+        ),
     ]
 }
 
@@ -1518,6 +1524,7 @@ mod tests {
         expected.push("postgres_failover");
         expected.push("server_security_tools");
         expected.push("server_host_logs");
+        expected.push("server_patching");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

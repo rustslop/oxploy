@@ -55,14 +55,17 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use oxploy_infra::db::entities::enums::{DeploymentStatus, JobKind, JobStatus};
-use oxploy_infra::db::entities::{deployment, job, server, volume_backup_hold};
+use oxploy_infra::db::entities::{
+    deployment, deployment_screenshot, image_scan, job, server, volume_backup_hold,
+};
 use oxploy_infra::server::ServerContext;
 use oxploy_notifications::{NotificationEvent, NotificationMessage, Severity};
 use sea_orm::sea_query::extension::postgres::PgExpr;
 use sea_orm::sea_query::{Condition, Expr, LockType};
 use sea_orm::{
-    ActiveEnum, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, TransactionTrait,
+    ActiveEnum, ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection,
+    DatabaseTransaction, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    TransactionTrait,
 };
 use time::OffsetDateTime;
 use tracing::{error, info, instrument, warn};
@@ -1051,7 +1054,65 @@ pub async fn at_boot(db: &DatabaseConnection) -> Result<Found, QueueError> {
     // After recovery, so that a run whose worker was found gone is no longer
     // held, and what it stopped is started again before a worker claims a job.
     let volumes_let_go = let_go_stopped_volumes(db).await;
+    fail_interrupted_post_deploy(db).await;
     Ok(Found { jobs, never_resumed, cloud_instances_terminated, volumes_let_go })
+}
+
+/// End the post-deploy scan and screenshot rows a previous panel process left
+/// `running`. They run off the job queue, so no worker heartbeat exists to
+/// recover them; a panel that stopped mid-scan otherwise leaves a row saying
+/// `running` for ever, and the scan cache skips it.
+async fn fail_interrupted_post_deploy(db: &DatabaseConnection) {
+    let now = chrono::Utc::now().naive_utc();
+    let mut scans_failed = 0usize;
+    let scans = match image_scan::Entity::find()
+        .filter(image_scan::Column::Status.eq("running"))
+        .all(db)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!(error = %e, "the running image scans could not be read at boot");
+            Vec::new()
+        }
+    };
+    for row in scans {
+        let mut active: image_scan::ActiveModel = row.into();
+        active.status = Set("failed".to_owned());
+        active.error = Set(Some("interrupted: the panel stopped while the scan ran".to_owned()));
+        active.finished_at = Set(Some(now));
+        if active.update(db).await.is_ok() {
+            scans_failed += 1;
+        }
+    }
+    let mut screenshots_failed = 0usize;
+    let shots = match deployment_screenshot::Entity::find()
+        .filter(deployment_screenshot::Column::Status.eq("running"))
+        .all(db)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!(error = %e, "the running deployment screenshots could not be read at boot");
+            Vec::new()
+        }
+    };
+    for row in shots {
+        let mut active: deployment_screenshot::ActiveModel = row.into();
+        active.status = Set("failed".to_owned());
+        active.error =
+            Set(Some("interrupted: the panel stopped while the screenshot ran".to_owned()));
+        if active.update(db).await.is_ok() {
+            screenshots_failed += 1;
+        }
+    }
+    if scans_failed > 0 || screenshots_failed > 0 {
+        info!(
+            scans_failed,
+            screenshots_failed,
+            "ended the post-deploy checks the previous panel process left running"
+        );
+    }
 }
 
 /// Start again what the volume backups that no worker runs stopped, and say

@@ -1277,7 +1277,6 @@ pub fn all() -> Vec<Scenario> {
             "P11.S04 on a real systemd host: pending updates, one-package and all-package update jobs with logs, automatic security updates configured and restored, reboot validation",
             server_patching::run,
         ),
-        ),
     ]
 }
 

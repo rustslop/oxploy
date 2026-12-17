@@ -187,6 +187,7 @@ pub mod build_cache_remote;
 pub mod build_resource;
 pub mod db_browser_nosql;
 pub mod db_browser_sql;
+pub mod devtools_groups_credentials;
 pub mod image_auto_update;
 pub mod image_scan;
 pub mod npm_registry;
@@ -1246,6 +1247,11 @@ pub fn all() -> Vec<Scenario> {
             "P21.S07: a two-node Postgres cluster registers Experimental, reports live members, refuses a bad failover target unchanged",
             postgres_failover::run,
         ),
+        Scenario::runnable(
+            "devtools_groups_credentials",
+            "P22: group shared variables reach each member on its next deploy; credential detection is live, redacted, and verify does not dial DB URLs",
+            devtools_groups_credentials::run,
+        ),
     ]
 }
 
@@ -1503,6 +1509,7 @@ mod tests {
         expected.push("scale_to_zero");
         expected.push("edge_cache");
         expected.push("postgres_failover");
+        expected.push("devtools_groups_credentials");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

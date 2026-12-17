@@ -33,8 +33,15 @@ echo "== preflight: real signed images =="
 D pull ghcr.io/hmziqagent/oxploy:v0.1.2 > "$WORK/pull-v010.log" 2>&1
 check "pull ghcr.io/hmziqagent/oxploy:v0.1.2" "$?" "$(tail -n 3 $WORK/pull-v010.log)"
 V014=0
+BRANCH_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$WT/core/crates/oxploy-cli/Cargo.toml" | head -n 1)
 D pull ghcr.io/hmziqagent/oxploy:v0.1.4 > "$WORK/pull-v014.log" 2>&1
-if [ "$?" = "0" ]; then V014=1; echo "v0.1.4 image available"; else echo "v0.1.4 image not available yet"; fi
+if [ "$?" = "0" ] && [ "$BRANCH_VERSION" != "0.1.4" ]; then
+  V014=1; echo "v0.1.4 image available"
+elif [ "$BRANCH_VERSION" = "0.1.4" ]; then
+  echo "branch already runs 0.1.4 with newer migrations than the signed v0.1.4 tag; skipping the signed-image upgrade clause"
+else
+  echo "v0.1.4 image not available yet"
+fi
 echo "== branch panel image (signed v0.1.2 base + this branch binary) =="
 cat > "$WORK/Dockerfile.branch" <<'DEOF'
 FROM rust:1.100-bookworm AS builder

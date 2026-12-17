@@ -2876,14 +2876,14 @@ impl Env {
     /// for every service on the throwaway Docker host.
     pub async fn diagnostics(&mut self) {
         let log = self.work_dir.join("server.log");
-        let tail = tail(&log, LOG_LINES);
+        let server_tail = tail(&log, LOG_LINES);
         self.out.line(format!(
             "---- server log: the last {} of {} lines of {} ----",
-            tail.len(),
+            server_tail.len(),
             std::fs::read_to_string(&log).map_or(0, |text| text.lines().count()),
             log.display()
         ));
-        for line in tail {
+        for line in server_tail {
             self.out.line(line);
         }
         let panel_log = self.work_dir.join("panel-b.log");

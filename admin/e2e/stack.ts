@@ -22,6 +22,8 @@ export const stack = {
 	application: need("OXPLOY_E2E_APPLICATION"),
 	compose: need("OXPLOY_E2E_COMPOSE"),
 	database: need("OXPLOY_E2E_DATABASE"),
+	/** The stack's data directory on this machine, where the proxies write their logs. */
+	dataDir: process.env.OXPLOY_E2E_DATA_DIR || undefined,
 	/** Where the stack's proxy answers, when its Docker host published the web port. A spec that sends a request through the proxy (requests.spec.ts) needs it; the rest do not. */
 	proxy: process.env.OXPLOY_E2E_PROXY || undefined,
 	/** Where the stack's S3 stand-in answers, when its Docker host published the port. A spec that makes a backup destination (databases.spec.ts) needs it. */

@@ -93,6 +93,7 @@ impl Ready {
             application: APPLICATION.to_owned(),
             compose: COMPOSE.to_owned(),
             database: DATABASE.to_owned(),
+            data_dir: env.data_dir().display().to_string(),
             proxy: env.traefik().map(|addr| format!("http://{addr}")),
             s3: env.s3().map(|addr| format!("http://{addr}")),
             telegram: env.telegram_stand_in_url(),
@@ -108,14 +109,15 @@ impl Ready {
     #[must_use]
     pub fn line(&self) -> String {
         let line = format!(
-            "OXPLOY_E2E: stack ready url={} email={} password={} project={} application={} compose={} database={}",
+            "OXPLOY_E2E: stack ready url={} email={} password={} project={} application={} compose={} database={} data_dir={}",
             self.url,
             self.email,
             self.password,
             self.project,
             self.application,
             self.compose,
-            self.database
+            self.database,
+            self.data_dir
         );
         let line = match &self.proxy {
             Some(proxy) => format!("{line} proxy={proxy}"),

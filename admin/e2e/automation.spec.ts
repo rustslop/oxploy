@@ -31,11 +31,13 @@ test("automation page manages procedures, actions, schedules, syncs, repos, webh
 	// Procedure
 	await page.locator("#proc-name").fill("e2e-procedure");
 	await page.getByRole("button", { name: "Create procedure", exact: true }).click();
+	await expect(page.getByText("Create procedure done.")).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByText("e2e-procedure", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
 
 	// Action
 	await page.locator("#action-name").fill("e2e-action");
 	await page.getByRole("button", { name: "Create action", exact: true }).click();
+	await expect(page.getByText("Create action done.")).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByText("e2e-action", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
 
 	// Schedule (targets the procedure we just created via API lookup)
@@ -47,17 +49,20 @@ test("automation page manages procedures, actions, schedules, syncs, repos, webh
 	await page.locator("#sched-name").fill("e2e-schedule");
 	await page.locator("#sched-target-id").fill(proc!.id);
 	await page.getByRole("button", { name: "Create schedule", exact: true }).click();
+	await expect(page.getByText("Create schedule done.")).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByText("e2e-schedule", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
 
 	// Repo resource
 	await page.locator("#repo-name").fill("e2e-repo");
 	await page.locator("#repo-url").fill("https://example.invalid/oxploy.git");
 	await page.getByRole("button", { name: "Create repo", exact: true }).click();
+	await expect(page.getByText("Create repo done.")).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByText("e2e-repo", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
 
 	// Resource sync (UI source) + preview
 	await page.locator("#sync-name").fill("e2e-ui-sync");
 	await page.getByRole("button", { name: "Create sync", exact: true }).click();
+	await expect(page.getByText("Create sync done.")).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByText("e2e-ui-sync", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
 	const syncRow = page.locator("div.flex.items-center.justify-between", { hasText: "e2e-ui-sync" }).first();
 	await syncRow.getByRole("button", { name: "Preview", exact: true }).click();

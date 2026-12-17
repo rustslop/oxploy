@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use opentelemetry::KeyValue;
-use opentelemetry::trace::{Tracer, TracerProvider as _};
+use opentelemetry::trace::{TraceContextExt as _, Tracer, TracerProvider as _};
 use opentelemetry_otlp::{SpanExporter, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::trace::TracerProvider;

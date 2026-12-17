@@ -182,10 +182,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         // The upstream proxy: a package Oxploy does not hold is served
         // from the upstream and its tarball through the registry.
+        let mut upstream_version = String::new();
+        let mut proxied_tarball_ok = false;
         let upstream_packument = anonymous
             .send_with_headers(
                 Method::GET,
-                "/npm/is-odd",
+                "/npm/is-number",
                 None,
                 Duration::from_secs(60),
                 &[("Authorization", &bearer)],
@@ -194,12 +196,20 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         match &upstream_packument {
             Ok(response) => {
                 let body: Value = response.decode().unwrap_or(Value::Null);
-                let tarball = body["versions"]
-                    .as_object()
-                    .and_then(|versions| versions.values().next())
-                    .and_then(|manifest| manifest["dist"]["tarball"].as_str())
+                let version = body["dist-tags"]["latest"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        body["versions"]
+                            .as_object()
+                            .and_then(|versions| versions.keys().next().cloned())
+                    })
+                    .unwrap_or_default();
+                let tarball = body["versions"][&version]["dist"]["tarball"]
+                    .as_str()
                     .unwrap_or_default()
                     .to_owned();
+                upstream_version = version;
                 env.is(
                     "an upstream package is proxied",
                     response.code() == 200 && body["versions"].is_object(),
@@ -219,6 +229,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     match proxied {
                         Ok(response) => {
                             env.eq("the proxied tarball downloads", &response.code(), &200);
+                            proxied_tarball_ok = response.code() == 200;
                         }
                         Err(error) => {
                             env.is("the proxied tarball downloads", false, || error.to_string());
@@ -228,6 +239,117 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             Err(error) => env.is("an upstream package is proxied", false, || error.to_string()),
         }
+
+        env.section("Upstream cache while the upstream is down, pinning and cleanup");
+        let current_response = api.get("npm/upstream").await?;
+        let current: Value = current_response.decode()?;
+        let original_url =
+            current["upstream_url"].as_str().unwrap_or("https://registry.npmjs.org").to_owned();
+        let original_max = current["max_cache_bytes"].as_i64().unwrap_or(104_857_600);
+        let original_pinned = current["pinned_versions"].as_array().cloned().unwrap_or_default();
+        let original_enabled = current["enabled"].as_bool().unwrap_or(true);
+        let unavailable = api
+            .put(
+                "npm/upstream",
+                json!({
+                    "upstream_url": "http://127.0.0.1:1",
+                    "enabled": true,
+                    "max_cache_bytes": original_max,
+                    "pinned_versions": []
+                }),
+            )
+            .await?;
+        accepted("point the upstream at a closed port", &unavailable)?;
+        let down_dir = base_dir.join("down-consumer");
+        write_file(
+            &down_dir.join("package.json"),
+            &format!(
+                "{{\"name\":\"down-consumer\",\"version\":\"1.0.0\",\"dependencies\":{{\"is-number\":\"{upstream_version}\"}}}}"
+            ),
+        )?;
+        write_file(&down_dir.join(".npmrc"), &npmrc(&registry_url, &token))?;
+        if proxied_tarball_ok && !upstream_version.is_empty() {
+            let cache_arg = format!("--cache={}", base_dir.join("npm-cache-down").display());
+            let (installed_down, down_out) = host_run(
+                Some(&down_dir),
+                "npm",
+                &["install", "--ignore-scripts", "--no-audit", "--no-fund", cache_arg.as_str()],
+            );
+            env.is(
+                "a cached upstream package installs while the upstream is down",
+                installed_down,
+                || format!("npm install said: {down_out}"),
+            );
+            env.is(
+                "the cached package file is in node_modules",
+                down_dir.join("node_modules/is-number/package.json").is_file(),
+                || format!("no package at {}", down_dir.join("node_modules/is-number").display()),
+            );
+        } else {
+            env.is("a cached upstream package installs while the upstream is down", false, || {
+                format!("the upstream package was not cached (version={upstream_version:?})")
+            });
+        }
+
+        let pin = format!("is-number@{upstream_version}");
+        let pinned_put = api
+            .put(
+                "npm/upstream",
+                json!({
+                    "upstream_url": original_url,
+                    "enabled": true,
+                    "max_cache_bytes": 0,
+                    "pinned_versions": [pin]
+                }),
+            )
+            .await?;
+        accepted("pin the upstream package version", &pinned_put)?;
+        let cleanup = api.post("npm/upstream/cleanup", json!({})).await?;
+        accepted("cleanup with the version pinned", &cleanup)?;
+        let cleanup_body: Value = cleanup.decode()?;
+        env.eq(
+            "cleanup keeps a pinned cached tarball",
+            &cleanup_body["removed"].as_i64().unwrap_or(-1),
+            &0,
+        );
+        env.is(
+            "the pinned cached tarball is still counted",
+            cleanup_body["remaining_bytes"].as_i64().unwrap_or(0) > 0,
+            || format!("cleanup answered {cleanup_body}"),
+        );
+
+        let unpin = api
+            .put(
+                "npm/upstream",
+                json!({
+                    "upstream_url": original_url,
+                    "enabled": true,
+                    "max_cache_bytes": 0,
+                    "pinned_versions": []
+                }),
+            )
+            .await?;
+        accepted("unpin the upstream package version", &unpin)?;
+        let cleanup = api.post("npm/upstream/cleanup", json!({})).await?;
+        accepted("cleanup without the pin", &cleanup)?;
+        let cleanup_body: Value = cleanup.decode()?;
+        env.is(
+            "cleanup evicts unpinned cached tarballs over the size bound",
+            cleanup_body["removed"].as_i64().unwrap_or(0) >= 1,
+            || format!("cleanup answered {cleanup_body}"),
+        );
+        let restore = api
+            .put(
+                "npm/upstream",
+                json!({
+                    "upstream_url": original_url,
+                    "enabled": original_enabled,
+                    "max_cache_bytes": original_max,
+                    "pinned_versions": original_pinned
+                }),
+            )
+            .await?;
+        accepted("restore the upstream settings", &restore)?;
 
         let (unpublished, unpublish_out) =
             host_run(Some(&pkg_dir), "npm", &["unpublish", &format!("{PACKAGE}@1.0.0"), "--force"]);

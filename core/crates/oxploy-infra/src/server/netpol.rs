@@ -30,8 +30,10 @@ fn addr_expr(address: &str) -> String {
 /// chain, and the port ends default-deny where a policy exists.
 #[must_use]
 pub fn render_nft(rules: &[NetpolRule], service_port: u16) -> String {
-    let mut input: Vec<String> = Vec::new();
-    let mut output: Vec<String> = Vec::new();
+    let mut input_deny: Vec<String> = Vec::new();
+    let mut input_allow: Vec<String> = Vec::new();
+    let mut output_deny: Vec<String> = Vec::new();
+    let mut output_allow: Vec<String> = Vec::new();
     for rule in rules {
         let verdict = match rule.action {
             NetpolAction::Allow => "accept",
@@ -42,21 +44,41 @@ pub fn render_nft(rules: &[NetpolRule], service_port: u16) -> String {
             _ => "tcp",
         };
         let port = rule.port.unwrap_or(service_port);
+        let deny = rule.action == NetpolAction::Deny;
         if let Some(source) = rule.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            input.push(format!("ip saddr {} {proto} dport {port} {verdict}", addr_expr(source)));
+            let line = format!("ip saddr {} {proto} dport {port} {verdict}", addr_expr(source));
+            if deny {
+                input_deny.push(line);
+            } else {
+                input_allow.push(line);
+            }
         }
         if let Some(destination) =
             rule.destination.as_deref().map(str::trim).filter(|s| !s.is_empty())
         {
-            output.push(format!(
-                "ip daddr {} {proto} dport {port} {verdict}",
-                addr_expr(destination)
-            ));
+            let line =
+                format!("ip daddr {} {proto} dport {port} {verdict}", addr_expr(destination));
+            if deny {
+                output_deny.push(line);
+            } else {
+                output_allow.push(line);
+            }
         }
         if rule.source.is_none() && rule.destination.is_none() {
-            input.push(format!("{proto} dport {port} {verdict}"));
+            let line = format!("{proto} dport {port} {verdict}");
+            if deny {
+                input_deny.push(line);
+            } else {
+                input_allow.push(line);
+            }
         }
     }
+    // Deny rules run before allow rules so an explicit deny wins over an
+    // allow that also matches, as the evaluator decides.
+    let mut input = input_deny;
+    input.extend(input_allow);
+    let mut output = output_deny;
+    output.extend(output_allow);
     // Default deny for the service port: an allow rule that matched above
     // accepts first, anything else to this port drops.
     input.push(format!("tcp dport {service_port} drop"));
@@ -161,5 +183,8 @@ mod tests {
         assert!(script.contains("ip saddr 10.99.0.9/32 tcp dport 80 drop"), "{script}");
         assert!(script.contains("tcp dport 80 drop"), "{script}");
         assert!(script.contains("flush table inet oxploy_netpol"), "{script}");
+        let deny_at = script.find("10.99.0.9/32").unwrap();
+        let allow_at = script.find("10.99.0.0/16").unwrap();
+        assert!(deny_at < allow_at, "deny must be rendered before allow:\n{script}");
     }
 }

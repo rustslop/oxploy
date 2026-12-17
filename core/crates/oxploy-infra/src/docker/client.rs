@@ -206,6 +206,20 @@ pub struct DockerClient {
     tunnel: Option<std::sync::Arc<TunnelGuard>>,
 }
 
+/// Whether a Docker container name (with its leading slash) is the one a
+/// caller asked for. Both sides may carry the `oxploy-` prefix, and a Swarm
+/// task is `{service}.{slot}.{id}`.
+fn normalize_container_name(value: &str) -> &str {
+    let bare = value.trim_start_matches('/');
+    bare.strip_prefix("oxploy-").unwrap_or(bare)
+}
+
+fn container_name_matches(candidate: &str, name: &str) -> bool {
+    let candidate = normalize_container_name(candidate);
+    let name = normalize_container_name(name);
+    candidate == name || candidate.starts_with(&format!("{name}."))
+}
+
 impl DockerClient {
     /// Connect to Docker via a Unix socket at the given path.
     #[instrument(skip_all)]
@@ -1170,18 +1184,13 @@ impl DockerClient {
         let options = ListContainersOptionsBuilder::default().filters(&filters).build();
         let containers =
             self.docker.list_containers(Some(options)).await.map_err(InfraError::Docker)?;
-        // The name filter matches substrings, so `pgplan` also matches the
-        // container of `pgplan17`: take only a container whose own name is
-        // this service's (a swarm task is `{service}.{slot}.{id}`, and the
-        // service name may carry the `oxploy-` prefix).
-        let wanted = |candidate: &str| {
-            let bare = candidate.trim_start_matches('/');
-            let bare = bare.strip_prefix("oxploy-").unwrap_or(bare);
-            bare == name || bare.starts_with(&format!("{name}."))
-        };
         Ok(containers
             .iter()
-            .find(|c| c.names.as_ref().is_some_and(|names| names.iter().any(|n| wanted(n))))
+            .find(|c| {
+                c.names
+                    .as_ref()
+                    .is_some_and(|names| names.iter().any(|n| container_name_matches(n, name)))
+            })
             .and_then(|c| c.id.clone()))
     }
 
@@ -3230,6 +3239,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn container_name_matches_both_oxploy_forms_and_swarm_tasks() {
+        assert!(super::container_name_matches("/oxploy-placed-r0", "oxploy-placed-r0"));
+        assert!(super::container_name_matches("/oxploy-placed-r0", "placed-r0"));
+        assert!(super::container_name_matches("/oxploy-web.1.abc", "web"));
+        assert!(super::container_name_matches("/web", "oxploy-web"));
+        assert!(!super::container_name_matches("/oxploy-pgplan17", "pgplan"));
+        assert!(!super::container_name_matches("/other", "oxploy-placed-r0"));
+    }
 
     #[test]
     fn exec_result_default_values() {

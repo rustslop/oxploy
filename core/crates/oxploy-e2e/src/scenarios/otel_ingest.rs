@@ -4,7 +4,7 @@
 //! viewed end to end with its GenAI span flagged, a wrong key is refused,
 //! and ingest over the monthly budget is a counted 429.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -207,6 +207,150 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }),
             || format!("{pview}"),
         );
+
+        env.section("A real opentelemetry-otlp SDK binary sends a trace");
+        let probe = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("oxploy-otel-probe")));
+        let probe_ok = probe.as_ref().is_some_and(|path| path.is_file());
+        env.is("the real OTel SDK probe binary is built beside the runner", probe_ok, || {
+            format!(
+                "missing {}",
+                probe
+                    .as_ref()
+                    .map_or_else(|| "<runner dir>".to_owned(), |p| p.display().to_string())
+            )
+        });
+        if let Some(probe) = probe.filter(|path| path.is_file()) {
+            let endpoint =
+                format!("{}/api/v1/ingest/{sid}/v1/traces", env.url().trim_end_matches('/'));
+            let model = "sdk-probe-model";
+            let output = std::process::Command::new(&probe)
+                .arg(&endpoint)
+                .arg(&key)
+                .arg(model)
+                .output()
+                .map_err(|error| {
+                    Failure::new(format!("the OTel SDK probe did not run: {error}"))
+                })?;
+            env.is("the real OTel SDK probe exits 0", output.status.success(), || {
+                format!(
+                    "probe {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )
+            });
+            let mut found: Option<Value> = None;
+            for _ in 0..20 {
+                let latest =
+                    api.get(&format!("projects/{project}/observability/traces?limit=20")).await?;
+                let latest: Value = latest.decode().unwrap_or(Value::Null);
+                found = latest["traces"].as_array().and_then(|traces| {
+                    traces
+                        .iter()
+                        .find(|trace| trace["service_name"] == json!("real-otel-sdk-probe"))
+                        .cloned()
+                });
+                if found.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            env.is(
+                "the real SDK trace is listed end to end with GenAI model, tokens and cost",
+                found.as_ref().is_some_and(|trace| {
+                    trace["span_count"] == 1
+                        && trace["name"] == "sdk.chat"
+                        && trace["has_genai"] == true
+                        && trace["genai_model"] == model
+                        && trace["genai_input_tokens"] == 120
+                        && trace["genai_output_tokens"] == 30
+                        && trace["genai_total_tokens"] == 150
+                        && trace["genai_cost"]
+                            .as_f64()
+                            .is_some_and(|cost| (cost - 0.0042).abs() < 1e-9)
+                }),
+                || format!("traces: {found:?}"),
+            );
+            if let Some(trace_id) =
+                found.as_ref().and_then(|trace| trace["trace_id"].as_str()).map(str::to_owned)
+            {
+                let view = api
+                    .get(&format!("projects/{project}/observability/traces?trace_id={trace_id}"))
+                    .await?;
+                let view: Value = view.decode().unwrap_or(Value::Null);
+                let span = view["spans"].as_array().and_then(|spans| spans.first());
+                env.is(
+                    "the real SDK trace can be viewed with its GenAI span flagged",
+                    span.is_some_and(|span| {
+                        span["name"] == "sdk.chat"
+                            && span["service_name"] == "real-otel-sdk-probe"
+                            && span["is_genai"] == true
+                            && span["genai_model"] == model
+                    }),
+                    || format!("trace view: {view}"),
+                );
+            }
+        }
+
+        env.section("Sustained ingest load (O-7 measurement)");
+        let load_started = Instant::now();
+        let mut accepted_spans = 0u64;
+        let mut failed_batches = 0u32;
+        for batch in 0..20u32 {
+            let mut spans = Vec::new();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .and_then(|elapsed| u64::try_from(elapsed.as_nanos()).ok())
+                .unwrap_or(0);
+            for index in 0..100u32 {
+                spans.push(json!({
+                    "traceId": format!("{:032x}", u128::from(batch) * 1_000_000 + u128::from(index)),
+                    "spanId": format!("{:016x}", u64::from(index) + 1),
+                    "name": "load.span",
+                    "startTimeUnixNano": (now + u64::from(index)).to_string(),
+                    "endTimeUnixNano": (now + u64::from(index) + 1000).to_string(),
+                    "attributes": [
+                        {"key": "gen_ai.system", "value": {"stringValue": "openai"}},
+                        {"key": "gen_ai.request.model", "value": {"stringValue": "gpt-4.1"}},
+                        {"key": "gen_ai.usage.input_tokens", "value": {"intValue": "10"}},
+                        {"key": "gen_ai.usage.output_tokens", "value": {"intValue": "5"}}
+                    ]
+                }));
+            }
+            let payload = json!({
+                "resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "load-harness"}}]}, "scopeSpans": [{"spans": spans}]}]
+            });
+            let answer = api
+                .send_with_headers(
+                    Method::POST,
+                    &format!("ingest/{sid}/v1/traces"),
+                    Some(payload.to_string()),
+                    Duration::from_secs(30),
+                    &[("authorization", &auth)],
+                )
+                .await?;
+            if answer.code() == 200 {
+                accepted_spans += 100;
+            } else {
+                failed_batches += 1;
+            }
+        }
+        let elapsed = load_started.elapsed();
+        let accepted_float = f64::from(u32::try_from(accepted_spans).unwrap_or(u32::MAX));
+        let spans_per_second =
+            if elapsed.is_zero() { 0.0 } else { accepted_float / elapsed.as_secs_f64() };
+        env.is(
+            "2000 spans over 20 OTLP batches are accepted",
+            accepted_spans == 2000 && failed_batches == 0,
+            || format!("accepted {accepted_spans}, failed batches {failed_batches}"),
+        );
+        env.pass(&format!(
+            "OTel load: 2000 spans accepted in {:.3}s ({:.1} spans/s)",
+            elapsed.as_secs_f64(),
+            spans_per_second
+        ));
 
         let refused = api
             .send_with_headers(

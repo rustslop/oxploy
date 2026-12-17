@@ -187,6 +187,8 @@ pub mod build_cache_remote;
 pub mod build_resource;
 pub mod db_browser_nosql;
 pub mod db_browser_sql;
+pub mod devtools_groups_credentials;
+pub mod devtools_importers;
 pub mod image_auto_update;
 pub mod image_scan;
 pub mod npm_registry;
@@ -1251,6 +1253,16 @@ pub fn all() -> Vec<Scenario> {
             postgres_failover::run,
         ),
         Scenario::runnable(
+            "devtools_groups_credentials",
+            "P22: group shared variables reach each member on its next deploy; credential detection is live, redacted, and verify does not dial DB URLs",
+            devtools_groups_credentials::run,
+        ),
+        Scenario::runnable(
+            "devtools_importers",
+            "P22 importer fixtures: CapRover, Kamal, Portainer, Kubernetes and plain Docker each preview and import, listing unsupported settings",
+            devtools_importers::run,
+        ),
+        Scenario::runnable(
             "server_security_tools",
             "P11.S03 on a real systemd host: fail2ban ban/unban changes fail2ban-client status, bad sshd settings revert, Oxploy's own key is refused, sessions and failed logins are read and a session disconnects",
             server_security_tools::run,
@@ -1264,6 +1276,7 @@ pub fn all() -> Vec<Scenario> {
             "server_patching",
             "P11.S04 on a real systemd host: pending updates, one-package and all-package update jobs with logs, automatic security updates configured and restored, reboot validation",
             server_patching::run,
+        ),
         ),
     ]
 }
@@ -1522,6 +1535,8 @@ mod tests {
         expected.push("scale_to_zero");
         expected.push("edge_cache");
         expected.push("postgres_failover");
+        expected.push("devtools_groups_credentials");
+        expected.push("devtools_importers");
         expected.push("server_security_tools");
         expected.push("server_host_logs");
         expected.push("server_patching");

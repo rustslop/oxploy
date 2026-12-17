@@ -709,6 +709,32 @@ fn headers_map(headers: &HeaderMap) -> BTreeMap<String, String> {
     map
 }
 
+/// The original request target for a cached asset.
+///
+/// The Traefik cache router rewrites the path to the panel endpoint with
+/// `replacePath`, which appends the path it replaced as the last
+/// `X-Replaced-Path` value; the query string survives the rewrite in the
+/// request's own URI. Requests that arrive with Traefik's forward-auth
+/// `X-Forwarded-Uri` (or directly) keep that target.
+fn cache_original_uri(headers: &HeaderMap, uri: &axum::http::Uri) -> String {
+    let replaced = headers
+        .get_all("x-replaced-path")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .next_back();
+    if let Some(path) = replaced {
+        let path = if path.starts_with('/') { path.to_owned() } else { format!("/{path}") };
+        return match uri.query().filter(|query| !query.is_empty()) {
+            Some(query) => format!("{path}?{query}"),
+            None => path,
+        };
+    }
+    header_str(headers, "x-forwarded-uri").map_or_else(
+        || uri.path_and_query().map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned()),
+        ToOwned::to_owned,
+    )
+}
+
 fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
@@ -1702,6 +1728,7 @@ async fn fetch_origin(
     method_str: &str,
     headers: &HeaderMap,
     host: &str,
+    cache_headers: Option<(i64, i32)>,
 ) -> Result<(u16, Option<String>, Vec<u8>), String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
@@ -1720,6 +1747,11 @@ async fn fetch_origin(
             req_builder = req_builder.header("accept", accept);
         }
         req_builder = req_builder.header("host", host);
+        if let Some((version, ttl)) = cache_headers {
+            req_builder = req_builder.header("x-oxploy-cache-version", version.to_string());
+            req_builder = req_builder
+                .header("x-oxploy-cache-control", format!("public, max-age={}", ttl.max(0)));
+        }
         // Prevent the proxy cache router from looping this fetch back to us.
         req_builder = req_builder.header("x-oxploy-cache-fetch", "origin");
         req_builder
@@ -1857,10 +1889,7 @@ pub async fn cache(
     };
     let method_str =
         header_str(&headers, "x-forwarded-method").unwrap_or(method.as_str()).to_owned();
-    let uri_str = header_str(&headers, "x-forwarded-uri").map_or_else(
-        || uri.path_and_query().map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned()),
-        ToOwned::to_owned,
-    );
+    let uri_str = cache_original_uri(&headers, &uri);
     let cookies = parse_cookies(header_str(&headers, "cookie").unwrap_or_default());
     let mut req = RequestView::from_parts(
         &host,
@@ -1877,6 +1906,8 @@ pub async fn cache(
         req.geo = geo_table_for(geoip_path).lookup(ip);
     }
 
+    let cache_headers = (settings.cache_enabled && is_static_asset(&req.path))
+        .then_some((settings.cache_version, settings.cache_ttl_secs));
     if settings.fault_inject.as_deref() == Some("load_error") {
         warn!(host = %host, "edge rule service fault injected (cache)");
         let (status, decision) =
@@ -1892,7 +1923,16 @@ pub async fn cache(
         }
         // fail-open: bypass cache, proxy to origin
         if let Some(origin) = origin_for_host(&state.db, &resolved).await {
-            return match fetch_origin(&origin, &uri_str, &method_str, &headers, &host).await {
+            return match fetch_origin(
+                &origin,
+                &uri_str,
+                &method_str,
+                &headers,
+                &host,
+                cache_headers,
+            )
+            .await
+            {
                 Ok((s, ct, b)) => origin_response(s, ct, b, "BYPASS"),
                 Err(error) => {
                     warn!(error = %error, "cache bypass origin fetch failed");
@@ -1919,7 +1959,16 @@ pub async fn cache(
                 });
             }
             if let Some(origin) = origin_for_host(&state.db, &resolved).await {
-                return match fetch_origin(&origin, &uri_str, &method_str, &headers, &host).await {
+                return match fetch_origin(
+                    &origin,
+                    &uri_str,
+                    &method_str,
+                    &headers,
+                    &host,
+                    cache_headers,
+                )
+                .await
+                {
                     Ok((s, ct, b)) => origin_response(s, ct, b, "BYPASS"),
                     Err(error) => {
                         warn!(error = %error, "cache bypass origin fetch failed");
@@ -1991,7 +2040,7 @@ pub async fn cache(
         if let Some(entry) = cache_lookup(&ckey) {
             return cache_response(&entry, true);
         }
-        match fetch_origin(&origin, &uri_str, &method_str, &headers, &host).await {
+        match fetch_origin(&origin, &uri_str, &method_str, &headers, &host, cache_headers).await {
             Ok((status, content_type, body)) => {
                 if (200..300).contains(&status) {
                     let entry = CacheEntry {
@@ -2012,7 +2061,7 @@ pub async fn cache(
             }
         }
     }
-    match fetch_origin(&origin, &uri_str, &method_str, &headers, &host).await {
+    match fetch_origin(&origin, &uri_str, &method_str, &headers, &host, cache_headers).await {
         Ok((status, content_type, body)) => origin_response(status, content_type, body, "BYPASS"),
         Err(error) => {
             warn!(error = %error, "cache bypass origin fetch failed");
@@ -3013,5 +3062,21 @@ mod tests {
             safe_redirect("javascript:alert(1)", "app.example.com"),
             "https://app.example.com/"
         );
+    }
+
+    #[test]
+    fn cache_uri_uses_the_replaced_path_and_keeps_query() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-replaced-path", "/static/app.js".parse().unwrap());
+        let uri: axum::http::Uri = "/api/v1/edge/cache?v=2".parse().unwrap();
+        assert_eq!(cache_original_uri(&headers, &uri), "/static/app.js?v=2");
+        let mut spoofed = HeaderMap::new();
+        spoofed.append("x-replaced-path", "/spoofed".parse().unwrap());
+        spoofed.append("x-replaced-path", "/static/real.css".parse().unwrap());
+        let plain: axum::http::Uri = "/api/v1/edge/cache".parse().unwrap();
+        assert_eq!(cache_original_uri(&spoofed, &plain), "/static/real.css");
+        let mut forwarded = HeaderMap::new();
+        forwarded.insert("x-forwarded-uri", "/static/app.js?x=1".parse().unwrap());
+        assert_eq!(cache_original_uri(&forwarded, &plain), "/static/app.js?x=1");
     }
 }

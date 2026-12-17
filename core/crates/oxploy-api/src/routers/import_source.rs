@@ -1207,11 +1207,15 @@ async fn create_database(
         "environment_id": environment_id,
     });
     if matches!(db.kind, DbKind::Postgres | DbKind::Mysql | DbKind::Mariadb | DbKind::Mongo) {
-        if let Some(name) = &db.database_name {
-            payload["database_name"] = serde_json::json!(name);
-        }
-        if let Some(user) = &db.database_user {
-            payload["database_user"] = serde_json::json!(user);
+        // These engines require a database name and user when their row is
+        // created; a compose file that leaves them to the image's defaults
+        // gets the same defaults Oxploy uses for a new database.
+        payload["database_name"] =
+            serde_json::json!(db.database_name.clone().unwrap_or_else(|| "app".to_owned()));
+        payload["database_user"] =
+            serde_json::json!(db.database_user.clone().unwrap_or_else(|| "app".to_owned()));
+        if matches!(db.kind, DbKind::Mysql | DbKind::Mariadb) {
+            payload["database_root_password"] = serde_json::json!(new_password());
         }
     }
     if let Some(image) = &db.image {

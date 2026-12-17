@@ -1026,10 +1026,10 @@ pub async fn promote_bundle(
         {
             project_ids.insert(row.project_id.clone());
             environments_json.push(serde_json::json!({
-                "environment_id": row.environment_id.clone(),
-                "project_id": row.project_id.clone(),
-                "name": row.name.clone(),
-                "description": row.description.clone(),
+                "environment_id": row.environment_id,
+                "project_id": row.project_id,
+                "name": row.name,
+                "description": row.description,
                 "is_default": row.is_default,
             }));
         }
@@ -1038,9 +1038,9 @@ pub async fn promote_bundle(
     for project_id in &project_ids {
         if let Some(row) = project::Entity::find_by_id(project_id.clone()).one(&state.db).await? {
             projects_json.push(serde_json::json!({
-                "project_id": row.project_id.clone(),
-                "name": row.name.clone(),
-                "description": row.description.clone(),
+                "project_id": row.project_id,
+                "name": row.name,
+                "description": row.description,
             }));
         }
     }

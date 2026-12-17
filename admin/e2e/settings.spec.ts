@@ -192,6 +192,23 @@ test("the Web Server page lists the panel address after a move and a removal", a
 	expect(current).toContain("browser-panel.e2e.test");
 	if (oldAddress) expect(current).not.toContain(oldAddress);
 
+	// P17.S27 UI-045: the moved domain answers through the stack proxy to the panel.
+	expect(stack.proxy, "the stack publishes its proxy").toBeTruthy();
+	await expect
+		.poll(
+			async () => {
+				const answer = await page.request
+					.get(`${stack.proxy}/`, {
+						headers: { Host: "browser-panel.e2e.test" },
+						timeout: 15_000,
+					})
+					.catch(() => null);
+				return answer?.status() ?? 0;
+			},
+			{ timeout: 60_000 },
+		)
+		.toBe(200);
+
 	await open(page, "dashboard");
 	await page.getByRole("button", { name: "Web Server", exact: true }).click();
 	await expect(page.getByRole("heading", { name: "Web Server", exact: true }).first()).toBeVisible();

@@ -336,6 +336,53 @@ async fn start_inner(
     Ok(Throwaway { name, ports, address })
 }
 
+/// Create and start a tiny TCP forwarder on the inner Docker network with a
+/// network alias (`oxploy-panel` for the browser stack), forwarding port
+/// 3000 to the panel process running on the host.
+///
+/// # Errors
+///
+/// When the image cannot be pulled, or the daemon cannot create or start the
+/// container.
+pub async fn start_forwarder_on_network(
+    docker: &Docker,
+    run_id: &str,
+    role: &str,
+    image: &str,
+    network: &str,
+    alias: &str,
+    target: SocketAddr,
+) -> Result<Throwaway, E2eError> {
+    ensure_image(docker, image).await?;
+    let name = format!("oxploy-e2e-{run_id}-{role}");
+    let config = ContainerCreateBody {
+        entrypoint: Some(vec!["socat".to_owned()]),
+        image: Some(image.to_owned()),
+        cmd: Some(vec![
+            "TCP-LISTEN:3000,reuseaddr,fork".to_owned(),
+            format!("TCP:{}:{}", target.ip(), target.port()),
+        ]),
+        labels: Some(HashMap::from([(RUN_LABEL.to_owned(), run_id.to_owned())])),
+        host_config: Some(HostConfig::default()),
+        networking_config: Some(NetworkingConfig {
+            endpoints_config: Some(HashMap::from([(
+                network.to_owned(),
+                EndpointSettings {
+                    aliases: Some(vec![alias.to_owned()]),
+                    ..EndpointSettings::default()
+                },
+            )])),
+        }),
+        ..ContainerCreateBody::default()
+    };
+    let options = CreateContainerOptionsBuilder::default().name(&name).build();
+    let created = docker.create_container(Some(options), config).await?;
+    docker
+        .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
+        .await?;
+    Ok(Throwaway { name, ports: HashMap::new(), address: None })
+}
+
 /// Create and start one throwaway container publishing one fixed host port.
 ///
 /// For a container the server under test must reach from the host it runs on

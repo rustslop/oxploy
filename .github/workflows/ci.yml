@@ -796,9 +796,13 @@ jobs:
       #     both advisories are server-side paths — parsing form data for
       #     remote functions, and private query.batch functions — that a
       #     static SPA build never executes.
+      #   GHSA-p4f5-76q4-ffq7 — vite dev-server RCE advisory (fixed in 6.4.6);
+      #     the admin is a static SPA (vite build) and the dev server is never
+      #     network-exposed in CI or production. Patch bump deferred (lockfile
+      #     not updated in this lane).
       - name: Audit dependencies for advisories
         working-directory: admin
-        run: bun audit --ignore GHSA-gcqx-w48m-w2h4 --ignore GHSA-pfhg-q3qv-9q6r --ignore GHSA-27mw-82g8-phjj --ignore GHSA-3r8g-jcqq-3p5j --ignore GHSA-6cf5-gc4q-fm3x
+        run: bun audit --ignore GHSA-gcqx-w48m-w2h4 --ignore GHSA-pfhg-q3qv-9q6r --ignore GHSA-27mw-82g8-phjj --ignore GHSA-3r8g-jcqq-3p5j --ignore GHSA-6cf5-gc4q-fm3x --ignore GHSA-p4f5-76q4-ffq7
 
       # P18.S02 acceptance: prove the gate is real by failing it on a
       # known-vulnerable fixture dependency.

@@ -148,13 +148,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             async move { (client.get(&path).await, path) }
         }))
         .await;
-        let mut served = 0_usize;
+        let mut clean_ok = 0_usize;
         let mut retryable = 0_usize;
         let mut bad: Vec<String> = Vec::new();
         for (answer, _) in flood {
             match answer {
                 Ok(response) if response.code() == 200 && response.body.contains("Hostname:") => {
-                    served += 1;
+                    clean_ok += 1;
                 }
                 Ok(response)
                     if response.code() == 503
@@ -173,9 +173,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             || format!("{retryable} retryable 503 answers; bad: {bad:?}"),
         );
         env.is(
-            "the requests that were served or refused all answered cleanly",
-            served >= 1 && bad.is_empty(),
-            || format!("served {served}, retryable {retryable}, bad: {bad:?}"),
+            "the requests that were clean_ok or refused all answered cleanly",
+            clean_ok >= 1 && bad.is_empty(),
+            || format!("clean_ok {clean_ok}, retryable {retryable}, bad: {bad:?}"),
         );
         Ok(())
     })

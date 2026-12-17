@@ -860,24 +860,21 @@ pub async fn list_snapshots(
     }
     let sid: String = sandbox_id.chars().filter(|c| c.is_ascii_alphanumeric()).take(16).collect();
     let prefix = format!("oxploy-sbx-snap-{sid}-");
-    let out = std::process::Command::new("docker")
-        .args(["images", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}"])
-        .output()
+    let docker = bollard::Docker::connect_with_local_defaults()
         .map_err(|e| ApiError::Unavailable(format!("docker unavailable: {e}")))?;
-    if !out.status.success() {
-        return Err(ApiError::Internal(format!(
-            "list images: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
+    let images = docker
+        .list_images(Some(
+            bollard::query_parameters::ListImagesOptionsBuilder::default().all(true).build(),
+        ))
+        .await
+        .map_err(|e| ApiError::Internal(format!("list images: {e}")))?;
     let mut snaps: Vec<Value> = Vec::new();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let mut parts = line.split_whitespace();
-        let tag = parts.next().unwrap_or_default();
-        let id = parts.next().unwrap_or_default();
-        if tag.starts_with(&prefix) {
-            let name = tag.trim_start_matches(&prefix).trim_end_matches(":latest").to_owned();
-            snaps.push(serde_json::json!({"name": name, "image": tag, "id": id}));
+    for img in images {
+        for tag in &img.repo_tags {
+            if tag.starts_with(&prefix) {
+                let name = tag.trim_start_matches(&prefix).trim_end_matches(":latest").to_owned();
+                snaps.push(serde_json::json!({"name": name, "image": tag, "id": img.id}));
+            }
         }
     }
     snaps.sort_by(|a, b| {
@@ -899,13 +896,10 @@ pub async fn restore_snapshot(
     let image = snapshot_image_name(&sandbox_id, &name);
     let docker = bollard::Docker::connect_with_local_defaults()
         .map_err(|e| ApiError::Unavailable(format!("docker unavailable: {e}")))?;
-    let inspect = std::process::Command::new("docker")
-        .args(["image", "inspect", &image])
-        .output()
-        .map_err(|e| ApiError::Unavailable(format!("docker unavailable: {e}")))?;
-    if !inspect.status.success() {
-        return Err(ApiError::NotFound(format!("snapshot {name} not found")));
-    }
+    docker
+        .inspect_image(&image)
+        .await
+        .map_err(|_| ApiError::NotFound(format!("snapshot {name} not found")))?;
     // stop/remove current container, then recreate from snapshot image
     if let Some(container) = &sbx.container_id {
         let _ = docker
@@ -1062,7 +1056,17 @@ pub async fn create_preview(
 }
 
 fn bad_gateway(msg: impl Into<String>) -> Response {
-    (StatusCode::BAD_GATEWAY, msg.into()).into_response()
+    let detail = msg.into();
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(serde_json::json!({
+            "type": "https://docs.oxploy.dev/errors/bad-gateway",
+            "title": "Bad Gateway",
+            "status": 502,
+            "detail": detail
+        })),
+    )
+        .into_response()
 }
 
 fn preview_denied(msg: &str) -> Response {
@@ -1145,22 +1149,27 @@ METHOD={method}
 BODY_B64={body_b64}
 BODY_FILE=$(mktemp)
 OUT_FILE=$(mktemp)
+ERR_FILE=$(mktemp)
 printf '%s' "$BODY_B64" | base64 -d > "$BODY_FILE" 2>/dev/null || true
 STATUS=200
 if command -v curl >/dev/null 2>&1; then
   if [ "$METHOD" = "GET" ] || [ "$METHOD" = "HEAD" ]; then
-    STATUS=$(curl -sS -o "$OUT_FILE" -X "$METHOD" "http://127.0.0.1:$PORT$PATHQ" -w '%{{http_code}}' 2>/dev/null) || STATUS=502
+    STATUS=$(curl -sS -o "$OUT_FILE" -X "$METHOD" "http://127.0.0.1:$PORT$PATHQ" -w '%{http_code}' 2>"$ERR_FILE") || STATUS=502
   else
-    STATUS=$(curl -sS -o "$OUT_FILE" -X "$METHOD" --data-binary "@$BODY_FILE" "http://127.0.0.1:$PORT$PATHQ" -w '%{{http_code}}' 2>/dev/null) || STATUS=502
+    STATUS=$(curl -sS -o "$OUT_FILE" -X "$METHOD" --data-binary "@$BODY_FILE" "http://127.0.0.1:$PORT$PATHQ" -w '%{http_code}' 2>"$ERR_FILE") || STATUS=502
   fi
 else
   if [ "$METHOD" = "POST" ] || [ "$METHOD" = "PUT" ] || [ "$METHOD" = "PATCH" ]; then
-    wget -q -O "$OUT_FILE" --post-file="$BODY_FILE" "http://127.0.0.1:$PORT$PATHQ" >/dev/null 2>&1 || STATUS=502
+    wget -O "$OUT_FILE" --post-file="$BODY_FILE" "http://127.0.0.1:$PORT$PATHQ" >"$ERR_FILE" 2>&1 || STATUS=502
   else
-    wget -q -O "$OUT_FILE" "http://127.0.0.1:$PORT$PATHQ" >/dev/null 2>&1 || STATUS=502
+    wget -O "$OUT_FILE" "http://127.0.0.1:$PORT$PATHQ" >"$ERR_FILE" 2>&1 || STATUS=502
   fi
 fi
 [ -z "$STATUS" ] && STATUS=502
+if [ "$STATUS" = "502" ] && [ ! -s "$OUT_FILE" ]; then
+  printf 'proxy fetch failed: ' > "$OUT_FILE"
+  cat "$ERR_FILE" >> "$OUT_FILE" 2>/dev/null || true
+fi
 printf '___STATUS___%s___
 ' "$STATUS"
 printf '___BODY_B64___
@@ -1169,7 +1178,7 @@ base64 < "$OUT_FILE" | tr -d '
 '
 printf '
 '
-rm -f "$BODY_FILE" "$OUT_FILE"
+rm -f "$BODY_FILE" "$OUT_FILE" "$ERR_FILE"
 "#,
         port = port,
         pathq = shell_quote(&target_path),

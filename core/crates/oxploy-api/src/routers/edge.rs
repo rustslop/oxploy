@@ -2593,7 +2593,7 @@ pub async fn update_settings(
     {
         return Err(validation_error(
             "fault_inject",
-            vec!["fault_inject must be empty or "load_error"".to_owned()],
+            vec![r#"fault_inject must be empty or "load_error""#.to_owned()],
         ));
     }
     let existing = ensure_settings_row(&state.db, &id).await?;

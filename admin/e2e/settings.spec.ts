@@ -113,7 +113,11 @@ test("Branding uploads and removes a logo, and a reset restores the panel look",
 	});
 	await page.getByRole("button", { name: "Upload logo" }).click();
 	await expect(page.getByAltText("Logo as uploaded")).toBeVisible({ timeout: 30_000 });
-	expect((await publicBranding()).logo_url).toBeTruthy();
+	// The public read is governor-limited and answers error bodies while
+	// limited, so the first read after the upload is polled for.
+	await expect
+		.poll(async () => (await publicBranding()).logo_url, { timeout: 60_000 })
+		.toBeTruthy();
 
 	await page.getByRole("button", { name: "Remove logo" }).click();
 	await expect(page.getByAltText("Logo as uploaded")).toBeHidden({ timeout: 30_000 });

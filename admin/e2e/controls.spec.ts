@@ -274,4 +274,10 @@ test("traffic analytics turned on for the server show an application's request o
 		timeout: 60_000,
 	});
 	expect(disabled.ok(), await disabled.text()).toBe(true);
+
+	// Leave no domain under the stack's zone behind: a later spec that makes a
+	// DNS provider would see it as a tracked record and refuse to delete the
+	// provider.
+	const removed = await page.request.delete(`${stack.url}/api/v1/domains/${domain!.id}`);
+	expect(removed.ok(), await removed.text()).toBe(true);
 });

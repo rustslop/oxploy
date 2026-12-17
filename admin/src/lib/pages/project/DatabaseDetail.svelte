@@ -28,6 +28,7 @@
 	import SettingsForm from "$lib/components/shared/SettingsForm.svelte";
 	import type { Field } from "$lib/components/shared/ResourceForm.svelte";
 	import DatabaseAdmin from "./database/DatabaseAdmin.svelte";
+	import DatabaseBrowser from "./database/DatabaseBrowser.svelte";
 	import DatabaseBackups from "./database/DatabaseBackups.svelte";
 	import DatabaseImport from "./database/DatabaseImport.svelte";
 
@@ -80,7 +81,7 @@
 	}
 
 	// ── Tabs ────────────────────────────────────────────────────────────
-	type Tab = "general" | "environment" | "connection" | "logs" | "advanced" | "import" | "databases" | "backups";
+	type Tab = "general" | "environment" | "connection" | "logs" | "advanced" | "import" | "databases" | "backups" | "browser";
 
 	const TABS: { id: Tab; label: string; shown: (engine: EngineDescription) => boolean }[] = [
 		{ id: "general", label: "General", shown: () => true },
@@ -91,6 +92,7 @@
 		{ id: "import", label: "Import", shown: (e) => e.import },
 		{ id: "databases", label: "Databases", shown: (e) => e.admin },
 		{ id: "backups", label: "Backups", shown: (e) => e.backup },
+		{ id: "browser", label: "Browse", shown: (e) => ["postgres", "postgis", "timescaledb", "mysql", "mariadb", "mongo", "redis", "keydb", "dragonfly", "valkey"].includes(e.slug) },
 	];
 
 	const tabs = $derived(engine ? TABS.filter((tab) => tab.shown(engine)) : TABS.filter((tab) => ["general", "environment", "logs", "advanced"].includes(tab.id)));
@@ -606,6 +608,8 @@
 				}}
 				queryStats={engine?.query_stats ?? false}
 			/>
+		{:else if activeTab === "browser"}
+			<DatabaseBrowser engine={params.engine} serviceId={params.serviceId} />
 		{:else if activeTab === "backups"}
 			{#if db}
 				<DatabaseBackups engine={params.engine} serviceId={params.serviceId} appName={db.app_name} walArchiving={engine?.wal_archiving ?? false} />

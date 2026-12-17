@@ -6,9 +6,14 @@
 //! built yet is registered with [`Scenario::waiting`], which names the plan
 //! step that enables it.
 
+pub mod access_gate;
+pub mod access_log_toggle;
 pub mod acme_management;
 pub mod adopt_container;
+pub mod ai_assistant;
+pub mod ai_gateway;
 pub mod ai_suggest_bundled;
+pub mod ai_workflow;
 pub mod app_bad_healthcheck_keeps_old;
 pub mod app_container_options;
 pub mod app_crash_reports_error;
@@ -19,12 +24,15 @@ pub mod app_git_heroku;
 pub mod app_git_nixpacks;
 pub mod app_git_paketo;
 pub mod app_git_railpack;
+pub mod app_health_monitor;
 pub mod app_image_deploy;
 pub mod app_limits_applied;
 pub mod app_redeploy_zero_downtime;
 pub mod app_rollback;
 pub mod app_stop_start_delete;
 pub mod app_zip_upload;
+pub mod attack_mode;
+pub mod automation_schedules;
 pub mod backup_engines;
 pub mod backup_history;
 pub mod backup_options;
@@ -60,11 +68,20 @@ pub mod compose_remote_stop_start;
 pub mod compose_service_ops;
 pub mod compose_token_magic;
 pub mod compose_workflow;
+pub mod container_cpu_usage;
 pub mod container_metrics_history;
 pub mod crash_recovery;
 pub mod cron_catchup;
+pub mod db_admin;
+pub mod db_config;
+pub mod db_engines_extra;
+pub mod db_import;
 pub mod db_lifecycle;
+pub mod db_major_upgrade;
+pub mod db_new_engines_everywhere;
 pub mod db_postgres_persistence;
+pub mod db_tls;
+pub mod delivery_profiles;
 pub mod deploy_cancel;
 pub mod doctor;
 pub mod domain_basic;
@@ -73,18 +90,33 @@ pub mod domain_custom_plain_http;
 pub mod domain_options;
 pub mod domain_routing_options;
 pub mod domain_toggle;
+pub mod edge_cache;
+pub mod edge_rules;
 pub mod emergency_export;
 pub mod env_flags;
+pub mod federation;
+pub mod flags_sdk;
 pub mod forward_auth;
+pub mod general_webhooks;
 pub mod git_options;
 pub mod global_variables;
 pub mod jump_host;
+pub mod kv_blob;
+pub mod log_drains;
+pub mod log_search;
+pub mod multi_node_placement;
 pub mod network_isolation;
+pub mod network_policy;
 pub mod notification_on_deploy;
+pub mod otel_ingest;
+pub mod panel_metrics;
 pub mod panel_routes;
+pub mod password_health;
 pub mod patch_workflow;
 pub mod pause_unpause;
+pub mod postgres_failover;
 pub mod postgres_pitr;
+pub mod procedures;
 pub mod provision_matrix;
 pub mod proxy_container_name;
 pub mod proxy_none;
@@ -92,16 +124,26 @@ pub mod proxy_ops;
 pub mod proxy_port_overrides;
 pub mod proxy_reconcile;
 pub mod proxy_switch_routes;
+pub mod proxy_switch_traffic;
 pub mod proxy_watchdog;
 pub mod queue_api;
 pub mod queue_concurrency;
 pub mod rbac_denied;
 pub mod registry_cleanup;
+pub mod repo_resource;
+pub mod resource_sync;
 pub mod restart_loop;
 pub mod restore_plan;
 pub mod saml_keycloak;
+pub mod sandbox_isolation;
+pub mod sandbox_isolation_firecracker;
+pub mod scale_to_zero;
+pub mod schedule_history;
+pub mod scripted_actions;
+pub mod sentry_ingest;
 pub mod service_db_backup;
 pub mod service_dependencies;
+pub mod session_replay;
 pub mod setup_token;
 pub mod smoke;
 pub mod soak;
@@ -110,10 +152,14 @@ pub mod status_reconcile;
 pub mod step_up;
 pub mod steps;
 pub mod task_history;
+pub mod telemetry_provider;
 pub mod template_bundled_deploy;
 pub mod template_coolify_uptime_kuma;
 pub mod traefik_discovery;
+pub mod traffic_trusted_proxies;
+pub mod transactional_email;
 pub mod two_node_agent_metrics;
+pub mod two_node_agent_transport;
 pub mod two_node_app_deploy;
 pub mod two_node_backup_restore;
 pub mod two_node_build_server;
@@ -126,16 +172,25 @@ pub mod two_node_streams;
 pub mod two_node_validate;
 pub mod two_node_volume_copy;
 pub mod update_from_previous;
+pub mod uptime_status_page;
 pub mod vault_secret_deploy;
 pub mod volume_backup_restore;
 pub mod volume_backup_schedule;
+pub mod web_analytics;
 pub mod webserver_restore_logs;
+pub mod wireguard_mesh;
 
 pub mod app_build_options;
 pub mod app_github_deploy;
 pub mod app_github_patch_repo;
+pub mod build_cache_remote;
 pub mod build_resource;
+pub mod db_browser_nosql;
+pub mod db_browser_sql;
 pub mod image_auto_update;
+pub mod image_scan;
+pub mod npm_registry;
+pub mod plugin_sample;
 pub mod preview_deploy_log_path;
 pub mod preview_fork_blocked;
 pub mod preview_fork_head;
@@ -149,6 +204,10 @@ pub mod preview_public_no_secrets;
 pub mod preview_status_own;
 pub mod preview_teardown_race;
 pub mod server_bulk_actions;
+pub mod server_health_jobs;
+pub mod server_registries;
+pub mod swarm_resources;
+pub mod swarm_service_update_auth;
 pub mod terminal_controls;
 pub mod terminal_execute_bounds;
 pub mod terminal_resize;
@@ -297,6 +356,31 @@ pub fn all() -> Vec<Scenario> {
             ai_suggest_bundled::run,
         ),
         Scenario::runnable(
+            "ai_gateway",
+            "AI gateway key CRUD and budget/secret contract (P26.S01)",
+            ai_gateway::run,
+        ),
+        Scenario::runnable(
+            "ai_assistant",
+            "AI assistant read-only chat and pending action approval (P26.S02)",
+            ai_assistant::run,
+        ),
+        Scenario::runnable(
+            "ai_workflow",
+            "AI workflow run enforces allowlist/budget and records PR (P26.S03)",
+            ai_workflow::run,
+        ),
+        Scenario::runnable(
+            "sandbox_isolation",
+            "Sandboxes/previews are off by default (P26.S04)",
+            sandbox_isolation::run,
+        ),
+        Scenario::runnable(
+            "sandbox_isolation_firecracker",
+            "Firecracker provider reports missing KVM clearly (P26.S05)",
+            sandbox_isolation_firecracker::run,
+        ),
+        Scenario::runnable(
             "compose_git_magic",
             "Git-backed compose gets its magic password on first deploy",
             compose_git_magic::run,
@@ -430,6 +514,46 @@ pub fn all() -> Vec<Scenario> {
             "db_lifecycle",
             "Every engine: create, deploy, write, redeploy, confirm, change password, delete; a LibSQL replica serves the primary's data",
             db_lifecycle::run,
+        ),
+        Scenario::runnable(
+            "db_config",
+            "A stored argument and config reach the running server, an init script runs once, a flush needs its confirm, a refused config ends the deploy in error",
+            db_config::run,
+        ),
+        Scenario::runnable(
+            "db_tls",
+            "verify-full connects with the CA of the database, require fails with TLS off, and Dragonfly, ClickHouse, RustFS and LibSQL speak TLS with their probes healthy",
+            db_tls::run,
+        ),
+        Scenario::runnable(
+            "db_import",
+            "A dump imports into a new database with its row counts, overwrite replaces, a cancelled import leaves nothing staged, and a stale staged dump goes at the sweep",
+            db_import::run,
+        ),
+        Scenario::runnable(
+            "db_admin",
+            "A made user reaches only its own database, a per-database import lands there alone, and pg_stat_statements lists a test query once on",
+            db_admin::run,
+        ),
+        Scenario::runnable(
+            "db_engines_extra",
+            "Valkey, PostGIS, TimescaleDB and RustFS start with credentials enforced and keep their data across a rebuild; a PostGIS dump imports back",
+            db_engines_extra::run,
+        ),
+        Scenario::runnable(
+            "db_new_engines_everywhere",
+            "A ClickHouse and a Valkey database clone with their volume data, a ClickHouse deploy mounts its file, and a dependent application follows its Valkey",
+            db_new_engines_everywhere::run,
+        ),
+        Scenario::runnable(
+            "db_major_upgrade",
+            "A PostgreSQL 15 database upgrades to 16 keeping its data, a nonexistent major fails untouched, and a mismatched image is refused by name",
+            db_major_upgrade::run,
+        ),
+        Scenario::runnable(
+            "password_health",
+            "A ClickHouse my_user and a backslash password change, a MySQL first password with a backslash and a quote, and Redis healthy through a change",
+            password_health::run,
         ),
         Scenario::runnable(
             "cli_everyday",
@@ -677,6 +801,26 @@ pub fn all() -> Vec<Scenario> {
             forward_auth::run,
         ),
         Scenario::runnable(
+            "edge_rules",
+            "Edge rules block through the proxy as the dry run predicts (422 on a bad rule), and signatures block then log (P25.S01)",
+            edge_rules::run,
+        ),
+        Scenario::runnable(
+            "attack_mode",
+            "Attack mode challenges with proof of work: unsolved never reaches the app, solved does, a replayed clearance fails (P25.S02)",
+            attack_mode::run,
+        ),
+        Scenario::runnable(
+            "access_gate",
+            "The access gate sends anonymous visitors to sign in, 403s a user off the allow-list, and refuses a forged Access JWT (P25.S03)",
+            access_gate::run,
+        ),
+        Scenario::runnable(
+            "delivery_profiles",
+            "Delivery profiles switch direct/connector/tunnel with a check, and the asset cache purges manually and on deploy (P25.S04)",
+            delivery_profiles::run,
+        ),
+        Scenario::runnable(
             "proxy_switch_routes",
             "A preview and the auth service follow a switch of proxy with no reconcile",
             proxy_switch_routes::run,
@@ -892,6 +1036,216 @@ pub fn all() -> Vec<Scenario> {
             "A command run through the API on node B is bounded to 64 KiB and ended when the API stops waiting",
             terminal_execute_bounds::run,
         ),
+        Scenario::two_nodes(
+            "swarm_resources",
+            "Swarm secrets and configs are created, rotated and removed, stacks listed and removed, services and tasks read, and a node updated, all on node B",
+            swarm_resources::run,
+        ),
+        Scenario::two_nodes(
+            "build_cache_remote",
+            "The build cache route answers the records of the named remote server and none of the panel host's",
+            build_cache_remote::run,
+        ),
+        Scenario::two_nodes(
+            "server_health_jobs",
+            "A filled disk alerts once and queues a recorded threshold cleanup; a stopped node alerts unreachable once and alerts recovered on return",
+            server_health_jobs::run,
+        ),
+        Scenario::two_nodes(
+            "server_registries",
+            "A private image pulls on node B with the registry credentials attached to that server, and no credential reaches the deploy log",
+            server_registries::run,
+        ),
+        Scenario::three_nodes(
+            "swarm_service_update_auth",
+            "A secret rotation stores the registry credentials of a private-image service, and draining its node moves the task to a node that pulls the image with them",
+            swarm_service_update_auth::run,
+        ),
+        Scenario::runnable(
+            "panel_metrics",
+            "GET /metrics needs a token and reports the queue depth rising under a deploy, and the three overview views answer",
+            panel_metrics::run,
+        ),
+        Scenario::runnable(
+            "procedures",
+            "A two-stage procedure runs in order, a failure stops later stages, and a run cancels mid-run",
+            procedures::run,
+        ),
+        Scenario::runnable(
+            "scripted_actions",
+            "A script runs in an isolated limited container, and a runaway script is killed at its limit",
+            scripted_actions::run,
+        ),
+        Scenario::runnable(
+            "resource_sync",
+            "A UI TOML sync previews, applies, and a second diff is empty; a survivor arg without deletes",
+            resource_sync::run,
+        ),
+        Scenario::runnable(
+            "repo_resource",
+            "A repo resource clones on the server and runs its script; a failed script fails the run with output",
+            repo_resource::run,
+        ),
+        Scenario::runnable(
+            "general_webhooks",
+            "A signed webhook runs its target only for a matching branch; a bad signature is a 401",
+            general_webhooks::run,
+        ),
+        Scenario::runnable(
+            "automation_schedules",
+            "A plain-English schedule is accepted, a bad one is 422, and a due schedule fires on the real running stack",
+            automation_schedules::run,
+        ),
+        Scenario::runnable(
+            "schedule_history",
+            "A schedule fired by its cron leaves a row with its output at GET /schedules/{id}/executions",
+            schedule_history::run,
+        ),
+        Scenario::two_nodes(
+            "log_drains",
+            "A drain started on a server forwards what opted-in containers write to a fake HTTP sink for each kind, and none removes it",
+            log_drains::run,
+        ),
+        Scenario::two_nodes(
+            "telemetry_provider",
+            "A collector deployed on a server forwards metrics to a fake OTLP endpoint",
+            telemetry_provider::run,
+        ),
+        Scenario::runnable(
+            "app_health_monitor",
+            "A failing app is restarted once per policy, told at the limit, and its checks are listed",
+            app_health_monitor::run,
+        ),
+        Scenario::runnable(
+            "access_log_toggle",
+            "The access log toggle turns the proxy access log on and off and a request shows in the access logs",
+            access_log_toggle::run,
+        ),
+        Scenario::runnable(
+            "container_cpu_usage",
+            "A busy container reads its load during it and next to nothing after it",
+            container_cpu_usage::run,
+        ),
+        Scenario::runnable(
+            "proxy_switch_traffic",
+            "Traffic analytics follow a switch of proxy, the switch hour counts for both, and the request log follows",
+            proxy_switch_traffic::run,
+        ),
+        Scenario::runnable(
+            "db_browser_sql",
+            "PostgreSQL and MySQL browsed and edited from the panel, a runaway query stops at its timeout, a read token cannot write, and every run is logged",
+            db_browser_sql::run,
+        ),
+        Scenario::runnable(
+            "db_browser_nosql",
+            "MongoDB collections and shell and a SCAN-based Redis browser with typed values, commands and a bounded monitor; KEYS never runs",
+            db_browser_nosql::run,
+        ),
+        Scenario::runnable(
+            "npm_registry",
+            "Real npm publishes and installs a scoped package from the panel registry, dist-tags move, the tokenless are refused, and an upstream package proxies",
+            npm_registry::run,
+        ),
+        Scenario::runnable(
+            "image_scan",
+            "A deployed image carries a Trivy report per deployment, an old image reports its CVEs, and a screenshot appears on the deployment",
+            image_scan::run,
+        ),
+        Scenario::runnable(
+            "plugin_sample",
+            "The sample plugin adds a route and a page, a plugin without http:proxy is refused, and killing it leaves the panel healthy",
+            plugin_sample::run,
+        ),
+        Scenario::two_nodes(
+            "traffic_trusted_proxies",
+            "Behind a trusted proxy the visitor is the client, and failed starts warn as they should",
+            traffic_trusted_proxies::run,
+        ),
+        Scenario::runnable(
+            "otel_ingest",
+            "An OTel-shaped trace is stored and viewed end to end, a wrong key refused, and ingest over budget a counted 429",
+            otel_ingest::run,
+        ),
+        Scenario::runnable(
+            "sentry_ingest",
+            "A Sentry-shaped envelope groups by fingerprint, counts repeats, and its alert rule fires once in its throttle",
+            sentry_ingest::run,
+        ),
+        Scenario::runnable(
+            "web_analytics",
+            "Generated analytics traffic counts in summary, funnel and vitals, with bots flagged and filtered",
+            web_analytics::run,
+        ),
+        Scenario::runnable(
+            "session_replay",
+            "A replay segment stores with typed form input masked and plays back",
+            session_replay::run,
+        ),
+        Scenario::runnable(
+            "log_search",
+            "A pushed log line is searchable with its secret redacted, and proxy lines group into per-route request stats",
+            log_search::run,
+        ),
+        Scenario::runnable(
+            "transactional_email",
+            "A message reaches a test SMTP sink with DKIM signature, tracking gated, and a bounce updates the record",
+            transactional_email::run,
+        ),
+        Scenario::runnable(
+            "kv_blob",
+            "Project token isolation for KV/blob, TTL expiry, quota 413 with no partial write, atomic increment",
+            kv_blob::run,
+        ),
+        Scenario::runnable(
+            "flags_sdk",
+            "Flag change reaches client on poll, percentage rollout stable per user, SDK works end-to-end",
+            flags_sdk::run,
+        ),
+        Scenario::runnable(
+            "uptime_status_page",
+            "A down monitor alarms and shows as an outage on the public page, recovery resolves both, and a late cron alerts then resolves on check-in",
+            uptime_status_page::run,
+        ),
+        Scenario::two_nodes(
+            "two_node_agent_transport",
+            "P21.S01: onboarding, an outbound agent connection carrying operations, loud failure when it drops, rotation ending the old token",
+            two_node_agent_transport::run,
+        ),
+        Scenario::two_nodes(
+            "wireguard_mesh",
+            "P21.S02: mesh preflight names what is missing, enable allocates addresses and keys or stops explaining why, disable removes every config",
+            wireguard_mesh::run,
+        ),
+        Scenario::runnable(
+            "federation",
+            "P21.S03: a scoped grant reads and deploys through the federation agent, revocation stops it at once, a tampered promotion bundle is refused",
+            federation::run,
+        ),
+        Scenario::two_nodes(
+            "multi_node_placement",
+            "P21.S04: replicas planned over chosen Standalone nodes, applied with a mesh load balancer, removed whole",
+            multi_node_placement::run,
+        ),
+        Scenario::two_nodes(
+            "network_policy",
+            "P21.S05: allow and deny rules enforced on the node, the test endpoint explains each flow, removing the deny restores access",
+            network_policy::run,
+        ),
+        Scenario::two_nodes(
+            "scale_to_zero",
+            "P21.S06: an idle app stops, the next request through the activator wakes it and succeeds",
+            scale_to_zero::run,
+        ),
+        Scenario::two_nodes(
+            "edge_cache",
+            "P21.S06: a cached static asset is served while the origin is down",
+            edge_cache::run,
+        ),
+        Scenario::two_nodes(
+            "postgres_failover",
+            "P21.S07: a two-node Postgres cluster registers Experimental, reports live members, refuses a bad failover target unchanged",
+            postgres_failover::run,
+        ),
     ]
 }
 
@@ -971,6 +1325,11 @@ mod tests {
         expected.push("compose_remote_stop_start");
         expected.push("compose_implicit_volumes");
         expected.push("ai_suggest_bundled");
+        expected.push("ai_gateway");
+        expected.push("ai_assistant");
+        expected.push("ai_workflow");
+        expected.push("sandbox_isolation");
+        expected.push("sandbox_isolation_firecracker");
         expected.push("compose_git_magic");
         expected.push("compose_github_patch_repo");
         expected.push("template_bundled_deploy");
@@ -998,6 +1357,14 @@ mod tests {
         expected.push("pause_unpause");
         expected.push("two_node_multi_destination");
         expected.push("db_lifecycle");
+        expected.push("db_config");
+        expected.push("db_tls");
+        expected.push("db_import");
+        expected.push("db_admin");
+        expected.push("db_engines_extra");
+        expected.push("db_new_engines_everywhere");
+        expected.push("db_major_upgrade");
+        expected.push("password_health");
         expected.push("cli_everyday");
         expected.push("two_node_validate");
         expected.push("two_node_app_deploy");
@@ -1047,6 +1414,10 @@ mod tests {
         expected.push("acme_management");
         expected.push("proxy_port_overrides");
         expected.push("forward_auth");
+        expected.push("edge_rules");
+        expected.push("attack_mode");
+        expected.push("access_gate");
+        expected.push("delivery_profiles");
         expected.push("proxy_switch_routes");
         expected.push("cloudflared_lifecycle");
         expected.push("container_metrics_history");
@@ -1090,6 +1461,48 @@ mod tests {
         expected.push("terminal_sessions");
         expected.push("terminal_resize");
         expected.push("terminal_execute_bounds");
+        expected.push("swarm_resources");
+        expected.push("build_cache_remote");
+        expected.push("server_health_jobs");
+        expected.push("server_registries");
+        expected.push("swarm_service_update_auth");
+        expected.push("panel_metrics");
+        expected.push("procedures");
+        expected.push("scripted_actions");
+        expected.push("resource_sync");
+        expected.push("repo_resource");
+        expected.push("general_webhooks");
+        expected.push("automation_schedules");
+        expected.push("schedule_history");
+        expected.push("log_drains");
+        expected.push("telemetry_provider");
+        expected.push("app_health_monitor");
+        expected.push("access_log_toggle");
+        expected.push("container_cpu_usage");
+        expected.push("proxy_switch_traffic");
+        expected.push("db_browser_sql");
+        expected.push("db_browser_nosql");
+        expected.push("npm_registry");
+        expected.push("image_scan");
+        expected.push("plugin_sample");
+        expected.push("traffic_trusted_proxies");
+        expected.push("otel_ingest");
+        expected.push("sentry_ingest");
+        expected.push("web_analytics");
+        expected.push("session_replay");
+        expected.push("log_search");
+        expected.push("transactional_email");
+        expected.push("kv_blob");
+        expected.push("flags_sdk");
+        expected.push("uptime_status_page");
+        expected.push("two_node_agent_transport");
+        expected.push("wireguard_mesh");
+        expected.push("federation");
+        expected.push("multi_node_placement");
+        expected.push("network_policy");
+        expected.push("scale_to_zero");
+        expected.push("edge_cache");
+        expected.push("postgres_failover");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

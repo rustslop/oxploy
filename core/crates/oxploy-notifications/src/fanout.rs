@@ -63,6 +63,7 @@ pub fn event_enabled(n: &notification::Model, event: NotificationEvent) -> bool 
         NotificationEvent::SwarmUnhealthy => n.swarm_unhealthy,
         NotificationEvent::VersionMismatch => n.version_mismatch,
         NotificationEvent::WeeklyDigest => n.weekly_digest,
+        NotificationEvent::ObservabilityAlarm => n.observability_alarm,
     }
 }
 
@@ -1222,6 +1223,7 @@ mod tests {
             swarm_unhealthy: false,
             version_mismatch: false,
             weekly_digest: false,
+            observability_alarm: false,
             notification_type: enums::NotificationType::Slack,
             created_at: String::new(),
             updated_at: String::new(),

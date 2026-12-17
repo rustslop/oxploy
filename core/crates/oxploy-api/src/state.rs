@@ -60,6 +60,10 @@ pub struct AppState {
     pub event_bus: Arc<DeploymentEventBus>,
     /// The named terminal sessions the panel holds (SRV-028).
     pub terminals: Arc<crate::terminal_sessions::TerminalSessions>,
+    /// Live WebSocket connections by client IP (P18.S01): each upgrade
+    /// takes a slot for the life of its socket, over the limit it is
+    /// refused before the upgrade.
+    pub ws_tracker: crate::middleware::ws_rate_limit::WsConnectionTracker,
     /// What the metrics agents of the servers pushed, by server (OBS-006).
     pub agent_metrics: Arc<oxploy_monitoring::agent::AgentMetrics>,
     /// The history of the containers of every server, on the disk of the
@@ -80,6 +84,9 @@ pub struct AppState {
     /// Where DNS provider calls go instead of the Cloudflare API
     /// (`OXPLOY_DNS_API_BASE`), for a stand-in provider in tests.
     dns_api_base: Option<String>,
+    /// Where SES API calls go instead of AWS SES (`OXPLOY_SES_API_BASE`), for a
+    /// local fake SES endpoint in tests.
+    ses_api_base: Option<String>,
     /// Domain Connect settings resolved at startup from
     /// `OXPLOY_DOMAIN_CONNECT_*`, or set for a test: `None` when not
     /// configured, `Err` with the reason when set up wrong.
@@ -147,6 +154,7 @@ impl AppState {
             config: Arc::new(config),
             event_bus: Arc::new(DeploymentEventBus::new()),
             terminals: Arc::new(crate::terminal_sessions::TerminalSessions::default()),
+            ws_tracker: crate::middleware::ws_rate_limit::WsConnectionTracker::new(),
             agent_metrics: Arc::new(oxploy_monitoring::agent::AgentMetrics::default()),
             container_history: Arc::new(oxploy_monitoring::history::ContainerHistory::new(
                 oxploy_monitoring::history::dir_under(&data_dir),
@@ -156,6 +164,10 @@ impl AppState {
             encryption_key,
             local_docker: None,
             dns_api_base: std::env::var("OXPLOY_DNS_API_BASE")
+                .ok()
+                .map(|base| base.trim().trim_end_matches('/').to_owned())
+                .filter(|base| !base.is_empty()),
+            ses_api_base: std::env::var("OXPLOY_SES_API_BASE")
                 .ok()
                 .map(|base| base.trim().trim_end_matches('/').to_owned())
                 .filter(|base| !base.is_empty()),
@@ -222,6 +234,18 @@ impl AppState {
         self.dns_api_base
             .clone()
             .unwrap_or_else(|| "https://api.cloudflare.com/client/v4".to_owned())
+    }
+
+    /// Override where SES calls go, for a local fake SES endpoint in tests.
+    pub fn set_ses_api_base(&mut self, base: impl Into<String>) {
+        let base = base.into();
+        self.ses_api_base = Some(base.trim().trim_end_matches('/').to_owned());
+    }
+
+    /// The base URL of the SES API, or `None` to use the real AWS regional endpoint.
+    #[must_use]
+    pub fn ses_api_base(&self) -> Option<String> {
+        self.ses_api_base.clone()
     }
 
     /// Set the Domain Connect settings, for a test with a throwaway key

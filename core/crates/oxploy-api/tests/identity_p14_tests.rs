@@ -520,6 +520,29 @@ const PUBLIC_ROUTES: &[&str] = &[
     "/invitations/{token}",
     "/whitelabel/logo",
     "/whitelabel/favicon",
+    // Mounted by app() only, like /mcp and /metrics: the plugin config
+    // callback refuses an anonymous caller there (401 without the
+    // per-start plugin token), but this sweep drives the inner router.
+    "/plugins/callback/{name}/config",
+    // Public by design (APM-013): a published status page needs no login;
+    // an unpublished or unknown slug answers the same 404.
+    "/status/{slug}",
+    // Public by design (P25): the edge entry and challenge endpoints a
+    // browser lands on from an application's own origin, through the
+    // proxy's /.oxploy/ route. Their credentials are the gate and
+    // clearance cookies, not a panel session.
+    "/edge/cache",
+    "/edge/entry",
+    "/edge/gate-return",
+    "/edge/gate-sign-out",
+    "/edge/challenge",
+    // Public by design (P26): a sandbox preview URL carries its own random
+    // preview token; disabled previews answer 403 without a session.
+    "/sandbox-preview/{preview_id}/{token}",
+    // Public by design (P24): email tracking pixel and click redirect;
+    // the token is the credential.
+    "/app-services/v1/track/open/{token}",
+    "/app-services/v1/track/click/{token}",
 ];
 
 #[tokio::test]

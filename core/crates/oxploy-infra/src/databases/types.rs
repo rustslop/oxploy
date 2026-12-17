@@ -287,6 +287,11 @@ pub enum Engine {
     Timescaledb,
     /// RustFS, S3-compatible object storage: an access key and a secret key, and no database.
     Rustfs,
+    /// Cassandra: a wide-column store whose first superuser (`cassandra`) is made by the image
+    /// with the password `cassandra`, changed by the deploy once the node is up (DBS-028).
+    Cassandra,
+    /// ScyllaDB: Cassandra's protocol and CQL, with the same first superuser (DBS-028).
+    Scylladb,
 }
 
 /// The decrypted credentials and settings of one database, as its engine's
@@ -590,7 +595,7 @@ pub struct ConnectionTarget<'a> {
 
 impl Engine {
     /// Every engine, in the order the product lists them.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::Postgres,
         Self::Mysql,
         Self::Mariadb,
@@ -605,6 +610,8 @@ impl Engine {
         Self::Postgis,
         Self::Timescaledb,
         Self::Rustfs,
+        Self::Cassandra,
+        Self::Scylladb,
     ];
 
     /// The name of the engine on the wire: its route, its label on its
@@ -625,6 +632,8 @@ impl Engine {
             Self::Postgis => "postgis",
             Self::Timescaledb => "timescaledb",
             Self::Rustfs => "rustfs",
+            Self::Cassandra => "cassandra",
+            Self::Scylladb => "scylla",
         }
     }
 
@@ -651,6 +660,8 @@ impl Engine {
             Self::Postgis => "PostGIS",
             Self::Timescaledb => "TimescaleDB",
             Self::Rustfs => "RustFS",
+            Self::Cassandra => "Cassandra",
+            Self::Scylladb => "ScyllaDB",
         }
     }
 
@@ -671,6 +682,10 @@ impl Engine {
             Self::Postgis => "postgis/postgis:16-3.4",
             Self::Timescaledb => "timescale/timescaledb:latest-pg16",
             Self::Rustfs => "rustfs/rustfs:1.0.0",
+            Self::Cassandra => "cassandra:5.0",
+            // Pinned: ScyllaDB 6.x creates no `cassandra` superuser with the password
+            // `cassandra`, which the deploy's password step relies on; 5.4 does (probed).
+            Self::Scylladb => "scylladb/scylla:5.4.1",
         }
     }
 
@@ -686,6 +701,8 @@ impl Engine {
             // The native protocol, which `clickhouse-client` speaks; HTTP is on 8123. RustFS
             // speaks S3 on the same port, and its console listens on 9001.
             Self::Clickhouse | Self::Rustfs => Some(9000),
+            // The CQL native binary protocol of Cassandra and ScyllaDB.
+            Self::Cassandra | Self::Scylladb => Some(9042),
             Self::Sqlite => None,
         }
     }
@@ -700,6 +717,8 @@ impl Engine {
             Self::Redis | Self::Keydb | Self::Dragonfly | Self::Valkey | Self::Rustfs => "/data",
             Self::Libsql => "/var/lib/sqld",
             Self::Clickhouse => "/var/lib/clickhouse",
+            Self::Cassandra => "/var/lib/cassandra/data",
+            Self::Scylladb => "/var/lib/scylla/data",
             Self::Sqlite => "/var/lib/sqlite",
         }
     }
@@ -724,7 +743,15 @@ impl Engine {
     /// Whether a database of this engine has an application user. For RustFS
     /// it is the access key.
     pub const fn has_database_user(self) -> bool {
-        !matches!(self, Self::Redis | Self::Keydb | Self::Dragonfly | Self::Sqlite)
+        !matches!(
+            self,
+            Self::Redis
+                | Self::Keydb
+                | Self::Dragonfly
+                | Self::Sqlite
+                | Self::Cassandra
+                | Self::Scylladb
+        )
     }
 
     /// Whether the image makes a superuser beside the application user.
@@ -827,16 +854,19 @@ impl Engine {
                 check: None,
                 check_user: "postgres",
             },
-            // Both images read every `.cnf` in this directory, so the server needs nothing.
+            // Both images read every `.cnf` in this directory, but the file is also named to
+            // the server directly: an image build that does not include that directory
+            // (the Debian build includes `mysql.conf.d` instead) would never read it there,
+            // and neither its check nor its start would refuse a bad file.
             Self::Mysql => EngineConfig {
                 path: "/etc/mysql/conf.d/oxploy.cnf",
-                args: &[],
-                check: Some(&["mysqld", "--validate-config"]),
+                args: &["--defaults-extra-file=$config"],
+                check: Some(&["mysqld", "--validate-config", "--defaults-extra-file=$config"]),
                 check_user: "mysql",
             },
             Self::Mariadb => EngineConfig {
                 path: "/etc/mysql/conf.d/oxploy.cnf",
-                args: &[],
+                args: &["--defaults-extra-file=$config"],
                 // MariaDB 11 has no `--validate-config`; it is new in 13.1.
                 check: None,
                 check_user: "mysql",
@@ -877,7 +907,17 @@ impl Engine {
             },
             // Dragonfly, `sqld`, SQLite and RustFS read their settings from the environment and
             // the command line alone.
-            Self::Dragonfly | Self::Libsql | Self::Sqlite | Self::Rustfs => return None,
+            // The deploy mounts a generated copy of the image's own file with password
+            // authentication on (DBS-028); a stored config replaces it wholesale.
+            Self::Cassandra => EngineConfig {
+                path: "/etc/cassandra/cassandra.yaml",
+                args: &[],
+                check: None,
+                check_user: "cassandra",
+            },
+            Self::Dragonfly | Self::Libsql | Self::Sqlite | Self::Rustfs | Self::Scylladb => {
+                return None;
+            }
         })
     }
 
@@ -904,7 +944,9 @@ impl Engine {
             | Self::Valkey
             | Self::Libsql
             | Self::Sqlite
-            | Self::Rustfs => return None,
+            | Self::Rustfs
+            | Self::Cassandra
+            | Self::Scylladb => return None,
         })
     }
 
@@ -1072,7 +1114,10 @@ impl Engine {
                         image: "caddy:2-alpine",
                         port: 8443,
                         dir: "/etc/oxploy-tls",
+                        // The image declares no entrypoint: its command is the whole argv, so
+                        // ours must name the program itself.
                         args: &[
+                            "caddy",
                             "run",
                             "--config",
                             // [`TLS_LISTENER_CONFIG_FILE`], which a `const fn` cannot spell by name.
@@ -1098,7 +1143,30 @@ impl Engine {
                     listener: None,
                 },
             },
-            Self::Sqlite => return None,
+            Self::Sqlite | Self::Cassandra | Self::Scylladb => return None,
+        })
+    }
+
+    /// The user the engine's image runs its server as, by the name the image gives it.
+    ///
+    /// The uid behind the name is the image's business, not the engine's: the Alpine build
+    /// of PostgreSQL runs its server as uid 70 where the Debian build runs it as 999, so a
+    /// TLS key made over to a fixed uid is refused by one of them ("must be owned by the
+    /// database user"). The deploy asks the image (`id -u`) and falls back to
+    /// [`EngineTls::files_uid`] where the image cannot say.
+    pub const fn server_user(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Postgres | Self::Postgis | Self::Timescaledb => "postgres",
+            Self::Mysql | Self::Mariadb => "mysql",
+            Self::Mongo => "mongodb",
+            Self::Redis => "redis",
+            Self::Keydb => "keydb",
+            Self::Valkey => "valkey",
+            Self::Dragonfly => "dfly",
+            Self::Clickhouse => "clickhouse",
+            Self::Libsql => "sqld",
+            Self::Rustfs => "rustfs",
+            Self::Sqlite | Self::Cassandra | Self::Scylladb => return None,
         })
     }
 
@@ -1139,7 +1207,7 @@ impl Engine {
             Self::Redis | Self::Keydb | Self::Dragonfly | Self::Valkey => {
                 (if target.tls.is_some() { "rediss" } else { "redis" }, Some(""))
             }
-            Self::Sqlite | Self::Rustfs => return None,
+            Self::Sqlite | Self::Rustfs | Self::Cassandra | Self::Scylladb => return None,
         };
         // The Redis family has no user: the password stands alone after the colon.
         let user = match target.user {
@@ -1220,7 +1288,14 @@ impl Engine {
         let adds_preload = self == Self::Timescaledb
             && !config.lines().any(|line| sets_setting(line, "shared_preload_libraries"));
         if !adds_listen && !adds_preload {
-            return config.to_owned();
+            // A file that does not end in a newline can lose its last line where a server
+            // stops reading there: the stored config is trimmed on its way in, so the
+            // newline is put back here for every engine alike.
+            let mut file = config.to_owned();
+            if !file.ends_with('\n') {
+                file.push('\n');
+            }
+            return file;
         }
         let mut file = config.trim_end().to_owned();
         if adds_listen {
@@ -1315,6 +1390,9 @@ impl Engine {
             Self::Valkey => {
                 vars.push(pair("VALKEY_PASSWORD", secrets.password));
             }
+            // Neither image reads a password from its environment: the first superuser is
+            // made with the password `cassandra` and the deploy changes it (DBS-028).
+            Self::Cassandra | Self::Scylladb => {}
             Self::Rustfs => {
                 // The image refuses to start without both, so the store answers no one who has
                 // not the stored credentials.
@@ -1471,7 +1549,12 @@ impl Engine {
             // The entrypoint of Redis reads no variable, and those of Dragonfly and RustFS and
             // the two of libSQL give the server its arguments alone: none makes a database or
             // a user.
-            Self::Redis | Self::Libsql | Self::Dragonfly | Self::Rustfs => &[],
+            Self::Redis
+            | Self::Libsql
+            | Self::Dragonfly
+            | Self::Rustfs
+            | Self::Cassandra
+            | Self::Scylladb => &[],
         }
     }
 
@@ -1509,6 +1592,10 @@ impl Engine {
         }
         if self == Self::Keydb {
             // KeyDB keeps its data better with append-only files, as Coolify starts it.
+            // One IO thread: a managed single node needs no pool, and its thread creation
+            // is where a nested-Docker start was seen to stall (P07.S02 verification).
+            cmd.push("--io-threads".to_owned());
+            cmd.push("1".to_owned());
             cmd.push("--appendonly".to_owned());
             cmd.push("yes".to_owned());
         }
@@ -1532,6 +1619,8 @@ impl Engine {
                 | Self::Valkey
                 | Self::Postgis
                 | Self::Timescaledb
+                | Self::Cassandra
+                | Self::Scylladb
         )
     }
 
@@ -1558,9 +1647,9 @@ impl Engine {
         let quoted = |variable: &str| {
             format!("\"$(cat {PROBE_PASSWORD_FILE} 2>/dev/null || echo \"${variable}\")\"")
         };
-        // The image's `redis-cli` speaks TLS. It is not given the CA: the certificate names the
-        // container and its server, not loopback.
-        let dragonfly_tls = if tls { "--tls --insecure " } else { "" };
+        // The image's `redis-cli` speaks TLS and verifies the server against the CA mounted
+        // beside its certificate: `--insecure` is not a flag this binary knows.
+        let dragonfly_tls = if tls { "--tls --cacert /etc/dragonfly/certs/ca.crt " } else { "" };
         // The image ships `curl`; the certificate names the container and its server, not loopback.
         let rustfs_scheme = if tls { "https" } else { "http" };
         let rustfs_insecure = if tls { "k" } else { "" };
@@ -1613,6 +1702,12 @@ impl Engine {
                     "clickhouse-client --user \"$CLICKHOUSE_USER\" --password {} --query 'SELECT 1' >/dev/null 2>&1",
                     quoted("CLICKHOUSE_PASSWORD")
                 )),
+                // CQL over the network address: ScyllaDB listens on its container address
+                // alone, and Cassandra's native port answers there too. The probe reads the
+                // password the deploy wrote, and the image's first password until then.
+                Self::Cassandra | Self::Scylladb => shell(format!(
+                    "PW=$(cat {PROBE_PASSWORD_FILE} 2>/dev/null || echo cassandra); cqlsh -u cassandra -p \"$PW\" \"$(hostname -i | cut -d' ' -f1)\" -e 'DESCRIBE KEYSPACES' >/dev/null 2>&1",
+                )),
                 // The image ships this script, which runs `SELECT 1` against each database.
                 Self::Sqlite => vec!["CMD".to_owned(), "healthcheck.sh".to_owned()],
             },
@@ -1655,11 +1750,42 @@ impl Engine {
                 arguments: &["/var/lib/sqlite/$database", ".dump"],
                 password_variable: None,
             },
-            Self::Redis | Self::Keydb | Self::Dragonfly | Self::Valkey | Self::Rustfs => {
+            Self::Redis
+            | Self::Keydb
+            | Self::Dragonfly
+            | Self::Valkey
+            | Self::Rustfs
+            | Self::Cassandra
+            | Self::Scylladb => {
                 return None;
             }
         })
     }
+    /// The arguments every container of this engine is given before any the database stored:
+    /// ScyllaDB's entrypoint takes its flags without the binary's name, and password
+    /// authentication is a flag there, where Cassandra's is a line of its config file
+    /// (DBS-028). A stored argument comes after these and wins where a flag repeats.
+    pub const fn default_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Scylladb => {
+                &["--authenticator", "PasswordAuthenticator", "--smp", "1", "--memory", "512M"]
+            }
+            _ => &[],
+        }
+    }
+
+    /// Whether a deploy has to give this engine its row's password once its image has made
+    /// the first superuser: Cassandra and ScyllaDB read no password from their environment,
+    /// and the superuser they make is `cassandra` with the password `cassandra` (DBS-028).
+    pub const fn sets_first_superuser_password(self) -> bool {
+        matches!(self, Self::Cassandra | Self::Scylladb)
+    }
+}
+
+/// `text` as a string literal of CQL, quotes included: a single quote is doubled and a
+/// backslash is read as it is, where MySQL would read an escape (DBS-028).
+pub fn cql_literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
 }
 
 /// Whether a line of a configuration file sets `name`, as `name = ...`: a line that is empty or
@@ -1974,6 +2100,35 @@ mod tests {
         assert_eq!(engine_volume_path("postgres"), Some("/var/lib/postgresql/data"));
         assert_eq!(engine_volume_path("mariadb"), Some("/var/lib/mysql"));
         assert_eq!(engine_volume_path("unknown"), None);
+    }
+
+    #[test]
+    fn cassandra_and_scylla_are_the_cql_engines() {
+        for engine in [Engine::Cassandra, Engine::Scylladb] {
+            assert!(!engine.has_database_name(), "{engine:?}");
+            assert!(!engine.has_database_user(), "{engine:?}");
+            assert!(!engine.has_root_password(), "{engine:?}");
+            assert_eq!(engine.internal_port(), Some(9042), "{engine:?}");
+            assert!(engine.dump().is_none(), "{engine:?}");
+            assert!(engine.tls().is_none(), "{engine:?}");
+            assert!(engine.sets_first_superuser_password(), "{engine:?}");
+            assert!(engine.probe_reads_password(), "{engine:?}");
+            assert!(engine.env(&EngineSecrets::default()).is_empty(), "{engine:?}");
+            let probe = engine.health_check(false).test.join(" ");
+            assert!(probe.contains("cqlsh -u cassandra"), "{engine:?}: {probe}");
+        }
+        assert_eq!(Engine::Cassandra.slug(), "cassandra");
+        assert_eq!(Engine::Scylladb.slug(), "scylla");
+        assert_eq!(Engine::Cassandra.volume_path(), "/var/lib/cassandra/data");
+        assert_eq!(Engine::Scylladb.volume_path(), "/var/lib/scylla/data");
+        // ScyllaDB's entrypoint takes its flags without the binary's name, and password
+        // authentication is one of them (DBS-028).
+        let scylla_args = Engine::Scylladb.default_args().join(" ");
+        assert!(scylla_args.contains("--authenticator PasswordAuthenticator"), "{scylla_args}");
+        assert_eq!(Engine::Cassandra.default_args().len(), 0);
+        // A CQL literal doubles a quote and leaves a backslash as it is.
+        assert_eq!(cql_literal("a'b"), "'a''b'");
+        assert_eq!(cql_literal("a\\b"), "'a\\b'");
     }
 
     #[test]

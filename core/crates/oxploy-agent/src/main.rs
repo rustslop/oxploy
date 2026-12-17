@@ -20,6 +20,7 @@ mod config;
 mod push;
 mod sampler;
 mod spool;
+mod transport;
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -83,7 +84,78 @@ fn main() -> ExitCode {
     }
 }
 
-async fn run(config: Config) -> Result<(), AgentError> {
+/// Self-enroll using a single-use onboarding key (MSH-002/MSH-007).
+/// Returns the long-lived server token.
+async fn self_enroll(config: &Config) -> Result<String, AgentError> {
+    let key = config
+        .onboarding_key
+        .as_deref()
+        .ok_or_else(|| AgentError::Push("no onboarding key set for self-enrollment".to_owned()))?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| AgentError::Push(format!("enroll client: {e}")))?;
+    let url = format!("{}/api/v1/agent-transport/enroll", config.panel_url);
+    let body = serde_json::json!({ "key": key, "server_id": config.server_id });
+    let res = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| AgentError::Push(format!("enroll request failed: {e}")))?;
+    let status = res.status();
+    let text = res.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(AgentError::Push(format!("enroll refused ({status}): {text}")));
+    }
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| AgentError::Push(format!("enroll answer unreadable: {e}")))?;
+    let token = value
+        .get("token")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| AgentError::Push("enroll answer missing token".to_owned()))?
+        .to_owned();
+    info!(server_id = %config.server_id, "agent self-enrolled with an onboarding key");
+    Ok(token)
+}
+
+/// Self-enroll as a cluster worker using a single-use enrollment token (MSH-007).
+async fn self_enroll_worker(config: &Config) -> Result<(), AgentError> {
+    let Some(token) = config.worker_enroll_token.as_deref() else {
+        return Ok(());
+    };
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| AgentError::Push(format!("worker enroll client: {e}")))?;
+    let url = format!("{}/api/v1/cluster/enroll", config.panel_url);
+    let body = serde_json::json!({ "token": token, "server_id": config.server_id });
+    let res = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| AgentError::Push(format!("worker enroll request failed: {e}")))?;
+    let status = res.status();
+    let text = res.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(AgentError::Push(format!("worker enroll refused ({status}): {text}")));
+    }
+    info!(server_id = %config.server_id, "agent enrolled as a cluster worker");
+    Ok(())
+}
+
+async fn run(mut config: Config) -> Result<(), AgentError> {
+    if config.token.is_empty() {
+        let token = self_enroll(&config).await?;
+        config.token = token;
+        // refresh derived push/connect URLs that embed the token? (they don't embed token)
+    }
+    if let Err(e) = self_enroll_worker(&config).await {
+        warn!(error = %e, "worker self-enrollment failed (may already be enrolled); continuing");
+    }
+
     let docker = Docker::connect_with_defaults()?;
     let mut agent = Agent {
         sampler: Sampler::new(docker),
@@ -105,6 +177,16 @@ async fn run(config: Config) -> Result<(), AgentError> {
         buffer_ticks = config.buffer_ticks,
         "oxploy-agent started"
     );
+    if config.transport_enabled {
+        info!(
+            connect_url = %config.connect_url,
+            "the outbound agent transport is on: the panel can reach this server through this connection"
+        );
+        let transport_config = config.clone();
+        tokio::spawn(async move {
+            transport::run(transport_config).await;
+        });
+    }
     // What an earlier run, or a panel that was away, left goes first.
     agent.flush().await;
 

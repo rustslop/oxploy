@@ -1,0 +1,19 @@
+{
+  "name": "@oxploy/app-services",
+  "version": "0.1.0",
+  "description": "Oxploy app services SDK (analytics, errors, KV, blob, email, flags)",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "import": "./src/index.js",
+      "types": "./src/index.ts"
+    }
+  },
+  "files": [
+    "src",
+    "README.md"
+  ],
+  "license": "Apache-2.0"
+}

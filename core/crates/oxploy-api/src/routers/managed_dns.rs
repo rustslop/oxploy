@@ -1817,3 +1817,84 @@ pub async fn domain_connect_url(
         message: None,
     }))
 }
+
+/// Create or update a DKIM TXT record through a Cloudflare DNS provider (P24/SVC-001).
+///
+/// Finds the covering zone, then creates the TXT record when missing or patches it when the
+/// name already exists. This is used by app services email setup; it is best-effort from the
+/// caller's perspective but returns a clear error when the provider refuses.
+pub(crate) async fn ensure_dkim_txt_record(
+    state: &AppState,
+    provider_id: &str,
+    domain: &str,
+    selector: &str,
+    txt_value: &str,
+) -> Result<serde_json::Value, ApiError> {
+    let provider = dns_provider::Entity::find_by_id(provider_id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("dns provider {provider_id} not found")))?;
+    let token = require_cloudflare_api(&provider, state.encryption_key.as_deref())?;
+    let api = Cloudflare::new(state.dns_api_base(), token)?;
+    let zones = api.zones().await?;
+    let name = oxploy_domain::app_services::dkim_record_name(selector, domain);
+    let zone = zones
+        .iter()
+        .filter(|z| oxploy_domain::managed_dns::zone_covers(&z.name, &name))
+        .max_by_key(|z| z.name.len())
+        .ok_or_else(|| {
+            ApiError::BadRequest(format!(
+                "no DNS zone covering {name} was found for provider {provider_id}"
+            ))
+        })?;
+
+    // List existing TXT records for the exact name.
+    let (status, body) = api
+        .call(
+            reqwest::Method::GET,
+            &format!("/zones/{}/dns_records", zone.id),
+            &[("type", "TXT"), ("name", name.as_str())],
+            None,
+        )
+        .await?;
+    let result = Cloudflare::result(status, &body, "list dns records")?;
+    let existing_id = result
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.get("id"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+
+    if let Some(record_id) = existing_id {
+        let patch = serde_json::json!({
+            "type": "TXT",
+            "name": name,
+            "content": txt_value,
+            "ttl": 1,
+            "comment": "oxploy-dkim"
+        });
+        let (status, body) = api
+            .call(
+                reqwest::Method::PATCH,
+                &format!("/zones/{}/dns_records/{record_id}", zone.id),
+                &[],
+                Some(&patch),
+            )
+            .await?;
+        let _ = Cloudflare::result(status, &body, "update dkim record")?;
+        return Ok(serde_json::json!({
+            "action": "updated",
+            "provider_record_id": record_id,
+            "zone_id": zone.id,
+            "name": name,
+        }));
+    }
+
+    let created = api.create(&zone.id, "TXT", &name, txt_value, "oxploy-dkim").await?;
+    Ok(serde_json::json!({
+        "action": "created",
+        "provider_record_id": created.id,
+        "zone_id": zone.id,
+        "name": name,
+    }))
+}

@@ -70,7 +70,9 @@ fn service_kind(engine: Engine) -> Option<ServiceKind> {
         | Engine::Valkey
         | Engine::Postgis
         | Engine::Timescaledb
-        | Engine::Rustfs => engine.transfer_kind(),
+        | Engine::Rustfs
+        | Engine::Cassandra
+        | Engine::Scylladb => engine.transfer_kind(),
     }
 }
 
@@ -160,6 +162,7 @@ pub fn routes<S: EngineStore>() -> axum::Router<AppState> {
         .route("/search", get(search::<S>))
         .route("/{id}", get(get_database::<S>).delete(delete::<S>))
         .route("/{id}/deploy", post(deploy::<S>))
+        .route("/{id}/major-upgrade", post(major_upgrade::<S>))
         .route("/{id}/deploy-with-logs", post(deploy::<S>))
         .route("/{id}/stop", post(stop::<S>))
         .route("/{id}/start", post(start::<S>))
@@ -177,6 +180,8 @@ pub fn routes<S: EngineStore>() -> axum::Router<AppState> {
         .route("/{id}/ca", get(download_ca::<S>))
         .route("/{id}/connection", get(connection::<S>))
         .merge(super::database_admin::routes::<S>())
+        .merge(super::db_browser::routes::<S>())
+        .merge(super::db_nosql::routes::<S>())
 }
 
 /// `GET /{engine}`: the databases of one engine, a page at a time.
@@ -731,6 +736,7 @@ pub(crate) async fn enqueue_deploy(
     engine: Engine,
     item: &DatabaseRecord,
     actor: oxploy_jobs::queue::Actor,
+    upgrade_to: Option<String>,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     use sea_orm::TransactionTrait;
 
@@ -763,6 +769,7 @@ pub(crate) async fn enqueue_deploy(
         server_id: item.server_id.clone(),
         data_dir: state.config.data_dir.clone(),
         log_path,
+        upgrade_to,
     };
     // What depends on this database is redeployed once it is healthy.
     let cascade = match service_kind(engine) {
@@ -803,7 +810,7 @@ pub(crate) async fn enqueue_for<S: EngineStore>(
     actor: oxploy_jobs::queue::Actor,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     let item = load::<S>(&state.db, id).await?;
-    enqueue_deploy(state, S::ENGINE, &item, actor).await
+    enqueue_deploy(state, S::ENGINE, &item, actor, None).await
 }
 
 /// `POST /{engine}/{id}/deploy`: queue a deploy.
@@ -826,6 +833,71 @@ pub async fn deploy<S: EngineStore>(
     enqueue_for::<S>(&state, &id, crate::routers::actor_of(&auth)).await
 }
 
+/// The body of `POST /{engine}/{id}/major-upgrade`.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MajorUpgradeRequest {
+    /// The PostgreSQL major to upgrade the data directory to, as its number: `16`.
+    pub target_major: String,
+}
+
+/// `POST /{engine}/{id}/major-upgrade`: queue a major version upgrade with a forced backup
+/// first (DBS-031).
+///
+/// PostgreSQL only: its data directory names its major in `PG_VERSION`, and an image of
+/// another major refuses it. The job dumps the database, keeps a tar of the data directory,
+/// and only then touches the directory: it starts the target major fresh and restores the
+/// dump, and a failure after that point puts the tar back and starts the old major again.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/postgres/{id}/major-upgrade",
+    operation_id = "database_major_upgrade",
+    tag = "database",
+    params(("id" = String, Path)),
+    request_body = MajorUpgradeRequest,
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn major_upgrade<S: EngineStore>(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<MajorUpgradeRequest>,
+) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+    auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
+    if S::ENGINE != Engine::Postgres {
+        return Err(ApiError::BadRequest(format!(
+            "a major version upgrade is decided from `PG_VERSION`: only a PostgreSQL database \
+             has one, not a {} database",
+            S::ENGINE.label()
+        )));
+    }
+    let target = body.target_major.trim();
+    let major: u32 = target.parse().map_err(|_| {
+        super::field_validation_error(
+            "target_major",
+            format!("{target:?} is not a PostgreSQL major version number"),
+        )
+    })?;
+    if !(10..=99).contains(&major) {
+        return Err(super::field_validation_error(
+            "target_major",
+            format!(
+                "{major} is not a PostgreSQL major version this product upgrades to (10 to 99)"
+            ),
+        ));
+    }
+    let item = load::<S>(&state.db, &id).await?;
+    enqueue_deploy(
+        &state,
+        S::ENGINE,
+        &item,
+        crate::routers::actor_of(&auth),
+        Some(major.to_string()),
+    )
+    .await
+}
 /// The container of the TLS listener of a database that speaks TLS through one (P07.S22), or
 /// `None` where it does not: it goes with the container of the database wherever that is
 /// started or stopped by hand.
@@ -1655,7 +1727,9 @@ fn password_change(engine: Engine) -> PasswordChange {
         | Engine::Mongo
         | Engine::Clickhouse
         | Engine::Postgis
-        | Engine::Timescaledb => PasswordChange::InServer,
+        | Engine::Timescaledb
+        | Engine::Cassandra
+        | Engine::Scylladb => PasswordChange::InServer,
         Engine::Redis | Engine::Keydb | Engine::Dragonfly | Engine::Valkey => {
             PasswordChange::InServerBestEffort
         }
@@ -1677,22 +1751,13 @@ fn build_alter_password_sql(database_user: &str, new_password: &str) -> String {
     format!("ALTER USER {quoted_role} WITH PASSWORD '{}';", super::sql_quote(new_password))
 }
 
-/// A command run in the container to change a password. Every value that comes from a request
-/// or a row is quoted for what reads it, so no password can end the argument it is in.
+/// A shell line run in the container to change a password. Every value that comes from a
+/// request or a row is quoted for what reads it, so no password can end the argument it is
+/// in.
 #[derive(Debug)]
 enum PasswordCommand {
     /// `sh -c` with the line.
     Shell(String),
-    /// A program and its arguments, with the current password in its environment and so on no
-    /// command line.
-    Program { argv: Vec<String>, environment: Vec<(String, String)> },
-}
-
-/// `text` as a string literal of ClickHouse, quotes included. ClickHouse reads a backslash as
-/// the start of an escape and `''` as one quote, both in the same literal (the string literals
-/// of its syntax reference), so the backslash is doubled and the quote stays doubled (DBS-041).
-fn clickhouse_literal(text: &str) -> String {
-    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
 }
 
 /// The command that changes the password in the running container of `existing`, which has to be
@@ -1727,8 +1792,11 @@ fn password_command(
                 super::sql_quote(&user()),
                 literal(Family::Sql, new_password)
             );
+            // Over TCP, as the first-start statements run: the socket's path is the image's,
+            // and the account it authenticates is the same `root'@'localhost'` either way.
+            let host = if engine == Engine::Mysql { "-h 127.0.0.1 " } else { "" };
             shell(format!(
-                "{client} -u root -p{} -e {}",
+                "{client} {host}-u root -p{} -e {}",
                 super::sh_quote(root.unwrap_or_default()),
                 super::sh_quote(&sql)
             ))
@@ -1737,12 +1805,12 @@ fn password_command(
             // `db.changeUserPassword()` only an authenticated client may run: here the root user
             // the image made, on the admin database.
             let js = format!(
-                "db.changeUserPassword({}, {})",
+                "db.changeUserPassword(\"{}\", \"{}\")",
                 super::js_quote(&user()),
                 super::js_quote(new_password)
             );
             shell(format!(
-                "mongosh --quiet -u {} -p {} --authenticationDatabase admin --eval {} admin",
+                "mongosh --quiet -u {} -p {} --authenticationDatabase admin admin --eval {} </dev/null",
                 super::sh_quote(&user()),
                 super::sh_quote(current),
                 super::sh_quote(&js)
@@ -1764,25 +1832,57 @@ fn password_command(
             super::sh_quote(current),
             super::sh_quote(new_password)
         )),
-        // The image makes the user once, from its environment, so the change has to reach the
-        // server itself; a later start keeps whatever the server then has. The name goes in as a
-        // literal too, so that a backslash in it is read as one (DBS-044).
+        // The image makes the user in `users.d` XML, whose storage is read-only for
+        // `ALTER USER` (Code 495): the password lives in that file, so the change rewrites
+        // it in the running container and reloads the server's configuration with SIGHUP,
+        // which is how the entrypoint's own file is re-read. The heredoc is quoted, so the
+        // password reaches the file as written, and a `]]>` in it is split across CDATA
+        // sections, which read back as one string.
         Engine::Clickhouse => {
-            let statement = format!(
-                "ALTER USER {} IDENTIFIED WITH sha256_password BY {}",
-                clickhouse_literal(&user()),
-                clickhouse_literal(new_password)
+            let password = new_password.replace("]]>", "]]]]><![CDATA[>");
+            let xml = format!(
+                "<clickhouse>\n  <users>\n    <default remove=\"remove\">\n    </default>\n    \
+                 <{user}>\n      <profile>default</profile>\n      <networks>\n        \
+                 <ip>::/0</ip>\n      </networks>\n      <password><![CDATA[{password}]]></password>\n      \
+                 <quota>default</quota>\n      <access_management>0</access_management>\n    \
+                 </{user}>\n  </users>\n</clickhouse>\n",
+                user = user(),
             );
-            Ok(PasswordCommand::Program {
-                argv: vec![
-                    "clickhouse-client".to_owned(),
-                    "--user".to_owned(),
-                    user(),
-                    "--query".to_owned(),
-                    statement,
-                ],
-                environment: vec![("CLICKHOUSE_PASSWORD".to_owned(), current.to_owned())],
-            })
+            // Reload, then prove the new password is the one the server now takes: a reload
+            // asked for while the server is busy can be coalesced away, and the change would
+            // otherwise report success for a password nobody can log in with.
+            shell(format!(
+                "cat > /etc/clickhouse-server/users.d/default-user.xml <<'OXEOF'\n{xml}OXEOF\n\
+                 for i in 1 2 3 4 5 6 7 8 9 10; do \
+                 kill -HUP 1; \
+                 clickhouse-client --user {} --password {} --query 'SELECT 1' >/dev/null 2>&1 && exit 0; \
+                 sleep 1; done; exit 1",
+                super::sh_quote(&user()),
+                super::sh_quote(new_password)
+            ))
+        } // Cassandra and ScyllaDB take the change as CQL, as the superuser the image made.
+        Engine::Cassandra | Engine::Scylladb => {
+            let alter = format!(
+                "ALTER USER cassandra WITH PASSWORD {}",
+                oxploy_infra::databases::cql_literal(new_password)
+            );
+            let host =
+                if engine == Engine::Scylladb { " \"$(hostname -i | cut -d' ' -f1)\"" } else { "" };
+            // The ALTER lands at once but the credentials cache answers with the old
+            // password for a moment after it (Cassandra's validity window is seconds):
+            // prove the new password authenticates before reporting the change done, or
+            // the row is rewritten for a password no client can yet use.
+            shell(format!(
+                "cqlsh -u cassandra -p {} {} -e {} && \
+                 for i in 1 2 3 4 5 6 7 8 9 10; do \
+                 cqlsh -u cassandra -p {} {} -e 'DESCRIBE KEYSPACES' >/dev/null 2>&1 && exit 0; \
+                 sleep 1; done; exit 1",
+                super::sh_quote(current),
+                host,
+                super::sh_quote(&alter),
+                super::sh_quote(new_password),
+                host
+            ))
         }
         Engine::Libsql | Engine::Rustfs | Engine::Sqlite => Err(ApiError::BadRequest(format!(
             "{} reads its password where it starts: there is nothing to change while it runs",
@@ -1799,18 +1899,6 @@ async fn run_password_command(
 ) -> Result<oxploy_infra::docker::ExecResult, ApiError> {
     let run = match command {
         PasswordCommand::Shell(line) => ctx.docker().exec_in_container(container, "sh", line).await,
-        PasswordCommand::Program { argv, environment } => {
-            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-            let environment: Vec<(&str, &str)> =
-                environment.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
-            ctx.docker().exec_output(container, &argv, &environment).await.map(|output| {
-                oxploy_infra::docker::ExecResult {
-                    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                    stderr: output.stderr,
-                    exit_code: output.exit_code,
-                }
-            })
-        }
     };
     run.map_err(|e| {
         ApiError::Upstream(format!(
@@ -2378,22 +2466,29 @@ pub async fn update<S: EngineStore>(
 }
 
 /// The CA of the server the database is on, or why there is none to give (P07.S03).
+///
+/// A database on the local host takes the CA kept under [`ca::LOCAL_SERVER_ID`], which its
+/// first TLS deploy makes: the local host has no `server` row to hang one on, but needs one
+/// all the same on a single-server install.
 async fn database_ca(
     state: &AppState,
     item: &DatabaseRecord,
 ) -> Result<server_certificate::Model, ApiError> {
-    let Some(server_id) = item.server_id.as_deref().filter(|id| !id.is_empty()) else {
-        return Err(ApiError::BadRequest(format!(
-            "{} is on no remote server, so it has no CA: the local host has none",
-            item.app_name
-        )));
-    };
-    ca::find_ca(&state.db, server_id).await?.ok_or_else(|| {
-        ApiError::NotFound(format!(
-            "the server of {} has no CA certificate; POST /servers/{server_id}/ca/generate makes \
-             one",
-            item.app_name
-        ))
+    let server_id = ca::ca_server_id(item.server_id.as_deref());
+    ca::find_ca(&state.db, &server_id).await?.ok_or_else(|| {
+        if server_id == ca::LOCAL_SERVER_ID {
+            ApiError::NotFound(format!(
+                "{} has no CA certificate yet: deploying it with TLS on makes one for the \
+                 local host",
+                item.app_name
+            ))
+        } else {
+            ApiError::NotFound(format!(
+                "the server of {} has no CA certificate; \
+                 POST /servers/{server_id}/ca/generate makes one",
+                item.app_name
+            ))
+        }
     })
 }
 
@@ -2515,14 +2610,20 @@ pub async fn connection<S: EngineStore>(
             "file": CA_FILE,
             "certificate": ca.certificate,
         })),
-        // A database with TLS off on a server that has no CA yet has nothing to download.
-        Err(e) if tls.is_none() && matches!(e, ApiError::NotFound(_)) => None,
+        // No CA to offer: a database on the local host has none by
+        // construction (`database_ca` answers BadRequest for it), and a
+        // server whose CA was not made yet answers NotFound. Neither stops
+        // the read answering its URLs; only the download does.
+        Err(ApiError::NotFound(_) | ApiError::BadRequest(_)) => None,
         Err(e) => return Err(e),
     };
-    let certificate = match item.server_id.as_deref() {
-        Some(server_id) => ca::find_issued(&state.db, server_id, "database", &item.id).await?,
-        None => None,
-    };
+    let certificate = ca::find_issued(
+        &state.db,
+        &ca::ca_server_id(item.server_id.as_deref()),
+        "database",
+        &item.id,
+    )
+    .await?;
     let certificate =
         certificate.map(super::server_ca::IssuedCertificate::of).transpose()?.map(|issued| {
             serde_json::json!({

@@ -34,7 +34,7 @@
 		"tailwind-variants": "^3.2.2",
 		"tailwindcss": "^4",
 		"typescript": "^5",
-		"vite": "^6",
+		"vite": "^6.4.6",
 		"vitest": "^4.1.6",
 		"zod": "^4.6.7"
 	},

@@ -340,6 +340,7 @@ async fn run_application_deploy_logged(
     let app_name = job.app_name.clone();
     let is_preview = job.is_preview;
     let is_rollback = job.rollback_id.is_some();
+    let deploy_server_id = job.server_id.clone();
 
     // A job that is one server's part of a deploy to several servers
     // (RUN-025) says in the log they share what became of it here.
@@ -400,6 +401,29 @@ async fn run_application_deploy_logged(
             oxploy_infra::db::services::env_var::clear_redeploy_mark(db, &application_id).await
     {
         warn!(application_id = %application_id, error = %e, "failed to clear the redeploy mark");
+    }
+
+    // Post-deploy developer checks (P22.S04): scan the deployed image and
+    // screenshot its domain, on a spawned task. Best-effort by contract,
+    // so a scanner or browser failure never fails or delays this deploy.
+    if let Ok(res) = &result
+        && !is_preview
+    {
+        let db_clone = db.clone();
+        let deployment_id = res.deployment_id.clone();
+        let application_id = application_id.clone();
+        let image = res.image.clone();
+        let server_id = deploy_server_id.clone();
+        tokio::spawn(async move {
+            crate::devtools::after_successful_deploy(
+                &db_clone,
+                &deployment_id,
+                &application_id,
+                &image,
+                server_id.as_deref(),
+            )
+            .await;
+        });
     }
 
     // Notification fan-out (notifications-git task 1): success → app deploy,
@@ -591,7 +615,7 @@ async fn run_application_deploy_inner(
     // anyone's: it gets the overlay alone, and no production value (PRV-015).
     // The variables a record marks as built with the application and not
     // given to its container are in the build's environment alone (P15.S02).
-    let AppEnv { build: build_env_vars, runtime: env_vars, references: vault_references } =
+    let AppEnv { build: build_env_vars, runtime: mut env_vars, references: vault_references } =
         if let Some(snapshot_env) = restored_env {
             // A rollback restores what its snapshot recorded, and builds nothing.
             // The snapshot holds a reference to a secret of a vault provider as
@@ -617,6 +641,13 @@ async fn run_application_deploy_inner(
             )
             .await?
         };
+    // Mesh DNS env for service dependencies (P21.S02, MSH-005): plain deploys
+    // resolve dependency services by logical mesh name. Not applied to a rollback
+    // restore, which keeps the snapshotted environment intact.
+    if rollback_restore.is_none() {
+        inject_mesh_dependency_env(db, &app, &mut env_vars).await;
+    }
+
     // No value of the environment goes to the log, whole or in pieces (P15.S03).
     crate::redact::hide_all(build_env_vars.values().chain(env_vars.values()).map(String::as_str));
     append_log(
@@ -2754,6 +2785,49 @@ async fn shared_vars(
 /// `overlay_only` is the environment of a preview of a pull request from a
 /// fork (PRV-015): the preview overlay alone, and no variable of any other
 /// scope, and no instance variable.
+/// Mesh DNS env for the application's service dependencies (P21.S02, MSH-005).
+///
+/// For each dependency that is an application, injects `<NAME>_HOST=<name>.mesh.oxploy.internal`
+/// so a plain deploy can resolve the dependency by its logical mesh name. Explicit
+/// environment variables win: an existing key is never overwritten. Missing/unknown
+/// dependencies are skipped (they do not block a deploy).
+async fn inject_mesh_dependency_env(
+    db: &DatabaseConnection,
+    app: &oxploy_infra::db::entities::application::Model,
+    env_vars: &mut HashMap<String, String>,
+) {
+    use oxploy_infra::db::entities::service_dependency;
+    use sea_orm::{ColumnTrait as _, QueryFilter as _};
+    let deps = match service_dependency::Entity::find()
+        .filter(service_dependency::Column::ServiceType.eq("application"))
+        .filter(service_dependency::Column::ServiceId.eq(app.application_id.clone()))
+        .all(db)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!(application_id = %app.application_id, error = %e, "could not read service dependencies for mesh DNS env injection");
+            return;
+        }
+    };
+    for dep in deps {
+        if dep.depends_on_type != "application" {
+            continue;
+        }
+        let Some(target) = (match find_application_by_id(db, &dep.depends_on_id).await {
+            Ok(v) => v,
+            Err(e) => {
+                warn!(dependency = %dep.depends_on_id, error = %e, "could not read dependency application for mesh DNS env injection");
+                continue;
+            }
+        }) else {
+            continue;
+        };
+        let (key, value) = oxploy_domain::mesh::service_env(&target.app_name);
+        env_vars.entry(key).or_insert(value);
+    }
+}
+
 #[instrument(skip(db))]
 async fn resolve_app_env(
     db: &DatabaseConnection,
@@ -2763,6 +2837,7 @@ async fn resolve_app_env(
     overlay_only: bool,
 ) -> JobResult<AppEnv> {
     use oxploy_infra::db::services::env_var;
+    use sea_orm::{ColumnTrait as _, QueryFilter as _};
 
     let mut team = HashMap::new();
     let mut server = HashMap::new();
@@ -2786,6 +2861,21 @@ async fn resolve_app_env(
         // The local host is no server row, so it has no variables.
         if let Some(id) = server_id.filter(|id| !id.is_empty() && *id != "local") {
             server = shared_vars(db, env_var::SERVER, id).await?;
+        }
+        // Project-group variables (P22.S05): the shared variables of the
+        // group this application belongs to, over its environment and
+        // under its own, so a group change reaches the service on its
+        // next deploy.
+        if let Ok(Some(member)) = oxploy_infra::db::entities::project_group_member::Entity::find()
+            .filter(
+                oxploy_infra::db::entities::project_group_member::Column::ApplicationId
+                    .eq(app.application_id.clone()),
+            )
+            .one(db)
+            .await
+        {
+            let group_vars = shared_vars(db, env_var::PROJECT_GROUP, &member.group_id).await?;
+            environment.extend(group_vars);
         }
         own = env_var::variables(
             db,
@@ -8271,6 +8361,26 @@ mod tests {
         assert!(github_token_good_on("https://github.com/acme/api.git", ""));
         assert!(!github_token_good_on("https://ghe.example.com/acme/api.git", ""));
         assert!(github_token_good_on("https://github.com/acme/api.git", "https://github.com"));
+    }
+    /// PRV-024 (P05.S27): a github.com URL whose scheme or host differs
+    /// in case alone is cloned as written and given the installation
+    /// token of an account on GitHub itself, and of no other GitHub.
+    #[test]
+    fn mixed_case_github_url_clone_and_token_scope() {
+        assert!(is_github_https_url("https://GitHub.com/org/api.git"));
+        assert!(is_github_https_url("HTTPS://GITHUB.COM/org/api.git"));
+        assert!(!is_github_https_url("https://github.com@evil.example/org/api.git"));
+        assert!(!is_github_https_url("https://github.com/"));
+        assert!(github_token_good_on("https://GitHub.com/org/api.git", ""));
+        assert!(github_token_good_on("https://GitHub.com/org/api.git", "https://github.com"));
+        assert!(!github_token_good_on(
+            "https://GitHub.com/org/api.git",
+            "https://ghe.example.com/api/v3"
+        ));
+        let mut job = make_deploy_job();
+        job.source_type = "git".to_owned();
+        job.repository = Some("https://GitHub.com/org/api.git".to_owned());
+        assert_eq!(build_git_url(&job).unwrap(), "https://GitHub.com/org/api.git");
     }
 
     /// P10.S14 (GIT-030): a gitlab job whose shared owner and repository are

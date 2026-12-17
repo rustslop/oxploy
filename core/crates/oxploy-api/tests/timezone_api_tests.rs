@@ -374,3 +374,383 @@ async fn cleanup_flag_converges_its_cron_in_the_same_request() {
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(zone_of(&state).await, None, "turned off by PATCH: no cleanup cron is tracked");
 }
+
+const TRAFFIC_NONE_ADMIN_TOKEN: &str = "test-session-token-for-traffic-none-tests";
+
+/// A panel whose local host routes through `none`, with the traffic
+/// analytics of that host on and one trusted proxy named: the state a
+/// server that switched to `none` with its analytics on is in, having
+/// never had a Traefik of its own (P12.S22).
+async fn traffic_none_state() -> AppState {
+    let db = create_test_db_core().await;
+    insert_user(&db, "traffic-none-admin", "admin@traffic-none.test", "admin").await;
+    insert_session(&db, "traffic-none-session", "traffic-none-admin", TRAFFIC_NONE_ADMIN_TOKEN)
+        .await;
+    oxploy_infra::db::entities::web_server_settings::ActiveModel {
+        id: Set("default".to_string()),
+        proxy_type: Set("none".to_string()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    oxploy_infra::db::entities::server_traffic::ActiveModel {
+        server_id: Set("local".to_string()),
+        enabled: Set(true),
+        ip_mode: Set("hashed".to_string()),
+        trusted_proxies: Set(json!(["10.0.0.1"])),
+        log_offset: Set(0),
+        access_log_added: Set(false),
+        request_log_on: Set(false),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let mut state = AppState::new_test(db);
+    state.config = Arc::new(AppConfig { data_dir: "/tmp".into(), ..AppConfig::default() });
+    state
+}
+
+/// Acceptance: on a server that routes through `none` and never had
+/// Traefik, turning the analytics off answers 200 with `enabled` false,
+/// and a `PUT` carrying an IP mode and an emptied list of trusted
+/// proxies saves both there.
+#[tokio::test]
+async fn traffic_none_turns_off_without_a_traefik_config() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = traffic_none_state().await;
+    let token = Some(TRAFFIC_NONE_ADMIN_TOKEN);
+
+    let (status, body) = send(
+        &state,
+        "PUT",
+        "/servers/local/traffic",
+        Some(json!({ "enabled": false, "ip_mode": "full", "trusted_proxies": [] })),
+        token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["enabled"], false);
+    assert_eq!(body["ip_mode"], "full");
+    assert_eq!(body["trusted_proxies"], json!([]));
+    assert_eq!(body["proxy_type"], "none");
+    assert!(body["proxy_restarted"].is_null(), "body: {body}");
+    let message = body["message"].as_str().unwrap_or_default();
+    assert!(message.contains("routes through none"), "message: {message}");
+
+    // What was saved is what a GET answers, not what the PUT echoed.
+    let (status, body) = send(&state, "GET", "/servers/local/traffic", None, token).await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["enabled"], false);
+    assert_eq!(body["ip_mode"], "full");
+    assert_eq!(body["trusted_proxies"], json!([]));
+
+    // Turning them on there stays refused, as naming a proxy to trust is.
+    let (status, body) =
+        send(&state, "PUT", "/servers/local/traffic", Some(json!({ "enabled": true })), token)
+            .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {body}");
+    let (status, body) = send(
+        &state,
+        "PUT",
+        "/servers/local/traffic",
+        Some(json!({ "enabled": false, "trusted_proxies": ["10.0.0.9"] })),
+        token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "body: {body}");
+}
+
+// ── Failed Traefik starts (P12.S20, P12.S25, P12.S26) ─────────────────
+//
+// The e2e harness cannot make a real daemon refuse a Traefik restart
+// with a non-404 error, so these stand in a daemon that answers the
+// restart as told (500, then 204) and put the warning logic of
+// `PUT /servers/local/traffic` under it on a real Postgres, with the
+// panel's own files the only other thing the PUT touches.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use axum::response::IntoResponse;
+
+const TRAFFIC_RESTART_TOKEN: &str = "test-session-token-for-traffic-restart-tests";
+
+/// A daemon that answers container restarts from a queue of status
+/// codes, the last repeating, and remembers what it was asked.
+#[derive(Default)]
+struct RestartDaemon {
+    replies: Mutex<VecDeque<u16>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl RestartDaemon {
+    fn new(replies: &[u16]) -> Self {
+        Self {
+            replies: Mutex::new(replies.iter().copied().collect()),
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn set(&self, replies: &[u16]) {
+        *self.replies.lock().unwrap() = replies.iter().copied().collect();
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn next_code(&self) -> u16 {
+        let mut line = self.replies.lock().unwrap();
+        if line.len() > 1 {
+            line.pop_front().unwrap()
+        } else {
+            line.front().copied().unwrap_or(204)
+        }
+    }
+}
+
+async fn restart_answer(
+    axum::extract::State(daemon): axum::extract::State<Arc<RestartDaemon>>,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    let asked = uri.path_and_query().map_or("", |part| part.as_str()).to_owned();
+    daemon.asked.lock().unwrap().push(format!("POST {asked}"));
+    match daemon.next_code() {
+        204 => StatusCode::NO_CONTENT.into_response(),
+        code => (
+            StatusCode::from_u16(code).unwrap(),
+            axum::Json(json!({ "message": "port is already allocated" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn restart_other(
+    axum::extract::State(daemon): axum::extract::State<Arc<RestartDaemon>>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+) -> axum::response::Response {
+    let part = uri.path_and_query().map_or("", |part| part.as_str()).to_owned();
+    daemon.asked.lock().unwrap().push(format!("{} {part}", method.as_str().to_uppercase()));
+    StatusCode::NOT_FOUND.into_response()
+}
+
+/// Stand the restart daemon on a local port and return its client.
+async fn stand_in_restarts(
+    daemon: RestartDaemon,
+) -> (oxploy_infra::docker::DockerClient, Arc<RestartDaemon>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let daemon = Arc::new(daemon);
+    let router = axum::Router::new()
+        .route("/containers/{name}/restart", axum::routing::post(restart_answer))
+        .fallback(restart_other)
+        .with_state(daemon.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = oxploy_infra::docker::DockerClient::connect_http(&addr.to_string()).unwrap();
+    (client, daemon)
+}
+
+/// A panel whose local host routes through Traefik with analytics off,
+/// its `traefik.yml` seeded in a test data dir, and the stand-in daemon
+/// as its local Docker client. Returns the state and the data dir.
+async fn traffic_traefik_state(
+    tag: &str,
+    docker: oxploy_infra::docker::DockerClient,
+) -> (AppState, std::path::PathBuf) {
+    let db = create_test_db_core().await;
+    insert_user(
+        &db,
+        &format!("traffic-restart-{tag}"),
+        &format!("traffic-restart-{tag}.test"),
+        "admin",
+    )
+    .await;
+    insert_session(
+        &db,
+        &format!("traffic-restart-session-{tag}"),
+        &format!("traffic-restart-{tag}"),
+        TRAFFIC_RESTART_TOKEN,
+    )
+    .await;
+    oxploy_infra::db::entities::web_server_settings::ActiveModel {
+        id: Set("default".to_string()),
+        proxy_type: Set("traefik".to_string()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    oxploy_infra::db::entities::server_traffic::ActiveModel {
+        server_id: Set("local".to_string()),
+        enabled: Set(false),
+        ip_mode: Set("hashed".to_string()),
+        trusted_proxies: Set(json!([])),
+        log_offset: Set(0),
+        access_log_added: Set(false),
+        request_log_on: Set(false),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    let data_dir =
+        std::env::temp_dir().join(format!("oxploy-traffic-restart-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data_dir);
+    std::fs::create_dir_all(data_dir.join("traefik")).unwrap();
+    std::fs::write(
+        data_dir.join("traefik/traefik.yml"),
+        "entryPoints:\n  web:\n    address: \":80\"\n",
+    )
+    .unwrap();
+    let mut state = AppState::new_test(db);
+    state.config = Arc::new(AppConfig {
+        data_dir: data_dir.to_string_lossy().into_owned(),
+        ..AppConfig::default()
+    });
+    state.set_local_docker(docker);
+    (state, data_dir)
+}
+
+fn traefik_yml(data_dir: &std::path::Path) -> String {
+    std::fs::read_to_string(data_dir.join("traefik/traefik.yml")).unwrap_or_default()
+}
+
+/// P12.S20 and the both-fail half of P12.S26: a PUT that turns the
+/// access log on and names proxies, whose Traefik starts both fail
+/// with a daemon error, answers `proxy_restarted` false and a warning
+/// holding both failures: the access log's, and the trusted proxies'
+/// saved for when Traefik next starts.
+#[tokio::test]
+async fn traffic_both_failed_starts_warn_of_both() {
+    if skip_without_database().await {
+        return;
+    }
+    let (docker, daemon) = stand_in_restarts(RestartDaemon::new(&[500])).await;
+    let (state, data_dir) = traffic_traefik_state("both", docker).await;
+    let token = Some(TRAFFIC_RESTART_TOKEN);
+
+    let (status, body) = send(
+        &state,
+        "PUT",
+        "/servers/local/traffic",
+        Some(json!({ "enabled": true, "trusted_proxies": ["10.55.0.1"] })),
+        token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["proxy_restarted"], false, "body: {body}");
+    let warning = body["warning"].as_str().unwrap_or_default();
+    assert!(
+        warning.contains("the configuration is saved, but the proxy could not be started again"),
+        "warning: {warning}"
+    );
+    assert!(warning.contains("the trusted proxies are saved"), "warning: {warning}");
+    assert!(
+        warning.contains("takes X-Forwarded-For from them when it next starts"),
+        "warning: {warning}"
+    );
+    assert_eq!(daemon.asked().len(), 2, "asked: {:?}", daemon.asked());
+    let config = traefik_yml(&data_dir);
+    assert!(config.contains("accessLog"), "config: {config}");
+    assert!(config.contains("10.55.0.1"), "config: {config}");
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+/// P12.S26: where the start after the trusted proxies succeeds, the
+/// warning of the failed start after the access log is not left: the
+/// PUT answers `proxy_restarted` true and no warning.
+#[tokio::test]
+async fn traffic_a_failed_start_then_a_successful_one_warns_nothing() {
+    if skip_without_database().await {
+        return;
+    }
+    let (docker, daemon) = stand_in_restarts(RestartDaemon::new(&[500, 204])).await;
+    let (state, data_dir) = traffic_traefik_state("recover", docker).await;
+    let token = Some(TRAFFIC_RESTART_TOKEN);
+
+    let (status, body) = send(
+        &state,
+        "PUT",
+        "/servers/local/traffic",
+        Some(json!({ "enabled": true, "trusted_proxies": ["10.55.0.1"] })),
+        token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["proxy_restarted"], true, "body: {body}");
+    assert!(body["warning"].is_null(), "body: {body}");
+    assert_eq!(daemon.asked().len(), 2, "asked: {:?}", daemon.asked());
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+/// P12.S25: where an emptied list was taken out of `traefik.yml` and
+/// the start fails, the warning says Traefik keeps taking
+/// `X-Forwarded-For` from those named before until it starts again;
+/// where the list is not empty it says Traefik takes them from it
+/// when it next starts.
+#[tokio::test]
+async fn traffic_emptied_list_failed_start_says_who_is_taken_until_then() {
+    if skip_without_database().await {
+        return;
+    }
+    let (docker, daemon) = stand_in_restarts(RestartDaemon::new(&[204])).await;
+    let (state, data_dir) = traffic_traefik_state("emptied", docker).await;
+    let token = Some(TRAFFIC_RESTART_TOKEN);
+
+    // Name a proxy with the daemon answering, so the configuration
+    // and the row both name it.
+    let (status, body) = send(
+        &state,
+        "PUT",
+        "/servers/local/traffic",
+        Some(json!({ "enabled": true, "trusted_proxies": ["10.55.0.1"] })),
+        token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert!(body["warning"].is_null(), "body: {body}");
+    assert!(traefik_yml(&data_dir).contains("10.55.0.1"));
+
+    daemon.set(&[500]);
+    let (status, body) = send(
+        &state,
+        "PUT",
+        "/servers/local/traffic",
+        Some(json!({ "trusted_proxies": [] })),
+        token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["proxy_restarted"], false, "body: {body}");
+    let warning = body["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains("no proxy is trusted now"), "warning: {warning}");
+    assert!(
+        warning
+            .contains("keeps taking X-Forwarded-For from those named before until it starts again"),
+        "warning: {warning}"
+    );
+    assert!(!traefik_yml(&data_dir).contains("10.55.0.1"), "config: {}", traefik_yml(&data_dir));
+
+    let (status, body) = send(
+        &state,
+        "PUT",
+        "/servers/local/traffic",
+        Some(json!({ "trusted_proxies": ["10.55.0.2"] })),
+        token,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "body: {body}");
+    assert_eq!(body["proxy_restarted"], false, "body: {body}");
+    let warning = body["warning"].as_str().unwrap_or_default();
+    assert!(warning.contains("the trusted proxies are saved"), "warning: {warning}");
+    assert!(
+        warning.contains("takes X-Forwarded-For from them when it next starts"),
+        "warning: {warning}"
+    );
+    let _ = std::fs::remove_dir_all(&data_dir);
+}

@@ -180,7 +180,7 @@ test("a channel made and edited through its event toggles saves the toggles as s
 	await dialog.getByRole("button", { name: "Add Channel" }).press("Space");
 
 	const card = page.locator("div.rounded-xl.border.bg-transparent", { hasText: "E2E Toggle Slack" }).first();
-	await expect(card).toContainText("3 of 25 events on", { timeout: 30_000 });
+	await expect(card).toContainText("3 of 26 events on", { timeout: 30_000 });
 	let row = await eventsOf("E2E Toggle Slack");
 	expect(row?.app_deploy, "the create dialog saved App Deploy on").toBe(true);
 	expect(row?.database_backup, "the create dialog saved Database Backup on").toBe(true);
@@ -200,7 +200,7 @@ test("a channel made and edited through its event toggles saves the toggles as s
 	await editDialog.getByRole("switch", { name: "Scheduled Task" }).press("Space");
 	await editDialog.getByRole("button", { name: "Save", exact: true }).press("Space");
 
-	await expect(card).toContainText("4 of 25 events on", { timeout: 30_000 });
+	await expect(card).toContainText("4 of 26 events on", { timeout: 30_000 });
 	row = await eventsOf("E2E Toggle Slack");
 	expect(row?.app_deploy, "the edit dialog saved App Deploy off").toBe(false);
 	expect(row?.weekly_digest, "the edit dialog saved Weekly Digest on").toBe(true);
@@ -212,7 +212,7 @@ test("a channel made and edited through its event toggles saves the toggles as s
 	const reloaded = page
 		.locator("div.rounded-xl.border.bg-transparent", { hasText: "E2E Toggle Slack" })
 		.first();
-	await expect(reloaded).toContainText("4 of 25 events on", { timeout: 30_000 });
+	await expect(reloaded).toContainText("4 of 26 events on", { timeout: 30_000 });
 });
 
 // P17.S23 (UI-041): a Telegram channel made from the page with a thread for the

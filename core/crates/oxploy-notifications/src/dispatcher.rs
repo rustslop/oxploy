@@ -32,9 +32,22 @@ impl std::fmt::Debug for NotificationDispatcher {
 
 impl NotificationDispatcher {
     /// Create a new dispatcher with a default HTTP client.
+    ///
+    /// The default client follows no redirects and times out in 30
+    /// seconds (P18.S01): a configured destination that answers with a
+    /// redirect used to be followed anywhere, including to an internal
+    /// or link-local address the URL guard refuses unsigned, and a
+    /// destination that never answers held the dispatch open. Real
+    /// webhook endpoints answer the POST directly; a 3xx now surfaces
+    /// as the sender's HTTP error instead of a silent follow.
     #[must_use]
     pub fn new() -> Self {
-        Self { http_client: reqwest::Client::new(), senders: HashMap::new() }
+        let http_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self { http_client, senders: HashMap::new() }
     }
 
     /// Create a new dispatcher with a custom HTTP client.

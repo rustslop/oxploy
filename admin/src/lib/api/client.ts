@@ -2632,6 +2632,134 @@ export interface ResourceTraffic {
 	unique_visitors: number;
 }
 
+export type ObsSettings = {
+	id: string;
+	project_id: string;
+	enabled: boolean;
+	otel_enabled: boolean;
+	analytics_enabled: boolean;
+	error_tracking_enabled: boolean;
+	replay_enabled: boolean;
+	revenue_enabled: boolean;
+	log_search_enabled: boolean;
+	ingest_key: string | null;
+	revenue_secret_set: boolean;
+	revenue_provider: string;
+	monthly_budget_bytes: number;
+	ingest_bytes_month: number;
+	dropped_events: number;
+	retention_days: number;
+	replay_retention_days: number;
+	mask_replay: boolean;
+	hash_ips: boolean;
+	filter_bots: boolean;
+};
+
+export type ObsTraceRow = { trace_id: string; span_count: number; name: string; service_name: string | null; duration_ns: number; has_error: boolean; has_genai: boolean; genai_model?: string | null; genai_input_tokens?: number | null; genai_output_tokens?: number | null; genai_total_tokens?: number | null; genai_cost?: number | null; start_unix_nano: number };
+export type ObsDashboard = { id: string; name: string; definition: Record<string, unknown>; created_at: string; updated_at: string };
+export type ObsErrorGroup = { id: string; title: string; culprit: string; level: string; count: number; status: string; last_seen: string };
+export type ObsMonitor = { id: string; name: string; url: string; enabled: boolean; last_status: string | null; last_status_code: number | null; last_checked_at: string | null };
+export type ObsAlarm = { id: string; kind: string; name: string; severity: string; status: string; message: string; fired_at: string };
+export type ObsAnalyticsSummary = { totals: { pageviews: number; visitors: number; sessions: number; events: number; bot_events: number; bot_events_filtered: number }; pages: { name: string; count: number }[]; sources: { name: string; count: number }[] };
+
+export const observabilityApi = {
+	settings: (projectId: string) => apiFetch<ObsSettings>(`/projects/${projectId}/observability`),
+	updateSettings: (projectId: string, body: Record<string, unknown>) =>
+		apiFetch<ObsSettings>(`/projects/${projectId}/observability`, { method: "PUT", body: JSON.stringify(body) }),
+	traces: (projectId: string) =>
+		apiFetch<{ traces: ObsTraceRow[] }>(`/projects/${projectId}/observability/traces?limit=100`),
+	errors: (projectId: string) =>
+		apiFetch<{ groups: ObsErrorGroup[] }>(`/projects/${projectId}/observability/errors`),
+	updateErrorGroup: (projectId: string, groupId: string, status: string) =>
+		apiFetch(`/projects/${projectId}/observability/errors/${groupId}`, { method: "PATCH", body: JSON.stringify({ status }) }),
+	logs: (projectId: string, q: string) =>
+		apiFetch<{ logs: { id: string; body: string; severity_text: string; service_name: string | null; ingested_at: string }[] }>(
+			`/projects/${projectId}/observability/logs?limit=100${q ? `&q=${encodeURIComponent(q)}` : ""}`,
+		),
+	analytics: (projectId: string) =>
+		apiFetch<ObsAnalyticsSummary>(`/projects/${projectId}/observability/analytics`),
+	monitors: (projectId: string) =>
+		apiFetch<{ monitors: ObsMonitor[] }>(`/projects/${projectId}/observability/monitors`),
+	createMonitor: (projectId: string, body: { name: string; url: string; interval_secs: number }) =>
+		apiFetch<ObsMonitor>(`/projects/${projectId}/observability/monitors`, { method: "POST", body: JSON.stringify(body) }),
+	checkMonitor: (projectId: string, monitorId: string) =>
+		apiFetch(`/projects/${projectId}/observability/monitors/${monitorId}/check`, { method: "POST" }),
+	alarms: (projectId: string) =>
+		apiFetch<{ alarms: ObsAlarm[] }>(`/projects/${projectId}/observability/alarms`),
+	silenceAlarm: (projectId: string, alarmId: string) =>
+		apiFetch(`/projects/${projectId}/observability/alarms/${alarmId}/silence`, { method: "POST", body: JSON.stringify({ silence_secs: 3600 }) }),
+	revenue: (projectId: string) =>
+		apiFetch<{ totals_by_currency: Record<string, number>; count: number }>(`/projects/${projectId}/observability/revenue`),
+	requests: (projectId: string) =>
+		apiFetch<{ stats_by_route: { method: string; route: string; count: number; errors: number; avg_latency_ms: number }[] }>(`/projects/${projectId}/observability/requests`),
+	dashboards: (projectId: string) =>
+		apiFetch<{ dashboards: ObsDashboard[] }>(`/projects/${projectId}/observability/dashboards`),
+	createDashboard: (projectId: string, body: { name: string; definition: Record<string, unknown> }) =>
+		apiFetch<ObsDashboard>(`/projects/${projectId}/observability/dashboards`, { method: "POST", body: JSON.stringify(body) }),
+	deleteDashboard: (projectId: string, dashboardId: string) =>
+		apiFetch(`/projects/${projectId}/observability/dashboards/${dashboardId}`, { method: "DELETE" }),
+};
+
+
+export interface AppServiceSettings {
+	id: string;
+	project_id: string;
+	enabled: boolean;
+	service_token?: string | null;
+	kv_enabled: boolean;
+	kv_database_id?: string | null;
+	kv_quota_bytes: number;
+	kv_used_bytes: number;
+	blob_enabled: boolean;
+	blob_endpoint: string;
+	blob_bucket: string;
+	blob_region: string;
+	blob_access_key_id: string;
+	blob_secret_configured: boolean;
+	blob_prefix: string;
+	blob_quota_bytes: number;
+	blob_used_bytes: number;
+	email_enabled: boolean;
+	email_provider: string;
+	smtp_host: string;
+	smtp_port: number;
+	smtp_username: string;
+	smtp_password_configured: boolean;
+	smtp_use_tls: boolean;
+	from_email: string;
+	from_name: string;
+	email_domain: string;
+	dkim_selector: string;
+	dkim_public_key_b64: string;
+	dkim_private_key_configured: boolean;
+	tracking_enabled: boolean;
+	created_at: string;
+	updated_at: string;
+}
+export interface AppEmailMessage { id: string; to: string; from: string; subject: string; status: string; tracking_enabled: boolean; error?: string | null; created_at: string; }
+export interface AppFlag { id: string; environment: string; key: string; kind: string; enabled: boolean; percentage: number; description: string; }
+
+export const appServicesApi = {
+	settings: (projectId: string) => apiFetch<AppServiceSettings>(`/projects/${projectId}/services`),
+	updateSettings: (projectId: string, body: Record<string, unknown>) =>
+		apiFetch<AppServiceSettings>(`/projects/${projectId}/services`, { method: "PUT", body: JSON.stringify(body) }),
+	generateDkim: (projectId: string) =>
+		apiFetch<{ selector: string; dns_name: string; dns_value: string }>(`/projects/${projectId}/services/email/dkim/generate`, { method: "POST" }),
+	listMessages: (projectId: string) =>
+		apiFetch<{ items: AppEmailMessage[] }>(`/projects/${projectId}/services/email/messages`),
+	sendMessage: (projectId: string, body: { to: string; subject: string; text?: string; html?: string }) =>
+		apiFetch<AppEmailMessage>(`/projects/${projectId}/services/email/messages`, { method: "POST", body: JSON.stringify(body) }),
+	listFlags: (projectId: string, environment?: string) =>
+		apiFetch<{ items: AppFlag[] }>(`/projects/${projectId}/services/flags${environment ? `?environment=${encodeURIComponent(environment)}` : ""}`),
+	createFlag: (projectId: string, body: { key: string; environment?: string; kind?: string; enabled?: boolean; percentage?: number; description?: string }) =>
+		apiFetch<AppFlag>(`/projects/${projectId}/services/flags`, { method: "POST", body: JSON.stringify(body) }),
+	updateFlag: (projectId: string, flagId: string, body: Record<string, unknown>) =>
+		apiFetch<AppFlag>(`/projects/${projectId}/services/flags/${flagId}`, { method: "PATCH", body: JSON.stringify(body) }),
+	deleteFlag: (projectId: string, flagId: string) =>
+		apiFetch(`/projects/${projectId}/services/flags/${flagId}`, { method: "DELETE" }),
+	listKv: (projectId: string) => apiFetch<{ items: { key: string; value: string; expires_at?: string | null }[] }>(`/projects/${projectId}/services/kv`),
+	listBlob: (projectId: string) => apiFetch<{ items: { key: string; content_type: string; size_bytes: number }[] }>(`/projects/${projectId}/services/blob`),
+};
 export const trafficApi = {
 	server: (serverId: string) => apiFetch<ServerTrafficSettings>(`/servers/${encodeURIComponent(serverId)}/traffic`),
 	updateServer: (serverId: string, body: { enabled?: boolean; ip_mode?: string; trusted_proxies?: string[] }) =>
@@ -5083,6 +5211,381 @@ export const terminalsApi = {
 	execute: (body: Schema<"ExecuteRequest">) =>
 		apiFetch<Schema<"ExecuteResponse">>("/terminals/execute", {
 			method: "POST",
+			body: JSON.stringify(body),
+		}),
+};
+
+// ── Automation (P20) ─────────────────────────────────────────────────
+
+export interface AutomationProcedure {
+	id: string;
+	name: string;
+	description?: string | null;
+	stages: unknown;
+	enabled: boolean;
+	organization_id?: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface AutomationAction {
+	id: string;
+	name: string;
+	description?: string | null;
+	runtime: string;
+	script: string;
+	image?: string | null;
+	timeout_secs: number;
+	memory_limit?: string | null;
+	cpu_limit?: string | null;
+	network: string;
+	enabled: boolean;
+	owner_user_id: string;
+	organization_id?: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface AutomationRun {
+	id: string;
+	kind: string;
+	procedure_id?: string | null;
+	action_id?: string | null;
+	repo_id?: string | null;
+	sync_id?: string | null;
+	job_id?: string | null;
+	status: string;
+	stage_results: unknown;
+	output?: string | null;
+	error?: string | null;
+	actor_user_id?: string | null;
+	started_at?: string | null;
+	finished_at?: string | null;
+	created_at: string;
+}
+
+export interface AutomationSchedule {
+	id: string;
+	name: string;
+	target_type: string;
+	target_id: string;
+	expression: string;
+	cron_expression: string;
+	timezone: string;
+	enabled: boolean;
+	last_run_at?: string | null;
+	next_run_at?: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface AutomationRepo {
+	id: string;
+	name: string;
+	server_id?: string | null;
+	git_url: string;
+	branch?: string | null;
+	repo_path?: string | null;
+	script: string;
+	enabled: boolean;
+	last_run_at?: string | null;
+	organization_id?: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface AutomationSync {
+	id: string;
+	name: string;
+	source_type: string;
+	git_url?: string | null;
+	branch?: string | null;
+	repo_path?: string | null;
+	server_id?: string | null;
+	toml_text?: string | null;
+	auto_apply: boolean;
+	delete_enabled: boolean;
+	pending_diff: unknown;
+	last_applied_at?: string | null;
+	organization_id?: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface AutomationWebhook {
+	id: string;
+	name: string;
+	target_type: string;
+	target_id: string;
+	branch_filter?: string | null;
+	enabled: boolean;
+	trigger_path: string;
+	organization_id?: string | null;
+	created_at: string;
+	updated_at: string;
+	secret?: string | null;
+}
+
+export interface AutomationRunAccepted {
+	run_id: string;
+	job_id: string;
+	status: string;
+}
+
+export const automationApi = {
+	listProcedures: () => apiFetchList<AutomationProcedure>("/automation/procedures"),
+	createProcedure: (body: { name: string; description?: string; stages: unknown[][]; enabled?: boolean }) =>
+		apiFetch<AutomationProcedure>("/automation/procedures", { method: "POST", body: JSON.stringify(body) }),
+	deleteProcedure: (id: string) => apiFetchRaw(`/automation/procedures/${id}`, { method: "DELETE" }),
+	runProcedure: (id: string) =>
+		apiFetch<AutomationRunAccepted>(`/automation/procedures/${id}/run`, { method: "POST" }),
+
+	listActions: () => apiFetchList<AutomationAction>("/automation/actions"),
+	createAction: (body: {
+		name: string;
+		description?: string;
+		runtime?: string;
+		script: string;
+		image?: string;
+		timeout_secs?: number;
+		memory_limit?: string;
+		cpu_limit?: string;
+		enabled?: boolean;
+	}) => apiFetch<AutomationAction>("/automation/actions", { method: "POST", body: JSON.stringify(body) }),
+	deleteAction: (id: string) => apiFetchRaw(`/automation/actions/${id}`, { method: "DELETE" }),
+	runAction: (id: string) =>
+		apiFetch<AutomationRunAccepted>(`/automation/actions/${id}/run`, { method: "POST" }),
+
+	listRuns: () => apiFetchList<AutomationRun>("/automation/runs"),
+	getRun: (id: string) => apiFetch<AutomationRun>(`/automation/runs/${id}`),
+	cancelRun: (id: string) => apiFetch<AutomationRun>(`/automation/runs/${id}/cancel`, { method: "POST" }),
+
+	batchPreview: (body: { kind: string; pattern: string }) =>
+		apiFetch<{ matches: { id: string; name: string; app_name: string }[] }>("/automation/batch/preview", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+	batchRun: (body: { kind: string; pattern: string }) =>
+		apiFetch<AutomationRunAccepted>("/automation/batch/run", { method: "POST", body: JSON.stringify(body) }),
+
+	listSchedules: () => apiFetchList<AutomationSchedule>("/automation/schedules"),
+	createSchedule: (body: {
+		name: string;
+		target_type: string;
+		target_id: string;
+		expression: string;
+		timezone?: string;
+		enabled?: boolean;
+	}) => apiFetch<AutomationSchedule>("/automation/schedules", { method: "POST", body: JSON.stringify(body) }),
+	deleteSchedule: (id: string) => apiFetchRaw(`/automation/schedules/${id}`, { method: "DELETE" }),
+
+	listRepos: () => apiFetchList<AutomationRepo>("/automation/repos"),
+	createRepo: (body: {
+		name: string;
+		server_id?: string;
+		git_url: string;
+		branch?: string;
+		repo_path?: string;
+		script: string;
+		enabled?: boolean;
+	}) => apiFetch<AutomationRepo>("/automation/repos", { method: "POST", body: JSON.stringify(body) }),
+	deleteRepo: (id: string) => apiFetchRaw(`/automation/repos/${id}`, { method: "DELETE" }),
+	runRepo: (id: string) => apiFetch<AutomationRunAccepted>(`/automation/repos/${id}/run`, { method: "POST" }),
+
+	listSyncs: () => apiFetchList<AutomationSync>("/automation/syncs"),
+	createSync: (body: {
+		name: string;
+		source_type: string;
+		git_url?: string;
+		branch?: string;
+		repo_path?: string;
+		server_id?: string;
+		toml_text?: string;
+		auto_apply?: boolean;
+		delete_enabled?: boolean;
+	}) => apiFetch<AutomationSync>("/automation/syncs", { method: "POST", body: JSON.stringify(body) }),
+	deleteSync: (id: string) => apiFetchRaw(`/automation/syncs/${id}`, { method: "DELETE" }),
+	previewSync: (id: string) =>
+		apiFetch<{ diff: unknown; applied: boolean }>(`/automation/syncs/${id}/preview`, { method: "POST" }),
+	applySync: (id: string) =>
+		apiFetch<{ applied: unknown }>(`/automation/syncs/${id}/apply`, { method: "POST" }),
+	commitBackSync: (id: string) =>
+		apiFetch<{ commit: string }>(`/automation/syncs/${id}/commit-back`, { method: "POST" }),
+	runSync: (id: string) => apiFetch<AutomationRunAccepted>(`/automation/syncs/${id}/run`, { method: "POST" }),
+
+	listWebhooks: () => apiFetchList<AutomationWebhook>("/automation/webhooks"),
+	createWebhook: (body: {
+		name: string;
+		target_type: string;
+		target_id: string;
+		branch_filter?: string;
+		secret?: string;
+	}) => apiFetch<AutomationWebhook>("/automation/webhooks", { method: "POST", body: JSON.stringify(body) }),
+	deleteWebhook: (id: string) => apiFetchRaw(`/automation/webhooks/${id}`, { method: "DELETE" }),
+
+	exportConfig: (body: { all?: boolean; organization_id?: string; resources?: { type: string; id: string }[] }) =>
+		apiFetch<{ version: number; toml: string; resources: number }>("/config/export", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+	importConfig: (body: { toml: string; organization_id?: string }) =>
+		apiFetch<{ applied: unknown }>("/config/import", { method: "POST", body: JSON.stringify(body) }),
+	copyConfig: (body: { resource_type: string; id: string; name?: string }) =>
+		apiFetch<{ id: string; name: string; type: string }>("/config/copy", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+};
+
+/** One edge rule (P25.S01): expression and action are the domain wire format as JSON. */
+export interface EdgeRule {
+	id: string;
+	project_id: string;
+	environment_id: string | null;
+	name: string;
+	enabled: boolean;
+	mode: string;
+	expression: unknown;
+	action: unknown;
+	description: string;
+	position: number;
+	created_at: string;
+	updated_at: string;
+}
+
+/** Per-project edge settings (P25.S01–S04). */
+export interface EdgeSettings {
+	fail_open: boolean;
+	attack_mode_enabled: boolean;
+	attack_difficulty: number;
+	signature_mode: string;
+	geoip_path: string | null;
+	cache_enabled: boolean;
+	cache_ttl_secs: number;
+	cache_version: number;
+}
+
+/** One recorded edge hit (P25.S01/S02). */
+export interface EdgeHit {
+	id: string;
+	application_id: string | null;
+	kind: string;
+	name: string;
+	host: string | null;
+	path: string | null;
+	client_ip: string | null;
+	decision: string;
+	created_at: string;
+}
+
+/** The access gate of an application (P25.S03). */
+export interface AccessGate {
+	configured: boolean;
+	application_id: string;
+	enabled: boolean;
+	mode: string | null;
+	provider_id: string | null;
+	team_domain: string | null;
+	audience: string | null;
+	allow_emails: string[];
+	allow_groups: string[];
+}
+
+/** A domain's delivery profile and its check (P25.S04). */
+export interface Delivery {
+	domain_id: string;
+	host: string;
+	profile: string;
+	connector: string | null;
+	upstream: string | null;
+	check_status: string;
+	check_detail: string;
+}
+
+export interface EdgeRuleBody {
+	name: string;
+	environment_id?: string | null;
+	enabled?: boolean;
+	mode?: string;
+	expression: unknown;
+	action: unknown;
+	position?: number;
+}
+
+export const edgeApi = {
+	listRules: (projectId: string) => apiFetch<EdgeRule[]>(`/projects/${projectId}/edge-rules`),
+
+	createRule: (projectId: string, body: EdgeRuleBody) =>
+		apiFetch<EdgeRule>(`/projects/${projectId}/edge-rules`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	updateRule: (projectId: string, ruleId: string, body: EdgeRuleBody) =>
+		apiFetch<EdgeRule>(`/projects/${projectId}/edge-rules/${ruleId}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
+	deleteRule: (projectId: string, ruleId: string) =>
+		apiFetch<void>(`/projects/${projectId}/edge-rules/${ruleId}`, {
+			method: "DELETE",
+			body: JSON.stringify({ confirm: true }),
+		}),
+
+	evaluate: (projectId: string, body: { sample: unknown; environment_id?: string }) =>
+		apiFetch<Record<string, unknown>>(`/projects/${projectId}/edge-rules/evaluate`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	validate: (projectId: string, body: { name: string; expression: unknown; action: unknown }) =>
+		apiFetch<Record<string, unknown>>(`/projects/${projectId}/edge-rules/validate`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	getSettings: (projectId: string) => apiFetch<EdgeSettings>(`/projects/${projectId}/edge-settings`),
+
+	updateSettings: (projectId: string, body: Partial<EdgeSettings>) =>
+		apiFetch<EdgeSettings>(`/projects/${projectId}/edge-settings`, {
+			method: "PUT",
+			body: JSON.stringify(body),
+		}),
+
+	hits: (projectId: string) => apiFetch<EdgeHit[]>(`/projects/${projectId}/edge-hits?limit=30`),
+
+	purgeCache: (projectId: string) =>
+		apiFetch<{ cache_version: number; purged_at: string }>(`/projects/${projectId}/edge-cache/purge`, {
+			method: "POST",
+		}),
+
+	signatures: () => apiFetch<Record<string, unknown>>("/edge/signatures"),
+
+	getGate: (applicationId: string) => apiFetch<AccessGate>(`/applications/${applicationId}/access-gate`),
+
+	putGate: (applicationId: string, body: Record<string, unknown>) =>
+		apiFetch<AccessGate>(`/applications/${applicationId}/access-gate`, {
+			method: "PUT",
+			body: JSON.stringify(body),
+		}),
+
+	removeGate: (applicationId: string) =>
+		apiFetch<AccessGate>(`/applications/${applicationId}/access-gate`, {
+			method: "DELETE",
+			body: JSON.stringify({ confirm: true }),
+		}),
+
+	gateSignOut: (applicationId: string) =>
+		apiFetch<Record<string, unknown>>(`/applications/${applicationId}/access-gate/sign-out`, {
+			method: "POST",
+		}),
+
+	getDelivery: (domainId: string) => apiFetch<Delivery>(`/domains/${domainId}/delivery`),
+
+	updateDelivery: (domainId: string, body: { profile: string; connector?: string | null; upstream?: string | null }) =>
+		apiFetch<Delivery>(`/domains/${domainId}/delivery`, {
+			method: "PUT",
 			body: JSON.stringify(body),
 		}),
 };

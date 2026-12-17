@@ -28,6 +28,12 @@ export const stack = {
 	s3: process.env.OXPLOY_E2E_S3 || undefined,
 	/** Where the stack's Telegram stand-in answers, when the ready line carried it. A spec that proves a message lands in the thread of its event (notifications.spec.ts) needs it. */
 	telegram: process.env.OXPLOY_E2E_TELEGRAM || undefined,
+	/** Where the fake GitHub of the stack answers, when the ready line carried it. A spec that makes a preview of its pull request (preview.spec.ts) needs it. */
+	github: process.env.OXPLOY_E2E_GITHUB || undefined,
+	/** Where the stack points the panel for the Cloudflare API of a DNS provider, when the ready line carried it. A spec that makes a provider and its records against it (dns.spec.ts) needs it. */
+	dns: process.env.OXPLOY_E2E_DNS || undefined,
+	/** The issuer an SSO provider names so the auth service inside the stack reaches the OpenID Connect stand-in, when the ready line carried it. A spec that deploys forward auth (dns.spec.ts) needs it. */
+	oidc: process.env.OXPLOY_E2E_OIDC || undefined,
 };
 
 /** Open a page of the admin SPA by its route, such as `dashboard/projects`. */

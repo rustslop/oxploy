@@ -23,8 +23,9 @@ pub const API_PORT: u16 = 8080;
 pub const PROBE_COMMAND: &str = "wget -qO- -T 5 http://127.0.0.1:8080/api/version";
 
 use crate::middleware::{
-    AddPrefixConfig, build_add_prefix_middleware, build_redirect_regex_middleware,
-    build_redirect_scheme_middleware,
+    AddPrefixConfig, StripPrefixConfig, build_add_prefix_middleware,
+    build_redirect_regex_middleware, build_redirect_scheme_middleware,
+    build_strip_prefix_middleware,
 };
 use crate::{
     TraefikDynamicConfig, TraefikHttpConfig, TraefikLoadBalancer, TraefikMiddleware, TraefikRouter,
@@ -119,6 +120,24 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
                 ))])),
             );
             (check, sign_in)
+        });
+
+    // The edge hook (P25.S01, O-8): the panel's edge endpoint is asked
+    // about every request to a route whose project has edge
+    // configuration. Its non-2xx answers (block, redirect, the
+    // proof-of-work page, the gate sign-in) are returned to the visitor
+    // as they stand, which is why this hook carries no error-page
+    // wrapper: the endpoint builds the page itself.
+    let edge_auth_mw = app_routes
+        .routes
+        .iter()
+        .any(|r| r.edge_forward_auth)
+        .then_some(app_routes.edge_forward_auth.as_ref())
+        .flatten()
+        .map(|auth| {
+            let check = format!("oxploy-{app_name}-edge-auth");
+            middlewares.insert(check.clone(), forward_auth_middleware(auth));
+            check
         });
 
     if app_routes.routes.is_empty() {
@@ -276,6 +295,14 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
             {
                 router.middlewares.push(auth.clone());
             }
+            if route.edge_forward_auth
+                && let Some(check) = &edge_auth_mw
+                && !router.middlewares.contains(check)
+            {
+                // Before the sign-in forward auth: a blocked or
+                // challenged request never reaches the auth service.
+                router.middlewares.push(check.clone());
+            }
             if route.forward_auth
                 && let Some((check, sign_in)) = &forward_auth_mw
             {
@@ -308,6 +335,147 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
             }
 
             routers.insert(router_name, router);
+        }
+    }
+
+    // The same-host edge entry (P25.S02/S03): `/.oxploy/api/v1/edge/...`
+    // on each edge route's host is served by the panel itself (the
+    // strip prefix makes the path the panel's own), so the challenge
+    // page and the gate handoff run on the application's origin and
+    // their cookies stick to it. This router carries no edge hook.
+    if edge_auth_mw.is_some() {
+        let panel_service = format!("oxploy-{app_name}-edge-panel");
+        // The panel base the hook address names (scheme and authority):
+        // the entry router reaches the panel where the hook does, which
+        // an override may have moved off the shared network.
+        let panel_base = app_routes.edge_forward_auth.as_ref().map_or_else(
+            || format!("http://{}:{}", oxploy_proxy::PANEL_UPSTREAM, oxploy_proxy::PANEL_PORT),
+            |auth| match auth.address.split_once("://") {
+                Some((scheme, rest)) => {
+                    format!("{scheme}://{}", rest.split('/').next().unwrap_or_default())
+                }
+                None => {
+                    format!("http://{}:{}", oxploy_proxy::PANEL_UPSTREAM, oxploy_proxy::PANEL_PORT)
+                }
+            },
+        );
+        services.insert(
+            panel_service.clone(),
+            TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(panel_base)])),
+        );
+        let strip = format!("oxploy-{app_name}-edge-strip");
+        middlewares.insert(
+            strip.clone(),
+            build_strip_prefix_middleware(&StripPrefixConfig {
+                prefixes: vec!["/.oxploy".to_owned()],
+            }),
+        );
+        for (i, route) in app_routes.routes.iter().enumerate().filter(|(_, r)| r.edge_forward_auth)
+        {
+            let mut entry_router = TraefikRouter::new(
+                format!("{} && PathPrefix(`/.oxploy/`)", host_rule_for(&route.host)),
+                panel_service.clone(),
+            );
+            entry_router.entrypoints = vec![
+                route
+                    .custom_entrypoint
+                    .clone()
+                    .unwrap_or_else(|| oxploy_domain::traefik::entrypoint(route.https).to_owned()),
+            ];
+            if route.https {
+                entry_router.tls = match route.certificate {
+                    oxploy_proxy::ProxyCertificate::LetsEncrypt => {
+                        Some(TraefikTlsConfig::letsencrypt())
+                    }
+                    oxploy_proxy::ProxyCertificate::Custom => {
+                        if route.custom_cert_resolver.as_deref() == Some("letsencrypt") {
+                            Some(TraefikTlsConfig::letsencrypt())
+                        } else {
+                            serde_json::from_value::<TraefikTlsConfig>(
+                                serde_json::json!({ "enabled": true }),
+                            )
+                            .ok()
+                        }
+                    }
+                    oxploy_proxy::ProxyCertificate::None => None,
+                };
+            }
+            entry_router.middlewares.push(strip.clone());
+            routers.insert(format!("oxploy-{app_name}-edge-entry-{i}"), entry_router);
+        }
+    }
+
+    // Static-asset cache (P25.S04, EDG-009): route cacheable assets to the
+    // panel cache endpoint, which serves a stored body on a hit and
+    // fetches/stores on a miss. The endpoint enforces the edge decision
+    // itself, so this router carries no forward-auth middleware.
+    if app_routes.routes.iter().any(|r| r.edge_cache) {
+        let panel_base = app_routes.edge_forward_auth.as_ref().map_or_else(
+            || format!("http://{}:{}", oxploy_proxy::PANEL_UPSTREAM, oxploy_proxy::PANEL_PORT),
+            |auth| match auth.address.split_once("://") {
+                Some((scheme, rest)) => {
+                    format!("{scheme}://{}", rest.split('/').next().unwrap_or_default())
+                }
+                None => {
+                    format!("http://{}:{}", oxploy_proxy::PANEL_UPSTREAM, oxploy_proxy::PANEL_PORT)
+                }
+            },
+        );
+        let cache_service = format!("oxploy-{app_name}-edge-cache");
+        services.insert(
+            cache_service.clone(),
+            TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(panel_base)])),
+        );
+        let rewrite = format!("oxploy-{app_name}-edge-cache-rewrite");
+        let mut inner = Mapping::new();
+        inner.insert(
+            serde_yaml::Value::String("path".to_owned()),
+            serde_yaml::Value::String("/api/v1/edge/cache".to_owned()),
+        );
+        let mut wrapper = Mapping::new();
+        wrapper.insert(
+            serde_yaml::Value::String("replacePath".to_owned()),
+            serde_yaml::Value::Mapping(inner),
+        );
+        middlewares.insert(
+            rewrite.clone(),
+            TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(wrapper) },
+        );
+        let ext_re = r"(?i)\.(css|js|mjs|map|png|jpg|jpeg|gif|svg|webp|avif|ico|woff2?|ttf|otf|eot|pdf|wasm)(\?.*)?$";
+        for (i, route) in app_routes.routes.iter().enumerate().filter(|(_, r)| r.edge_cache) {
+            let mut cache_router = TraefikRouter::new(
+                format!(
+                    "{} && Method(`GET`,`HEAD`) && PathRegexp(`{ext_re}`) && !HeadersRegexp(`X-Oxploy-Cache-Fetch`, `.+`)",
+                    host_rule_for(&route.host)
+                ),
+                cache_service.clone(),
+            );
+            cache_router.entrypoints = vec![
+                route
+                    .custom_entrypoint
+                    .clone()
+                    .unwrap_or_else(|| oxploy_domain::traefik::entrypoint(route.https).to_owned()),
+            ];
+            if route.https {
+                cache_router.tls = match route.certificate {
+                    oxploy_proxy::ProxyCertificate::LetsEncrypt => {
+                        Some(TraefikTlsConfig::letsencrypt())
+                    }
+                    oxploy_proxy::ProxyCertificate::Custom => {
+                        if route.custom_cert_resolver.as_deref() == Some("letsencrypt") {
+                            Some(TraefikTlsConfig::letsencrypt())
+                        } else {
+                            serde_json::from_value::<TraefikTlsConfig>(
+                                serde_json::json!({ "enabled": true }),
+                            )
+                            .ok()
+                        }
+                    }
+                    oxploy_proxy::ProxyCertificate::None => None,
+                };
+            }
+            cache_router.middlewares.push(rewrite.clone());
+            routers.insert(format!("oxploy-{app_name}-edge-cache-{i}"), cache_router);
         }
     }
 
@@ -630,6 +798,9 @@ pub fn render_app_routes(routes: &ProxyAppRoutes) -> Result<Vec<ProxyConfigFile>
             ProxyFeature::ForwardAuth.as_str(),
             ProxyType::Traefik,
         ));
+    }
+    if routes.routes.iter().any(|r| r.edge_forward_auth) && routes.edge_forward_auth.is_none() {
+        return Err(ProxyError::Unsupported("edge_forward_auth", ProxyType::Traefik));
     }
     let yaml =
         to_file_provider_yaml(&app_config(routes)).map_err(|e| ProxyError::Yaml(e.to_string()))?;

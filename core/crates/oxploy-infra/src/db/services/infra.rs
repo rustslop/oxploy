@@ -455,6 +455,9 @@ pub async fn create_domain(
         forward_auth_enabled: Set(false),
         is_primary: Set(false),
         certificate_id: Set(None),
+        delivery_profile: Set("direct".to_owned()),
+        delivery_connector: Set(None),
+        delivery_upstream: Set(None),
     };
     model.insert(db).await
 }
@@ -623,6 +626,7 @@ pub async fn create_notification(
         swarm_unhealthy: Set(false),
         version_mismatch: Set(false),
         weekly_digest: Set(false),
+        observability_alarm: Set(false),
         notification_type: Set(notification_type),
         created_at: Set(now_rfc3339()),
         updated_at: Set(now_rfc3339()),

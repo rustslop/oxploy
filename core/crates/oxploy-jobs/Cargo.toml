@@ -24,6 +24,8 @@ croner = { workspace = true }
 chrono-tz = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
+base64 = { workspace = true }
+ulid = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }
 bollard = { workspace = true }
@@ -32,8 +34,10 @@ serde_json = { workspace = true }
 serde_yaml = { workspace = true }
 tempfile = { workspace = true }
 chrono = { workspace = true }
+reqwest = { workspace = true }
 futures = { workspace = true }
 sha2 = { workspace = true }
+toml = { workspace = true }
 uuid = { workspace = true }
 nix = { version = "0.31", default-features = false, features = ["signal"] }
 

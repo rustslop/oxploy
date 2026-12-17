@@ -98,7 +98,15 @@ deploys.
 | `notification_on_deploy` | A deploy reaches the webhook sink | Passes |
 | `crash_recovery` | Killing the server mid-deploy leaves no stuck state and the queue resumes | Waits for P02.S06 |
 | `rbac_denied` | A restricted member gets 403 on another project | Waits for P14.S01 |
-| `two_node_smoke` | The two-node topology: a remote node on the test network, registered over the API, and which node holds a service | Passes. |
+| `two_node_smoke` | The two-node topology: a remote node on the test network, registered over the API, and which node holds a service | Passes, with 4 known bugs. 25 checks in 138 to 151 seconds on the Docker test bed (software-emulated VM). |
+| `db_lifecycle` | Every engine the product manages today, one after the other: create, deploy, write, redeploy, confirm the data, change the password, delete; `done` only once the engine answers; Redis refuses a client with no password; a LibSQL primary publishes its gRPC and admin ports and a replica serves the primary's data | The scenario of P07.S01 and P07.S02 (ten engines) |
+| `db_config` | A stored argument and config reach the running server, an init script runs once, a flush needs its confirm, a refused config ends the deploy in error | P07.S04 |
+| `db_tls` | `verify-full` connects with the CA of the database, `require` fails with TLS off, and Dragonfly, ClickHouse, RustFS and LibSQL speak TLS with their probes healthy | P07.S03, P07.S21, P07.S22 |
+| `db_import` | A dump imports into a new database with its row counts, overwrite replaces, a cancelled import leaves nothing staged, and a stale staged dump goes at the sweep | P07.S05, P07.S09, P07.S12 |
+| `db_admin` | A made user reaches only its own database, a per-database import lands there alone, and `pg_stat_statements` lists a test query once on | P07.S07 (DBS-030, DBS-034; the major upgrade DBS-031 is not built) |
+| `db_engines_extra` | Valkey, PostGIS, TimescaleDB and RustFS start with credentials enforced and keep their data across a rebuild; a PostGIS dump imports back | P07.S06 (DBS-028 Cassandra/ScyllaDB is not built) |
+| `db_new_engines_everywhere` | A ClickHouse and a Valkey database clone with their volume data, a ClickHouse deploy mounts its file, and a dependent application follows its Valkey | P07.S08, P07.S11 |
+| `password_health` | A ClickHouse `my_user` and a backslash password change, a MySQL first password with a backslash and a quote, and Redis healthy through a change | P07.S08, P07.S13, P07.S14, P07.S16, P07.S19 |
 | `compose_options` | Raw mode deploys byte-identical, fresh volumes need a confirm, build command runs | Passes |
 | `compose_service_ops` | Restart, stop and start one service; per-service logs; on Swarm too | Passes |
 | `template_coolify_uptime_kuma` | Coolify uptime-kuma template deploys with its domain, redeploy keeps values | Passes |
@@ -124,7 +132,6 @@ deploys.
 | `compose_cascade_magic` | Cascade and schedule runs generate magic passwords | Passes |
 | `compose_converted_stored_suffix` | Converted-compose never suffixes a deployed file twice | Passes |
 | `compose_empty_create_raw` | Empty create is raw and deploys the editor file | Passes |
-| `db_lifecycle` | Every engine the product manages today, one after the other: create, deploy, write, redeploy, confirm the data, change the password, delete; `done` only once the engine answers; Redis refuses a client with no password; a LibSQL primary publishes its gRPC and admin ports and a replica serves the primary's data | Not run yet: the scenario of P07.S01, whose verification is deferred to the final pass (D-21) |
 
 The twelve scenarios after `smoke` are the table of P01.S03, in its order,
 one file each. What each "Passes" rests on is in that plan's TST-006 row:

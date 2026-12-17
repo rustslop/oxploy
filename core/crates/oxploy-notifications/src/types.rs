@@ -130,12 +130,16 @@ pub enum NotificationEvent {
     VersionMismatch,
     /// Scheduled weekly summary digest (NTF-030).
     WeeklyDigest,
+    /// An application-observability alarm fired or resolved: an uptime
+    /// monitor failing, a cron check-in late, or an error alert rule
+    /// over threshold (APM-015, P23.S06).
+    ObservabilityAlarm,
 }
 
 impl NotificationEvent {
     /// Every event of the catalog, in the order a channel's settings list
     /// them.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::AppDeploy,
         Self::AppBuildError,
         Self::DatabaseBackup,
@@ -161,6 +165,7 @@ impl NotificationEvent {
         Self::SwarmUnhealthy,
         Self::VersionMismatch,
         Self::WeeklyDigest,
+        Self::ObservabilityAlarm,
     ];
 
     /// The event that `name` names, as [`as_str`](Self::as_str) spells it.
@@ -200,6 +205,7 @@ impl NotificationEvent {
             Self::SwarmUnhealthy => "Swarm Unhealthy",
             Self::VersionMismatch => "Version Mismatch",
             Self::WeeklyDigest => "Weekly Digest",
+            Self::ObservabilityAlarm => "Observability Alarm",
         }
     }
 
@@ -232,6 +238,7 @@ impl NotificationEvent {
             Self::SwarmUnhealthy => "swarm_unhealthy",
             Self::VersionMismatch => "version_mismatch",
             Self::WeeklyDigest => "weekly_digest",
+            Self::ObservabilityAlarm => "observability_alarm",
         }
     }
 

@@ -3,6 +3,7 @@
 #![allow(clippy::unnecessary_literal_bound)]
 
 use crate::channels::NotificationSender;
+use crate::channels::url_guard::check_outbound_url;
 use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
@@ -27,6 +28,7 @@ impl DiscordSender {
         if webhook_url.is_empty() {
             return Err(NotificationError::config("discord", "webhook URL is required"));
         }
+        check_outbound_url("discord", &webhook_url)?;
         Ok(Self { client, webhook_url })
     }
 

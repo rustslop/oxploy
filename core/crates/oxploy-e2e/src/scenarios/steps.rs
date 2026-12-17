@@ -1194,6 +1194,94 @@ pub async fn deploy_database(
     Ok(id)
 }
 
+/// The first environment of `project`: where every database a scenario makes belongs.
+pub async fn project_environment(
+    env: &Env,
+    api: &ApiClient,
+    project: &str,
+) -> Result<String, Failure> {
+    env.need_id(
+        "environment id",
+        async {
+            Ok::<_, E2eError>(
+                api.environments(project)
+                    .await?
+                    .data
+                    .into_iter()
+                    .next()
+                    .map_or_default(|environment| environment.id),
+            )
+        }
+        .await,
+    )
+}
+
+/// Wait until the product no longer says a deploy of database `id` is on its way, and say
+/// whether it ended `done`. A deploy may pull an image first: the wait is the generous one the
+/// lifecycle scenarios take.
+pub async fn wait_database_done(env: &Env, api: &ApiClient, kind: DatabaseKind, id: &str) -> bool {
+    let done = env
+        .wait_for(200, Duration::from_secs(3), || async {
+            api.database_status(kind, id).await.is_ok_and(|status| status == "done")
+        })
+        .await;
+    if done {
+        return true;
+    }
+    // One more read, to say `error` apart from a wait that ran out in the check that follows.
+    api.database_status(kind, id).await.is_ok_and(|status| status == "done")
+}
+
+/// Wait for a redeploy of database `id` to end `done`, apart from the `done` it already read
+/// before the queued deploy started: first `running`, then `done`.
+pub async fn wait_database_redeployed(
+    env: &Env,
+    api: &ApiClient,
+    kind: DatabaseKind,
+    id: &str,
+) -> bool {
+    let running = env
+        .wait_for(100, Duration::from_secs(3), || async {
+            api.database_status(kind, id).await.is_ok_and(|status| status == "running")
+        })
+        .await;
+    if !running {
+        return false;
+    }
+    wait_database_done(env, api, kind, id).await
+}
+
+/// Delete database `id` of `kind`, and check that its container name `app_name` is gone from
+/// the daemon and the API no longer knows the row.
+pub async fn delete_database(
+    env: &mut Env,
+    api: &ApiClient,
+    kind: DatabaseKind,
+    id: &str,
+    app_name: &str,
+) -> Result<(), Failure> {
+    let response = api.delete_database(kind, id).await?;
+    env.eq(&format!("{}: delete is accepted", kind.as_str()), &response.code(), &200);
+    let gone = env
+        .wait_for(15, Duration::from_secs(2), || {
+            let env: &Env = env;
+            async move {
+                env.container_exit(app_name).await.is_ok_and(|exit| exit == ContainerExit::Missing)
+            }
+        })
+        .await;
+    env.is(&format!("{}: delete removes the container", kind.as_str()), gone, || {
+        String::from("a container of that name is still on the daemon after 30 s")
+    });
+    let answer = api.get(&format!("{}/{id}", kind.as_str())).await?;
+    env.eq(
+        &format!("{}: a deleted database is no longer found", kind.as_str()),
+        &answer.code(),
+        &404,
+    );
+    Ok(())
+}
+
 /// Generate an ed25519 key pair with `ssh-keygen` on the runner host.
 ///
 /// It lives in the run's work directory, and the function returns its private
@@ -1524,6 +1612,134 @@ pub async fn ensure_cloudflared_fake(docker: &bollard::Docker) -> Result<(), Fai
         return Err(Failure::new("building the fake cloudflared image failed"));
     }
     Ok(())
+}
+
+/// Build (once per daemon) the agent image on `docker`.
+///
+/// From the agent binary at `binary`, on a base with a libc, as the
+/// agent's own Dockerfile assembles its static build. Node B has no
+/// registry image of Oxploy's to pull, and the panel is pinned to this
+/// tag by `OXPLOY_AGENT_IMAGE` (see `Env::product_env`).
+pub async fn ensure_agent_image(
+    docker: &bollard::Docker,
+    binary: &std::path::Path,
+) -> Result<(), Failure> {
+    let image = "oxploy-e2e-agent:latest";
+    if docker.inspect_image(image).await.is_ok() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(binary)?;
+    // The base carries the glibc the runner-built binary was linked
+    // against; a smaller base misses a library it needs at startup.
+    let dockerfile = "FROM ubuntu:24.04\nCOPY oxploy-agent /usr/local/bin/oxploy-agent\nENTRYPOINT [\"/usr/local/bin/oxploy-agent\"]\n";
+    let mut archive = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_path("Dockerfile")?;
+    header.set_size(dockerfile.len() as u64);
+    header.set_mode(0o644);
+    header.set_cksum();
+    archive.append(&header, std::io::Cursor::new(dockerfile.as_bytes()))?;
+    let mut header = tar::Header::new_gnu();
+    header.set_path("oxploy-agent")?;
+    header.set_size(bytes.len() as u64);
+    header.set_mode(0o755);
+    header.set_cksum();
+    archive.append(&header, std::io::Cursor::new(bytes))?;
+    let context = archive.into_inner()?;
+    let options = bollard::query_parameters::BuildImageOptionsBuilder::default()
+        .dockerfile("Dockerfile")
+        .t(image)
+        .rm(true)
+        .build();
+    let body = bollard::body_full(axum::body::Bytes::from(context));
+    let mut stream = docker.build_image(options, None, Some(body));
+    while let Some(Ok(_event)) = futures_util::StreamExt::next(&mut stream).await {}
+    if docker.inspect_image(image).await.is_err() {
+        return Err(Failure::new("building the agent image failed"));
+    }
+    Ok(())
+}
+
+/// The gateway address of the host daemon's bridge network: where a
+/// container in a DinD node reaches this host, as a daemon in DinD
+/// reaches a registry the runner started beside it.
+///
+/// # Errors
+///
+/// When the host daemon cannot be asked, or its bridge network names
+/// no gateway.
+pub async fn host_bridge_gateway(env: &Env) -> Result<String, Failure> {
+    let docker = env.host_docker()?;
+    let networks = docker
+        .list_networks(Some(
+            bollard::query_parameters::ListNetworksOptionsBuilder::default().build(),
+        ))
+        .await
+        .map_err(|e| Failure::new(format!("the host daemon could not list its networks: {e}")))?;
+    let bridge = networks
+        .iter()
+        .find(|network| network.name.as_deref() == Some("bridge"))
+        .ok_or_else(|| Failure::new("the host daemon reports no bridge network"))?;
+    let id = bridge
+        .id
+        .as_deref()
+        .ok_or_else(|| Failure::new("the host daemon's bridge network has no id"))?;
+    let inspected = docker
+        .inspect_network(id, None::<bollard::query_parameters::InspectNetworkOptions>)
+        .await
+        .map_err(|e| Failure::new(format!("the bridge network could not be read: {e}")))?;
+    inspected
+        .ipam
+        .and_then(|ipam| ipam.config)
+        .and_then(|configs| configs.into_iter().find_map(|config| config.gateway))
+        .ok_or_else(|| Failure::new("the bridge network names no gateway"))
+}
+
+/// The gateway address of a network `container` is on, skipping `bridge`.
+///
+/// The address a container inside that container reaches this host at,
+/// where the default bridge of a DinD daemon would swallow the packet
+/// at its own, identically numbered, gateway.
+///
+/// # Errors
+///
+/// When the host daemon cannot be asked, or no network of the
+/// container names a gateway.
+pub async fn container_network_gateway(env: &Env, container: &str) -> Result<String, Failure> {
+    let docker = env.host_docker()?;
+    let found = docker
+        .inspect_container(container, None::<bollard::query_parameters::InspectContainerOptions>)
+        .await
+        .map_err(|e| Failure::new(format!("the host daemon could not read {container}: {e}")))?;
+    let networks =
+        found.network_settings.and_then(|settings| settings.networks).unwrap_or_default();
+    let mut ids: Vec<(String, String)> = networks
+        .iter()
+        .filter_map(|(name, endpoint)| {
+            endpoint.network_id.as_ref().map(|id| (name.clone(), id.clone()))
+        })
+        .collect();
+    ids.sort_by(|a, b| a.0.cmp(&b.0));
+    let ordered = ids
+        .iter()
+        .filter(|(name, _)| name != "bridge")
+        .chain(ids.iter().filter(|(name, _)| name == "bridge"));
+    for (_, id) in ordered {
+        let inspected = docker
+            .inspect_network(id, None::<bollard::query_parameters::InspectNetworkOptions>)
+            .await
+            .map_err(|e| {
+                Failure::new(format!("a network of {container} could not be read: {e}"))
+            })?;
+        if let Some(gateway) = inspected
+            .ipam
+            .and_then(|ipam| ipam.config)
+            .and_then(|configs| configs.into_iter().find_map(|config| config.gateway))
+        {
+            return Ok(gateway);
+        }
+    }
+    Err(Failure::new(format!("no network of {container} names a gateway")))
 }
 
 // ---- Steps the backup scenarios share (P08) ----
@@ -2500,4 +2716,83 @@ mod tests {
         let unfinished = ExecResult { exit_code: None, ..ExecResult::default() };
         assert_eq!(Verdict::read(&unfinished), Verdict::NotRun);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Proxy requests (P25 edge scenarios): one request through the proxy of
+// the stack to an application host, with extra headers and cookies, no
+// redirect following. Mirrors the helper of `forward_auth` for plain
+// HTTP domains.
+// ---------------------------------------------------------------------------
+
+/// What the proxy answered.
+#[derive(Debug, Clone)]
+pub struct EdgeProxyAnswer {
+    /// HTTP status.
+    pub status: u16,
+    /// `Location` header, when one came back.
+    pub location: String,
+    /// Response body.
+    pub body: String,
+    /// `Set-Cookie` name=value pairs, for the next request.
+    pub set_cookies: Vec<String>,
+    /// `X-Oxploy-Cache` header (`HIT`/`MISS`/`BYPASS`), when the cache handled it.
+    pub cache: String,
+}
+
+/// One request through the proxy to `host` at `path`.
+pub async fn edge_proxy_request(
+    env: &Env,
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &[(String, String)],
+    cookies: &[String],
+    body: Option<String>,
+) -> Result<EdgeProxyAnswer, Failure> {
+    let proxy = env.traefik().ok_or_else(|| Failure::new("the stack has no proxy address"))?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| Failure::new(e.to_string()))?;
+    let url = format!("http://{proxy}{path}");
+    let mut request = match method {
+        "POST" => client.post(&url),
+        _ => client.get(&url),
+    }
+    .header(reqwest::header::HOST, host);
+    for (name, value) in headers {
+        request = request.header(name.as_str(), value.as_str());
+    }
+    if !cookies.is_empty() {
+        request = request.header(reqwest::header::COOKIE, cookies.join("; "));
+    }
+    if let Some(body) = body {
+        request = request.header(reqwest::header::CONTENT_TYPE, "application/json").body(body);
+    }
+    let response =
+        request.send().await.map_err(|e| Failure::new(format!("proxy request failed: {e}")))?;
+    let status = response.status().as_u16();
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let set_cookies: Vec<String> = response
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|v| v.split(';').next())
+        .map(|pair| pair.trim().to_owned())
+        .collect();
+    let cache = response
+        .headers()
+        .get("x-oxploy-cache")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let body = response.text().await.unwrap_or_default();
+    Ok(EdgeProxyAnswer { status, location, body, set_cookies, cache })
 }

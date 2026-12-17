@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import { push } from "svelte-spa-router";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
@@ -386,8 +387,12 @@ volumes:
 		if (!appName) return [] as Backup[];
 		return backupApi.listByApp(appName) as Promise<Backup[]>;
 	});
+	let lastBackupApp = "";
 	$effect(() => {
-		if (compose?.app_name) void backupsQuery.refetch();
+		const name = compose?.app_name ?? "";
+		if (!name || name === lastBackupApp) return;
+		lastBackupApp = name;
+		untrack(() => void backupsQuery.refetch());
 	});
 	const backups = $derived((backupsQuery.data as Backup[] | null) || []);
 

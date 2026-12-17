@@ -43,6 +43,24 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                               `oxploy migrate-secret` (state.rs, backup.rs, sso.rs)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_API_URL",
+                default: "unset (panel admin URL with a loopback host rewritten to \
+                          host.docker.internal)",
+                description: "Base URL scripted actions call the panel at from their \
+                              container (automation.rs); set it when the panel listens on a \
+                              non-loopback address the container can reach directly",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_SANDBOXES_ENABLED",
+                default: "unset (disabled)",
+                description: "Set to true on a dedicated node to allow creating Docker and Firecracker sandboxes (sandboxes router, P26)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_FIRECRACKER_BIN",
+                default: "unset (Firecracker unavailable)",
+                description: "Path to the Firecracker binary for Firecracker sandboxes; /dev/kvm is required too (sandboxes router, P26)",
+            },
+            RuntimeEnvVar {
                 name: "DOCKER_HOST",
                 default: "local socket",
                 description: "Docker daemon endpoint used by bollard (setup.rs)",
@@ -100,6 +118,20 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 description: "Cloud egress IP allowlist override (settings router)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_EDGE_FORWARD_AUTH_URL",
+                default: "http://oxploy-panel:3000/api/v1/edge/forward-auth",
+                description: "Address the proxy asks for edge decisions (P25); override it when \
+                              the panel is not reachable from the proxy containers under the \
+                              oxploy-panel alias (oxploy-proxy edge_panel)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_PUBLIC_URL",
+                default: "unset (same-host edge entry used)",
+                description: "Public base URL of the panel (scheme and host); used as the edge \
+                              entry address in the Caddy forward-auth sign-in redirect of \
+                              edge-protected domains (proxy_routes.rs)",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_AGENT_IMAGE",
                 default: "ghcr.io/oxploy/agent:latest",
                 description: "Image the metrics agent of a server runs from, as a stand-in \
@@ -107,7 +139,7 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
             },
             RuntimeEnvVar {
                 name: "OXPLOY_OTEL_COLLECTOR_IMAGE",
-                default: "ghcr.io/open-telemetry/opentelemetry-collector-contrib/\
+                default: "ghcr.io/open-telemetry/opentelemetry-collector-releases/\
                           opentelemetry-collector-contrib:0.131.0",
                 description: "Image the telemetry collector of a server runs from, as a \
                               stand-in on a test bed is (server/telemetry.rs)",
@@ -171,6 +203,18 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 default: "https://api.cloudflare.com/client/v4",
                 description: "Base URL of the Cloudflare API for DNS records and tunnels, or of \
                               a stand-in in tests (state.rs; managed_dns router)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_NPM_UPSTREAM_URL",
+                default: "https://registry.npmjs.org",
+                description: "Base URL of the npm upstream the registry proxies when its \
+                              settings row is first made (npm_registry router)",
+            },
+            RuntimeEnvVar {
+                name: "PATH",
+                default: "unset (not passed to plugin child processes)",
+                description: "Process path the panel inherits, passed to plugin child \
+                              processes when set (plugins router)",
             },
             RuntimeEnvVar {
                 name: "HOSTNAME",
@@ -337,6 +381,11 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 name: "OXPLOY_E2E_SOAK_MINUTES",
                 default: "30",
                 description: "How many minutes the soak scenario loops (P18.S04); 1440 on the test bed",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_E2E_SMTP_HOST",
+                default: "127.0.0.1",
+                description: "SMTP host the transactional_email E2E scenario uses for the in-process sink (P24.S01)",
             },
         ],
     ),

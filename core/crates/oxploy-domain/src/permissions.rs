@@ -145,6 +145,8 @@ pub enum ResourceType {
     AuditLog,
     /// Custom role.
     CustomRole,
+    /// Automation: procedures, scripted actions, schedules, syncs, repos and webhooks (P20).
+    Automation,
 }
 
 impl ResourceType {
@@ -183,6 +185,7 @@ impl ResourceType {
             Self::Redis,
             Self::AuditLog,
             Self::CustomRole,
+            Self::Automation,
         ]
     }
 }
@@ -221,6 +224,7 @@ impl fmt::Display for ResourceType {
             Self::Redis => write!(f, "redis"),
             Self::AuditLog => write!(f, "audit_log"),
             Self::CustomRole => write!(f, "custom_role"),
+            Self::Automation => write!(f, "automation"),
         }
     }
 }
@@ -261,6 +265,7 @@ impl FromStr for ResourceType {
             "redis" => Ok(Self::Redis),
             "audit_log" => Ok(Self::AuditLog),
             "custom_role" => Ok(Self::CustomRole),
+            "automation" => Ok(Self::Automation),
             _ => Err(DomainError::PermissionDenied {
                 action: "parse".to_owned(),
                 resource_type: format!("unknown resource type: {s}"),

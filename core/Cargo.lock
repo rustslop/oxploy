@@ -4526,11 +4526,13 @@ dependencies = [
  "bollard",
  "futures-util",
  "oxploy-domain",
+ "oxploy-infra",
  "reqwest",
  "serde_json",
  "sysinfo",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
 ]
@@ -4550,10 +4552,13 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "http",
+ "jsonwebtoken 9.3.1",
+ "lettre",
  "oxploy-auth",
  "oxploy-cloud",
  "oxploy-domain",
  "oxploy-e2e",
+ "oxploy-import",
  "oxploy-infra",
  "oxploy-jobs",
  "oxploy-monitoring",
@@ -4573,6 +4578,7 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "serde_yaml",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "tempfile",
  "time",
@@ -4683,12 +4689,15 @@ dependencies = [
 name = "oxploy-domain"
 version = "0.1.4"
 dependencies = [
+ "base64 0.22.1",
  "hex",
+ "hmac 0.12.1",
  "rand 0.9.5",
  "regex",
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tracing",
  "ulid",
@@ -4723,6 +4732,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxploy-import"
+version = "0.1.4"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+]
+
+[[package]]
 name = "oxploy-infra"
 version = "0.1.4"
 dependencies = [
@@ -4746,6 +4765,7 @@ dependencies = [
  "sea-orm-migration",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha2 0.10.9",
  "tar",
  "tempfile",
@@ -4760,6 +4780,7 @@ dependencies = [
 name = "oxploy-jobs"
 version = "0.1.4"
 dependencies = [
+ "base64 0.22.1",
  "bollard",
  "chrono",
  "chrono-tz",
@@ -4778,6 +4799,7 @@ dependencies = [
  "oxploy-templates",
  "oxploy-test-support",
  "oxploy-traefik",
+ "reqwest",
  "sea-orm",
  "serde",
  "serde_json",
@@ -4788,8 +4810,10 @@ dependencies = [
  "time",
  "tokio",
  "tokio-cron-scheduler",
+ "toml",
  "tracing",
  "tracing-subscriber",
+ "ulid",
  "uuid",
  "wiremock",
 ]

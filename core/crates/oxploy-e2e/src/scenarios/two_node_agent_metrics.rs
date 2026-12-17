@@ -6,12 +6,12 @@
 //! no reading, because the agent buffers them and sends the backlog when
 //! the panel is back; and a revoked token gets 401.
 //!
-//! The agent runs as a process the runner starts, reading node B through
-//! its Docker daemon: the container install path
-//! (`POST /servers/{id}/agent/install`) needs an agent image on node B and
-//! a panel address node B can reach, neither of which this harness gives a
-//! scenario today. What is proven here is the agent, its token and the
-//! panel's ingest, which is the behaviour the acceptance names.
+//! The agent runs first as a process the runner starts, reading node B
+//! through its Docker daemon, which proves the agent, its token and the
+//! panel ingest. Then the panel installs it as a container on node B
+//! through ServerContext (install, upgrade, remove): the harness builds
+//! the agent image from the binary beside the runner on the daemon of
+//! node B, and names the panel by the host gateway address (OBS-007).
 
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::time::sleep;
 
-use super::steps::WHOAMI;
+use super::steps::{WHOAMI, container_network_gateway, ensure_agent_image};
 use crate::Failure;
 use crate::api::ApiClient;
 use crate::env::Env;
@@ -215,6 +215,139 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await
             .map_err(|error| Failure::new(format!("the ingest ask could not be sent: {error}")))?;
         env.eq("a revoked token gets 401", &pushed.status().as_u16(), &401);
+
+        env.section("The agent installed on node B through the panel (OBS-007)");
+        ensure_agent_image(&node_b, &agent_bin).await?;
+        env.is(
+            "node B holds the agent image",
+            node_b.inspect_image("oxploy-e2e-agent:latest").await.is_ok(),
+            || "the built agent image is not on node B".to_owned(),
+        );
+        let remote_name = env.need("node B container name", env.remote_container())?;
+        let gateway = container_network_gateway(env, &remote_name).await?;
+        let panel_port: u16 =
+            env.url().rsplit(':').next().and_then(|port| port.parse().ok()).unwrap_or(0);
+        let panel_url = format!("http://{gateway}:{panel_port}");
+        let installed_at = now_millis();
+        let install = api
+            .post(
+                &format!("servers/{}/agent/install", server.id),
+                json!({ "panel_url": panel_url, "interval_secs": 2 }),
+            )
+            .await?;
+        let installed: Value = install.decode()?;
+        env.is(
+            "the install starts a running agent container",
+            installed["container"]["running"] == true
+                && installed["container"]["name"] == "oxploy-agent",
+            || format!("the answer is {installed}"),
+        );
+        env.is(
+            "the install answers with a token",
+            installed["token"].as_str().is_some_and(|token| token.starts_with("oag_")),
+            || format!("the answer is {installed}"),
+        );
+        let shown = node_b
+            .inspect_container(
+                "oxploy-agent",
+                None::<bollard::query_parameters::InspectContainerOptions>,
+            )
+            .await
+            .ok();
+        let shown_env = shown
+            .as_ref()
+            .and_then(|found| found.config.as_ref())
+            .and_then(|config| config.env.clone())
+            .unwrap_or_default()
+            .join("\n");
+        let shown_binds = shown
+            .as_ref()
+            .and_then(|found| found.host_config.as_ref())
+            .and_then(|host| host.binds.clone())
+            .unwrap_or_default()
+            .join("\n");
+        let first_id = shown.as_ref().and_then(|found| found.id.clone()).unwrap_or_default();
+        env.is(
+            "node B holds the agent container with its settings and buffer",
+            shown.as_ref().and_then(|found| found.state.as_ref()).and_then(|state| state.running)
+                == Some(true)
+                && shown_env.contains(&format!("OXPLOY_AGENT_PANEL_URL={panel_url}"))
+                && shown_env.contains(&format!("OXPLOY_AGENT_SERVER_ID={}", server.id))
+                && shown_binds.contains("oxploy-agent:/var/lib/oxploy-agent"),
+            || format!("env: {shown_env}; binds: {shown_binds}"),
+        );
+        env.is(
+            "the buffer volume is on node B",
+            node_b.inspect_volume("oxploy-agent").await.is_ok(),
+            || "no oxploy-agent volume names".to_owned(),
+        );
+        if env.panel_externally_bound() {
+            // The panel listens where other machines reach it, so the
+            // container agent can push: a reading stamped after the
+            // install is the container's, the runner process being dead.
+            let pushed = env
+                .wait_for(30, Duration::from_secs(2), || async {
+                    metrics_of(&api, &server.id).await.as_ref().is_some_and(|answer| {
+                        host_timestamps(answer).iter().any(|stamp| *stamp > installed_at)
+                    })
+                })
+                .await;
+            env.is("the installed agent pushes readings to the panel", pushed, || {
+                "no reading stamped after the install arrived".to_owned()
+            });
+        }
+        let upgraded = api
+            .send(
+                reqwest::Method::POST,
+                &format!("servers/{}/agent/upgrade", server.id),
+                None,
+                Duration::from_secs(60),
+            )
+            .await?;
+        let upgraded: Value = upgraded.decode()?;
+        env.is(
+            "the upgrade replaces the agent container",
+            upgraded["container"]["running"] == true
+                && upgraded["message"].as_str().is_some_and(|message| message.contains("replaced")),
+            || format!("the answer is {upgraded}"),
+        );
+        let after_upgrade = node_b
+            .inspect_container(
+                "oxploy-agent",
+                None::<bollard::query_parameters::InspectContainerOptions>,
+            )
+            .await
+            .ok();
+        let second_id =
+            after_upgrade.as_ref().and_then(|found| found.id.clone()).unwrap_or_default();
+        env.is(
+            "the upgraded container is a new one, still on node B",
+            !second_id.is_empty() && second_id != first_id,
+            || format!("first {first_id}, then {second_id}"),
+        );
+        let removed = api.delete(&format!("servers/{}/agent?confirm=true", server.id)).await?;
+        let removed: Value = removed.decode()?;
+        env.is(
+            "the removal takes the agent off the server",
+            removed["message"].as_str().is_some_and(|message| message.contains("were removed")),
+            || format!("the answer is {removed}"),
+        );
+        env.is(
+            "no agent container is left on node B",
+            node_b
+                .inspect_container(
+                    "oxploy-agent",
+                    None::<bollard::query_parameters::InspectContainerOptions>,
+                )
+                .await
+                .is_err(),
+            || "oxploy-agent is still on node B".to_owned(),
+        );
+        env.is(
+            "no buffer volume is left on node B",
+            node_b.inspect_volume("oxploy-agent").await.is_err(),
+            || "the oxploy-agent volume is still on node B".to_owned(),
+        );
         Ok(())
     })
 }

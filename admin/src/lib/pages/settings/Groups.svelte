@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { Pencil, Plus, Trash2, UserPlus, UserMinus } from "lucide-svelte";
@@ -45,13 +46,19 @@
 	// groups, and the members of the one group being edited, are read again when what they need arrives.
 	const groups = useQuery(async () => (orgId ? groupsApi.list(orgId) : []));
 	const members = useQuery(async () => (orgId && editing ? organizationsApi.listMembers(orgId) : []));
+	let lastOrg = "";
 	$effect(() => {
-		void orgId;
-		void groups.refetch();
+		const id = orgId;
+		if (id === lastOrg) return;
+		lastOrg = id;
+		untrack(() => void groups.refetch());
 	});
+	let lastEditing = "";
 	$effect(() => {
-		void editing?.id;
-		void members.refetch();
+		const id = editing?.id ?? "";
+		if (id === lastEditing) return;
+		lastEditing = id;
+		untrack(() => void members.refetch());
 	});
 	// Which capability means something on which kind of resource (IAM-033).
 	const matrix = useQuery(() => groupsApi.capabilities());

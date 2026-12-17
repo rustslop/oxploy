@@ -435,3 +435,72 @@ label and a reason, the three labels Stable, Beta and Experimental, and an
 endpoint that serves the table. No code was taken; the entries, the reason
 texts and the test that holds a Stable feature to a scenario of the E2E suite
 are Oxploy's.
+
+The import planners of P22.S05 (core/crates/oxploy-import, and the
+CapRover, Kamal, Portainer, Kubernetes and plain Docker sources of
+core/crates/oxploy-api/src/routers/import_source.rs) follow the behaviour
+of the Temps importers (https://github.com/gotempsh/temps,
+crates/temps-import), Copyright Temps Contributors, licensed under the
+MIT or the Apache License, Version 2.0: a plan that lists what would be
+created and every setting it does not carry, before anything is created.
+No code was taken; the planners were written for Oxploy from the public
+file formats and APIs of each source.
+
+The external plugin system of P22.S06 (core/crates/oxploy-api/src/routers/
+plugins.rs, docs/plugins.md) takes the idea and shape of the Temps
+external plugins (https://github.com/gotempsh/temps,
+crates/temps-external-plugins and crates/temps-plugin-sdk), Copyright
+Temps Contributors, licensed under the MIT or the Apache License,
+Version 2.0: a plugin as a separate process behind a declared permission
+list, adding routes under the panel rather than running inside it. No
+code was taken; the protocol, supervisor and threat model are Oxploy's.
+
+Post-deploy image scanning (P22.S04) runs Trivy (aquasecurity/trivy) as a
+one-off container; it is not vendored into this product and no Trivy code
+is included. The database editors, the npm registry, the credential
+shape detection and the post-deploy screenshot are Oxploy's own work;
+the npm registry follows the public npm registry API, what the data
+editors must never do (run KEYS, echo a credential) follows the plan.
+Application observability (core/crates/oxploy-domain/src/observability.rs,
+core/crates/oxploy-api/src/routers/observability.rs,
+core/crates/oxploy-api/src/routers/observability_ingest.rs and
+core/crates/oxploy-jobs/src/observability.rs) takes its subjects and
+shapes from Temps (https://github.com/gotempsh/temps,
+crates/temps-otel, crates/temps-error-tracking,
+crates/temps-analytics, crates/temps-analytics-events,
+crates/temps-analytics-funnels, crates/temps-analytics-performance,
+crates/temps-analytics-session-replay, crates/temps-alarms,
+crates/temps-status-page, crates/temps-monitoring and
+crates/temps-log-aggregator), Copyright Temps Contributors, licensed
+under the MIT or the Apache License, Version 2.0: OTLP ingest with
+per-project keys, Sentry-compatible error ingest grouped by
+fingerprint, cookieless web analytics with funnels and Core Web
+Vitals, masked session replay, central log search, uptime and cron
+monitors with alarms and public status pages, and revenue tracking
+from verified payment webhooks. No code was taken; the behaviour was
+read and rebuilt against Oxploy's own project model, and the OTLP
+wire layout follows the upstream OpenTelemetry specification.
+The edge rules of P25 (core/crates/oxploy-domain/src/edge.rs and the
+edge routers of oxploy-api) follow the wire format and behaviour of
+Temps' project edge rules (https://github.com/gotempsh/temps,
+crates/temps-edge-rules, ADR-089), Copyright Temps Contributors,
+licensed under the MIT or the Apache License, Version 2.0: the fields,
+operators, combinators and actions a rule is written in, the limits
+validation enforces on write, and one pure evaluator shared by the dry
+run and the request path. No code was taken; the evaluator, validation
+and descriptions were written for Oxploy, extended with a rewrite
+action, and country lookups read a GeoIP CSV the user provides.
+
+Attack mode (core/crates/oxploy-domain/src/shield.rs) follows Phase 1
+of Temps' shield (https://github.com/gotempsh/temps,
+crates/temps-shield, ADR 066), Copyright Temps Contributors, licensed
+under the MIT or the Apache License, Version 2.0: signed proof-of-work
+challenges bound to the environment and the visitor, solved without a
+database for a clearance cookie. No code was taken; the tokens were
+written for Oxploy. The known-exploit signature catalogue
+(core/crates/oxploy-domain/src/signatures.rs) likewise follows the
+behaviour of Temps' temps-signatures crate, Copyright Temps
+Contributors, licensed under the MIT or the Apache License,
+Version 2.0: a table of probe paths and scanner user agents a project
+blocks or logs; the entries are the well-known probe paths themselves
+and were listed for Oxploy.

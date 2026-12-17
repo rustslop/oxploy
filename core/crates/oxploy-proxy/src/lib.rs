@@ -457,6 +457,13 @@ pub struct ProxyRoute {
     pub extra_middlewares: Vec<String>,
     /// Whether the forward-auth hook applies.
     pub forward_auth: bool,
+    /// Whether the edge hook applies (P25): the proxy asks the panel's
+    /// edge endpoint (rules, signatures, attack mode, access gate)
+    /// about every request to this route.
+    pub edge_forward_auth: bool,
+    /// Serve static assets through the panel cache (P25.S04, EDG-009)
+    /// so a cached hit is answered without reaching the origin.
+    pub edge_cache: bool,
     /// Whether the domain is the primary one of its application, to which
     /// every other domain of it sends its requests (DOM-018).
     pub primary: bool,
@@ -535,6 +542,13 @@ pub const PANEL_PORT: u16 = 3000;
 /// The path the panel answers the ask endpoint of on-demand TLS on (DOM-016).
 pub const ON_DEMAND_ASK_PATH: &str = "/api/v1/tls/ask";
 
+/// The path the panel answers the edge forward-auth hook on (P25.S01).
+pub const EDGE_FORWARD_AUTH_PATH: &str = "/api/v1/edge/forward-auth";
+
+/// The path of the panel's edge entry page (challenge and gate sign-in
+/// landing) on its public URL (P25.S02/S03).
+pub const EDGE_ENTRY_PATH: &str = "/api/v1/edge/entry";
+
 /// Where a proxy with on-demand TLS asks whether it may get a certificate for
 /// a host: the panel, as the proxy reaches it on the shared network.
 #[must_use]
@@ -565,6 +579,41 @@ impl ProxyForwardAuth {
                 "X-Auth-Request-Email",
                 "X-Auth-Request-Groups",
                 "X-Auth-Request-Preferred-Username",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        }
+    }
+
+    /// The panel's edge endpoint (P25.S01, O-8): the proxy asks it about
+    /// every request to a route whose project has edge rules, attack
+    /// mode, signatures or an access gate. It is reached as the proxy
+    /// reaches the panel on the shared network, like the TLS ask
+    /// endpoint. `OXPLOY_EDGE_FORWARD_AUTH_URL` overrides the address
+    /// for a panel the proxy cannot reach under that name (a panel
+    /// process beside a Docker-in-Docker host, as in the test stack).
+    /// The sign-in/entry URL is public: the jobs layer fills it from
+    /// `OXPLOY_PUBLIC_URL` when one is configured, and leaves it empty
+    /// (Traefik answers carry the entry address themselves) otherwise.
+    #[must_use]
+    pub fn edge_panel() -> Self {
+        let address = std::env::var("OXPLOY_EDGE_FORWARD_AUTH_URL")
+            .ok()
+            .map(|value| value.trim().trim_end_matches('/').to_owned())
+            .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
+            .unwrap_or_else(|| {
+                format!("http://{PANEL_UPSTREAM}:{PANEL_PORT}{EDGE_FORWARD_AUTH_PATH}")
+            });
+        Self {
+            address,
+            sign_in_url: String::new(),
+            response_headers: [
+                "X-Oxploy-Edge-Decision",
+                "X-Oxploy-Rewrite-Path",
+                "X-Oxploy-Rewrite-Headers",
+                "X-Oxploy-Cache-Version",
+                "X-Oxploy-Cache-Control",
             ]
             .into_iter()
             .map(str::to_owned)
@@ -673,6 +722,11 @@ pub struct ProxyAppRoutes {
     /// runs one (P09.S04). A route with forward auth and no service is
     /// refused when the routes are rendered.
     pub forward_auth: Option<ProxyForwardAuth>,
+    /// The panel edge endpoint a route with the edge hook asks (P25),
+    /// when the application's project has edge configuration. A route
+    /// with the edge hook and no service is refused when the routes are
+    /// rendered.
+    pub edge_forward_auth: Option<ProxyForwardAuth>,
     /// Whether the server counts the access log of its proxy (OBS-025). Traefik
     /// writes one log for all it serves from its static configuration, so it
     /// does not read this; Caddy logs site by site, so it writes a `log`

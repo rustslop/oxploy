@@ -222,6 +222,10 @@ fn target_of(kind: JobKind, payload: &serde_json::Value) -> Option<String> {
         }
         JobKind::CloudProvision => named("cloud-server", text(payload, "server_id")),
         JobKind::ServerTransfer => named("server-transfer", text(payload, "server_id")),
+        JobKind::AutomationProcedure => named("procedure", text(payload, "run_id")),
+        JobKind::AutomationAction => named("action", text(payload, "action_id")),
+        JobKind::AutomationRepo => named("repo", text(payload, "repo_id")),
+        JobKind::AutomationSync => named("sync", text(payload, "sync_id")),
     }
 }
 
@@ -995,6 +999,13 @@ async fn sync_deployment_status<C: ConnectionTrait>(
     }
 
     update.exec(db).await?;
+    // A finished deploy purges the project's asset cache (P25.S04):
+    // best effort, logged, never allowed to fail the completed job.
+    if deployment_status == DeploymentStatus::Done
+        && let Err(error) = crate::edge_cache::purge_after_deploy(db, deployment_id).await
+    {
+        tracing::warn!(error = %error, deployment_id = %deployment_id, "the asset cache could not be purged on deploy");
+    }
     // A job that is one server's part of a deployment to several servers
     // (RUN-025) moves its parent with it: the parent's status is read from
     // every part, so one server failing leaves the others' success in view.

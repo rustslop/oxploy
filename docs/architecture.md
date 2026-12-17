@@ -95,5 +95,5 @@ Terms to watch:
 | Secrets in logs | Redacted before they reach disk or the stream (P15.S03) |
 | User input to shell | `Command::arg` only, never string concatenation |
 | Webhooks | Signed, and fail closed when unsigned |
-| Outbound URLs | Reviewed for SSRF in P18.S01 |
+| Outbound URLs | SSRF-guarded via `url_guard` (no metadata/link-local literals, no followed redirects); residual DNS-to-private is documented in the [threat model](status/threat-model.md) |
 | Docker socket | Treat anyone who can deploy as root on that server, and say so in the docs |

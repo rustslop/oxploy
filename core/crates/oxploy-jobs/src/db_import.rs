@@ -395,7 +395,13 @@ async fn count_objects(
             .map_err(|e| {
                 JobError::RestoreFailed(format!("clickhouse-client could not run: {e}"))
             })?,
-        Engine::Redis | Engine::Keydb | Engine::Dragonfly | Engine::Valkey | Engine::Rustfs => {
+        Engine::Redis
+        | Engine::Keydb
+        | Engine::Dragonfly
+        | Engine::Valkey
+        | Engine::Rustfs
+        | Engine::Cassandra
+        | Engine::Scylladb => {
             return Err(JobError::RestoreFailed(format!(
                 "{} has no dump tool, so there is nothing to count",
                 engine.label()
@@ -449,12 +455,16 @@ async fn sql_query(
 ) -> JobResult<ExecOutput> {
     let client = if engine == Engine::Mysql { "mysql" } else { "mariadb" };
     let env = crate::restore::password_env(&credentials.root_password);
+    // MySQL's client does not find the server's socket in the image's container (the server
+    // is reached over TCP, as `change-password` already does for it): root over TCP.
+    let mut argv: Vec<&str> = vec![client, "-u", "root"];
+    if engine == Engine::Mysql {
+        argv.extend(["-h", "127.0.0.1"]);
+    }
+    let database_arg = format!("--database={database}");
+    argv.extend(["-N", "-B", "-e", query, &database_arg]);
     let output = docker
-        .exec_output(
-            container,
-            &[client, "-u", "root", "-N", "-B", "-e", query, &format!("--database={database}")],
-            &env,
-        )
+        .exec_output(container, &argv, &env)
         .await
         .map_err(|e| JobError::RestoreFailed(format!("{client} could not run: {e}")))?;
     Ok(output)
@@ -660,15 +670,12 @@ async fn import_dump(
             // A dump can hold what only the superuser may run, so the client runs as root, and
             // the dump's own DROP TABLE statements replace the tables it names.
             let client = if engine == Engine::Mysql { "mysql" } else { "mariadb" };
-            (
-                vec![
-                    client.to_owned(),
-                    "-u".to_owned(),
-                    "root".to_owned(),
-                    format!("--database={database}"),
-                ],
-                crate::restore::password_env(&credentials.root_password),
-            )
+            let mut argv: Vec<String> = vec![client.to_owned(), "-u".to_owned(), "root".to_owned()];
+            if engine == Engine::Mysql {
+                argv.extend(["-h".to_owned(), "127.0.0.1".to_owned()]);
+            }
+            argv.push(format!("--database={database}"));
+            (argv, crate::restore::password_env(&credentials.root_password))
         }
         Engine::Mongo => {
             // The archive is read into the database of this row, whatever database it was
@@ -723,7 +730,13 @@ async fn import_dump(
         Engine::Clickhouse => {
             return import_clickhouse(docker, container, database, reader, log).await;
         }
-        Engine::Redis | Engine::Keydb | Engine::Dragonfly | Engine::Valkey | Engine::Rustfs => {
+        Engine::Redis
+        | Engine::Keydb
+        | Engine::Dragonfly
+        | Engine::Valkey
+        | Engine::Rustfs
+        | Engine::Cassandra
+        | Engine::Scylladb => {
             return Err(JobError::RestoreFailed(format!(
                 "{} has no dump tool, so there is no dump of it to import",
                 engine.label()

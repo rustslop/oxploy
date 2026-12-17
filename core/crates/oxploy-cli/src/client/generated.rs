@@ -23343,13 +23343,6 @@ pub mod operations {
         }
     }
 
-    /// The query of `GetEdgeChallenge`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetEdgeChallengeQuery {
-        #[doc = "The protected application host"]
-        pub host: String,
-    }
-
     #[doc = "`GET /edge/cache` Proxy-level asset cache (P25.S04, EDG-009): serves cached static asset bodies before the origin when the project's cache is on."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetEdgeCache;
@@ -23366,6 +23359,13 @@ pub mod operations {
             let _ = body;
             Ok(())
         }
+    }
+
+    /// The query of `GetEdgeChallenge`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetEdgeChallengeQuery {
+        #[doc = "The protected application host"]
+        pub host: String,
     }
 
     #[doc = "`GET /edge/challenge` Issue a challenge for API clients and scripts (P25.S02): the browser page embeds the same token; either way the solve endpoint is the only way to a clearance cookie."]

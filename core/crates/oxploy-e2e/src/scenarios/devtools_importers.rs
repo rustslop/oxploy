@@ -32,7 +32,7 @@ async fn start_fake() -> Result<(u16, tokio::task::JoinHandle<()>), Failure> {
                         "envVars": [{"key": "URL", "value": "https://blog.example.com"}],
                         "volumes": [{"volumeName": "data"}],
                         "dependsOn": ["db"]
-                    }]}
+                    }, {"appName": "cache", "imageName": "redis:7"}]}
                 }))
             }),
         )
@@ -56,7 +56,7 @@ async fn start_fake() -> Result<(u16, tokio::task::JoinHandle<()>), Failure> {
 }
 
 async fn check_import(
-    env: &Env,
+    env: &mut Env,
     api: &ApiClient,
     label: &str,
     body: &Value,

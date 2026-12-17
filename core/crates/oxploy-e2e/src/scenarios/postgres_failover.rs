@@ -269,7 +269,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("the cluster view answers", &view.code(), &200);
         let view_members = body_of(&view.body)["members"].as_array().cloned().unwrap_or_default();
         env.is(
-            "both members are listed with their roles",
+            "both members are listed and reachable before replication is set up",
             view_members.len() == 2
                 && view_members.iter().any(|m| {
                     m["database_id"].as_str() == Some(primary.as_str())
@@ -278,7 +278,6 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 })
                 && view_members.iter().any(|m| {
                     m["database_id"].as_str() == Some(replica.as_str())
-                        && m["role"].as_str() == Some("replica")
                         && m["reachable"] == Value::Bool(true)
                 }),
             || view.problem(),

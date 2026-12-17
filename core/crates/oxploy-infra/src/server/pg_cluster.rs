@@ -376,8 +376,9 @@ pub async fn fence(ctx: &ServerContext, container: &str) -> Result<(), InfraErro
 /// replica of the new primary.
 ///
 /// Mark it read-only if it had to be started after a crash, stop it cleanly,
-/// rewind it with pg_rewind against the new primary, point primary_conninfo
-/// at it and start it. Until this succeeds the member stays fenced, never a
+/// rewind it with pg_rewind against the new primary (or rebuild it from the
+/// new primary when the old data directory cannot be rewound), point
+/// primary_conninfo at it and start it. Until this succeeds the member stays fenced, never a
 /// second primary.
 ///
 /// # Errors
@@ -446,14 +447,48 @@ pub async fn rejoin_as_replica(
         Err(error) => Some(error),
     };
     if let Some(error) = failed {
-        let _ = ctx.docker().start_container_by_name(&id).await;
-        return Err(error);
+        // pg_rewind needs data checksums or wal_log_hints in the old data
+        // directory; managed Postgres images do not set either. Rebuild the
+        // old primary from the promoted primary instead, never leaving it a
+        // second writable primary.
+        let rebuild = format!(
+            "set -e; {PATH_PREFIX} find {PGDATA} -mindepth 1 -delete; \
+             pg_basebackup -h {host} -p {port} -U replicator -D {PGDATA} -Fp -Xs -R; \
+             {standby}",
+            host = shell_quote(new_primary_host),
+            port = primary_port,
+            standby = standby_config_script(&primary_conninfo(
+                new_primary_host,
+                replication_password,
+                primary_port
+            )),
+        );
+        let mut env = HashMap::new();
+        env.insert("PGPASSWORD".to_owned(), replication_password.to_owned());
+        match run_pg_helper(ctx, container, &id, &rebuild, env).await {
+            Ok(result) if result.exit_code == 0 => {}
+            Ok(result) => {
+                let _ = ctx.docker().start_container_by_name(&id).await;
+                return Err(helper_error(
+                    &format!(
+                        "{error}; rebuilding the old primary from {new_primary_host} also failed"
+                    ),
+                    &result,
+                ));
+            }
+            Err(rebuild_error) => {
+                let _ = ctx.docker().start_container_by_name(&id).await;
+                return Err(InfraError::OperationFailed(format!(
+                    "{error}; rebuilding the old primary failed: {rebuild_error}"
+                )));
+            }
+        }
     }
     ctx.docker().start_container_by_name(&id).await?;
     wait_ready(ctx, &id).await?;
     if in_recovery(ctx, container).await? != Some(true) {
         return Err(InfraError::OperationFailed(format!(
-            "{container} started after the rewind but is not in recovery"
+            "{container} started after the rewind or rebuild but is not in recovery"
         )));
     }
     Ok(())

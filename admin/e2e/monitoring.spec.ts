@@ -109,3 +109,23 @@ test("a telemetry provider made and tested from the page reaches its sink", asyn
 	}
 });
 
+// P17.S02 (UI-004, UI-021): a backend whose test route answers 501 shows its
+// test control disabled and says why instead of sending the request.
+test("an AWS CloudWatch telemetry backend shows its test control as unavailable", async ({
+	page,
+}) => {
+	await open(page, "dashboard/settings/telemetry");
+	await expect(page.getByRole("heading", { name: "Telemetry", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+	await page.getByRole("button", { name: "Add Provider" }).click();
+	await page.getByLabel("Backend").selectOption("aws_cloudwatch");
+	const testButton = page.getByRole("button", { name: "Test these settings", exact: true });
+	await expect(testButton).toBeDisabled({ timeout: 30_000 });
+	await expect(testButton).toHaveAttribute(
+		"title",
+		"AWS CloudWatch cannot be tested from the panel yet",
+	);
+	await page.getByRole("button", { name: "Close", exact: true }).click();
+});
+

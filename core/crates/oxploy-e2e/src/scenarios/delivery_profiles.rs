@@ -102,18 +102,28 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         // First request: MISS (origin fetched) and body stored.
         let mut first = None;
+        let mut last_first = String::new();
         for _ in 0..20 {
             let answer =
                 edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
                     .await?;
+            last_first = format!(
+                "status={} cache={} body={}",
+                answer.status,
+                answer.cache,
+                answer.body.chars().take(200).collect::<String>()
+            );
             if answer.status == 200 && answer.cache == "MISS" {
                 first = Some(answer);
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        let first =
-            first.ok_or_else(|| Failure::new("first static asset request was not a cache MISS"))?;
+        let first = first.ok_or_else(|| {
+            Failure::new(format!(
+                "first static asset request was not a cache MISS (last: {last_first})"
+            ))
+        })?;
         env.eq("first static asset is a MISS", first.cache.as_str(), "MISS");
 
         // Second request: HIT served from cache (no origin fetch).

@@ -1733,8 +1733,47 @@ async fn fetch_origin(
             }
             let mut last_err = first_err.to_string();
             let mut result = None;
-            for proxy_host in ["oxploy-traefik", "traefik"] {
-                let url = format!("http://{proxy_host}:80{uri}");
+            // Optional override for environments where the panel cannot reach
+            // swarm service DNS (e.g. e2e panel runs on the host). The value is
+            // the proxy base URL (http://host:port); the request is sent there
+            // with the original Host header and a loop-break header.
+            let mut proxies: Vec<String> = Vec::new();
+            if let Ok(v) = std::env::var("OXPLOY_EDGE_CACHE_ORIGIN_URL") {
+                let v = v.trim().trim_end_matches('/').to_owned();
+                if v.starts_with("http://") || v.starts_with("https://") {
+                    proxies.push(v);
+                }
+            }
+            proxies.push("http://oxploy-traefik:80".to_owned());
+            proxies.push("http://traefik:80".to_owned());
+            // E2e/host-process topology: panel runs on host, traefik is port-mapped.
+            // Discover a host-mapped traefik port via docker.
+            if let Ok(out) = std::process::Command::new("docker")
+                .args(["ps", "--format", "{{.Names}} {{.Ports}}"])
+                .output()
+            {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if !line.contains("dind") {
+                        continue;
+                    }
+                    // look for 0.0.0.0:PORT->80/tcp
+                    for part in line.split_whitespace() {
+                        if let Some((left, right)) = part.split_once("->") {
+                            if right.starts_with("80/tcp") {
+                                if let Some(port) = left.rsplit(':').next() {
+                                    if port.chars().all(|c| c.is_ascii_digit()) && !port.is_empty()
+                                    {
+                                        proxies.push(format!("http://127.0.0.1:{port}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for proxy_base in proxies {
+                let url = format!("{proxy_base}{uri}");
                 match build(&url).send().await {
                     Ok(r) => {
                         result = Some(r);

@@ -16,7 +16,6 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use base64::Engine as _;
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::ai_gateway as svc;
@@ -1154,9 +1153,9 @@ printf '%s' "$BODY_B64" | base64 -d > "$BODY_FILE" 2>/dev/null || true
 STATUS=200
 if command -v curl >/dev/null 2>&1; then
   if [ "$METHOD" = "GET" ] || [ "$METHOD" = "HEAD" ]; then
-    STATUS=$(curl -sS -o "$OUT_FILE" -X "$METHOD" "http://127.0.0.1:$PORT$PATHQ" -w '%{http_code}' 2>"$ERR_FILE") || STATUS=502
+    STATUS=$(curl -sS -o "$OUT_FILE" -X "$METHOD" "http://127.0.0.1:$PORT$PATHQ" -w '%{{http_code}}' 2>"$ERR_FILE") || STATUS=502
   else
-    STATUS=$(curl -sS -o "$OUT_FILE" -X "$METHOD" --data-binary "@$BODY_FILE" "http://127.0.0.1:$PORT$PATHQ" -w '%{http_code}' 2>"$ERR_FILE") || STATUS=502
+    STATUS=$(curl -sS -o "$OUT_FILE" -X "$METHOD" --data-binary "@$BODY_FILE" "http://127.0.0.1:$PORT$PATHQ" -w '%{{http_code}}' 2>"$ERR_FILE") || STATUS=502
   fi
 else
   if [ "$METHOD" = "POST" ] || [ "$METHOD" = "PUT" ] || [ "$METHOD" = "PATCH" ]; then

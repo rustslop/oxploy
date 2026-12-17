@@ -339,6 +339,22 @@ struct Remote {
     server_id: Option<String>,
 }
 
+/// A second Oxploy panel started beside the environment's own panel, with
+/// its own database, port and data directory (P21.S03).
+#[derive(Debug, Clone)]
+pub struct SecondPanel {
+    /// Its base URL, as this host reaches it.
+    pub url: String,
+    /// Its API root, with a trailing slash.
+    pub api_base: String,
+    /// The database it uses in the run's Postgres container.
+    pub database: String,
+    /// Its server log.
+    pub log: PathBuf,
+    /// A client signed in as its administrator.
+    pub api: ApiClient,
+}
+
 /// A clean environment. [`Env::up`] brings it here and installs the product
 /// into it; [`Env::teardown`] removes every trace of it.
 #[derive(Debug)]
@@ -389,6 +405,10 @@ pub struct Env {
     oidc_issuer: Option<String>,
     repos: HashMap<String, Arc<GitRepo>>,
     server: Option<Child>,
+    /// The second panel, when [`Env::start_second_panel`] started one.
+    second_panel: Option<SecondPanel>,
+    /// The second panel's process, killed at teardown.
+    second_panel_child: Option<Child>,
     admin: Option<ApiClient>,
     /// The admin's user id, which an organization names as its owner.
     admin_id: Option<String>,
@@ -457,6 +477,8 @@ impl Env {
             oidc_issuer: None,
             repos: HashMap::new(),
             server: None,
+            second_panel: None,
+            second_panel_child: None,
             admin: None,
             admin_id: None,
             admin_email: "admin@example.com".to_owned(),
@@ -871,6 +893,150 @@ impl Env {
     /// Log in as `email`; `None` when the server gave no session cookie.
     pub async fn login(&self, email: &str, password: &str) -> Option<ApiClient> {
         ApiClient::login(&self.api_base(), email, password).await.ok()
+    }
+
+    /// The second panel, when [`Env::start_second_panel`] started one.
+    #[must_use]
+    pub fn second_panel(&self) -> Option<&SecondPanel> {
+        self.second_panel.as_ref()
+    }
+
+    /// Start a second Oxploy panel process beside the environment's own:
+    /// its own database (`oxploy_b`) in the run's Postgres, its own data
+    /// directory, port and admin session. The two panels share the
+    /// environment's Docker daemon and stand-ins, and the same panel secret,
+    /// which is what lets a promotion bundle signed by one verify on the
+    /// other.
+    ///
+    /// # Errors
+    ///
+    /// When the database cannot be made, the first admin cannot be created,
+    /// the panel does not become healthy, or login fails.
+    pub async fn start_second_panel(&mut self) -> Result<SecondPanel, Failure> {
+        if let Some(panel) = &self.second_panel {
+            return Ok(panel.clone());
+        }
+        let database = "oxploy_b".to_owned();
+        let created = self.panel_sql("postgres", "CREATE DATABASE oxploy_b OWNER oxploy").await;
+        let created_ok = created.as_ref().is_ok_and(ExecResult::succeeded);
+        let created_detail = match &created {
+            Err(error) => format!("psql could not be run: {error}"),
+            Ok(result) => format!("psql answered: {}", result.output().trim_end()),
+        };
+        self.checks.is(
+            "the second panel's database is created in the run's Postgres",
+            created_ok,
+            || created_detail,
+        );
+        if !created_ok {
+            return Err(Failure::new("the second panel's database could not be created"));
+        }
+        let port = free_port()?;
+        let url = format!("http://127.0.0.1:{port}");
+        let api_base = format!("{url}/api/v1/");
+        let database_url = format!(
+            "postgres://oxploy:oxploy@127.0.0.1:{}/{database}",
+            self.postgres_port.unwrap_or(0)
+        );
+        let setup = self
+            .product_output(
+                &[
+                    "setup-admin",
+                    "--email",
+                    self.admin_email.as_str(),
+                    "--password",
+                    self.admin_password.as_str(),
+                    "--database-url",
+                    database_url.as_str(),
+                ],
+                &[("DATABASE_URL", database_url.as_str())],
+            )
+            .await;
+        let setup_ok = setup.as_ref().is_ok_and(|output| output.status.success());
+        let setup_detail = match &setup {
+            Err(error) => error.to_string(),
+            Ok(output) => format!(
+                "exit code {:?}: {}",
+                output.status.code(),
+                self.redacted(&stderr_tail(&output.stderr))
+            ),
+        };
+        self.checks.is("the second panel's first administrator is made", setup_ok, || setup_detail);
+        if !setup_ok {
+            return Err(Failure::new("the second panel's first administrator could not be made"));
+        }
+        let panel_dir = self.work_dir.join("panel-b-data");
+        std::fs::create_dir_all(&panel_dir)?;
+        let log = self.work_dir.join("panel-b.log");
+        let out = std::fs::OpenOptions::new().create(true).append(true).open(&log)?;
+        let err = out.try_clone()?;
+        let listen = format!("127.0.0.1:{port}");
+        let admin_url = format!("http://localhost:{port}");
+        let data = panel_dir.display().to_string();
+        let base_env = self.product_env();
+        let child = Command::new(&self.options.oxploy_bin)
+            .arg("serve")
+            .arg("--bind")
+            .arg(&listen)
+            .arg("--database-url")
+            .arg(&database_url)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--admin-url")
+            .arg(&admin_url)
+            .arg("--no-setup")
+            .envs(base_env)
+            .env("DATABASE_URL", &database_url)
+            .env("OXPLOY_DATA_DIR", &data)
+            .env("OXPLOY_API_URL", &url)
+            .env("RUST_LOG", "warn")
+            .current_dir(&self.work_dir)
+            .stdout(Stdio::from(out))
+            .stderr(Stdio::from(err))
+            .kill_on_drop(true)
+            .spawn()?;
+        self.second_panel_child = Some(child);
+        let anonymous = ApiClient::anonymous(&api_base)?;
+        let mut healthy = false;
+        for _ in 0..30 {
+            if let Ok(answer) = anonymous.health().await
+                && answer.status == "ok"
+            {
+                healthy = true;
+                break;
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+        let healthy_detail = format!("no healthy answer at {url}; see {}", log.display());
+        self.checks.is("the second panel boots and reports healthy", healthy, || healthy_detail);
+        if !healthy {
+            return Err(Failure::new(format!("the second panel never reported healthy at {url}")));
+        }
+        let api = ApiClient::login(&api_base, &self.admin_email, &self.admin_password)
+            .await
+            .map_err(|error| Failure::new(format!("login to the second panel failed: {error}")))?;
+        self.checks.pass("login to the second panel sets a session cookie");
+        let panel = SecondPanel { url, api_base, database, log, api };
+        self.second_panel = Some(panel.clone());
+        Ok(panel)
+    }
+
+    /// Run one SQL statement in a database of the run's Postgres container:
+    /// `oxploy` for this environment's panel, or `postgres` to create another.
+    ///
+    /// # Errors
+    ///
+    /// When the container cannot be reached or the command cannot be run.
+    pub async fn panel_sql(&self, database: &str, sql: &str) -> Result<ExecResult, Failure> {
+        let host = self.host()?;
+        let container = format!("oxploy-e2e-{}-postgres", self.run_id);
+        Ok(crate::docker::exec(
+            host,
+            &container,
+            &["PGPASSWORD=oxploy".to_owned()],
+            &["psql", "-h", "127.0.0.1", "-U", "oxploy", "-d", database, "-Atc", sql],
+        )
+        .await?)
     }
 
     /// `GET http://<proxy>/` with `Host: host`: the status, or 0 when nothing answered.
@@ -2741,15 +2907,27 @@ impl Env {
     /// for every service on the throwaway Docker host.
     pub async fn diagnostics(&mut self) {
         let log = self.work_dir.join("server.log");
-        let tail = tail(&log, LOG_LINES);
+        let server_tail = tail(&log, LOG_LINES);
         self.out.line(format!(
             "---- server log: the last {} of {} lines of {} ----",
-            tail.len(),
+            server_tail.len(),
             std::fs::read_to_string(&log).map_or(0, |text| text.lines().count()),
             log.display()
         ));
-        for line in tail {
+        for line in server_tail {
             self.out.line(line);
+        }
+        let panel_log = self.work_dir.join("panel-b.log");
+        if panel_log.is_file() {
+            let panel_tail = tail(&panel_log, LOG_LINES);
+            self.out.line(format!(
+                "---- second panel log: the last {} lines of {} ----",
+                panel_tail.len(),
+                panel_log.display()
+            ));
+            for line in panel_tail {
+                self.out.line(line);
+            }
         }
         self.out.line("---- docker service ps ----");
         match &self.inner {
@@ -2806,6 +2984,10 @@ impl Env {
                 let _ = server.kill().await;
             }
         }
+        if let Some(mut child) = self.second_panel_child.take() {
+            let _ = child.kill().await;
+        }
+        self.second_panel = None;
         if let Some(git) = self.git.take() {
             git.stop().await;
         }

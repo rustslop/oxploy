@@ -104,7 +104,7 @@ impl PeerClient {
     #[instrument(skip(self))]
     pub async fn logs(&self, kind: &str, id: &str) -> Result<Value, FederationError> {
         let path = format!("/api/v1/federation/agent/{kind}/{id}/logs");
-        self.call(reqwest::Method::GET, &path, None).await
+        self.call(reqwest::Method::POST, &path, Some(serde_json::json!({}))).await
     }
 }
 

@@ -8,8 +8,11 @@
 //! every call (a revoked grant stops a peer at once), and the federation
 //! agent endpoints serve snapshot, deploy, stop, restart and logs under
 //! the scopes the grant carries, audited here as the caller.
-//! Promotion: a signed, sanitized bundle exports one server for import
-//! into a new panel; the signature is checked at import.
+//! Promotion: a signed, sanitized bundle exports one server with its
+//! projects, environments, applications and compose stacks for import into
+//! a new panel; the signature is checked at import.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -19,11 +22,14 @@ use oxploy_domain::mesh::{
     sign_promotion_bundle, verify_promotion_bundle,
 };
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::enums::{BuildType, ComposeType, SourceType, SourceTypeCompose};
 use oxploy_infra::db::entities::{
-    application, audit_log, compose, federation_grant, federation_peer, project, server, user,
+    application, audit_log, compose, environment, federation_grant, federation_peer, project,
+    server, user,
 };
 use oxploy_infra::db::services::core::{
-    create_server, find_application_by_id, find_compose_by_id, find_server_by_id, generate_id,
+    create_application, create_compose, create_server, find_application_by_id, find_compose_by_id,
+    find_server_by_id, generate_id,
 };
 use oxploy_infra::process::ProcessExecutor;
 use oxploy_infra::server::federation::{FederationError, PeerClient, sync_peer};
@@ -778,6 +784,175 @@ pub async fn agent_action(
     }
 }
 
+fn now_rfc3339() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+fn field_text(value: &serde_json::Value, field: &str) -> Option<String> {
+    value.get(field).and_then(serde_json::Value::as_str).map(str::to_owned)
+}
+
+fn field_i32(value: &serde_json::Value, field: &str, fallback: i32) -> i32 {
+    value
+        .get(field)
+        .and_then(serde_json::Value::as_i64)
+        .and_then(|number| i32::try_from(number).ok())
+        .unwrap_or(fallback)
+}
+
+fn field_bool(value: &serde_json::Value, field: &str, fallback: bool) -> bool {
+    value.get(field).and_then(serde_json::Value::as_bool).unwrap_or(fallback)
+}
+
+fn field_json(value: &serde_json::Value, field: &str) -> Option<serde_json::Value> {
+    value.get(field).filter(|item| !item.is_null()).cloned()
+}
+
+fn parse_source_type(raw: Option<&str>, field: &str) -> Result<SourceType, ApiError> {
+    match raw.unwrap_or("docker").to_ascii_lowercase().as_str() {
+        "docker" => Ok(SourceType::Docker),
+        "git" => Ok(SourceType::Git),
+        "github" => Ok(SourceType::Github),
+        "gitlab" => Ok(SourceType::Gitlab),
+        "bitbucket" => Ok(SourceType::Bitbucket),
+        "gitea" => Ok(SourceType::Gitea),
+        "drop" => Ok(SourceType::Drop),
+        "dockerfile" => Ok(SourceType::Dockerfile),
+        other => Err(refused(field, format!("unknown promoted source type: {other:?}"))),
+    }
+}
+
+fn parse_build_type(raw: Option<&str>, field: &str) -> Result<BuildType, ApiError> {
+    match raw.unwrap_or("nixpacks").to_ascii_lowercase().as_str() {
+        "dockerfile" => Ok(BuildType::Dockerfile),
+        "heroku_buildpacks" | "herokubuildpacks" => Ok(BuildType::HerokuBuildpacks),
+        "paketo_buildpacks" | "paketobuildpacks" => Ok(BuildType::PaketoBuildpacks),
+        "nixpacks" => Ok(BuildType::Nixpacks),
+        "static" => Ok(BuildType::Static),
+        "railpack" => Ok(BuildType::Railpack),
+        other => Err(refused(field, format!("unknown promoted build type: {other:?}"))),
+    }
+}
+
+fn parse_compose_source_type(
+    raw: Option<&str>,
+    field: &str,
+) -> Result<SourceTypeCompose, ApiError> {
+    match raw.unwrap_or("raw").to_ascii_lowercase().as_str() {
+        "git" => Ok(SourceTypeCompose::Git),
+        "github" => Ok(SourceTypeCompose::Github),
+        "gitlab" => Ok(SourceTypeCompose::Gitlab),
+        "bitbucket" => Ok(SourceTypeCompose::Bitbucket),
+        "gitea" => Ok(SourceTypeCompose::Gitea),
+        "raw" => Ok(SourceTypeCompose::Raw),
+        other => Err(refused(field, format!("unknown promoted compose source type: {other:?}"))),
+    }
+}
+
+fn parse_compose_type(raw: Option<&str>, field: &str) -> Result<ComposeType, ApiError> {
+    match raw.unwrap_or("docker-compose").to_ascii_lowercase().as_str() {
+        "docker-compose" | "dockercompose" => Ok(ComposeType::DockerCompose),
+        "stack" => Ok(ComposeType::Stack),
+        other => Err(refused(field, format!("unknown promoted compose type: {other:?}"))),
+    }
+}
+
+fn unique_app_name(
+    taken: &mut HashSet<String>,
+    requested: &str,
+    fallback: &str,
+) -> Result<String, ApiError> {
+    let base = requested.trim();
+    let base = if base.is_empty() { fallback } else { base };
+    if !taken.contains(base) {
+        taken.insert(base.to_owned());
+        return Ok(base.to_owned());
+    }
+    let suffix = generate_id();
+    let candidate =
+        oxploy_domain::transfer::derive_clone_app_name(base, None, &suffix).map_err(|error| {
+            refused("app_name", format!("the promoted app_name cannot be made unique: {error}"))
+        })?;
+    taken.insert(candidate.clone());
+    Ok(candidate)
+}
+
+/// Export one application of a server, with its user environment in the
+/// clear so the importing panel can seal it under its own key. Credentials
+/// and tokens (git passwords, webhook secrets, build secrets, account and
+/// key references) are left out: the bundle is sanitized.
+fn export_application(
+    state: &AppState,
+    app: &application::Model,
+) -> Result<serde_json::Value, ApiError> {
+    let env = crate::routers::compose::reveal_env(state, app.env.as_deref())?;
+    Ok(serde_json::json!({
+        "application_id": app.application_id.clone(),
+        "environment_id": app.environment_id.clone(),
+        "name": app.name.clone(),
+        "app_name": app.app_name.clone(),
+        "description": app.description.clone(),
+        "env": env,
+        "source_type": format!("{:?}", app.source_type).to_lowercase(),
+        "build_type": format!("{:?}", app.build_type).to_lowercase(),
+        "docker_image": app.docker_image.clone(),
+        "repository": app.repository.clone(),
+        "owner": app.owner.clone(),
+        "branch": app.branch.clone(),
+        "build_path": app.build_path.clone(),
+        "custom_git_url": app.custom_git_url.clone(),
+        "custom_git_branch": app.custom_git_branch.clone(),
+        "custom_git_build_path": app.custom_git_build_path.clone(),
+        "dockerfile": app.dockerfile.clone(),
+        "dockerfile_content": app.dockerfile_content.clone(),
+        "docker_context_path": app.docker_context_path.clone(),
+        "docker_build_stage": app.docker_build_stage.clone(),
+        "command": app.command.clone(),
+        "args": app.args.clone(),
+        "replicas": app.replicas,
+        "cpu_limit": app.cpu_limit.clone(),
+        "cpu_reservation": app.cpu_reservation.clone(),
+        "memory_limit": app.memory_limit.clone(),
+        "memory_reservation": app.memory_reservation.clone(),
+        "enabled": app.enabled,
+        "create_env_file": app.create_env_file,
+    }))
+}
+
+/// Export one compose stack of a server, with its environment in the clear
+/// and no credentials, account references or keys.
+fn export_compose(state: &AppState, stack: &compose::Model) -> Result<serde_json::Value, ApiError> {
+    let env = crate::routers::compose::reveal_env(state, stack.env.as_deref())?;
+    Ok(serde_json::json!({
+        "compose_id": stack.compose_id.clone(),
+        "environment_id": stack.environment_id.clone(),
+        "name": stack.name.clone(),
+        "app_name": stack.app_name.clone(),
+        "description": stack.description.clone(),
+        "env": env,
+        "compose_file": stack.compose_file.clone(),
+        "source_type": format!("{:?}", stack.source_type).to_lowercase(),
+        "compose_type": format!("{:?}", stack.compose_type).to_lowercase(),
+        "repository": stack.repository.clone(),
+        "owner": stack.owner.clone(),
+        "branch": stack.branch.clone(),
+        "custom_git_url": stack.custom_git_url.clone(),
+        "custom_git_branch": stack.custom_git_branch.clone(),
+        "command": stack.command.clone(),
+        "compose_path": stack.compose_path.clone(),
+        "suffix": stack.suffix.clone(),
+        "build_command": stack.build_command.clone(),
+        "raw_mode": stack.raw_mode,
+        "only_if_changed": stack.only_if_changed,
+        "isolated_deployment": stack.isolated_deployment,
+        "isolated_deployments_volume": stack.isolated_deployments_volume,
+        "create_env_file": stack.create_env_file,
+        "randomize": stack.randomize,
+        "enable_submodules": stack.enable_submodules,
+        "compose_files": stack.compose_files.clone(),
+    }))
+}
+
 /// Request body of POST /servers/{id}/federation/promote-bundle.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -789,8 +964,10 @@ pub struct PromoteBundleRequest {
 
 /// POST /servers/{id}/federation/promote-bundle: export this server (MSH-010).
 ///
-/// The bundle is sanitized (no key material, no tokens) and signed with
-/// this panel's key, for import into a new panel.
+/// The bundle carries the server's applications and compose stacks with
+/// their projects and environments, sanitized of credentials, tokens and
+/// key material, and is signed with this panel's key for import into a new
+/// panel.
 #[instrument(skip_all, fields(server_id = %id))]
 #[utoipa::path(
     post,
@@ -818,6 +995,55 @@ pub async fn promote_bundle(
     let server_row = find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
+    let applications = application::Entity::find()
+        .filter(application::Column::ServerId.eq(id.clone()))
+        .all(&state.db)
+        .await?;
+    let composes = compose::Entity::find()
+        .filter(compose::Column::ServerId.eq(id.clone()))
+        .all(&state.db)
+        .await?;
+    let applications_json = applications
+        .iter()
+        .map(|app| export_application(&state, app))
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    let composes_json = composes
+        .iter()
+        .map(|stack| export_compose(&state, stack))
+        .collect::<Result<Vec<_>, ApiError>>()?;
+    let mut environment_ids = BTreeSet::new();
+    for app in &applications {
+        environment_ids.insert(app.environment_id.clone());
+    }
+    for stack in &composes {
+        environment_ids.insert(stack.environment_id.clone());
+    }
+    let mut project_ids = BTreeSet::new();
+    let mut environments_json = Vec::new();
+    for environment_id in &environment_ids {
+        if let Some(row) =
+            environment::Entity::find_by_id(environment_id.clone()).one(&state.db).await?
+        {
+            project_ids.insert(row.project_id.clone());
+            environments_json.push(serde_json::json!({
+                "environment_id": row.environment_id.clone(),
+                "project_id": row.project_id.clone(),
+                "name": row.name.clone(),
+                "description": row.description.clone(),
+                "is_default": row.is_default,
+            }));
+        }
+    }
+    let mut projects_json = Vec::new();
+    for project_id in &project_ids {
+        if let Some(row) = project::Entity::find_by_id(project_id.clone()).one(&state.db).await? {
+            projects_json.push(serde_json::json!({
+                "project_id": row.project_id.clone(),
+                "name": row.name.clone(),
+                "description": row.description.clone(),
+            }));
+        }
+    }
     let payload = serde_json::json!({
         "server": {
             "name": server_row.name,
@@ -832,7 +1058,11 @@ pub async fn promote_bundle(
             "mesh_ip": server_row.mesh_ip,
             "mesh_public_key": server_row.mesh_public_key,
             "is_worker": server_row.is_worker,
-        }
+        },
+        "projects": projects_json,
+        "environments": environments_json,
+        "applications": applications_json,
+        "composes": composes_json,
     });
     audit(
         &state,
@@ -888,7 +1118,47 @@ pub async fn promote_import(
                 .to_owned(),
         ));
     };
-    let server_value = bundle.payload.get("server").cloned().unwrap_or(serde_json::Value::Null);
+    let payload = bundle.payload.clone();
+    let projects_payload =
+        payload.get("projects").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+    let environments_payload = payload
+        .get("environments")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let applications_payload = payload
+        .get("applications")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let composes_payload =
+        payload.get("composes").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+    let project_ids: HashSet<String> =
+        projects_payload.iter().filter_map(|row| field_text(row, "project_id")).collect();
+    for row in &environments_payload {
+        let project_id = field_text(row, "project_id").unwrap_or_default();
+        if !project_ids.contains(&project_id) {
+            return Err(refused(
+                "bundle",
+                format!("an environment names project {project_id:?} missing from the bundle"),
+            ));
+        }
+    }
+    let environment_ids: HashSet<String> =
+        environments_payload.iter().filter_map(|row| field_text(row, "environment_id")).collect();
+    for row in applications_payload.iter().chain(composes_payload.iter()) {
+        let environment_id = field_text(row, "environment_id").unwrap_or_default();
+        if !environment_ids.contains(&environment_id) {
+            return Err(refused(
+                "bundle",
+                format!("a stack names environment {environment_id:?} missing from the bundle"),
+            ));
+        }
+        if field_text(row, "name").is_none_or(|name| name.trim().is_empty()) {
+            return Err(refused("bundle", "a stack in the bundle has no name".to_owned()));
+        }
+    }
+    let server_value = payload.get("server").cloned().unwrap_or(serde_json::Value::Null);
     let text = |field: &str| {
         server_value.get(field).and_then(|v| v.as_str()).unwrap_or_default().to_owned()
     };
@@ -910,7 +1180,7 @@ pub async fn promote_import(
         i32::try_from(number("port", 22)).unwrap_or(22),
         text("username"),
         text("app_name"),
-        organization_id,
+        organization_id.clone(),
     )
     .await?;
     let mut active: server::ActiveModel = created.clone().into();
@@ -935,16 +1205,265 @@ pub async fn promote_import(
         active.is_worker = Set(true);
     }
     let imported = active.update(&state.db).await?;
+
+    let mut project_map: HashMap<String, String> = HashMap::new();
+    for row in &projects_payload {
+        let name = field_text(row, "name").unwrap_or_default();
+        if name.trim().is_empty() {
+            return Err(refused("bundle", "a project in the bundle has no name".to_owned()));
+        }
+        let old_id = field_text(row, "project_id").unwrap_or_default();
+        let new_id = generate_id();
+        project::ActiveModel {
+            project_id: Set(new_id.clone()),
+            name: Set(name.trim().to_owned()),
+            description: Set(field_text(row, "description")),
+            created_at: Set(now_rfc3339()),
+            updated_at: Set(now_rfc3339()),
+            organization_id: Set(organization_id.clone()),
+            env: Set(String::new()),
+        }
+        .insert(&state.db)
+        .await?;
+        project_map.insert(old_id, new_id);
+    }
+    let mut environment_map: HashMap<String, String> = HashMap::new();
+    for row in &environments_payload {
+        let old_project = field_text(row, "project_id").unwrap_or_default();
+        let Some(new_project) = project_map.get(&old_project).cloned() else {
+            return Err(refused(
+                "bundle",
+                format!("an environment names project {old_project:?} missing from the bundle"),
+            ));
+        };
+        let old_id = field_text(row, "environment_id").unwrap_or_default();
+        let new_id = generate_id();
+        environment::ActiveModel {
+            environment_id: Set(new_id.clone()),
+            name: Set(field_text(row, "name").unwrap_or_else(|| "production".to_owned())),
+            description: Set(field_text(row, "description")),
+            created_at: Set(now_rfc3339()),
+            env: Set(String::new()),
+            project_id: Set(new_project),
+            is_default: Set(field_bool(row, "is_default", false)),
+        }
+        .insert(&state.db)
+        .await?;
+        environment_map.insert(old_id, new_id);
+    }
+
+    let mut taken_app_names: HashSet<String> = application::Entity::find()
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|row| row.app_name)
+        .collect();
+    let mut application_count = 0_usize;
+    for row in &applications_payload {
+        let old_environment = field_text(row, "environment_id").unwrap_or_default();
+        let Some(new_environment) = environment_map.get(&old_environment).cloned() else {
+            return Err(refused(
+                "bundle",
+                format!(
+                    "an application names environment {old_environment:?} missing from the bundle"
+                ),
+            ));
+        };
+        let name = field_text(row, "name").unwrap_or_default();
+        if name.trim().is_empty() {
+            return Err(refused("bundle", "an application in the bundle has no name".to_owned()));
+        }
+        let requested_app_name =
+            field_text(row, "app_name").unwrap_or_else(|| name.trim().to_owned());
+        let app_name = unique_app_name(&mut taken_app_names, &requested_app_name, "promoted-app")?;
+        let created =
+            create_application(&state.db, name.trim().to_owned(), app_name, new_environment)
+                .await?;
+        let mut active: application::ActiveModel = created.clone().into();
+        active.description = Set(field_text(row, "description"));
+        active.source_type = Set(parse_source_type(
+            field_text(row, "source_type").as_deref(),
+            "applications.source_type",
+        )?);
+        active.build_type = Set(parse_build_type(
+            field_text(row, "build_type").as_deref(),
+            "applications.build_type",
+        )?);
+        active.docker_image = Set(field_text(row, "docker_image"));
+        active.repository = Set(field_text(row, "repository"));
+        active.owner = Set(field_text(row, "owner"));
+        active.branch = Set(field_text(row, "branch"));
+        active.build_path = Set(field_text(row, "build_path"));
+        active.custom_git_url = Set(field_text(row, "custom_git_url"));
+        active.custom_git_branch = Set(field_text(row, "custom_git_branch"));
+        active.custom_git_build_path = Set(field_text(row, "custom_git_build_path"));
+        active.dockerfile = Set(field_text(row, "dockerfile"));
+        active.dockerfile_content = Set(field_text(row, "dockerfile_content"));
+        active.docker_context_path = Set(field_text(row, "docker_context_path"));
+        active.docker_build_stage = Set(field_text(row, "docker_build_stage"));
+        active.command = Set(field_text(row, "command"));
+        active.args = Set(field_json(row, "args"));
+        active.replicas = Set(field_i32(row, "replicas", 1));
+        active.cpu_limit = Set(field_text(row, "cpu_limit"));
+        active.cpu_reservation = Set(field_text(row, "cpu_reservation"));
+        active.memory_limit = Set(field_text(row, "memory_limit"));
+        active.memory_reservation = Set(field_text(row, "memory_reservation"));
+        active.enabled = Set(row.get("enabled").and_then(serde_json::Value::as_bool));
+        active.create_env_file = Set(field_bool(row, "create_env_file", false));
+        active.server_id = Set(Some(imported.server_id.clone()));
+        active.update(&state.db).await?;
+        if let Some(env) = field_text(row, "env").filter(|text| !text.is_empty()) {
+            crate::routers::env_vars::import_lines(
+                &state,
+                crate::routers::env_vars::Resource::Application,
+                &created.application_id,
+                &env,
+            )
+            .await?;
+        }
+        application_count += 1;
+    }
+
+    let mut taken_compose_names: HashSet<String> =
+        compose::Entity::find().all(&state.db).await?.into_iter().map(|row| row.app_name).collect();
+    let mut compose_count = 0_usize;
+    for row in &composes_payload {
+        let old_environment = field_text(row, "environment_id").unwrap_or_default();
+        let Some(new_environment) = environment_map.get(&old_environment).cloned() else {
+            return Err(refused(
+                "bundle",
+                format!("a compose names environment {old_environment:?} missing from the bundle"),
+            ));
+        };
+        let name = field_text(row, "name").unwrap_or_default();
+        if name.trim().is_empty() {
+            return Err(refused("bundle", "a compose in the bundle has no name".to_owned()));
+        }
+        let requested_app_name =
+            field_text(row, "app_name").unwrap_or_else(|| name.trim().to_owned());
+        let app_name =
+            unique_app_name(&mut taken_compose_names, &requested_app_name, "promoted-stack")?;
+        let source_type = parse_compose_source_type(
+            field_text(row, "source_type").as_deref(),
+            "composes.source_type",
+        )?;
+        let created = create_compose(
+            &state.db,
+            name.trim().to_owned(),
+            app_name,
+            new_environment,
+            field_text(row, "compose_file").unwrap_or_default(),
+            source_type,
+        )
+        .await?;
+        let mut active: compose::ActiveModel = created.clone().into();
+        active.compose_type = Set(parse_compose_type(
+            field_text(row, "compose_type").as_deref(),
+            "composes.compose_type",
+        )?);
+        active.description = Set(field_text(row, "description"));
+        active.repository = Set(field_text(row, "repository"));
+        active.owner = Set(field_text(row, "owner"));
+        active.branch = Set(field_text(row, "branch"));
+        active.custom_git_url = Set(field_text(row, "custom_git_url"));
+        active.custom_git_branch = Set(field_text(row, "custom_git_branch"));
+        active.command = Set(field_text(row, "command").unwrap_or_default());
+        active.compose_path = Set(field_text(row, "compose_path").unwrap_or_default());
+        active.suffix = Set(field_text(row, "suffix").unwrap_or_default());
+        active.build_command = Set(field_text(row, "build_command").unwrap_or_default());
+        active.raw_mode = Set(field_bool(row, "raw_mode", false));
+        active.only_if_changed = Set(field_bool(row, "only_if_changed", false));
+        active.isolated_deployment = Set(field_bool(row, "isolated_deployment", false));
+        active.isolated_deployments_volume =
+            Set(field_bool(row, "isolated_deployments_volume", false));
+        active.create_env_file = Set(field_bool(row, "create_env_file", true));
+        active.randomize = Set(field_bool(row, "randomize", false));
+        active.enable_submodules = Set(field_bool(row, "enable_submodules", false));
+        active.compose_files = Set(field_json(row, "compose_files"));
+        active.server_id = Set(Some(imported.server_id.clone()));
+        active.update(&state.db).await?;
+        if let Some(env) = field_text(row, "env").filter(|text| !text.is_empty()) {
+            crate::routers::env_vars::import_lines(
+                &state,
+                crate::routers::env_vars::Resource::Compose,
+                &created.compose_id,
+                &env,
+            )
+            .await?;
+        }
+        compose_count += 1;
+    }
+
     audit(
         &state,
         &actor_email(&state, &auth).await,
         "federation.promote.import",
         "server",
         &imported.server_id,
-        serde_json::json!({}),
+        serde_json::json!({
+            "projects": project_map.len(),
+            "environments": environment_map.len(),
+            "applications": application_count,
+            "composes": compose_count,
+        }),
     )
     .await;
-    Ok(Json(
-        serde_json::json!({ "server_id": imported.server_id, "name": imported.name, "promoted": true }),
-    ))
+    Ok(Json(serde_json::json!({
+        "server_id": imported.server_id,
+        "name": imported.name,
+        "promoted": true,
+        "projects": project_map.len(),
+        "environments": environment_map.len(),
+        "applications": application_count,
+        "composes": compose_count,
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn promotion_payload_values_parse_to_strict_enums() {
+        assert_eq!(parse_source_type(Some("docker"), "f").unwrap(), SourceType::Docker);
+        assert_eq!(parse_source_type(Some("git"), "f").unwrap(), SourceType::Git);
+        assert!(parse_source_type(Some("nope"), "f").is_err());
+        assert_eq!(
+            parse_build_type(Some("herokubuildpacks"), "f").unwrap(),
+            BuildType::HerokuBuildpacks
+        );
+        assert_eq!(
+            parse_build_type(Some("paketo_buildpacks"), "f").unwrap(),
+            BuildType::PaketoBuildpacks
+        );
+        assert!(parse_build_type(Some("nope"), "f").is_err());
+        assert_eq!(parse_compose_source_type(Some("raw"), "f").unwrap(), SourceTypeCompose::Raw);
+        assert!(parse_compose_source_type(Some("docker"), "f").is_err());
+        assert_eq!(
+            parse_compose_type(Some("dockercompose"), "f").unwrap(),
+            ComposeType::DockerCompose
+        );
+        assert_eq!(parse_compose_type(Some("stack"), "f").unwrap(), ComposeType::Stack);
+        assert!(parse_compose_type(Some("nope"), "f").is_err());
+        let value = serde_json::json!({"n": 3, "flag": true, "name": "app", "nothing": null});
+        assert_eq!(field_i32(&value, "n", 1), 3);
+        assert_eq!(field_i32(&value, "missing", 1), 1);
+        assert!(field_bool(&value, "flag", false));
+        assert_eq!(field_text(&value, "name").as_deref(), Some("app"));
+        assert_eq!(field_json(&value, "nothing"), None);
+    }
+
+    #[test]
+    fn promoted_app_names_stay_unique() {
+        let mut taken = HashSet::from(["fedapp".to_owned()]);
+        let first = unique_app_name(&mut taken, "other", "fallback").unwrap();
+        assert_eq!(first, "other");
+        let second = unique_app_name(&mut taken, "fedapp", "fallback").unwrap();
+        assert_ne!(second, "fedapp");
+        assert!(second.starts_with("fedapp-clone-"));
+        assert!(taken.contains(&second));
+        let third = unique_app_name(&mut taken, "", "fallback").unwrap();
+        assert_eq!(third, "fallback");
+    }
 }

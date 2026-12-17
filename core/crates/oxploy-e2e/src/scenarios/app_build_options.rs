@@ -13,7 +13,7 @@ use super::steps::{App, accepted, add_domain, deploy_long, git_app, project};
 use crate::Failure;
 use crate::api::ApiClient;
 use crate::env::Env;
-use crate::git::{COMMIT_REPO, FIRST_PAGE, NIXPACKS_REPO};
+use crate::git::{COMMIT_REPO, FIRST_PAGE, NIXPACKS_REPO, PY_REPO};
 
 /// An inline Dockerfile whose page it writes itself.
 const INLINE_DOCKERFILE: &str = "FROM busybox:1.37\nRUN mkdir -p /www && printf '<h1>oxploy-e2e inline</h1>\\n' > /www/index.html\nCMD [\"/bin/busybox\", \"httpd\", \"-f\", \"-p\", \"80\", \"-h\", \"/www\"]\n";
@@ -140,8 +140,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         env.section("A Railpack build command override");
+        // A Python app, not the static site: Railpack's staticfile provider \
+        // generates Caddyfile through its default build command, so replacing \
+        // that command drops the file the generated Caddy start needs. The \
+        // override's effect is the page it rewrites.
+        let py_url = env.git_url_of(PY_REPO);
         let railpack_app =
-            git_app(env, &api, &project, "railpackopts", "railpack", &static_url).await?;
+            git_app(env, &api, &project, "railpackopts", "railpack", &py_url).await?;
         add_domain(&api, &railpack_app, &railpack_app.host()).await?;
         patch(
             &api,

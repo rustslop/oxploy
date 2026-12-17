@@ -76,7 +76,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .put(
                 &format!("applications/{app_id}/scale-to-zero"),
                 json!({
-                    "enabled": true, "idle_timeout_secs": 2, "max_waiting": 4,
+                    "enabled": true, "idle_timeout_secs": 2, "max_waiting": 1,
                     "wake_timeout_secs": 20, "origin_port": 18080
                 }),
             )
@@ -125,6 +125,57 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "the request after sleep succeeds after the wake",
             woken.code() == 200 && woken.body.contains("Hostname:"),
             || woken.problem(),
+        );
+
+        env.section("An idle app stops again and a flood beyond the waiting cap gets 503");
+        let stopped_again = env
+            .wait_for(30, Duration::from_secs(1), || async {
+                match api
+                    .post(&format!("applications/{app_id}/scale-to-zero/tick"), json!({}))
+                    .await
+                {
+                    Ok(answer) => body_of(&answer.body)["stopped"] == Value::Bool(true),
+                    Err(_) => false,
+                }
+            })
+            .await;
+        env.is("the idle tick stops the app again", stopped_again, || {
+            "it never went idle the second time".to_owned()
+        });
+        let flood = futures_util::future::join_all((0..16).map(|_| {
+            let client = api.clone();
+            let path = format!("activator/{app_id}/");
+            async move { (client.get(&path).await, path) }
+        }))
+        .await;
+        let mut served = 0_usize;
+        let mut retryable = 0_usize;
+        let mut bad: Vec<String> = Vec::new();
+        for (answer, _) in flood {
+            match answer {
+                Ok(response) if response.code() == 200 && response.body.contains("Hostname:") => {
+                    served += 1;
+                }
+                Ok(response)
+                    if response.code() == 503
+                        && response.body.contains("retryable")
+                        && response.body.contains("retry shortly") =>
+                {
+                    retryable += 1;
+                }
+                Ok(response) => bad.push(response.problem()),
+                Err(error) => bad.push(error.to_string()),
+            }
+        }
+        env.is(
+            "a flood beyond the waiting cap gets a retryable 503, not a hang",
+            retryable >= 1,
+            || format!("{retryable} retryable 503 answers; bad: {bad:?}"),
+        );
+        env.is(
+            "the requests that were served or refused all answered cleanly",
+            served >= 1 && bad.is_empty(),
+            || format!("served {served}, retryable {retryable}, bad: {bad:?}"),
         );
         Ok(())
     })

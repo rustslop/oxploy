@@ -79,10 +79,15 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let options = bollard::query_parameters::CreateContainerOptionsBuilder::default()
             .name(&web_name)
             .build();
-        let created = node_b.create_container(Some(options), web_body).await?;
+        let created = node_b.create_container(Some(options), web_body).await.map_err(|error| {
+            Failure::new(format!("starting the web service on node B: {error}"))
+        })?;
         node_b
             .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
-            .await?;
+            .await
+            .map_err(|error| {
+                Failure::new(format!("starting the web service on node B: {error}"))
+            })?;
         let mut ready = false;
         for _ in 0..30 {
             if web_answers(server.address) {

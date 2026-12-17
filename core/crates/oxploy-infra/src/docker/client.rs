@@ -209,13 +209,14 @@ pub struct DockerClient {
 /// Whether a Docker container name (with its leading slash) is the one a
 /// caller asked for. Both sides may carry the `oxploy-` prefix, and a Swarm
 /// task is `{service}.{slot}.{id}`.
+fn normalize_container_name(value: &str) -> &str {
+    let bare = value.trim_start_matches('/');
+    bare.strip_prefix("oxploy-").unwrap_or(bare)
+}
+
 fn container_name_matches(candidate: &str, name: &str) -> bool {
-    let normalize = |value: &str| {
-        let bare = value.trim_start_matches('/');
-        bare.strip_prefix("oxploy-").unwrap_or(bare)
-    };
-    let candidate = normalize(candidate);
-    let name = normalize(name);
+    let candidate = normalize_container_name(candidate);
+    let name = normalize_container_name(name);
     candidate == name || candidate.starts_with(&format!("{name}."))
 }
 

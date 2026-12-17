@@ -531,6 +531,7 @@ const PUBLIC_ROUTES: &[&str] = &[
     // browser lands on from an application's own origin, through the
     // proxy's /.oxploy/ route. Their credentials are the gate and
     // clearance cookies, not a panel session.
+    "/edge/cache",
     "/edge/entry",
     "/edge/gate-return",
     "/edge/gate-sign-out",

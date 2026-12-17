@@ -208,7 +208,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let after = ssh_probe(
             &probe_key,
             server.address,
-            "ls -l /etc/wireguard 2>&1; wg-quick up oxploy 2>&1; echo up_rc=$?",
+            "ls -l /etc/wireguard 2>&1; bash -c 'type -a ip; command -v ip; ip -V; echo bare_rc=$?' 2>&1; echo ===STRACE; strace -f -e trace=execve -s 120 bash -c 'ip -V' 2>&1 | tail -20; echo ===WG; strace -f -e trace=execve -s 120 /usr/bin/wg-quick up oxploy 2>&1 | tail -80; echo up_rc=$?",
         );
         env.pass(&format!("node B ssh probe after enable: {after}"));
         env.is(

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { ListOrdered, RefreshCw } from "lucide-svelte";
@@ -42,7 +43,7 @@
 			firstRead = false;
 			return;
 		}
-		void queue.refetch();
+		untrack(() => void queue.refetch());
 	});
 
 	const serverName = $derived(new Map((servers.data ?? []).map((server) => [server.id, server.name])));

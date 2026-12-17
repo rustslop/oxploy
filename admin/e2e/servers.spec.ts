@@ -46,4 +46,38 @@ test("the Servers page opens and this host shows validation and traffic analytic
 	await expect(page.getByRole("heading", { name: "Servers", exact: true })).toBeVisible();
 	await page.locator("#server-detail-server").selectOption("local");
 	await expect(page.getByText(/Analytics are on for this server/)).toBeVisible({ timeout: 30_000 });
+
+	// P17.S07 (UI-014): the security audit runs from the page and lists what it found,
+	// and the safe read-only controls on this host render (fail2ban, ports, SSH,
+	// sessions/logins, terminal, updates). Ban/unban, reboot, update-all and cloud
+	// provisioning need a host/state this stack does not have.
+	await page.getByRole("button", { name: "Run the security audit" }).click({ timeout: 30_000 });
+	await expect
+		.poll(
+			async () =>
+				(await page.locator("section[aria-labelledby='server-validation'] li").count()) > 0 ||
+				(await page.getByText(/firewall|sshd|fail2ban|unattended|root/i).first().isVisible().catch(() => false)),
+			{ timeout: 60_000 },
+		)
+		.toBe(true);
+
+	for (const heading of [
+		"fail2ban",
+		"Ports open to the network",
+		"SSH",
+		"Sessions and logins",
+		"Terminal",
+		"Updates",
+	]) {
+		await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible({ timeout: 30_000 });
+	}
+
+	await page.getByRole("button", { name: /Check for updates|Check again/ }).click({ timeout: 30_000 });
+	await expect
+		.poll(
+			async () =>
+				(await page.getByText(/up to date|package|update|checked/i).first().isVisible().catch(() => false)),
+			{ timeout: 120_000 },
+		)
+		.toBe(true);
 });

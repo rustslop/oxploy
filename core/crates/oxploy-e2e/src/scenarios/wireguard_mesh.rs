@@ -126,7 +126,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 &[
                     "sh",
                     "-c",
-                    "ls -l /usr/bin/readlink /usr/bin/wg-quick /bin/busybox; /usr/bin/readlink -f /usr/bin/wg-quick; echo readlink_rc=$?; command -v readlink",
+                    "ls -ld /bin/stat /usr/bin/stat /bin/readlink; stat -c '0%#a' /usr/bin/wg-quick; echo stat_rc=$?; readlink -f /usr/bin/wg-quick; echo readlink_rc=$?",
                 ],
             )
             .await

@@ -507,6 +507,15 @@ elif [ "$($SUDO fail2ban-client ping 2>/dev/null)" = "pong" ]; then
 else
     $SUDO mkdir -p /run/fail2ban
     $SUDO fail2ban-server -b
+    n=0
+    while [ "$($SUDO fail2ban-client ping 2>/dev/null)" != "pong" ] && [ "$n" -lt 100 ]; do
+        sleep 0.2
+        n=$((n+1))
+    done
+    [ "$($SUDO fail2ban-client ping 2>/dev/null)" = "pong" ] || {
+        echo "fail2ban did not answer after it was started" >&2
+        exit 1
+    }
 fi
 "#;
 
@@ -681,6 +690,15 @@ elif command -v rc-service >/dev/null 2>&1; then
 elif [ "__ENABLED__" = true ]; then
     $SUDO mkdir -p /run/fail2ban
     $SUDO fail2ban-server -b
+    n=0
+    while [ "$($SUDO fail2ban-client ping 2>/dev/null)" != "pong" ] && [ "$n" -lt 100 ]; do
+        sleep 0.2
+        n=$((n+1))
+    done
+    [ "$($SUDO fail2ban-client ping 2>/dev/null)" = "pong" ] || {
+        echo "fail2ban did not answer after it was started" >&2
+        exit 1
+    }
 else
     $SUDO fail2ban-client stop
 fi

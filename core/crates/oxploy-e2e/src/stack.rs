@@ -221,6 +221,25 @@ async fn bring_up(env: &mut Env) -> Result<(), Failure> {
         let drain_dir = env.data_dir().join("log-drain").to_string_lossy().into_owned();
         env.host_exec(&remote, &[], &["mkdir", "-p", &drain_dir]).await?;
     }
+    // The traffic analytics browser test appends a closed-hour line to the
+    // proxy's access log. The proxy runs as root in the throwaway host, so the
+    // file is made writable by the test process before the proxy opens it.
+    let access_log = env.data_dir().join("traefik").join("dynamic").join("access.log");
+    if let Some(parent) = access_log.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| Failure::new(format!("access log directory: {e}")))?;
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&access_log)
+        .map_err(|e| Failure::new(format!("access log file: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&access_log, std::fs::Permissions::from_mode(0o666))
+            .map_err(|e| Failure::new(format!("access log permissions: {e}")))?;
+    }
     seed(env).await?;
     serves_the_spa(env).await
 }

@@ -1803,8 +1803,25 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/projects/{id}/sandboxes/{sandbox_id}", get(sandboxes::get_sandbox))
         .route("/projects/{id}/sandboxes/{sandbox_id}/exec", post(sandboxes::exec_sandbox))
         .route("/projects/{id}/sandboxes/{sandbox_id}/stop", post(sandboxes::stop_sandbox))
+        .route(
+            "/projects/{id}/sandboxes/{sandbox_id}/files",
+            get(sandboxes::list_files).put(sandboxes::write_file),
+        )
+        .route(
+            "/projects/{id}/sandboxes/{sandbox_id}/files/read",
+            get(sandboxes::read_file),
+        )
+        .route(
+            "/projects/{id}/sandboxes/{sandbox_id}/snapshots",
+            get(sandboxes::list_snapshots).post(sandboxes::create_snapshot),
+        )
+        .route(
+            "/projects/{id}/sandboxes/{sandbox_id}/snapshots/{name}/restore",
+            post(sandboxes::restore_snapshot),
+        )
         .route("/projects/{id}/sandboxes/{sandbox_id}/preview", post(sandboxes::create_preview))
-        .route("/sandbox-preview/{preview_id}/{token}", get(sandboxes::access_preview))
+        .route("/sandbox-preview/{preview_id}/{token}", any(sandboxes::access_preview))
+        .route("/sandbox-preview/{preview_id}/{token}/{*rest}", any(sandboxes::access_preview))
         // AI
         .route("/ai", get(ai::list_ai).post(ai::create_ai))
         .route("/ai/{id}", get(ai::get_ai).patch(ai::update_ai).delete(ai::delete_ai))

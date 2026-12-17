@@ -16,14 +16,13 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::ai_gateway as svc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
 use tracing::instrument;
-use base64::Engine as _;
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SandboxResponse {
@@ -413,9 +412,8 @@ async fn provision_docker_sandbox(
     }
 
     // Record the hard deadline in DB (already set) and keep status running.
-    let updated = svc::set_sandbox_status(db, &model.id, "running", Some(name))
-        .await?
-        .unwrap_or(model);
+    let updated =
+        svc::set_sandbox_status(db, &model.id, "running", Some(name)).await?.unwrap_or(model);
     Ok(updated)
 }
 
@@ -825,14 +823,16 @@ pub async fn create_snapshot(
         .ok_or_else(|| ApiError::Conflict("Sandbox has no container".into()))?;
     let image = snapshot_image_name(&sandbox_id, &body.name);
     // Use docker CLI for commit to avoid bollard API version drift.
-    let out = std::process::Command::new("docker")
-        .args(["commit", &container, &image])
+    let cmd = format!("docker commit {} {}", shell_quote(&container), shell_quote(&image));
+    let out = std::process::Command::new("sh")
+        .args(["-lc", &cmd])
         .output()
         .map_err(|e| ApiError::Unavailable(format!("docker unavailable: {e}")))?;
     if !out.status.success() {
         return Err(ApiError::Internal(format!(
-            "snapshot commit: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            "snapshot commit: {}{}",
+            String::from_utf8_lossy(&out.stderr).trim(),
+            String::from_utf8_lossy(&out.stdout).trim()
         )));
     }
     Ok(Json(
@@ -1075,16 +1075,21 @@ fn preview_not_found() -> Response {
 /// Forwards method, path, query and body. Uses docker exec transport (curl/wget
 /// inside the sandbox) so no host->container network path is required, preserving
 /// isolation (works even with NetworkMode none).
-pub async fn access_preview(
-    State(state): State<AppState>,
-    Path(params): Path<HashMap<String, String>>,
-    req: Request<Body>,
-) -> Response {
+pub async fn access_preview(State(state): State<AppState>, req: Request<Body>) -> Response {
     if !sandboxes_enabled() {
         return preview_denied("Sandbox previews are disabled");
     }
-    let token = params.get("token").cloned().unwrap_or_default();
-    let rest = params.get("rest").cloned().unwrap_or_default();
+    // Parse /api/v1/sandbox-preview/{preview_id}/{token}[/{rest...}]
+    let full_path = req.uri().path().to_owned();
+    let prefix = "/sandbox-preview/";
+    let Some(pos) = full_path.find(prefix) else {
+        return preview_not_found();
+    };
+    let tail = &full_path[pos + prefix.len()..];
+    let mut parts = tail.splitn(3, '/');
+    let _preview_id = parts.next().unwrap_or_default();
+    let token = parts.next().unwrap_or_default().to_owned();
+    let rest = parts.next().unwrap_or_default().to_owned();
     let preview = match svc::find_sandbox_preview_by_token(&state.db, &token).await {
         Ok(Some(v)) => v,
         Ok(None) => return preview_not_found(),
@@ -1137,28 +1142,29 @@ PATHQ={pathq}
 METHOD={method}
 BODY_B64={body_b64}
 BODY_FILE=$(mktemp)
-HDR_FILE=$(mktemp)
 OUT_FILE=$(mktemp)
+HDR_FILE=$(mktemp)
 printf '%s' "$BODY_B64" | base64 -d > "$BODY_FILE" 2>/dev/null || true
-STATUS=502
+STATUS=000
+CTYPE=""
 if command -v curl >/dev/null 2>&1; then
   if [ "$METHOD" = "GET" ] || [ "$METHOD" = "HEAD" ]; then
-    STATUS=$(curl -sS -o "$OUT_FILE" -D "$HDR_FILE" -X "$METHOD" "http://127.0.0.1:$PORT$PATHQ" -w '%{{http_code}}' 2>/dev/null) || STATUS=502
+    STATUS=$(curl -sS -o "$OUT_FILE" -D "$HDR_FILE" -X "$METHOD" "http://127.0.0.1:$PORT$PATHQ" -w '%{{http_code}}' 2>/dev/null) || true
   else
-    STATUS=$(curl -sS -o "$OUT_FILE" -D "$HDR_FILE" -X "$METHOD" --data-binary "@$BODY_FILE" "http://127.0.0.1:$PORT$PATHQ" -w '%{{http_code}}' 2>/dev/null) || STATUS=502
+    STATUS=$(curl -sS -o "$OUT_FILE" -D "$HDR_FILE" -X "$METHOD" --data-binary "@$BODY_FILE" "http://127.0.0.1:$PORT$PATHQ" -w '%{{http_code}}' 2>/dev/null) || true
   fi
+  CTYPE=$(grep -i '^content-type:' "$HDR_FILE" | tail -1 | sed 's/\r//g' || true)
 else
-  if [ "$METHOD" = "GET" ] || [ "$METHOD" = "HEAD" ]; then
-    wget -S -O "$OUT_FILE" "http://127.0.0.1:$PORT$PATHQ" >"$HDR_FILE" 2>&1 && STATUS=$(grep 'HTTP/' "$HDR_FILE" | tail -1 | awk '{{print $2}}') || STATUS=$(grep 'HTTP/' "$HDR_FILE" | tail -1 | awk '{{print $2}}')
-    [ -z "$STATUS" ] && STATUS=502
-  else
-    wget -S -O "$OUT_FILE" --post-file="$BODY_FILE" "http://127.0.0.1:$PORT$PATHQ" >"$HDR_FILE" 2>&1 && STATUS=$(grep 'HTTP/' "$HDR_FILE" | tail -1 | awk '{{print $2}}') || STATUS=$(grep 'HTTP/' "$HDR_FILE" | tail -1 | awk '{{print $2}}')
-    [ -z "$STATUS" ] && STATUS=502
-  fi
+  # busybox wget fallback
+  HDRS=$(wget -S -O "$OUT_FILE" "http://127.0.0.1:$PORT$PATHQ" 2>&1 || true)
+  printf '%s\n' "$HDRS" > "$HDR_FILE"
+  STATUS=$(printf '%s\n' "$HDRS" | grep 'HTTP/' | tail -1 | awk '{{print $2}}')
+  CTYPE=$(printf '%s\n' "$HDRS" | grep -i 'Content-Type:' | tail -1 | sed 's/\r//g' || true)
 fi
+[ -z "$STATUS" ] && STATUS=502
 printf '___STATUS___%s___\n' "$STATUS"
 printf '___HEADERS___\n'
-grep -i '^content-type:' "$HDR_FILE" | tail -1 | sed 's/\r//g' || true
+printf '%s\n' "$CTYPE"
 printf '___BODY_B64___\n'
 base64 < "$OUT_FILE" | tr -d '\n'
 printf '\n'

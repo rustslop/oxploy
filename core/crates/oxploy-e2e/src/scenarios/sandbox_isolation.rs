@@ -213,7 +213,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 json!({"name":"s1"}),
             )
             .await?;
-        env.eq("snapshot create status", &snap.code(), &200);
+        env.is("snapshot create status", snap.code() == 200, || {
+            format!("got {} {}", snap.code(), snap.problem())
+        });
         let snaps = api.get(&format!("projects/{project_id}/sandboxes/{sbx_id}/snapshots")).await?;
         env.eq("snapshot list status", &snaps.code(), &200);
         let snaps_json: Value = snaps.decode()?;
@@ -237,7 +239,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 json!({}),
             )
             .await?;
-        env.eq("snapshot restore status", &restore.code(), &200);
+        env.is("snapshot restore status", restore.code() == 200, || {
+            format!("got {} {}", restore.code(), restore.problem())
+        });
         let read2 = api
             .get(&format!(
                 "projects/{project_id}/sandboxes/{sbx_id}/files/read?path=/tmp/hello.txt"
@@ -273,7 +277,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             prev_json.get("path").and_then(Value::as_str).map(str::to_owned),
         )?;
         let access = api.get(path.trim_start_matches("/api/v1/")).await?;
-        env.eq("preview access status", &access.code(), &200);
+        env.is("preview access status", access.code() == 200, || {
+            format!("got {} {}", access.code(), access.problem())
+        });
         let body = access.body.clone();
         env.is("preview returns real content", body.contains("hello-preview"), || {
             format!("body: {body}")

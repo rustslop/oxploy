@@ -25,6 +25,7 @@ use crate::checks::{Bug, Checks};
 use crate::cloudflare::Cloudflare;
 use crate::docker::{ContainerExit, ExecResult, ServiceDetails, Throwaway};
 use crate::fake_github::FakeGitHub;
+use crate::fake_hetzner::FakeHetzner;
 use crate::fake_ses::FakeSes;
 use crate::git::{GitRepo, GitServer};
 use crate::nodes::{Node, Placement, RemoteNode, RemoteServer, Topology};
@@ -398,6 +399,9 @@ pub struct Env {
     cloudflare: Option<Cloudflare>,
     /// Fake AWS SES v2 endpoint (`OXPLOY_SES_API_BASE`).
     ses_fake: Option<FakeSes>,
+    /// The Hetzner API stand-in the cloud provider form and provision job
+    /// are pointed at (`OXPLOY_HETZNER_API_BASE`).
+    hetzner: Option<FakeHetzner>,
     /// The OpenID Connect stand-in an SSO provider names as its issuer.
     oidc_fake: Option<Oidc>,
     /// The issuer URL the auth service inside the throwaway host reaches the
@@ -473,6 +477,7 @@ impl Env {
             telegram: None,
             cloudflare: None,
             ses_fake: None,
+            hetzner: None,
             oidc_fake: None,
             oidc_issuer: None,
             repos: HashMap::new(),
@@ -721,6 +726,15 @@ impl Env {
     #[must_use]
     pub fn ses_url(&self) -> String {
         self.ses_fake.as_ref().map_or_else(|| "http://127.0.0.1:9".to_owned(), FakeSes::url)
+    }
+
+    /// Where the cloud provider forms and the provision job reach the
+    /// Hetzner stand-in.
+    #[must_use]
+    pub fn hetzner_url(&self) -> String {
+        self.hetzner
+            .as_ref()
+            .map_or_else(|| "https://api.hetzner.cloud/v1".to_owned(), FakeHetzner::url)
     }
 
     /// The Cloudflare API stand-in, where the stack publishes it for a spec.
@@ -2429,6 +2443,14 @@ impl Env {
         self.telegram = Some(Telegram::start().await?);
         self.cloudflare = Some(Cloudflare::start().await?);
         self.ses_fake = Some(FakeSes::start().await?);
+        // The cloud provider form creates its server at the address of node
+        // B when the topology has one, so provisioning reaches a real SSH
+        // host and ends ready.
+        let cloud_ip = self
+            .remote
+            .as_ref()
+            .map_or_else(|| "127.0.0.1".to_owned(), |remote| remote.node.address.to_string());
+        self.hetzner = Some(FakeHetzner::start(&cloud_ip).await?);
         let oidc = Oidc::start().await?;
         // The auth service inside the throwaway host reaches the stand-in
         // through the bridge network's gateway, the way its containers reach
@@ -2483,6 +2505,9 @@ impl Env {
             // The Cloudflare API stand-in: a DNS provider and a tunnel made
             // through one are proven without a real account (UI-012).
             ("OXPLOY_DNS_API_BASE".to_owned(), self.cloudflare_url()),
+            // The Hetzner API stand-in: a server ordered from the browser is
+            // really provisioned over SSH on node B (UI-014).
+            ("OXPLOY_HETZNER_API_BASE".to_owned(), self.hetzner_url()),
             // Fake AWS SES endpoint for transactional email e2e (P24).
             ("OXPLOY_SES_API_BASE".to_owned(), self.ses_url()),
             ("OXPLOY_UPDATE_IMAGE_REPOSITORY".to_owned(), "ghcr.io/hmziqagent/oxploy".to_owned()),
@@ -3011,6 +3036,9 @@ impl Env {
         }
         if let Some(ses) = self.ses_fake.take() {
             ses.stop().await;
+        }
+        if let Some(hetzner) = self.hetzner.take() {
+            hetzner.stop().await;
         }
         match &self.host {
             None => self.out.line("== Teardown removed 0 container(s): no daemon was ever reached"),

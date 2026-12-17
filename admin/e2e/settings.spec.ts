@@ -55,6 +55,41 @@ test("every settings page opens from the sidebar", async ({ page }) => {
 	expect(notImplemented, "no visited control answers 501").toEqual([]);
 });
 
+// P17.S01/UI-003: the S3 Destinations page is built from ResourceTable and
+// ResourceForm in under 50 lines; its create, field refusal and delete behave
+// as before.
+test("S3 Destinations creates, shows a refused field under it, survives a reload and deletes", async ({ page }) => {
+	test.setTimeout(180_000);
+
+	await open(page, "dashboard/settings/destinations");
+	await expect(page.getByRole("heading", { name: "S3 Destinations", exact: true })).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText("No S3 destinations configured")).toBeVisible({ timeout: 30_000 });
+
+	await page.getByRole("button", { name: "Add Destination", exact: true }).click();
+	const fill = async (label: string, value: string) => {
+		await page.getByLabel(label, { exact: true }).fill(value);
+	};
+	await fill("Name", "x".repeat(300));
+	await fill("Endpoint URL", "http://127.0.0.1:9000");
+	await fill("Bucket name", "e2e-bucket");
+	await fill("Region (e.g. us-east-1)", "us-east-1");
+	await fill("Access Key", "key");
+	await fill("Secret Access Key", "secret");
+	await page.getByRole("button", { name: "Create", exact: true }).click();
+	await expect(page.locator("p.text-destructive").first()).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByLabel("Name", { exact: true })).toHaveAttribute("aria-invalid", "true");
+
+	await fill("Name", "e2e-destination");
+	await page.getByRole("button", { name: "Create", exact: true }).click();
+	await expect(page.getByRole("cell", { name: "e2e-destination", exact: true })).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByRole("cell", { name: "e2e-bucket", exact: true })).toBeVisible();
+
+	await page.reload();
+	await expect(page.getByRole("cell", { name: "e2e-destination", exact: true })).toBeVisible({ timeout: 30_000 });
+	await page.getByRole("button", { name: "Delete e2e-destination" }).click();
+	await expect(page.getByText("No S3 destinations configured")).toBeVisible({ timeout: 30_000 });
+});
+
 // P17.S26: a logo uploaded from the Branding page is shown and removed from it, a name
 // saved there reaches the panel look, and Reset all branding restores the defaults.
 test("Branding uploads and removes a logo, and a reset restores the panel look", async ({ page }) => {

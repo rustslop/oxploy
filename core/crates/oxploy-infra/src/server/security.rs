@@ -629,6 +629,13 @@ $SUDO mkdir -p /etc/fail2ban/jail.d
 echo "{jail}" | base64 -d | sed -e "s/__SSH_PORT__/$SSH_PORT/" -e "s/__BANACTION_ALLPORTS__/$BANACTION_ALLPORTS/" -e "s/__BANACTION__/$BANACTION/" | $SUDO tee {jail_path} >/dev/null
 $SUDO mkdir -p /etc/fail2ban/fail2ban.d
 echo "{daemon}" | base64 -d | $SUDO tee {daemon_path} >/dev/null
+# Alpine's package enables a second sshd jail of its own that reads /var/log/messages,
+# which a host without syslog does not have; Oxploy manages the sshd jail alone.
+if [ -f /etc/fail2ban/jail.d/alpine-ssh.conf ]; then
+    printf '[sshd-ddos]\nenabled = false\n' | $SUDO tee /etc/fail2ban/jail.d/oxploy-alpine.local >/dev/null
+else
+    $SUDO rm -f /etc/fail2ban/jail.d/oxploy-alpine.local
+fi
 # Distributions without auth.log or secure, as Debian 12, log sshd to the
 # journal, which only a systemd host has; other hosts get a polling path that
 # exists so fail2ban starts there too.

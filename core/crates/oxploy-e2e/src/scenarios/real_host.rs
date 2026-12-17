@@ -1,6 +1,7 @@
-//! A remote server row for the machine the e2e runner itself runs on
-//! (P11): its systemd, sshd and package manager are the real host, unlike the
-//! Alpine DinD node B used by the two-node topology.
+//! A remote server row for the host the e2e runner runs on (P11).
+//!
+//! Its systemd, sshd and package manager are the real host, unlike the Alpine
+//! DinD node B used by the two-node topology.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use crate::env::Env;
 
 /// The key appended to authorized_keys while a scenario runs; Drop puts the
 /// file back as it was.
+#[derive(Debug)]
 pub struct AuthorizedKeysGuard {
     path: PathBuf,
     original: Option<Vec<u8>>,

@@ -1,7 +1,9 @@
-//! Server security tools on a real systemd host (P11.S03: SRV-006, SRV-008,
-//! SRV-009): fail2ban ban/unban changes fail2ban-client status, a bad sshd
-//! settings change reverts with access surviving, Oxploy's own key is
-//! refused, and login activity/session disconnect read and act on the host.
+//! Server security tools on a real systemd host (P11.S03).
+//!
+//! Covers SRV-006, SRV-008 and SRV-009: fail2ban ban/unban changes
+//! fail2ban-client status, a bad sshd settings change reverts with access
+//! surviving, Oxploy's own key is refused, and login activity/session
+//! disconnect read and act on the host.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -258,16 +260,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         env.section("Sessions, failed logins and disconnect");
         let key_path = env.work_dir().join("session-ed25519");
+        let key_arg = key_path.display().to_string();
         let _ = std::fs::remove_file(&key_path);
-        host_command(
-            "ssh-keygen",
-            &["-q", "-t", "ed25519", "-N", "", "-f", &key_path.display().to_string()],
-        )?;
-        let public_path = PathBuf::from(format!("{}.pub", key_path.display()));
+        host_command("ssh-keygen", &["-q", "-t", "ed25519", "-N", "", "-f", &key_arg])?;
+        let public_path = PathBuf::from(format!("{key_arg}.pub"));
         let public =
             std::fs::read_to_string(&public_path).map_err(|e| Failure::new(e.to_string()))?;
-        let authorized_path = env.work_dir().join("home").join(".ssh").join("authorized_keys");
-        let _ = authorized_path;
         let home =
             std::env::var_os("HOME").map_or_else(|| PathBuf::from("/home/axent"), PathBuf::from);
         let _session_key_guard =
@@ -276,7 +274,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let mut child = std::process::Command::new("ssh")
             .args([
                 "-i",
-                &key_path.display().to_string(),
+                &key_arg,
                 "-o",
                 "StrictHostKeyChecking=no",
                 "-o",
@@ -351,7 +349,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let _ = std::process::Command::new("ssh")
             .args([
                 "-i",
-                &key_path.display().to_string(),
+                &key_arg,
                 "-o",
                 "StrictHostKeyChecking=no",
                 "-o",

@@ -1,6 +1,7 @@
-//! Host system logs on a real systemd host (P11.S11: SRV-027): the
-//! allow-list answers with what systemd says of each unit, reading docker's
-//! journal gives real lines, and a unit off the list is refused.
+//! Host system logs on a real systemd host (P11.S11 / SRV-027).
+//!
+//! The allow-list answers with what systemd says of each unit, reading
+//! docker's journal gives real lines, and a unit off the list is refused.
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;

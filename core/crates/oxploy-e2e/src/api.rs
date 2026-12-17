@@ -742,6 +742,41 @@ impl ApiClient {
         Ok(Response { status, body, set_cookie })
     }
 
+    /// Send one request with raw bytes and an explicit content type.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn send_bytes_with_headers(
+        &self,
+        method: Method,
+        path: &str,
+        body: Vec<u8>,
+        content_type: &str,
+        timeout: Duration,
+        headers: &[(&str, &str)],
+    ) -> Result<Response, E2eError> {
+        let url =
+            self.base.join(path).map_err(|error| E2eError::Other(format!("{path}: {error}")))?;
+        let mut request = self.http.request(method, url).timeout(timeout);
+        if let Some(cookie) = &self.cookie {
+            request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request = request.header(CONTENT_TYPE, content_type).body(body);
+        let response = request.send().await?;
+        let status = response.status();
+        let set_cookie = response
+            .headers()
+            .get(SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = response.text().await?;
+        Ok(Response { status, body, set_cookie })
+    }
+
     /// The `Cookie` header this client sends, for a WebSocket handshake the
     /// session cookie authenticates the same way a request does.
     #[must_use]

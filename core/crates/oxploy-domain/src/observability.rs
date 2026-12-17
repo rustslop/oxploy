@@ -437,6 +437,135 @@ pub fn is_genai_span(attributes: &Attrs) -> bool {
     })
 }
 
+/// Model/token/cost facts pulled from GenAI semantic-convention attributes.
+/// Surfaced so an AI call shows which model ran and what it cost (APM-010).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GenAiInfo {
+    /// Model name (`gen_ai.request.model` / `gen_ai.response.model` / legacy).
+    pub model: Option<String>,
+    /// Input/prompt tokens.
+    pub input_tokens: Option<i64>,
+    /// Output/completion tokens.
+    pub output_tokens: Option<i64>,
+    /// Total tokens (explicit, or input + output when both known).
+    pub total_tokens: Option<i64>,
+    /// Cost in the currency the sender reported, when present.
+    pub cost: Option<f64>,
+}
+
+fn attr_string(attrs: &Attrs, names: &[&str]) -> Option<String> {
+    for name in names {
+        if let Some((_, v)) = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+            let s = match v {
+                Value::String(s) if !s.is_empty() => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            };
+            if s.is_some() {
+                return s;
+            }
+        }
+    }
+    None
+}
+
+fn attr_i64(attrs: &Attrs, names: &[&str]) -> Option<i64> {
+    for name in names {
+        if let Some((_, v)) = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+            let n = match v {
+                Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+                Value::String(s) => s.parse::<i64>().ok(),
+                _ => None,
+            };
+            if n.is_some() {
+                return n;
+            }
+        }
+    }
+    None
+}
+
+fn attr_f64(attrs: &Attrs, names: &[&str]) -> Option<f64> {
+    for name in names {
+        if let Some((_, v)) = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
+            let n = match v {
+                Value::Number(n) => n.as_f64(),
+                Value::String(s) => s.parse::<f64>().ok(),
+                _ => None,
+            };
+            if n.is_some() {
+                return n;
+            }
+        }
+    }
+    None
+}
+
+/// Extract GenAI model/token/cost facts from span attributes. Returns
+/// `None` when the span is not a GenAI span.
+/// Convert a JSON object (as stored) into attribute pairs.
+pub fn attrs_from_value(v: &Value) -> Attrs {
+    match v {
+        Value::Object(map) => map.iter().map(|(k, val)| (k.clone(), val.clone())).collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub fn genai_info(attributes: &Attrs) -> Option<GenAiInfo> {
+    if !is_genai_span(attributes) {
+        return None;
+    }
+    let model = attr_string(
+        attributes,
+        &[
+            "gen_ai.request.model",
+            "gen_ai.response.model",
+            "llm.model_name",
+            "ai.model.id",
+            "ai.model",
+            "model",
+        ],
+    );
+    let input_tokens = attr_i64(
+        attributes,
+        &[
+            "gen_ai.usage.input_tokens",
+            "gen_ai.usage.prompt_tokens",
+            "llm.usage.prompt_tokens",
+            "ai.usage.prompt_tokens",
+        ],
+    );
+    let output_tokens = attr_i64(
+        attributes,
+        &[
+            "gen_ai.usage.output_tokens",
+            "gen_ai.usage.completion_tokens",
+            "llm.usage.completion_tokens",
+            "ai.usage.completion_tokens",
+        ],
+    );
+    let total_tokens =
+        attr_i64(attributes, &["gen_ai.usage.total_tokens", "llm.usage.total_tokens"]).or_else(
+            || match (input_tokens, output_tokens) {
+                (Some(i), Some(o)) => Some(i + o),
+                _ => None,
+            },
+        );
+    let cost = attr_f64(
+        attributes,
+        &["gen_ai.usage.cost", "gen_ai.usage.total_cost", "llm.usage.total_cost", "ai.usage.cost"],
+    )
+    .or_else(|| {
+        // compute from explicit input/output cost parts when present
+        let input_cost =
+            attr_f64(attributes, &["gen_ai.usage.input_cost", "gen_ai.usage.prompt_cost"])?;
+        let output_cost =
+            attr_f64(attributes, &["gen_ai.usage.output_cost", "gen_ai.usage.completion_cost"])?;
+        Some(input_cost + output_cost)
+    });
+    Some(GenAiInfo { model, input_tokens, output_tokens, total_tokens, cost })
+}
+
 /// A path with variable segments folded to `:id`, so request analytics
 /// group `/users/42` and `/users/99` as one route (APM-016).
 pub fn normalize_route(path: &str) -> String {
@@ -1204,6 +1333,36 @@ mod tests {
         assert!(validate_outbound_url("http://169.254.169.254/latest/meta-data").is_err());
         assert!(validate_outbound_url("file:///etc/passwd").is_err());
         assert!(validate_outbound_url("https://user:pass@example.com/").is_err());
+    }
+
+    #[test]
+    fn genai_info_extracts_model_tokens_and_cost() {
+        let attrs = vec![
+            ("gen_ai.system".into(), json!("openai")),
+            ("gen_ai.request.model".into(), json!("gpt-4.1")),
+            ("gen_ai.usage.input_tokens".into(), json!(120)),
+            ("gen_ai.usage.output_tokens".into(), json!(30)),
+            ("gen_ai.usage.cost".into(), json!(0.0042)),
+        ];
+        let info = genai_info(&attrs).expect("genai");
+        assert_eq!(info.model.as_deref(), Some("gpt-4.1"));
+        assert_eq!(info.input_tokens, Some(120));
+        assert_eq!(info.output_tokens, Some(30));
+        assert_eq!(info.total_tokens, Some(150));
+        assert_eq!(info.cost, Some(0.0042));
+
+        // total computed when missing; legacy names accepted
+        let legacy = vec![
+            ("llm.model_name".into(), json!("claude-3")),
+            ("gen_ai.usage.prompt_tokens".into(), json!(10)),
+            ("gen_ai.usage.completion_tokens".into(), json!(5)),
+        ];
+        let info = genai_info(&legacy).expect("genai");
+        assert_eq!(info.model.as_deref(), Some("claude-3"));
+        assert_eq!(info.total_tokens, Some(15));
+        assert!(info.cost.is_none());
+
+        assert!(genai_info(&vec![("http.method".into(), json!("GET"))]).is_none());
     }
 
     fn len_field(number: u32, payload: &[u8]) -> Vec<u8> {

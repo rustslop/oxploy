@@ -2655,7 +2655,8 @@ export type ObsSettings = {
 	filter_bots: boolean;
 };
 
-export type ObsTraceRow = { trace_id: string; span_count: number; name: string; service_name: string | null; duration_ns: number; has_error: boolean; has_genai: boolean; start_unix_nano: number };
+export type ObsTraceRow = { trace_id: string; span_count: number; name: string; service_name: string | null; duration_ns: number; has_error: boolean; has_genai: boolean; genai_model?: string | null; genai_input_tokens?: number | null; genai_output_tokens?: number | null; genai_total_tokens?: number | null; genai_cost?: number | null; start_unix_nano: number };
+export type ObsDashboard = { id: string; name: string; definition: Record<string, unknown>; created_at: string; updated_at: string };
 export type ObsErrorGroup = { id: string; title: string; culprit: string; level: string; count: number; status: string; last_seen: string };
 export type ObsMonitor = { id: string; name: string; url: string; enabled: boolean; last_status: string | null; last_status_code: number | null; last_checked_at: string | null };
 export type ObsAlarm = { id: string; kind: string; name: string; severity: string; status: string; message: string; fired_at: string };
@@ -2691,6 +2692,12 @@ export const observabilityApi = {
 		apiFetch<{ totals_by_currency: Record<string, number>; count: number }>(`/projects/${projectId}/observability/revenue`),
 	requests: (projectId: string) =>
 		apiFetch<{ stats_by_route: { method: string; route: string; count: number; errors: number; avg_latency_ms: number }[] }>(`/projects/${projectId}/observability/requests`),
+	dashboards: (projectId: string) =>
+		apiFetch<{ dashboards: ObsDashboard[] }>(`/projects/${projectId}/observability/dashboards`),
+	createDashboard: (projectId: string, body: { name: string; definition: Record<string, unknown> }) =>
+		apiFetch<ObsDashboard>(`/projects/${projectId}/observability/dashboards`, { method: "POST", body: JSON.stringify(body) }),
+	deleteDashboard: (projectId: string, dashboardId: string) =>
+		apiFetch(`/projects/${projectId}/observability/dashboards/${dashboardId}`, { method: "DELETE" }),
 };
 
 

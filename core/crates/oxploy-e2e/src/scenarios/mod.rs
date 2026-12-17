@@ -1224,7 +1224,7 @@ pub fn all() -> Vec<Scenario> {
         ),
         Scenario::runnable(
             "federation",
-            "P21.S03: a scoped grant reads and deploys through the federation agent, revocation stops it at once, a tampered promotion bundle is refused",
+            "P21.S03: a real second panel process is synced, redeployed, stopped, restarted, logged and audited over HTTP; stale and unreachable peers keep their snapshots; revocation stops the next call at once; a promotion bundle carries the server's apps to the second panel",
             federation::run,
         ),
         Scenario::three_nodes(

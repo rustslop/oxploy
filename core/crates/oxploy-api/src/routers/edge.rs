@@ -1081,8 +1081,6 @@ pub async fn forward_auth(
     // Controllable test/ops fault injection (P25.S01, EDG-001): make the
     // hook behave as if the rule service failed, so the fail-open/closed
     // setting is exercised end to end without breaking the database.
-    let cache_headers = (settings.cache_enabled && is_static_asset(&req.path))
-        .then_some((settings.cache_version, settings.cache_ttl_secs));
     if settings.fault_inject.as_deref() == Some("load_error") {
         warn!(host = %host, "edge rule service fault injected");
         let (status, decision) =
@@ -1885,6 +1883,8 @@ pub async fn cache(
         req.geo = geo_table_for(geoip_path).lookup(ip);
     }
 
+    let cache_headers = (settings.cache_enabled && is_static_asset(&req.path))
+        .then_some((settings.cache_version, settings.cache_ttl_secs));
     if settings.fault_inject.as_deref() == Some("load_error") {
         warn!(host = %host, "edge rule service fault injected (cache)");
         let (status, decision) =

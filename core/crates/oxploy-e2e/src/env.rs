@@ -2295,7 +2295,7 @@ impl Env {
             // host-mapped traefik port (same address the e2e client uses).
             (
                 "OXPLOY_EDGE_CACHE_ORIGIN_URL".to_owned(),
-                format!("http://127.0.0.1:{}", self.traefik.map(|a| a.port()).unwrap_or(80)),
+                format!("http://127.0.0.1:{}", self.traefik.map_or(80, |a| a.port())),
             ),
         ];
         if let Ok(v) = std::env::var("OXPLOY_FIRECRACKER_BIN") {

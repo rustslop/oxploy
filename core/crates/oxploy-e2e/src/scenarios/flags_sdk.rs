@@ -137,7 +137,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .api_base()
             .trim_end_matches('/')
             .strip_suffix("/api/v1")
-            .unwrap_or(env.api_base().trim_end_matches('/'))
+            .unwrap_or_else(|| env.api_base().trim_end_matches('/'))
             .to_string();
         let candidates = [
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../sdk/smoke.mjs"),

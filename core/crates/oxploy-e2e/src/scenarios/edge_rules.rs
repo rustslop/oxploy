@@ -340,9 +340,6 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         samples_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let p50 = samples_ms[samples_ms.len() / 2];
         let p99 = samples_ms[samples_ms.len() * 99 / 100];
-        eprintln!(
-            "edge hook latency (40 requests through proxy, live rules active): p50={p50:.2}ms p99={p99:.2}ms"
-        );
         env.is(&format!("edge hook p99 {p99:.2}ms is under 500ms budget"), p99 < 500.0, || {
             format!("p50={p50:.2}ms p99={p99:.2}ms")
         });

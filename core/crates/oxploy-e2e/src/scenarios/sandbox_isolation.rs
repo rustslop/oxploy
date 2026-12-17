@@ -161,12 +161,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await?;
         env.eq("create sandbox 2", &created2.code(), &200);
         let sbx2: Value = created2.decode()?;
-        let sbx2_id =
+        let other_sandbox_id =
             env.need("sandbox2 id", sbx2.get("id").and_then(Value::as_str).map(str::to_owned))?;
         // sandbox2 has no network; it cannot reach anything, including sandbox1.
         let cross = api
             .post(
-                &format!("projects/{project_id}/sandboxes/{sbx2_id}/exec"),
+                &format!("projects/{project_id}/sandboxes/{other_sandbox_id}/exec"),
                 json!({"command":"wget -T 2 -q -O- http://1.1.1.1 >/dev/null 2>&1 && echo NET || echo NO_NET"}),
             )
             .await?;
@@ -248,10 +248,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             ))
             .await?;
         env.eq("file read after restore status", &read2.code(), &200);
-        let read2_json: Value = read2.decode()?;
+        let restored_read_json: Value = read2.decode()?;
         env.eq(
             "file restored",
-            read2_json.get("content").and_then(Value::as_str).unwrap_or_default(),
+            restored_read_json.get("content").and_then(Value::as_str).unwrap_or_default(),
             "hello-file",
         );
 
@@ -372,8 +372,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         env.section("Stop sandboxes");
-        let _ =
-            api.post(&format!("projects/{project_id}/sandboxes/{sbx2_id}/stop"), json!({})).await?;
+        let _ = api
+            .post(&format!("projects/{project_id}/sandboxes/{other_sandbox_id}/stop"), json!({}))
+            .await?;
         let stop =
             api.post(&format!("projects/{project_id}/sandboxes/{sbx_id}/stop"), json!({})).await?;
         env.eq("stop status", &stop.code(), &200);

@@ -25,9 +25,8 @@ fn pb_varint(mut v: u64) -> Vec<u8> {
         if v == 0 {
             out.push(byte);
             break;
-        } else {
-            out.push(byte | 0x80);
         }
+        out.push(byte | 0x80);
     }
     out
 }
@@ -63,7 +62,7 @@ fn pb_kv_string(key: &str, value: &str) -> Vec<u8> {
     kv
 }
 fn pb_kv_int(key: &str, value: i64) -> Vec<u8> {
-    let anyv = pb_varint_field(3, value as u64);
+    let anyv = pb_varint_field(3, value.cast_unsigned());
     let mut kv = pb_str(1, key);
     kv.extend(pb_len(2, &anyv));
     kv

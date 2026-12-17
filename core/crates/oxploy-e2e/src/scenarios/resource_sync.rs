@@ -19,7 +19,7 @@ fn git(dir: Option<&std::path::Path>, args: &[&str]) -> Result<String, Failure> 
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
     if !out.status.success() {
-        return Err(Failure::new(format!("git {:?} failed: {} {}", args, stdout, stderr)));
+        return Err(Failure::new(format!("git {args:?} failed: {stdout} {stderr}")));
     }
     Ok(stdout)
 }
@@ -143,8 +143,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.section("Git-source sync previews, applies, and a second diff is empty");
         let git_dir = env.work_dir().join("sync-repo.git");
         let work = env.work_dir().join("sync-repo-work");
-        git(None, &["init", "--bare", "--initial-branch=main", git_dir.to_str().unwrap()])?;
-        git(None, &["clone", git_dir.to_str().unwrap(), work.to_str().unwrap()])?;
+        git(
+            None,
+            &["init", "--bare", "--initial-branch=main", git_dir.to_str().unwrap_or_default()],
+        )?;
+        git(
+            None,
+            &["clone", git_dir.to_str().unwrap_or_default(), work.to_str().unwrap_or_default()],
+        )?;
         git(Some(&work), &["config", "user.email", "e2e@oxploy.invalid"])?;
         git(Some(&work), &["config", "user.name", "oxploy-e2e"])?;
         let git_desired = format!(
@@ -161,7 +167,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 json!({
                     "name": "git-sync",
                     "source_type": "git",
-                    "git_url": git_dir.to_str().unwrap(),
+                    "git_url": git_dir.to_str().unwrap_or_default(),
                     "repo_path": "oxploy.toml",
                     "branch": "main",
                 }),

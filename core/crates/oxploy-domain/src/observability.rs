@@ -1354,7 +1354,7 @@ mod tests {
             ("gen_ai.usage.output_tokens".into(), json!(30)),
             ("gen_ai.usage.cost".into(), json!(0.0042)),
         ];
-        let info = genai_info(&attrs).expect("genai");
+        let info = genai_info(&attrs).unwrap_or_default();
         assert_eq!(info.model.as_deref(), Some("gpt-4.1"));
         assert_eq!(info.input_tokens, Some(120));
         assert_eq!(info.output_tokens, Some(30));
@@ -1367,7 +1367,7 @@ mod tests {
             ("gen_ai.usage.prompt_tokens".into(), json!(10)),
             ("gen_ai.usage.completion_tokens".into(), json!(5)),
         ];
-        let info = genai_info(&legacy).expect("genai");
+        let info = genai_info(&legacy).unwrap_or_default();
         assert_eq!(info.model.as_deref(), Some("claude-3"));
         assert_eq!(info.total_tokens, Some(15));
         assert!(info.cost.is_none());

@@ -822,19 +822,21 @@ pub async fn create_snapshot(
         .clone()
         .ok_or_else(|| ApiError::Conflict("Sandbox has no container".into()))?;
     let image = snapshot_image_name(&sandbox_id, &body.name);
-    // Use docker CLI for commit to avoid bollard API version drift.
-    let cmd = format!("docker commit {} {}", shell_quote(&container), shell_quote(&image));
-    let out = std::process::Command::new("sh")
-        .args(["-lc", &cmd])
-        .output()
+    let docker = bollard::Docker::connect_with_local_defaults()
         .map_err(|e| ApiError::Unavailable(format!("docker unavailable: {e}")))?;
-    if !out.status.success() {
-        return Err(ApiError::Internal(format!(
-            "snapshot commit: {}{}",
-            String::from_utf8_lossy(&out.stderr).trim(),
-            String::from_utf8_lossy(&out.stdout).trim()
-        )));
-    }
+    let (repo, tag) = image.split_once(':').unwrap_or((&image, "latest"));
+    docker
+        .commit_container(
+            bollard::query_parameters::CommitContainerOptionsBuilder::default()
+                .container(&container)
+                .repo(repo)
+                .tag(tag)
+                .comment("oxploy sandbox snapshot")
+                .build(),
+            bollard::models::ContainerConfig::default(),
+        )
+        .await
+        .map_err(|e| ApiError::Internal(format!("snapshot commit: {e}")))?;
     Ok(Json(
         serde_json::json!({"ok": true, "name": body.name, "image": image, "sandbox_id": sandbox_id}),
     ))
@@ -1143,32 +1145,31 @@ METHOD={method}
 BODY_B64={body_b64}
 BODY_FILE=$(mktemp)
 OUT_FILE=$(mktemp)
-HDR_FILE=$(mktemp)
 printf '%s' "$BODY_B64" | base64 -d > "$BODY_FILE" 2>/dev/null || true
-STATUS=000
-CTYPE=""
+STATUS=200
 if command -v curl >/dev/null 2>&1; then
   if [ "$METHOD" = "GET" ] || [ "$METHOD" = "HEAD" ]; then
-    STATUS=$(curl -sS -o "$OUT_FILE" -D "$HDR_FILE" -X "$METHOD" "http://127.0.0.1:$PORT$PATHQ" -w '%{{http_code}}' 2>/dev/null) || true
+    STATUS=$(curl -sS -o "$OUT_FILE" -X "$METHOD" "http://127.0.0.1:$PORT$PATHQ" -w '%{{http_code}}' 2>/dev/null) || STATUS=502
   else
-    STATUS=$(curl -sS -o "$OUT_FILE" -D "$HDR_FILE" -X "$METHOD" --data-binary "@$BODY_FILE" "http://127.0.0.1:$PORT$PATHQ" -w '%{{http_code}}' 2>/dev/null) || true
+    STATUS=$(curl -sS -o "$OUT_FILE" -X "$METHOD" --data-binary "@$BODY_FILE" "http://127.0.0.1:$PORT$PATHQ" -w '%{{http_code}}' 2>/dev/null) || STATUS=502
   fi
-  CTYPE=$(grep -i '^content-type:' "$HDR_FILE" | tail -1 | sed 's/\r//g' || true)
 else
-  # busybox wget fallback
-  HDRS=$(wget -S -O "$OUT_FILE" "http://127.0.0.1:$PORT$PATHQ" 2>&1 || true)
-  printf '%s\n' "$HDRS" > "$HDR_FILE"
-  STATUS=$(printf '%s\n' "$HDRS" | grep 'HTTP/' | tail -1 | awk '{{print $2}}')
-  CTYPE=$(printf '%s\n' "$HDRS" | grep -i 'Content-Type:' | tail -1 | sed 's/\r//g' || true)
+  if [ "$METHOD" = "POST" ] || [ "$METHOD" = "PUT" ] || [ "$METHOD" = "PATCH" ]; then
+    wget -q -O "$OUT_FILE" --post-file="$BODY_FILE" "http://127.0.0.1:$PORT$PATHQ" >/dev/null 2>&1 || STATUS=502
+  else
+    wget -q -O "$OUT_FILE" "http://127.0.0.1:$PORT$PATHQ" >/dev/null 2>&1 || STATUS=502
+  fi
 fi
 [ -z "$STATUS" ] && STATUS=502
-printf '___STATUS___%s___\n' "$STATUS"
-printf '___HEADERS___\n'
-printf '%s\n' "$CTYPE"
-printf '___BODY_B64___\n'
-base64 < "$OUT_FILE" | tr -d '\n'
-printf '\n'
-rm -f "$BODY_FILE" "$HDR_FILE" "$OUT_FILE"
+printf '___STATUS___%s___
+' "$STATUS"
+printf '___BODY_B64___
+'
+base64 < "$OUT_FILE" | tr -d '
+'
+printf '
+'
+rm -f "$BODY_FILE" "$OUT_FILE"
 "#,
         port = port,
         pathq = shell_quote(&target_path),
@@ -1224,28 +1225,13 @@ rm -f "$BODY_FILE" "$HDR_FILE" "$OUT_FILE"
         .and_then(|s| s.split("___").next())
         .and_then(|s| s.trim().parse::<u16>().ok())
         .unwrap_or(502);
-    let content_type =
-        out.split("___HEADERS___").nth(1).and_then(|s| s.split("___BODY_B64___").next()).and_then(
-            |h| {
-                h.lines().find_map(|l| {
-                    let ll = l.to_lowercase();
-                    if ll.starts_with("content-type:") {
-                        Some(l.splitn(2, ':').nth(1).unwrap_or("").trim().to_owned())
-                    } else {
-                        None
-                    }
-                })
-            },
-        );
     let body_b64_out = out.split("___BODY_B64___").nth(1).unwrap_or("").trim();
     let body_out = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, body_b64_out)
-        .unwrap_or_else(|_| out.into_bytes());
+        .unwrap_or_else(|_| out.clone().into_bytes());
     let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::BAD_GATEWAY);
-    let mut resp = Response::builder().status(status);
-    if let Some(ct) = content_type {
-        if !ct.is_empty() {
-            resp = resp.header("content-type", ct);
-        }
-    }
-    resp.body(Body::from(body_out)).unwrap_or_else(|_| bad_gateway("proxy response build failed"))
+    Response::builder()
+        .status(status)
+        .header("content-type", "application/octet-stream")
+        .body(Body::from(body_out))
+        .unwrap_or_else(|_| bad_gateway("proxy response build failed"))
 }

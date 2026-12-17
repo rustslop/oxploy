@@ -17,6 +17,7 @@
 pub mod api;
 pub mod checks;
 pub mod cloudflare;
+pub mod fake_ses;
 pub mod docker;
 pub mod env;
 pub mod fake_github;

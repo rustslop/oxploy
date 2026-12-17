@@ -2,7 +2,7 @@
 //!
 //! A flag change reaches a client on the next snapshot poll. A percentage
 //! rollout is stable for one user. SDK calls work end-to-end against a real
-//! panel.
+//! panel, including the published TypeScript/JS SDK smoke.
 
 use std::time::Duration;
 
@@ -42,7 +42,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .put(
                 &format!("projects/{proj}/services"),
                 json!({
-                    "enabled": true, "rotate_token": true
+                    "enabled": true, "kv_enabled": true, "rotate_token": true
                 }),
             )
             .await?
@@ -131,6 +131,54 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("50% rollout distributes across users", seen_true && seen_false, || {
             "all same".to_owned()
         });
+
+        // Real TypeScript/JS SDK smoke against the real panel (SVC-006).
+        let base_url = env
+            .api_base()
+            .trim_end_matches('/')
+            .strip_suffix("/api/v1")
+            .unwrap_or(env.api_base().trim_end_matches('/'))
+            .to_string();
+        let candidates = [
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../sdk/smoke.mjs"),
+            std::path::PathBuf::from("sdk/smoke.mjs"),
+            std::path::PathBuf::from("../sdk/smoke.mjs"),
+        ];
+        let smoke = candidates
+            .into_iter()
+            .find(|p| p.exists())
+            .unwrap_or_else(|| std::path::PathBuf::from("sdk/smoke.mjs"));
+        let mut output = std::process::Command::new("node")
+            .arg(&smoke)
+            .env("OXPLOY_BASE_URL", &base_url)
+            .env("OXPLOY_PROJECT_ID", &proj)
+            .env("OXPLOY_TOKEN", &token)
+            .output();
+        if output.is_err() {
+            output = std::process::Command::new("bun")
+                .arg(&smoke)
+                .env("OXPLOY_BASE_URL", &base_url)
+                .env("OXPLOY_PROJECT_ID", &proj)
+                .env("OXPLOY_TOKEN", &token)
+                .output();
+        }
+        match output {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+                env.is("SDK smoke exits 0", out.status.success(), || {
+                    format!("stdout: {stdout}\nstderr: {stderr}")
+                });
+                env.is("SDK smoke reports ok", stdout.contains("\"ok\":true"), || {
+                    format!("stdout: {stdout}\nstderr: {stderr}")
+                });
+            }
+            Err(e) => {
+                env.is("SDK smoke (node/bun) available", false, || {
+                    format!("neither node nor bun runnable: {e}")
+                });
+            }
+        }
 
         Ok(())
     })

@@ -98,7 +98,7 @@ struct MongoClient {
 }
 
 impl MongoClient {
-    async fn open(
+    pub(crate) async fn open(
         state: &AppState,
         engine: Engine,
         item: &DatabaseRecord,
@@ -480,7 +480,7 @@ pub async fn run_mongo<S: EngineStore>(
 
 // -------------------------------------------------------------------- Redis
 
-struct RedisClient {
+pub(crate) struct RedisClient {
     ctx: ServerContext,
     container: String,
     cli: &'static str,
@@ -488,10 +488,12 @@ struct RedisClient {
 }
 
 impl RedisClient {
-    async fn open(
+    pub(crate) async fn open_for_record(
         state: &AppState,
         engine: Engine,
-        item: &DatabaseRecord,
+        server_id: Option<&str>,
+        app_name: &str,
+        database_password: &str,
     ) -> Result<Self, ApiError> {
         let cli = match engine {
             Engine::Redis | Engine::Keydb | Engine::Dragonfly => "redis-cli",
@@ -503,15 +505,29 @@ impl RedisClient {
                 )));
             }
         };
-        let password =
-            crypto::decrypt_value(state.encryption_key.as_deref(), &item.database_password)
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let password = crypto::decrypt_value(state.encryption_key.as_deref(), database_password)
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
         Ok(Self {
-            ctx: state.resolve_server(item.server_id.as_deref()).await?,
-            container: item.app_name.clone(),
+            ctx: state.resolve_server(server_id).await?,
+            container: app_name.to_owned(),
             cli,
             password,
         })
+    }
+
+    pub(crate) async fn open(
+        state: &AppState,
+        engine: Engine,
+        item: &DatabaseRecord,
+    ) -> Result<Self, ApiError> {
+        Self::open_for_record(
+            state,
+            engine,
+            item.server_id.as_deref(),
+            &item.app_name,
+            &item.database_password,
+        )
+        .await
     }
 
     fn argv(&self, words: &[String], raw: bool) -> Vec<String> {
@@ -535,7 +551,7 @@ impl RedisClient {
         [("REDISCLI_AUTH", self.password.as_str())]
     }
 
-    async fn run(&self, words: &[String]) -> Result<ExecOutput, ApiError> {
+    pub(crate) async fn run(&self, words: &[String]) -> Result<ExecOutput, ApiError> {
         let argv = self.argv(words, true);
         let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
         let env = self.env();
@@ -549,7 +565,7 @@ impl RedisClient {
         }
     }
 
-    async fn run_text(&self, words: &[String]) -> Result<String, ApiError> {
+    pub(crate) async fn run_text(&self, words: &[String]) -> Result<String, ApiError> {
         let output = self.run(words).await?;
         if output.exit_code != 0 {
             let detail: String = output.stderr.chars().take(300).collect();

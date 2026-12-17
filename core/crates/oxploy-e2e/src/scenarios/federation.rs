@@ -562,24 +562,24 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             || servers_b.problem(),
         );
 
-        let apps_b = panel.api.get("applications").await?;
-        env.eq("panel B lists its applications after import", &apps_b.code(), &200);
-        let apps_body = body_of(&apps_b.body);
-        let imported_app = named_item(&apps_body["data"], "promoted-app").cloned();
+        let applications_from_peer = panel.api.get("applications").await?;
+        env.eq("panel B lists its applications after import", &applications_from_peer.code(), &200);
+        let applications_from_peerody = body_of(&applications_from_peer.body);
+        let imported_app = named_item(&applications_from_peerody["data"], "promoted-app").cloned();
         env.is("the promoted application is listed on panel B", imported_app.is_some(), || {
-            apps_b.problem()
+            applications_from_peer.problem()
         });
         let imported_app = imported_app.unwrap_or(Value::Null);
         env.is(
             "the promoted application points at the promoted server",
             imported_app["server_id"].as_str() == Some(imported_server_id.as_str()),
-            || apps_b.problem(),
+            || applications_from_peer.problem(),
         );
         env.is(
             "the promoted application keeps its image and source",
             imported_app["docker_image"].as_str() == Some(WHOAMI)
                 && imported_app["source_type"].as_str() == Some("docker"),
-            || apps_b.problem(),
+            || applications_from_peer.problem(),
         );
         let imported_app_id = imported_app["id"].as_str().unwrap_or_default();
         let imported_env =
@@ -597,12 +597,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             || imported_env.problem(),
         );
 
-        let projects_b = panel.api.get("projects").await?;
-        env.eq("panel B lists its projects after import", &projects_b.code(), &200);
-        let projects_body = body_of(&projects_b.body);
-        let imported_project = named_item(&projects_body["data"], "promote-src").cloned();
+        let projects_from_peer = panel.api.get("projects").await?;
+        env.eq("panel B lists its projects after import", &projects_from_peer.code(), &200);
+        let projects_from_peerody = body_of(&projects_from_peer.body);
+        let imported_project = named_item(&projects_from_peerody["data"], "promote-src").cloned();
         env.is("the promoted project is listed on panel B", imported_project.is_some(), || {
-            projects_b.problem()
+            projects_from_peer.problem()
         });
         let imported_project = imported_project.unwrap_or(Value::Null);
         let imported_project_id = imported_project["id"].as_str().unwrap_or_default();

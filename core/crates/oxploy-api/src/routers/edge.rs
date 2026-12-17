@@ -717,8 +717,11 @@ fn headers_map(headers: &HeaderMap) -> BTreeMap<String, String> {
 /// request's own URI. Requests that arrive with Traefik's forward-auth
 /// `X-Forwarded-Uri` (or directly) keep that target.
 fn cache_original_uri(headers: &HeaderMap, uri: &axum::http::Uri) -> String {
-    let replaced =
-        headers.get_all("x-replaced-path").iter().filter_map(|value| value.to_str().ok()).last();
+    let replaced = headers
+        .get_all("x-replaced-path")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .next_back();
     if let Some(path) = replaced {
         let path = if path.starts_with('/') { path.to_owned() } else { format!("/{path}") };
         return match uri.query().filter(|query| !query.is_empty()) {

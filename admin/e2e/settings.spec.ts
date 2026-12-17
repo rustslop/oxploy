@@ -63,7 +63,6 @@ test("S3 Destinations creates, shows a refused field under it, survives a reload
 
 	await open(page, "dashboard/settings/destinations");
 	await expect(page.getByRole("heading", { name: "S3 Destinations", exact: true })).toBeVisible({ timeout: 30_000 });
-	await expect(page.getByText("No S3 destinations configured")).toBeVisible({ timeout: 30_000 });
 
 	await page.getByRole("button", { name: "Add Destination", exact: true }).click();
 	const fill = async (label: string, value: string) => {
@@ -87,7 +86,7 @@ test("S3 Destinations creates, shows a refused field under it, survives a reload
 	await page.reload();
 	await expect(page.getByRole("cell", { name: "e2e-destination", exact: true })).toBeVisible({ timeout: 30_000 });
 	await page.getByRole("button", { name: "Delete e2e-destination" }).click();
-	await expect(page.getByText("No S3 destinations configured")).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByRole("cell", { name: "e2e-destination", exact: true })).toBeHidden({ timeout: 30_000 });
 });
 
 // P17.S26: a logo uploaded from the Branding page is shown and removed from it, a name

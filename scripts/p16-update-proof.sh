@@ -43,8 +43,12 @@ COPY core /src/core
 RUN rm -rf /src/core/target && cd /src/core && cargo build -p oxploy-cli
 FROM ghcr.io/hmziqagent/oxploy:v0.1.2
 COPY --from=builder /src/core/target/debug/oxploy /usr/local/bin/oxploy
+COPY p16-admin-dist /usr/local/share/oxploy/admin
 DEOF
+rm -rf "$WT/p16-admin-dist"
+cp -r "$WT/admin/dist" "$WT/p16-admin-dist"
 D build -q -f "$WORK/Dockerfile.branch" -t localhost:20063/oxploy:branch "$WT" > "$WORK/build-branch.log" 2>&1
+rm -rf "$WT/p16-admin-dist"
 check "build branch panel image" "$?" "$(tail -n 3 $WORK/build-branch.log)"
 D rm -f p16-reg >/dev/null 2>&1
 D run -d --name p16-reg -p 20063:5000 registry:2 >/dev/null 2>&1
@@ -155,6 +159,16 @@ print("changelog top:", entries[0] if entries else None)
 sys.exit(0 if ok else 1)
 PY
 check "changelog lists v0.1.4 first" "$?" "$(cat $WORK/changelog.json)"
+echo "== update to the v9.9.9 image from the Updates page in a browser =="
+( cd "$WT/admin" && OXPLOY_UPDATE_URL=http://127.0.0.1:20061 OXPLOY_UPDATE_EMAIL=admin@p16.test OXPLOY_UPDATE_PASSWORD=P16Secret1 OXPLOY_UPDATE_IMAGE=localhost:20063/oxploy:v9.9.9 bunx playwright test --config playwright.update.config.ts )
+check "the Updates page started a real panel update and followed it to done" "$?" "browser update test failed"
+wait_health
+check "panel healthy after the browser-driven update" "$?" "no health after browser update"
+D exec oxploy sh -c "cat /etc/oxploy-sched-proof.txt" 2>/dev/null | grep -q sched-proof-v9.9.9
+check "panel carries the v9.9.9 marker after the browser-driven update" "$?" "marker missing after browser update"
+login "$JAR"
+check "re-login after the browser-driven update" "$?" "login failed after browser update"
+
 echo "== marker project and data-dir file =="
 python3 - "$JAR" <<'PY' > "$WORK/marker.env"
 import json, sys, urllib.request

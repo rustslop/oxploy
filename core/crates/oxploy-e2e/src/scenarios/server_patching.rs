@@ -15,7 +15,7 @@ use crate::Failure;
 use crate::env::Env;
 
 async fn get_json(env: &Env, api: &crate::api::ApiClient, path: &str) -> Result<Value, Failure> {
-    let answer = api.send(reqwest::Method::GET, path, None, Duration::from_secs(300)).await?;
+    let answer = api.send(reqwest::Method::GET, path, None, Duration::from_mins(5)).await?;
     if answer.code() != 200 {
         return Err(env.abort(format!(
             "GET {path} answered {}: {}",
@@ -88,7 +88,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let listed = pending["updates"].as_array().map_or(0, Vec::len);
         env.is(
             "the update list agrees with its total",
-            pending["total_updates"].as_u64().map(|n| n as usize) == Some(listed),
+            pending["total_updates"].as_u64() == u64::try_from(listed).ok(),
             || format!("updates: {pending}"),
         );
 
@@ -117,7 +117,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 reqwest::Method::PUT,
                 &format!("servers/{server_id}/security/updates/automatic"),
                 Some(enable_body),
-                Duration::from_secs(600),
+                Duration::from_mins(10),
             )
             .await?;
         env.is("turning automatic updates on answers 200", enabled.code() == 200, || {
@@ -151,10 +151,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             });
         }
         let mut restore = json!({"enabled": original_enabled});
-        if original_enabled {
-            if let Some(time) = &original_time {
-                restore["time"] = json!(time);
-            }
+        if original_enabled && let Some(time) = &original_time {
+            restore["time"] = json!(time);
         }
         let restored = api
             .send(
@@ -186,12 +184,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             )
             .await?;
         env.eq("a package name with shell syntax is refused 422", &bad_name.code(), &422);
-        let pending_names: Vec<String> = pending["updates"]
-            .as_array()
-            .map(|rows| {
-                rows.iter().filter_map(|row| row["name"].as_str().map(str::to_owned)).collect()
-            })
-            .unwrap_or_default();
+        let pending_names: Vec<String> = pending["updates"].as_array().map_or_default(|rows| {
+            rows.iter().filter_map(|row| row["name"].as_str().map(str::to_owned)).collect()
+        });
         let target = pending_names.first().cloned().unwrap_or_else(|| "curl".to_owned());
         let started = api
             .send(
@@ -219,12 +214,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             );
             let after =
                 get_json(env, &api, &format!("servers/{server_id}/security/updates")).await?;
-            let still_pending: Vec<String> = after["updates"]
-                .as_array()
-                .map(|rows| {
-                    rows.iter().filter_map(|row| row["name"].as_str().map(str::to_owned)).collect()
-                })
-                .unwrap_or_default();
+            let still_pending: Vec<String> = after["updates"].as_array().map_or_default(|rows| {
+                rows.iter().filter_map(|row| row["name"].as_str().map(str::to_owned)).collect()
+            });
             env.is(
                 "the updated package is no longer waiting",
                 !still_pending.contains(&target) || pending_names.is_empty(),
@@ -246,7 +238,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let all_id = all_body["job_id"].as_str().unwrap_or_default().to_owned();
         env.is("the update-all job has an id", !all_id.is_empty(), || all_body.to_string());
         if !all_id.is_empty() {
-            let task = wait_job(&api, &all_id, Duration::from_secs(900)).await?;
+            let task = wait_job(&api, &all_id, Duration::from_mins(15)).await?;
             env.is("the update-all job ends done", task["status"] == "done", || {
                 format!("task: {task}")
             });

@@ -125,6 +125,13 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                               oxploy-panel alias (oxploy-proxy edge_panel)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_EDGE_CACHE_ORIGIN_URL",
+                default: "unset (oxploy-traefik service DNS, then host-mapped proxy)",
+                description: "Proxy base URL the edge cache endpoint fetches uncached assets \
+                              through when the origin service DNS is unreachable, such as an \
+                              e2e panel running on the host (edge router cache)",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_PUBLIC_URL",
                 default: "unset (same-host edge entry used)",
                 description: "Public base URL of the panel (scheme and host); used as the edge \
@@ -203,6 +210,12 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 default: "https://api.cloudflare.com/client/v4",
                 description: "Base URL of the Cloudflare API for DNS records and tunnels, or of \
                               a stand-in in tests (state.rs; managed_dns router)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_SES_API_BASE",
+                default: "unset (AWS regional SES endpoint)",
+                description: "Base URL of the SES v2 API for sending transactional email, or \
+                              of a stand-in in tests (state.rs; app_services router)",
             },
             RuntimeEnvVar {
                 name: "OXPLOY_NPM_UPSTREAM_URL",

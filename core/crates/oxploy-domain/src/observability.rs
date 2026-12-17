@@ -473,7 +473,17 @@ fn attr_i64(attrs: &Attrs, names: &[&str]) -> Option<i64> {
     for name in names {
         if let Some((_, v)) = attrs.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)) {
             let n = match v {
-                Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+                Value::Number(n) => n
+                    .as_i64()
+                    .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))
+                    .or_else(|| {
+                        let f = n.as_f64()?;
+                        if f.is_finite() && f.fract() == 0.0 {
+                            f.to_string().parse::<i64>().ok()
+                        } else {
+                            None
+                        }
+                    }),
                 Value::String(s) => s.parse::<i64>().ok(),
                 _ => None,
             };
@@ -501,8 +511,6 @@ fn attr_f64(attrs: &Attrs, names: &[&str]) -> Option<f64> {
     None
 }
 
-/// Extract GenAI model/token/cost facts from span attributes. Returns
-/// `None` when the span is not a GenAI span.
 /// Convert a JSON object (as stored) into attribute pairs.
 pub fn attrs_from_value(v: &Value) -> Attrs {
     match v {
@@ -511,6 +519,8 @@ pub fn attrs_from_value(v: &Value) -> Attrs {
     }
 }
 
+/// Extract GenAI model/token/cost facts from span attributes. Returns
+/// `None` when the span is not a GenAI span.
 pub fn genai_info(attributes: &Attrs) -> Option<GenAiInfo> {
     if !is_genai_span(attributes) {
         return None;

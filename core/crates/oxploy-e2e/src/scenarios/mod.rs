@@ -1217,9 +1217,9 @@ pub fn all() -> Vec<Scenario> {
             "P21.S01: onboarding, an outbound agent connection carrying operations, loud failure when it drops, rotation ending the old token",
             two_node_agent_transport::run,
         ),
-        Scenario::two_nodes(
+        Scenario::three_nodes(
             "wireguard_mesh",
-            "P21.S02: mesh preflight names what is missing, enable allocates addresses and keys or stops explaining why, disable removes every config",
+            "P21.S02: mesh preflight names what is missing, enable allocates addresses/keys and brings the WireGuard mesh up between node B and node C, logical names resolve across it, disable removes every config",
             wireguard_mesh::run,
         ),
         Scenario::runnable(

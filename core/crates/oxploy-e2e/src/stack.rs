@@ -53,6 +53,8 @@ pub struct Ready {
     pub compose: String,
     /// A database in the project.
     pub database: String,
+    /// The stack's data directory on this machine, where the proxies write their logs.
+    pub data_dir: String,
     /// Where the proxy of the throwaway Docker host answers on this
     /// machine: send a request here with a Host header to reach an
     /// application through the proxy, as the scenarios do. Absent where the

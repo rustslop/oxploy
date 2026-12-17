@@ -5266,6 +5266,8 @@ export interface components {
 			"cache_ttl_secs"?: number | null;
 			/** The fail open. */
 			"fail_open"?: boolean | null;
+			/** Controllable test/ops fault injection (P25.S01, EDG-001): `"load_error"` simulates a rule-service failure; empty clears it. The fault inject. */
+			"fault_inject"?: string | null;
 			/** GeoIP CSV path the country rules read (`""` clears it). The geoip path. */
 			"geoip_path"?: string | null;
 			/** `off`, `log_only` or `block`. The signature mode. */

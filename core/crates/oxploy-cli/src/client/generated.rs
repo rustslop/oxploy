@@ -8038,6 +8038,9 @@ pub mod schemas {
         #[doc = "The fail open."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub fail_open: Option<bool>,
+        #[doc = "Controllable test/ops fault injection (P25.S01, EDG-001): `\"load_error\"` simulates a rule-service failure; empty clears it. The fault inject."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub fault_inject: Option<String>,
         #[doc = "GeoIP CSV path the country rules read (`\"\"` clears it). The geoip path."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub geoip_path: Option<String>,

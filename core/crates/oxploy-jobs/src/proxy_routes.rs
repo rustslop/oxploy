@@ -265,32 +265,6 @@ pub async fn forward_auth_service(
     }))
 }
 
-/// Whether the project's asset cache is on (P25.S04, EDG-009).
-async fn edge_cache_enabled(
-    db: &DatabaseConnection,
-    application_id: &str,
-) -> Result<bool, ProxyError> {
-    let load = |e: sea_orm::DbErr| ProxyError::InvalidConfig(format!("edge configuration: {e}"));
-    let Some(app) = find_application_by_id(db, application_id).await.map_err(load)? else {
-        return Ok(false);
-    };
-    let project_id =
-        oxploy_infra::db::entities::environment::Entity::find_by_id(app.environment_id.clone())
-            .one(db)
-            .await
-            .map_err(load)?
-            .map(|env| env.project_id);
-    let Some(project_id) = project_id else { return Ok(false) };
-    let on = edge_settings::Entity::find()
-        .filter(edge_settings::Column::ProjectId.eq(project_id))
-        .all(db)
-        .await
-        .map_err(load)?
-        .iter()
-        .any(|s| s.cache_enabled);
-    Ok(on)
-}
-
 /// The panel edge endpoint a route asks (P25.S01, O-8).
 ///
 /// When the application's project has edge configuration: an enabled

@@ -133,12 +133,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         // Real TypeScript/JS SDK smoke against the real panel (SVC-006).
-        let base_url = env
-            .api_base()
+        let api_base = env.api_base();
+        let base_url = api_base
             .trim_end_matches('/')
             .strip_suffix("/api/v1")
-            .unwrap_or_else(|| env.api_base().trim_end_matches('/'))
-            .to_string();
+            .unwrap_or_else(|| api_base.trim_end_matches('/'))
+            .to_owned();
         let candidates = [
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../sdk/smoke.mjs"),
             std::path::PathBuf::from("sdk/smoke.mjs"),

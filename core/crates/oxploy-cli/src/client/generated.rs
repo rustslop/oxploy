@@ -40983,7 +40983,6 @@ pub mod operations {
     pub struct GetProjectsByIdSandboxesBySandboxIdFilesParams {
         pub id: String,
         pub sandbox_id: String,
-        pub path: String,
     }
 
     #[doc = "`GET /projects/{id}/sandboxes/{sandbox_id}/files` List files in sandbox."]
@@ -41038,7 +41037,6 @@ pub mod operations {
     pub struct GetProjectsByIdSandboxesBySandboxIdFilesReadParams {
         pub id: String,
         pub sandbox_id: String,
-        pub path: String,
     }
 
     #[doc = "`GET /projects/{id}/sandboxes/{sandbox_id}/files/read` Read file from sandbox."]

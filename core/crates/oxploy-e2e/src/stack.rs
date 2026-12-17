@@ -436,7 +436,7 @@ mod tests {
     /// this line is the one place it is written.
     const LINE: &str = "OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com \
                         password=made-up-for-this-line project=browser application=browser-app \
-                        compose=browser-compose database=browser-db proxy=http://127.0.0.1:8080 s3=http://127.0.0.1:8333 \
+                        compose=browser-compose database=browser-db data_dir=/tmp/oxploy-e2e-data proxy=http://127.0.0.1:8080 s3=http://127.0.0.1:8333 \
                         telegram=http://127.0.0.1:8443 github=http://127.0.0.1:9001 dns=http://127.0.0.1:9002 \
                         oidc=http://172.17.0.1:9003";
 
@@ -473,6 +473,7 @@ mod tests {
         let mut ready = Ready::of(&env);
         // A stand-in environment never starts its Docker host, so it has no
         // published proxy port; the fixture's is the one a real stack carries.
+        ready.data_dir = "/tmp/oxploy-e2e-data".to_owned();
         ready.proxy = Some("http://127.0.0.1:8080".to_owned());
         ready.s3 = Some("http://127.0.0.1:8333".to_owned());
         ready.telegram = Some("http://127.0.0.1:8443".to_owned());

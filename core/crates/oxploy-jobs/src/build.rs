@@ -1773,6 +1773,34 @@ mod tests {
     }
 
     #[test]
+    fn test_command_overrides_map_to_nixpacks_and_railpack_env() {
+        let mut ctx = base_ctx();
+        ctx.install_command = Some("  npm ci  ".to_owned());
+        ctx.build_command = Some("npm run build".to_owned());
+        ctx.start_command = Some("npm start".to_owned());
+        let nixpacks = nixpacks_effective_env(&ctx);
+        assert_eq!(nixpacks.get("NIXPACKS_INSTALL_CMD").map(String::as_str), Some("npm ci"));
+        assert_eq!(nixpacks.get("NIXPACKS_BUILD_CMD").map(String::as_str), Some("npm run build"));
+        assert_eq!(nixpacks.get("NIXPACKS_START_CMD").map(String::as_str), Some("npm start"));
+        let railpack = railpack_effective_env(&ctx);
+        assert_eq!(railpack.get("RAILPACK_INSTALL_CMD").map(String::as_str), Some("npm ci"));
+        assert_eq!(railpack.get("RAILPACK_BUILD_CMD").map(String::as_str), Some("npm run build"));
+        assert_eq!(railpack.get("RAILPACK_START_CMD").map(String::as_str), Some("npm start"));
+
+        ctx.install_command = Some("   ".to_owned());
+        ctx.build_command = None;
+        ctx.start_command = Some(String::new());
+        let nixpacks = nixpacks_effective_env(&ctx);
+        assert!(!nixpacks.contains_key("NIXPACKS_INSTALL_CMD"));
+        assert!(!nixpacks.contains_key("NIXPACKS_BUILD_CMD"));
+        assert!(!nixpacks.contains_key("NIXPACKS_START_CMD"));
+        let railpack = railpack_effective_env(&ctx);
+        assert!(!railpack.contains_key("RAILPACK_INSTALL_CMD"));
+        assert!(!railpack.contains_key("RAILPACK_BUILD_CMD"));
+        assert!(!railpack.contains_key("RAILPACK_START_CMD"));
+    }
+
+    #[test]
     fn test_dockerfile_build_args_minimal() {
         let ctx = base_ctx();
         let args = dockerfile_build_args(&ctx, &HashMap::new(), &[], "/tmp/oxploy-build-x");

@@ -445,7 +445,7 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
         for (i, route) in app_routes.routes.iter().enumerate().filter(|(_, r)| r.edge_cache) {
             let mut cache_router = TraefikRouter::new(
                 format!(
-                    "{} && Method(`GET`,`HEAD`) && PathRegexp(`{ext_re}`) && !HeadersRegexp(`X-Oxploy-Cache-Fetch`, `.+`)",
+                    "{} && Method(`GET`,`HEAD`) && PathRegexp(`{ext_re}`) && !HeaderRegexp(`X-Oxploy-Cache-Fetch`, `.+`)",
                     host_rule_for(&route.host)
                 ),
                 cache_service.clone(),

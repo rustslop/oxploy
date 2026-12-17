@@ -379,7 +379,7 @@ test("the Updates page starts an update and follows it while the panel is replac
 		.poll(() => startedImage, { timeout: 30_000 })
 		.toBe(targetImage);
 	await expect(page.getByText(/Updating to/)).toBeVisible({ timeout: 30_000 });
-	await expect(page).toContainText(targetImage);
+	await expect(page.getByText(targetImage).first()).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByText(/The panel could not be asked:/)).toBeVisible({
 		timeout: 30_000,
 	});

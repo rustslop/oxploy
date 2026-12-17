@@ -1877,13 +1877,45 @@ impl DockerClient {
         argv: &[String],
         binds: Vec<String>,
     ) -> Result<ExecResult, InfraError> {
+        self.run_container_to_exit_inner(image, user, argv, binds, false).await
+    }
+
+    /// Like [`run_container_to_exit`](Self::run_container_to_exit) for a
+    /// helper container that must not outlive a crashed panel: the daemon
+    /// removes it when it exits, so an interrupted scan or screenshot leaves
+    /// no container or writable layer behind.
+    ///
+    /// # Errors
+    ///
+    /// As [`run_container_to_exit`](Self::run_container_to_exit), and when
+    /// the container does not end within the shared timeout.
+    #[instrument(skip(self, argv, binds), fields(image = %image))]
+    pub async fn run_ephemeral_container_to_exit(
+        &self,
+        image: &str,
+        user: Option<&str>,
+        argv: &[String],
+        binds: Vec<String>,
+    ) -> Result<ExecResult, InfraError> {
+        self.run_container_to_exit_inner(image, user, argv, binds, true).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_container_to_exit_inner(
+        &self,
+        image: &str,
+        user: Option<&str>,
+        argv: &[String],
+        binds: Vec<String>,
+        auto_remove: bool,
+    ) -> Result<ExecResult, InfraError> {
         use futures_util::StreamExt;
         let (program, arguments) = argv.split_first().ok_or_else(|| {
             InfraError::OperationFailed("run_container_to_exit needs a program".to_owned())
         })?;
         let host_config = bollard::service::HostConfig {
             binds: (!binds.is_empty()).then_some(binds),
-            auto_remove: Some(false),
+            auto_remove: Some(auto_remove),
             ..Default::default()
         };
         let body = ContainerCreateBody {
@@ -1919,24 +1951,30 @@ impl DockerClient {
             let mut stdout = String::new();
             let mut stderr = String::new();
             let mut stream = attached.output;
-            while let Some(item) = stream.next().await {
-                match item {
-                    Ok(LogOutput::StdErr { message }) if stderr.len() < 65_536 => {
-                        stderr.push_str(&String::from_utf8_lossy(&message));
+            let read = async {
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(LogOutput::StdErr { message }) if stderr.len() < 65_536 => {
+                            stderr.push_str(&String::from_utf8_lossy(&message));
+                        }
+                        Ok(LogOutput::StdOut { message } | LogOutput::Console { message })
+                            if stdout.len() < EXEC_CAPTURE_LIMIT =>
+                        {
+                            stdout.push_str(&String::from_utf8_lossy(&message));
+                        }
+                        _ => {}
                     }
-                    Ok(LogOutput::StdOut { message } | LogOutput::Console { message })
-                        if stdout.len() < EXEC_CAPTURE_LIMIT =>
-                    {
-                        stdout.push_str(&String::from_utf8_lossy(&message));
-                    }
-                    _ => {}
                 }
-            }
-            let exit_code = self.wait_container_exit_code(&container_id).await?;
-            Ok::<_, InfraError>(ExecResult { stdout, stderr, exit_code })
+                (stdout, stderr)
+            };
+            let wait = self.wait_container_exit_code(&container_id);
+            let ((stdout, stderr), exit_code) = tokio::join!(read, wait);
+            Ok::<_, InfraError>(ExecResult { stdout, stderr, exit_code: exit_code? })
         };
         let outcome = tokio::time::timeout(CONTAINER_RUN_TIMEOUT, run).await;
-        let _ = self.remove_container(&container_id, true).await;
+        if !auto_remove {
+            let _ = self.remove_container(&container_id, true).await;
+        }
         outcome.unwrap_or_else(|_| {
             Err(InfraError::OperationFailed(format!(
                 "a one-off container of {image} did not end within {} seconds",

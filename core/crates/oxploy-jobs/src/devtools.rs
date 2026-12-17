@@ -49,7 +49,12 @@ pub fn scanner_argv(image: &str) -> Vec<String> {
 /// The binds one scan runs with.
 #[must_use]
 pub fn scanner_binds() -> Vec<String> {
-    vec!["/var/run/docker.sock:/var/run/docker.sock".to_owned()]
+    vec![
+        "/var/run/docker.sock:/var/run/docker.sock".to_owned(),
+        // Keep Trivy's vulnerability database across scans instead of writing
+        // a fresh ~2 GB copy into every scanner container's writable layer.
+        "oxploy-trivy-cache:/root/.cache/trivy".to_owned(),
+    ]
 }
 
 /// The headless-browser shell line for one screenshot. The browser binary
@@ -171,7 +176,7 @@ async fn scan_image_locked(
     .map_err(|e| format!("the scan row could not be made: {e}"))?;
     let outcome = ctx
         .docker()
-        .run_container_to_exit(SCANNER_IMAGE, None, &scanner_argv(image), scanner_binds())
+        .run_ephemeral_container_to_exit(SCANNER_IMAGE, None, &scanner_argv(image), scanner_binds())
         .await;
     match outcome {
         Ok(result) if result.exit_code == 0 => match summarize_trivy_report(&result.stdout, 500) {
@@ -289,7 +294,7 @@ pub async fn capture_screenshot(
     };
     let outcome = ctx
         .docker()
-        .run_container_to_exit(SCREENSHOT_IMAGE, None, &screenshot_argv(url), Vec::new())
+        .run_ephemeral_container_to_exit(SCREENSHOT_IMAGE, None, &screenshot_argv(url), Vec::new())
         .await;
     let bytes = match outcome {
         Ok(result) if result.exit_code == 0 => match png_bytes(&result.stdout) {

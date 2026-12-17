@@ -544,24 +544,23 @@ pub fn genai_info(attributes: &Attrs) -> Option<GenAiInfo> {
             "ai.usage.completion_tokens",
         ],
     );
-    let total_tokens = attr_i64(attributes, &["gen_ai.usage.total_tokens", "llm.usage.total_tokens"])
-        .or_else(|| match (input_tokens, output_tokens) {
-            (Some(i), Some(o)) => Some(i + o),
-            _ => None,
-        });
+    let total_tokens =
+        attr_i64(attributes, &["gen_ai.usage.total_tokens", "llm.usage.total_tokens"]).or_else(
+            || match (input_tokens, output_tokens) {
+                (Some(i), Some(o)) => Some(i + o),
+                _ => None,
+            },
+        );
     let cost = attr_f64(
         attributes,
-        &[
-            "gen_ai.usage.cost",
-            "gen_ai.usage.total_cost",
-            "llm.usage.total_cost",
-            "ai.usage.cost",
-        ],
+        &["gen_ai.usage.cost", "gen_ai.usage.total_cost", "llm.usage.total_cost", "ai.usage.cost"],
     )
     .or_else(|| {
         // compute from explicit input/output cost parts when present
-        let input_cost = attr_f64(attributes, &["gen_ai.usage.input_cost", "gen_ai.usage.prompt_cost"])?;
-        let output_cost = attr_f64(attributes, &["gen_ai.usage.output_cost", "gen_ai.usage.completion_cost"])?;
+        let input_cost =
+            attr_f64(attributes, &["gen_ai.usage.input_cost", "gen_ai.usage.prompt_cost"])?;
+        let output_cost =
+            attr_f64(attributes, &["gen_ai.usage.output_cost", "gen_ai.usage.completion_cost"])?;
         Some(input_cost + output_cost)
     });
     Some(GenAiInfo { model, input_tokens, output_tokens, total_tokens, cost })

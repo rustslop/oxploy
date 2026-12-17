@@ -508,7 +508,9 @@ pub async fn traces(
             let root = members.iter().min_by_key(|s| s.start_unix_nano);
             let end = members.iter().map(|s| s.end_unix_nano).max().unwrap_or(0);
             let genai = members.iter().find_map(|s| {
-                if !s.is_genai { return None; }
+                if !s.is_genai {
+                    return None;
+                }
                 obs::genai_info(&obs::attrs_from_value(&s.attributes))
             });
             json!({

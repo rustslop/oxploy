@@ -613,10 +613,9 @@ pub async fn application_routes(
     if routes.edge_forward_auth.is_some() {
         for route in &mut routes.routes {
             route.edge_forward_auth = true;
-        }
-    }
-    if edge_cache_enabled(db, application_id).await? {
-        for route in &mut routes.routes {
+            // Route static assets through the panel cache endpoint whenever the
+            // edge hook is active; the endpoint serves from cache only when the
+            // project's cache is enabled and otherwise bypasses to origin.
             route.edge_cache = true;
         }
     }

@@ -353,7 +353,23 @@ pub async fn start_forwarder_on_network(
     alias: &str,
     target: SocketAddr,
 ) -> Result<Throwaway, E2eError> {
-    ensure_image(docker, image).await?;
+    let mut last_error = None;
+    for attempt in 0..5 {
+        match ensure_image(docker, image).await {
+            Ok(()) => break,
+            Err(error) => {
+                last_error = Some(error);
+                if attempt < 4 {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            }
+        }
+    }
+    if let Some(error) = last_error
+        && docker.inspect_image(image).await.is_err()
+    {
+        return Err(error);
+    }
     let name = format!("oxploy-e2e-{run_id}-{role}");
     let config = ContainerCreateBody {
         entrypoint: Some(vec!["socat".to_owned()]),

@@ -53,6 +53,8 @@ pub struct Ready {
     pub compose: String,
     /// A database in the project.
     pub database: String,
+    /// The stack's data directory on this machine, where the proxies write their logs.
+    pub data_dir: String,
     /// Where the proxy of the throwaway Docker host answers on this
     /// machine: send a request here with a Host header to reach an
     /// application through the proxy, as the scenarios do. Absent where the
@@ -93,6 +95,7 @@ impl Ready {
             application: APPLICATION.to_owned(),
             compose: COMPOSE.to_owned(),
             database: DATABASE.to_owned(),
+            data_dir: env.data_dir().display().to_string(),
             proxy: env.traefik().map(|addr| format!("http://{addr}")),
             s3: env.s3().map(|addr| format!("http://{addr}")),
             telegram: env.telegram_stand_in_url(),
@@ -108,14 +111,15 @@ impl Ready {
     #[must_use]
     pub fn line(&self) -> String {
         let line = format!(
-            "OXPLOY_E2E: stack ready url={} email={} password={} project={} application={} compose={} database={}",
+            "OXPLOY_E2E: stack ready url={} email={} password={} project={} application={} compose={} database={} data_dir={}",
             self.url,
             self.email,
             self.password,
             self.project,
             self.application,
             self.compose,
-            self.database
+            self.database,
+            self.data_dir
         );
         let line = match &self.proxy {
             Some(proxy) => format!("{line} proxy={proxy}"),
@@ -204,6 +208,10 @@ async fn bring_up(env: &mut Env) -> Result<(), Failure> {
     // cloudflared_lifecycle scenario uses.
     let node_b = env.node(crate::nodes::Node::B)?.clone();
     crate::scenarios::steps::ensure_cloudflared_fake(&node_b).await?;
+    if let Some(remote) = env.remote_container() {
+        let drain_dir = env.data_dir().join("log-drain").to_string_lossy().into_owned();
+        env.host_exec(&remote, &[], &["mkdir", "-p", &drain_dir]).await?;
+    }
     seed(env).await?;
     serves_the_spa(env).await
 }
@@ -428,7 +436,7 @@ mod tests {
     /// this line is the one place it is written.
     const LINE: &str = "OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com \
                         password=made-up-for-this-line project=browser application=browser-app \
-                        compose=browser-compose database=browser-db proxy=http://127.0.0.1:8080 s3=http://127.0.0.1:8333 \
+                        compose=browser-compose database=browser-db data_dir=/tmp/oxploy-e2e-data proxy=http://127.0.0.1:8080 s3=http://127.0.0.1:8333 \
                         telegram=http://127.0.0.1:8443 github=http://127.0.0.1:9001 dns=http://127.0.0.1:9002 \
                         oidc=http://172.17.0.1:9003";
 
@@ -465,6 +473,7 @@ mod tests {
         let mut ready = Ready::of(&env);
         // A stand-in environment never starts its Docker host, so it has no
         // published proxy port; the fixture's is the one a real stack carries.
+        ready.data_dir = "/tmp/oxploy-e2e-data".to_owned();
         ready.proxy = Some("http://127.0.0.1:8080".to_owned());
         ready.s3 = Some("http://127.0.0.1:8333".to_owned());
         ready.telegram = Some("http://127.0.0.1:8443".to_owned());

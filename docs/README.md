@@ -25,12 +25,12 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 604 | 571 | 26 | 7 | 95% |
+| **All reference features** | 604 | 572 | 25 | 7 | 95% |
 | Dokploy | 314 | 301 | 10 | 3 | 96% |
 | Coolify | 344 | 329 | 9 | 6 | 96% |
 | Komodo | 84 | 83 | 1 | 0 | 99% |
 | Pier | 108 | 98 | 8 | 2 | 91% |
-| Temps | 129 | 118 | 11 | 0 | 91% |
+| Temps | 129 | 119 | 10 | 0 | 92% |
 | Ployer | 38 | 38 | 0 | 0 | 100% |
 | Oxploy engineering (O) | 317 | 307 | 7 | 3 | 97% |
 
@@ -66,7 +66,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P23 | [Application observability](plans/23-app-observability.md) | 7 | 16 | 16 | 0 | 0 | 100% | 0 | P18 |
 | P24 | [Application services](plans/24-app-services.md) | 3 | 6 | 6 | 0 | 0 | 100% | 0 | P18, P23 |
 | P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 8 | 1 | 0 | 89% | 8 | P18 |
-| P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 6 | 3 | 0 | 67% | 30 | P18, P23 |
+| P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 7 | 2 | 0 | 78% | 30 | P18, P23 |
 
 Reference units mapped: **2017 of 2017** (708 Dokploy procedures; 311 Coolify route groups, actions, jobs and models; 341 Komodo API requests; 296 Pier routes and modules; 302 Temps crates and route groups; 59 Ployer routes and services). 67 are marked N/A with a written reason.
 

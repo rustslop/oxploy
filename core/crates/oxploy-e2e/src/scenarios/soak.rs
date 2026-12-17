@@ -399,20 +399,64 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                             failures.push(format!("{label}: killing Postgres: {error}"));
                             healthy = false;
                         }
-                        let mut restarted = false;
-                        for _ in 0..10 {
-                            if docker
-                                .start_container(
+                        // Docker can report the kill done before the container
+                        // leaves the running state. Wait for it to be stopped,
+                        // then start it and confirm it is actually running: a
+                        // start that races the kill would be accepted while the
+                        // container stays exited afterwards.
+                        let mut stopped = false;
+                        for _ in 0..20 {
+                            match docker
+                                .inspect_container(
                                     &container,
-                                    None::<bollard::query_parameters::StartContainerOptions>,
+                                    None::<bollard::query_parameters::InspectContainerOptions>,
                                 )
                                 .await
-                                .is_ok()
                             {
-                                restarted = true;
-                                break;
+                                Ok(state) => {
+                                    if state.state.and_then(|s| s.running) == Some(false) {
+                                        stopped = true;
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
                             }
-                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                        if !stopped {
+                            failures.push(format!("{label}: Postgres did not stop"));
+                            healthy = false;
+                        }
+                        let mut restarted = false;
+                        if stopped {
+                            for _ in 0..10 {
+                                if docker
+                                    .start_container(
+                                        &container,
+                                        None::<bollard::query_parameters::StartContainerOptions>,
+                                    )
+                                    .await
+                                    .is_ok()
+                                {
+                                    let running = docker
+                                        .inspect_container(
+                                            &container,
+                                            None::<
+                                                bollard::query_parameters::InspectContainerOptions,
+                                            >,
+                                        )
+                                        .await
+                                        .ok()
+                                        .and_then(|state| state.state)
+                                        .and_then(|state| state.running)
+                                        == Some(true);
+                                    if running {
+                                        restarted = true;
+                                        break;
+                                    }
+                                }
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                            }
                         }
                         if !restarted {
                             failures.push(format!("{label}: Postgres did not start again"));

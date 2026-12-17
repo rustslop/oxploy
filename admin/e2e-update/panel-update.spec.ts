@@ -13,7 +13,7 @@ test("the Updates page updates the panel and follows it to done", async ({ page 
 	expect(password, "the admin password is given").toBeTruthy();
 	expect(image, "the target image is given").toBeTruthy();
 
-	await page.goto(base!);
+	await page.goto(base! + "/#/");
 	await page.getByLabel("Email").fill(email!);
 	await page.getByLabel("Password").fill(password!);
 	await page.getByRole("button", { name: "Login", exact: true }).click();

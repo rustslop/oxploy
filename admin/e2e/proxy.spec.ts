@@ -153,6 +153,77 @@ test("a snapshot of acme.json is made and restored from the page", async ({ page
 // proxy is switched away and back, and the page shows the new proxy after each
 // switch. The switch goes through None - no proxy container to pull or start on
 // the way out - and back to Traefik, whose image the stack already holds.
+// P17.S06/S09 (UI-012): on the remote node the Proxy page holds a Cloudflare
+// Tunnel: enable it by token, replace the connector, and disable it.
+test("the Cloudflare Tunnel of the remote server is enabled, updated and disabled from the page", async ({
+	page,
+}) => {
+	test.setTimeout(180_000);
+	const servers = await page.request.get(`${stack.url}/api/v1/servers`);
+	const listed = (await servers.json()) as
+		| { id: string; name: string }[]
+		| { data?: { id: string; name: string }[] };
+	const rows = Array.isArray(listed) ? listed : (listed.data ?? []);
+	const remote = rows.find((row) => row.name === "remote");
+	expect(remote, "the stack has its remote server").toBeTruthy();
+	const tunnelOf = async () => {
+		const answer = await page.request.get(
+			`${stack.url}/api/v1/servers/${remote!.id}/cloudflare-tunnel`,
+		);
+		return (await answer.json()) as {
+			enabled?: boolean;
+			container?: { name?: string; status?: string } | null;
+		};
+	};
+
+	await open(page, "dashboard/settings/proxy");
+	await page.locator("#proxy-server").selectOption(remote!.id);
+	const section = page.locator("section[aria-labelledby='cloudflare-tunnel']");
+	await expect(section.getByRole("heading", { name: "Cloudflare Tunnel", exact: true })).toBeVisible();
+	await expect(section.getByText("Not enabled")).toBeVisible({ timeout: 30_000 });
+	await section.getByLabel("Token", { exact: true }).fill("browser-tunnel-token-1");
+	await section.getByRole("button", { name: "Enable", exact: true }).click();
+	await expect
+		.poll(
+			async () => {
+				const tunnel = await tunnelOf();
+				return tunnel.enabled === true && tunnel.container?.status === "running";
+			},
+			{ timeout: 60_000 },
+		)
+		.toBe(true);
+	await expect(section.getByText("Enabled", { exact: true })).toBeVisible({ timeout: 30_000 });
+	await expect(section).toContainText("oxploy-cloudflared");
+
+	await section.getByRole("button", { name: "Pull the image and replace the connector" }).click();
+	await expect
+		.poll(
+			async () => {
+				const tunnel = await tunnelOf();
+				return tunnel.enabled === true && tunnel.container?.status === "running";
+			},
+			{ timeout: 60_000 },
+		)
+		.toBe(true);
+
+	await section.getByRole("button", { name: "Disable the tunnel" }).click();
+	await page.getByRole("dialog").getByRole("button", { name: "Disable", exact: true }).click();
+	await expect
+		.poll(
+			async () => {
+				const tunnel = await tunnelOf();
+				return tunnel.enabled === false && !tunnel.container;
+			},
+			{ timeout: 60_000 },
+		)
+		.toBe(true);
+	await expect(section.getByText("Not enabled")).toBeVisible({ timeout: 30_000 });
+	const status = await page.request.get(
+		`${stack.url}/api/v1/servers/${remote!.id}/cloudflare-tunnel`,
+	);
+	expect(await status.text()).not.toContain("browser-tunnel-token-1");
+});
+
 test("one more certificates request after the proxy is switched away and back", async ({
 	page,
 }) => {

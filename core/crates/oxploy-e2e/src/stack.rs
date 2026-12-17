@@ -197,8 +197,13 @@ pub async fn hold(options: &Options, out: &Out) -> i32 {
 }
 
 async fn bring_up(env: &mut Env) -> Result<(), Failure> {
-    env.up(Topology::OneNode).await?;
+    env.up(Topology::TwoNodes).await?;
     env.start_panel_forwarder().await?;
+    // The remote node B is there for the tunnel, drain and remote-agent
+    // controls; the connector a tunnel test starts is the fake image the
+    // cloudflared_lifecycle scenario uses.
+    let node_b = env.node(crate::nodes::Node::B)?.clone();
+    crate::scenarios::steps::ensure_cloudflared_fake(&node_b).await?;
     seed(env).await?;
     serves_the_spa(env).await
 }

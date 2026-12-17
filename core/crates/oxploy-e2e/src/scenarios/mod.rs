@@ -1247,9 +1247,9 @@ pub fn all() -> Vec<Scenario> {
             "P21.S06: a cached static asset is served while the origin is down",
             edge_cache::run,
         ),
-        Scenario::two_nodes(
+        Scenario::three_nodes(
             "postgres_failover",
-            "P21.S07: a two-node Postgres cluster registers Experimental, reports live members, refuses a bad failover target unchanged",
+            "P21.S07: Postgres streams across B and C; killing B mid-write promotes C, loses the rows the test observed, and rejoins B read-only as a replica",
             postgres_failover::run,
         ),
         Scenario::runnable(

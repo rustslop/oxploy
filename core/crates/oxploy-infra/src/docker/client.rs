@@ -1886,12 +1886,30 @@ impl DockerClient {
         argv: &[String],
         binds: Vec<String>,
     ) -> Result<ExecResult, InfraError> {
+        self.run_container_to_exit_with(image, user, argv, binds, None, HashMap::new()).await
+    }
+
+    /// Like [`Self::run_container_to_exit`], with a network mode (such as
+    /// `host`, for reaching the WireGuard mesh directly) and environment
+    /// variables passed in the container's environment rather than its
+    /// command line.
+    #[instrument(skip_all)]
+    pub async fn run_container_to_exit_with(
+        &self,
+        image: &str,
+        user: Option<&str>,
+        argv: &[String],
+        binds: Vec<String>,
+        network: Option<&str>,
+        env: HashMap<String, String>,
+    ) -> Result<ExecResult, InfraError> {
         use futures_util::StreamExt;
         let (program, arguments) = argv.split_first().ok_or_else(|| {
-            InfraError::OperationFailed("run_container_to_exit needs a program".to_owned())
+            InfraError::OperationFailed("run_container_to_exit_with needs a program".to_owned())
         })?;
         let host_config = bollard::service::HostConfig {
             binds: (!binds.is_empty()).then_some(binds),
+            network_mode: network.map(str::to_owned),
             auto_remove: Some(false),
             ..Default::default()
         };
@@ -1900,6 +1918,8 @@ impl DockerClient {
             entrypoint: Some(vec![program.clone()]),
             cmd: Some(arguments.to_vec()),
             user: user.map(str::to_owned),
+            env: (!env.is_empty())
+                .then(|| env.into_iter().map(|(key, value)| format!("{key}={value}")).collect()),
             attach_stdout: Some(true),
             attach_stderr: Some(true),
             tty: Some(false),

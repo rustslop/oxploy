@@ -119,14 +119,14 @@ pub fn sshd_image(dind: &str) -> String {
         Some((_, after)) => after.strip_prefix("sha256:").unwrap_or(after),
         None => "latest",
     };
-    // The -fwd10 suffix: node B's sshd must allow the streamlocal forwarding
+    // The -fwd11 suffix: node B's sshd must allow the streamlocal forwarding
     // Oxploy's Docker tunnel uses, which stock sshd_config denies
     // ("Received request to connect to path /var/run/docker.sock, but the
     // request was denied"; appending at the end is not enough because
     // Alpine's config sets AllowTcpForwarding no first and sshd uses the
     // first value), and it carries nftables for network policies, bash and
     // wireguard-tools for the mesh, iputils so the mesh scenario can probe the dataplane, and coreutils/iproute2 for wg-quick, so an image built without them is not reused.
-    format!("oxploy-e2e/dind-sshd:{tag}-fwd10")
+    format!("oxploy-e2e/dind-sshd:{tag}-fwd11")
 }
 
 /// A Docker build context with one file in it, the `Dockerfile` of
@@ -140,7 +140,7 @@ pub fn build_context(dind: &str) -> Result<Vec<u8>, std::io::Error> {
     // through an SSH streamlocal channel to /var/run/docker.sock (P04.S07,
     // via ServerContext's tunnel); stock sshd denies it.
     let dockerfile = format!(
-        "FROM {dind}\nRUN apk add --no-cache openssh-server nftables bash wireguard-tools iputils coreutils iproute2 strace && for app in readlink stat basename dirname sed awk grep cat cut tr head tail; do rm -rf /usr/bin/$app /bin/$app && cp /bin/busybox /usr/bin/$app && chmod 755 /usr/bin/$app && ln -s /usr/bin/$app /bin/$app; done && chmod 755 /sbin/ip /usr/bin/wg /usr/bin/wg-quick /usr/sbin/sshd && {{ printf 'AllowStreamLocalForwarding yes\\nAllowTcpForwarding yes\\n'; cat /etc/ssh/sshd_config; }} > /tmp/sshd_config.new && mv /tmp/sshd_config.new /etc/ssh/sshd_config\n"
+        "FROM {dind}\nRUN apk add --no-cache openssh-server nftables bash wireguard-tools iputils coreutils iproute2 strace && for app in readlink stat basename dirname sed awk grep cat cut tr head tail; do rm -rf /usr/bin/$app /bin/$app && cp /bin/busybox /usr/bin/$app && chmod 755 /usr/bin/$app && ln -s /usr/bin/$app /bin/$app; done && cp /sbin/ip /usr/bin/ip && chmod 755 /sbin/ip /usr/bin/ip /usr/bin/wg /usr/bin/wg-quick /usr/sbin/sshd && {{ printf 'AllowStreamLocalForwarding yes\\nAllowTcpForwarding yes\\n'; cat /etc/ssh/sshd_config; }} > /tmp/sshd_config.new && mv /tmp/sshd_config.new /etc/ssh/sshd_config\n"
     );
     let mut archive = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();
@@ -378,20 +378,20 @@ mod tests {
 
     #[test]
     fn the_sshd_image_is_the_docker_in_docker_image_under_a_name_of_its_own() {
-        assert_eq!(sshd_image("docker:29-dind"), "oxploy-e2e/dind-sshd:29-dind-fwd10");
+        assert_eq!(sshd_image("docker:29-dind"), "oxploy-e2e/dind-sshd:29-dind-fwd11");
         assert_eq!(
             sshd_image("registry.example:5000/docker:28-dind"),
-            "oxploy-e2e/dind-sshd:28-dind-fwd10"
+            "oxploy-e2e/dind-sshd:28-dind-fwd11"
         );
         // Pinned by digest: the digest names the image then.
         assert_eq!(
             sshd_image("docker:29-dind@sha256:0123abcd"),
-            "oxploy-e2e/dind-sshd:0123abcd-fwd10"
+            "oxploy-e2e/dind-sshd:0123abcd-fwd11"
         );
-        assert_eq!(sshd_image("registry.example:5000/docker"), "oxploy-e2e/dind-sshd:latest-fwd10");
+        assert_eq!(sshd_image("registry.example:5000/docker"), "oxploy-e2e/dind-sshd:latest-fwd11");
         assert_eq!(
             sshd_image("docker"),
-            "oxploy-e2e/dind-sshd:latest-fwd10",
+            "oxploy-e2e/dind-sshd:latest-fwd11",
             "no tag means latest"
         );
     }

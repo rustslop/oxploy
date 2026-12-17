@@ -208,7 +208,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let after = ssh_probe(
             &probe_key,
             server.address,
-            "ls -l /etc/wireguard 2>&1; echo ===CAPS; grep -E 'NoNewPrivs|Seccomp|CapEff' /proc/self/status; ls -l /sbin/ip /lib/ld-musl-x86_64.so.1 2>&1; getcap /sbin/ip 2>&1 || true; getfattr -d -m - /sbin/ip 2>&1 || true; echo ===ENV; env | sort; echo ===TESTS; /sbin/ip link show dev oxploy 2>&1; echo c1=$?; bash -c '/sbin/ip link show dev oxploy' 2>&1; echo c2=$?; bash -c 'export LC_ALL=C; /sbin/ip link show dev oxploy' 2>&1; echo c3=$?; bash -c 'export PATH=/usr/bin:$PATH; /sbin/ip link show dev oxploy' 2>&1; echo c4=$?; bash -c 'export LC_ALL=C; export PATH=/usr/bin:$PATH; /sbin/ip link show dev oxploy' 2>&1; echo c5=$?; bash -c 'export LC_ALL=C; export PATH=/usr/bin:$PATH; ip link show dev oxploy' 2>&1; echo c6=$?; bash -c 'export LC_ALL=C; export PATH=/usr/bin:$PATH; ip -V' 2>&1; echo c7=$?; echo ===MINI; bash -c 'set -e -o pipefail; shopt -s extglob; export LC_ALL=C; SELF=\"$(readlink -f /usr/bin/wg-quick)\"; export PATH=\"${SELF%/*}:$PATH\"; echo SELF=$SELF; echo PATH=$PATH; ip -V; echo mini_rc=$?' 2>&1; echo ===WGENV; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /usr/bin/wg-quick up oxploy 2>&1 | tail -6; echo wg_envi=$?",
+            "ls -l /etc/wireguard 2>&1; /usr/bin/ip -V; echo usrip_rc=$?",
         );
         env.pass(&format!("node B ssh probe after enable: {after}"));
         env.is(

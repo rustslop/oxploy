@@ -709,11 +709,13 @@ fn headers_map(headers: &HeaderMap) -> BTreeMap<String, String> {
     map
 }
 
-/// The original request target for a cached asset. The Traefik cache router
-/// rewrites the path to the panel endpoint with `replacePath`, which appends
-/// the path it replaced as the last `X-Replaced-Path` value; the query string
-/// survives the rewrite in the request's own URI. Requests that arrive with
-/// Traefik's forward-auth `X-Forwarded-Uri` (or directly) keep that target.
+/// The original request target for a cached asset.
+///
+/// The Traefik cache router rewrites the path to the panel endpoint with
+/// `replacePath`, which appends the path it replaced as the last
+/// `X-Replaced-Path` value; the query string survives the rewrite in the
+/// request's own URI. Requests that arrive with Traefik's forward-auth
+/// `X-Forwarded-Uri` (or directly) keep that target.
 fn cache_original_uri(headers: &HeaderMap, uri: &axum::http::Uri) -> String {
     let replaced =
         headers.get_all("x-replaced-path").iter().filter_map(|value| value.to_str().ok()).last();

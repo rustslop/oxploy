@@ -118,42 +118,39 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        match first {
-            Some((body, cache)) => {
-                env.pass("a static asset carries the cache version to the app");
-                let traefik_logs = if cache == "MISS" {
-                    String::new()
-                } else {
-                    env.container_logs("traefik", 120).await.unwrap_or_default()
-                };
-                env.is("the first static asset is a cache miss", cache == "MISS", || {
-                    format!("cache header was {cache:?}; traefik log: {traefik_logs}")
-                });
-                let second =
-                    edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
-                        .await?;
-                env.eq("the second static asset answers 200", &second.status, &200);
-                env.eq(
-                    "the second static asset is served from the cache",
-                    &second.cache,
-                    &"HIT".to_owned(),
-                );
-                env.eq("the cached answer is the stored body", &second.body, &body);
-            }
-            None => {
-                env.is("a static asset carries the cache version to the app", false, || {
-                    format!("want the whoami echo to show X-Oxploy-Cache-Version; last: {last}")
-                });
-                env.is("the first static asset is a cache miss", false, || {
-                    "no proxy answer carried the cache version".to_owned()
-                });
-                env.is("the second static asset is served from the cache", false, || {
-                    "no proxy answer carried the cache version".to_owned()
-                });
-                env.is("the cached answer is the stored body", false, || {
-                    "no proxy answer carried the cache version".to_owned()
-                });
-            }
+        if let Some((body, cache)) = first {
+            env.pass("a static asset carries the cache version to the app");
+            let traefik_logs = if cache == "MISS" {
+                String::new()
+            } else {
+                env.container_logs("traefik", 120).await.unwrap_or_default()
+            };
+            env.is("the first static asset is a cache miss", cache == "MISS", || {
+                format!("cache header was {cache:?}; traefik log: {traefik_logs}")
+            });
+            let second =
+                edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
+                    .await?;
+            env.eq("the second static asset answers 200", &second.status, &200);
+            env.eq(
+                "the second static asset is served from the cache",
+                &second.cache,
+                &"HIT".to_owned(),
+            );
+            env.eq("the cached answer is the stored body", &second.body, &body);
+        } else {
+            env.is("a static asset carries the cache version to the app", false, || {
+                format!("want the whoami echo to show X-Oxploy-Cache-Version; last: {last}")
+            });
+            env.is("the first static asset is a cache miss", false, || {
+                "no proxy answer carried the cache version".to_owned()
+            });
+            env.is("the second static asset is served from the cache", false, || {
+                "no proxy answer carried the cache version".to_owned()
+            });
+            env.is("the cached answer is the stored body", false, || {
+                "no proxy answer carried the cache version".to_owned()
+            });
         }
         let purge =
             api.post(&format!("projects/{}/edge-cache/purge", project.id), json!({})).await?;

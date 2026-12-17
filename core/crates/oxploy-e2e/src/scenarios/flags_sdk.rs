@@ -143,12 +143,20 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .into_iter()
             .find(|p| p.exists())
             .unwrap_or_else(|| std::path::PathBuf::from("sdk/smoke.mjs"));
-        let output = std::process::Command::new("node")
+        let mut output = std::process::Command::new("node")
             .arg(&smoke)
             .env("OXPLOY_BASE_URL", &base_url)
             .env("OXPLOY_PROJECT_ID", &proj)
             .env("OXPLOY_TOKEN", &token)
             .output();
+        if output.is_err() {
+            output = std::process::Command::new("bun")
+                .arg(&smoke)
+                .env("OXPLOY_BASE_URL", &base_url)
+                .env("OXPLOY_PROJECT_ID", &proj)
+                .env("OXPLOY_TOKEN", &token)
+                .output();
+        }
         match output {
             Ok(out) => {
                 let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -161,7 +169,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 });
             }
             Err(e) => {
-                env.is("SDK smoke node available", false, || format!("node not runnable: {e}"));
+                env.is("SDK smoke (node/bun) available", false, || {
+                    format!("neither node nor bun runnable: {e}")
+                });
             }
         }
 

@@ -1280,14 +1280,10 @@ pub async fn sdk_kv_get(
     if let Some(redis) = maybe_kv_redis(&state, &row).await? {
         let rkey = redis.key(&project_id, &key);
         let out = redis.client.run_text(&["GET".to_owned(), rkey.clone()]).await?;
-        let val = out.trim_end_matches('\n').to_string();
-        if val == "(nil)" || val.is_empty() && out.is_empty() {
+        if redis_is_nil(&out) {
             return Err(ApiError::NotFound("key not found".to_owned()));
         }
-        // redis-cli --raw prints value; "(nil)" for missing
-        if out.trim() == "(nil)" {
-            return Err(ApiError::NotFound("key not found".to_owned()));
-        }
+        let val = redis_value(&out);
         let ttl_out = redis.client.run_text(&["PTTL".to_owned(), rkey]).await?;
         let pttl = ttl_out.trim().parse::<i64>().unwrap_or(-1);
         let expires_at =

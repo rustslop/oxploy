@@ -2290,6 +2290,13 @@ impl Env {
                     self.api_port
                 ),
             ),
+            // The panel runs on the host in e2e, so it cannot resolve swarm
+            // service DNS names. The cache origin fetch falls back to the
+            // host-mapped traefik port (same address the e2e client uses).
+            (
+                "OXPLOY_EDGE_CACHE_ORIGIN_URL".to_owned(),
+                format!("http://127.0.0.1:{}", self.traefik.map(|a| a.port()).unwrap_or(80)),
+            ),
         ];
         if let Ok(v) = std::env::var("OXPLOY_FIRECRACKER_BIN") {
             env.push(("OXPLOY_FIRECRACKER_BIN".to_owned(), v));

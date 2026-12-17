@@ -461,6 +461,9 @@ pub struct ProxyRoute {
     /// edge endpoint (rules, signatures, attack mode, access gate)
     /// about every request to this route.
     pub edge_forward_auth: bool,
+    /// Serve static assets through the panel cache (P25.S04, EDG-009)
+    /// so a cached hit is answered without reaching the origin.
+    pub edge_cache: bool,
     /// Whether the domain is the primary one of its application, to which
     /// every other domain of it sends its requests (DOM-018).
     pub primary: bool,

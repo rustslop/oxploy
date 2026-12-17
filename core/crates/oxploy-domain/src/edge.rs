@@ -1699,6 +1699,9 @@ mod tests {
         samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let p99 = samples[samples.len() * 99 / 100];
         let p50 = samples[samples.len() / 2];
+        eprintln!(
+            "edge evaluator over 100 rules (2000 samples): p50={p50:.3}ms p99={p99:.3}ms (budget < 10ms)"
+        );
         assert!(
             p99 < 10.0,
             "edge evaluator over 100 rules: p50={p50:.3}ms p99={p99:.3}ms, over the 10ms budget"

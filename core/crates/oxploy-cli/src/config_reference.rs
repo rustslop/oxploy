@@ -400,6 +400,13 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 default: "127.0.0.1",
                 description: "SMTP host the transactional_email E2E scenario uses for the in-process sink (P24.S01)",
             },
+            RuntimeEnvVar {
+                name: "HOME",
+                default: "/home/axent when unset",
+                description: "Home directory of the user the runner runs as; the real-host \
+                              scenarios (real_host.rs, server_security_tools.rs) append their \
+                              temporary key to `$HOME/.ssh/authorized_keys`",
+            },
         ],
     ),
     (

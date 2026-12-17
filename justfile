@@ -130,6 +130,12 @@ e2e *scenarios:
     if [ "$build_cli" = 1 ]; then
         OXPLOY_BIN="$target/debug/oxploy"
     fi
+    probe="$target/debug/oxploy-otel-probe"
+    case " {{scenarios}} " in
+        *" otel_ingest "*|"  ")
+            (cd core && {{cargo}} build --manifest-path crates/oxploy-otel-probe/Cargo.toml --target-dir "$target")
+            ;;
+    esac
     if [ -n "${OXPLOY_E2E_SSH:-}" ]; then
         # The runner's own settings travel with it, so a run over there is configured like one here.
         settings=" "
@@ -144,6 +150,7 @@ e2e *scenarios:
         agent_bin="$(dirname "$OXPLOY_BIN")/oxploy-agent"
         bins=("$OXPLOY_BIN" "$runner")
         if [ -f "$agent_bin" ]; then bins+=("$agent_bin"); fi
+        if [ -f "$probe" ]; then bins+=("$probe"); fi
         for bin in "${bins[@]}"; do
             dir="$(dirname "$bin")"
             $OXPLOY_E2E_SSH "mkdir -p '$dir' && cat > '$bin.new' && chmod +x '$bin.new' && mv -f '$bin.new' '$bin'" < "$bin"

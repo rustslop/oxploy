@@ -150,22 +150,6 @@ def measure_deploys(count, timeout_s):
             time.sleep(2)
     wall_ms = round((time.monotonic() - started) * 1000, 1)
     succeeded = sum(1 for status in done.values() if status == "done")
-    print(f"deploy20 debug: wall={wall_ms}ms accepted={len(accepted)} done={len(done)}/{len(chosen)}", flush=True)
-    status, body, _ = request(f"deployments/application/{chosen[0]}")
-    if status == 200:
-        rows = as_list(body)
-        if rows:
-            row = max(rows, key=lambda item: str(item.get("created_at", "")))
-            print("first app deployment row: " + json.dumps(row), flush=True)
-    if FIRST_DEPLOYMENT_ID:
-        status, body, _ = request(f"deployments/{FIRST_DEPLOYMENT_ID}/logs")
-        if status == 200:
-            try:
-                logs = json.loads(body).get("logs", "")
-            except ValueError:
-                logs = body
-            tail = "\n".join(str(logs).splitlines()[-40:])
-            print(f"first deployment log tail:\n{tail}", flush=True)
     return {
         "deploy20_requested": count,
         "deploy20_accepted": len(accepted),
@@ -434,13 +418,6 @@ def main():
         if deploy_count > 0:
             timeout_s = int(os.environ.get("OXPLOY_BENCH_DEPLOY_TIMEOUT_S", "900"))
             extra.update(measure_deploys(deploy_count, timeout_s))
-            try:
-                status, body, _ = request(f"applications/{APP_IDS[0]}/scans")
-                print(f"first app scans: {status} {body[:1000]}", flush=True)
-                tail = "".join(open(log_path, errors="replace").readlines()[-60:])
-                print("panel log tail:\n" + tail, flush=True)
-            except OSError:
-                pass
         else:
             not_measured.append(
                 f"{deploy_count or 20} concurrent deploys (set OXPLOY_BENCH_DEPLOYS; needs a Docker daemon)")

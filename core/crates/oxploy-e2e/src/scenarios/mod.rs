@@ -188,6 +188,7 @@ pub mod build_resource;
 pub mod db_browser_nosql;
 pub mod db_browser_sql;
 pub mod devtools_groups_credentials;
+pub mod devtools_importers;
 pub mod image_auto_update;
 pub mod image_scan;
 pub mod npm_registry;
@@ -1252,6 +1253,11 @@ pub fn all() -> Vec<Scenario> {
             "P22: group shared variables reach each member on its next deploy; credential detection is live, redacted, and verify does not dial DB URLs",
             devtools_groups_credentials::run,
         ),
+        Scenario::runnable(
+            "devtools_importers",
+            "P22 importer fixtures: CapRover, Kamal, Portainer, Kubernetes and plain Docker each preview and import, listing unsupported settings",
+            devtools_importers::run,
+        ),
     ]
 }
 
@@ -1510,6 +1516,7 @@ mod tests {
         expected.push("edge_cache");
         expected.push("postgres_failover");
         expected.push("devtools_groups_credentials");
+        expected.push("devtools_importers");
         assert_eq!(names, expected);
         for scenario in &all {
             assert!(

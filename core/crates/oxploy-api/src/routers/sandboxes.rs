@@ -179,11 +179,11 @@ async fn apply_egress_rules(
     let mut container_ip: Option<String> = None;
     if let Some(net) = inspect.network_settings.and_then(|n| n.networks) {
         for (_name, cfg) in net {
-            if let Some(ip) = cfg.ip_address {
-                if !ip.is_empty() {
-                    container_ip = Some(ip);
-                    break;
-                }
+            if let Some(ip) = cfg.ip_address
+                && !ip.is_empty()
+            {
+                container_ip = Some(ip);
+                break;
             }
         }
     }
@@ -393,21 +393,21 @@ async fn provision_docker_sandbox(
         .map_err(|e| ApiError::Internal(format!("start sandbox container: {e}")))?;
 
     // Enforce egress allowlist (default-deny). Fail closed on error.
-    if !allow.is_empty() {
-        if let Err(e) = apply_egress_rules(&docker, &name, &allow, &model.id).await {
-            let _ = docker
-                .remove_container(
-                    &name,
-                    Some(
-                        bollard::query_parameters::RemoveContainerOptionsBuilder::default()
-                            .force(true)
-                            .build(),
-                    ),
-                )
-                .await;
-            remove_egress_rules(&model.id);
-            return Err(e);
-        }
+    if !allow.is_empty()
+        && let Err(e) = apply_egress_rules(&docker, &name, &allow, &model.id).await
+    {
+        let _ = docker
+            .remove_container(
+                &name,
+                Some(
+                    bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                        .force(true)
+                        .build(),
+                ),
+            )
+            .await;
+        remove_egress_rules(&model.id);
+        return Err(e);
     }
 
     // Record the hard deadline in DB (already set) and keep status running.
@@ -468,12 +468,11 @@ fn remaining_timeout(
             return Err(ApiError::Conflict("Sandbox expired".into()));
         }
         let rem = exp - now;
-        let secs = rem.whole_seconds().max(1) as u64;
-        return Ok(std::time::Duration::from_secs(
-            secs.min(u64::from(sbx.timeout_seconds.max(1) as u32)),
-        ));
+        let secs = u64::try_from(rem.whole_seconds().max(1)).unwrap_or(1);
+        let timeout_secs = u64::try_from(sbx.timeout_seconds.max(1)).unwrap_or(1);
+        return Ok(std::time::Duration::from_secs(secs.min(timeout_secs)));
     }
-    Ok(std::time::Duration::from_secs(u64::from(sbx.timeout_seconds.max(1) as u32)))
+    Ok(std::time::Duration::from_secs(u64::try_from(sbx.timeout_seconds.max(1)).unwrap_or(1)))
 }
 
 async fn load_running_sandbox(
@@ -481,7 +480,7 @@ async fn load_running_sandbox(
     project_id: &str,
     sandbox_id: &str,
 ) -> Result<oxploy_infra::db::entities::sandbox::Model, ApiError> {
-    ensure_project(&state, project_id).await?;
+    ensure_project(state, project_id).await?;
     let Some(sbx) = svc::find_sandbox(&state.db, sandbox_id).await? else {
         return Err(ApiError::NotFound("Sandbox not found".into()));
     };
@@ -492,11 +491,11 @@ async fn load_running_sandbox(
         return Err(ApiError::Conflict("Sandbox is not running".into()));
     }
     // Hard timeout: if expired, stop and refuse.
-    if let Some(exp) = sbx.expires_at {
-        if exp < time::OffsetDateTime::now_utc() {
-            let _ = stop_container(&state, &sbx).await;
-            return Err(ApiError::Conflict("Sandbox expired".into()));
-        }
+    if let Some(exp) = sbx.expires_at
+        && exp < time::OffsetDateTime::now_utc()
+    {
+        let _ = stop_container(state, &sbx).await;
+        return Err(ApiError::Conflict("Sandbox expired".into()));
     }
     Ok(sbx)
 }
@@ -544,23 +543,19 @@ async fn docker_exec_output(
         }
         Ok::<(), ApiError>(())
     };
-    match tokio::time::timeout(timeout, collect).await {
-        Ok(r) => r?,
-        Err(_) => {
-            // Hard timeout: kill the exec/container process best-effort by stopping container.
-            let _ = docker
-                .stop_container(
-                    container,
-                    Some(
-                        bollard::query_parameters::StopContainerOptionsBuilder::default()
-                            .t(0)
-                            .build(),
-                    ),
-                )
-                .await;
-            return Err(ApiError::Conflict("Sandbox exec timed out and was killed".into()));
-        }
-    }
+    let Ok(result) = tokio::time::timeout(timeout, collect).await else {
+        // Hard timeout: kill the exec/container process best-effort by stopping container.
+        let _ = docker
+            .stop_container(
+                container,
+                Some(
+                    bollard::query_parameters::StopContainerOptionsBuilder::default().t(0).build(),
+                ),
+            )
+            .await;
+        return Err(ApiError::Conflict("Sandbox exec timed out and was killed".into()));
+    };
+    result?;
     let inspect = docker
         .inspect_exec(&exec.id)
         .await
@@ -596,30 +591,28 @@ async fn stop_container(
     state: &AppState,
     sbx: &oxploy_infra::db::entities::sandbox::Model,
 ) -> Result<(), ApiError> {
-    if let Some(container) = &sbx.container_id {
-        if let Ok(docker) = bollard::Docker::connect_with_local_defaults() {
-            let _ = docker
-                .stop_container(
-                    container,
-                    Some(
-                        bollard::query_parameters::StopContainerOptionsBuilder::default()
-                            .t(0)
-                            .build(),
-                    ),
-                )
-                .await;
-            let _ = docker
-                .remove_container(
-                    container,
-                    Some(
-                        bollard::query_parameters::RemoveContainerOptionsBuilder::default()
-                            .force(true)
-                            .build(),
-                    ),
-                )
-                .await;
-            // no per-sandbox network to remove (bridge+iptables enforcement)
-        }
+    if let Some(container) = &sbx.container_id
+        && let Ok(docker) = bollard::Docker::connect_with_local_defaults()
+    {
+        let _ = docker
+            .stop_container(
+                container,
+                Some(
+                    bollard::query_parameters::StopContainerOptionsBuilder::default().t(0).build(),
+                ),
+            )
+            .await;
+        let _ = docker
+            .remove_container(
+                container,
+                Some(
+                    bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                        .force(true)
+                        .build(),
+                ),
+            )
+            .await;
+        // no per-sandbox network to remove (bridge+iptables enforcement)
     }
     remove_egress_rules(&sbx.id);
     let _ = svc::set_sandbox_status(&state.db, &sbx.id, "stopped", None).await;
@@ -771,8 +764,7 @@ pub async fn write_file(
     let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
     let dir = std::path::Path::new(&body.path)
         .parent()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "/".to_owned());
+        .map_or_else(|| "/".to_owned(), |p| p.display().to_string());
     let cmd = format!(
         "mkdir -p {} && printf '%s' {} | base64 -d > {}",
         shell_quote(&dir),
@@ -976,21 +968,21 @@ pub async fn restore_snapshot(
         .start_container(&name_ctr, None::<bollard::query_parameters::StartContainerOptions>)
         .await
         .map_err(|e| ApiError::Internal(format!("restore start container: {e}")))?;
-    if !allow.is_empty() {
-        if let Err(e) = apply_egress_rules(&docker, &name_ctr, &allow, &sbx.id).await {
-            let _ = docker
-                .remove_container(
-                    &name_ctr,
-                    Some(
-                        bollard::query_parameters::RemoveContainerOptionsBuilder::default()
-                            .force(true)
-                            .build(),
-                    ),
-                )
-                .await;
-            remove_egress_rules(&sbx.id);
-            return Err(e);
-        }
+    if !allow.is_empty()
+        && let Err(e) = apply_egress_rules(&docker, &name_ctr, &allow, &sbx.id).await
+    {
+        let _ = docker
+            .remove_container(
+                &name_ctr,
+                Some(
+                    bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                        .force(true)
+                        .build(),
+                ),
+            )
+            .await;
+        remove_egress_rules(&sbx.id);
+        return Err(e);
     }
     let updated = svc::set_sandbox_status(&state.db, &sbx.id, "running", Some(name_ctr))
         .await?
@@ -1077,6 +1069,7 @@ fn preview_not_found() -> Response {
 }
 
 /// Access preview: real HTTP reverse proxy to the sandbox port.
+///
 /// Forwards method, path, query and body. Uses docker exec transport (curl/wget
 /// inside the sandbox) so no host->container network path is required, preserving
 /// isolation (works even with NetworkMode none).
@@ -1115,18 +1108,18 @@ pub async fn access_preview(State(state): State<AppState>, req: Request<Body>) -
     if sbx.status != "running" {
         return (StatusCode::CONFLICT, "Sandbox is not running".to_owned()).into_response();
     }
-    if let Some(exp) = sbx.expires_at {
-        if exp < time::OffsetDateTime::now_utc() {
-            let _ = stop_container(&state, &sbx).await;
-            return (StatusCode::CONFLICT, "Sandbox expired".to_owned()).into_response();
-        }
+    if let Some(exp) = sbx.expires_at
+        && exp < time::OffsetDateTime::now_utc()
+    {
+        let _ = stop_container(&state, &sbx).await;
+        return (StatusCode::CONFLICT, "Sandbox expired".to_owned()).into_response();
     }
     let Some(container) = sbx.container_id.clone() else {
         return (StatusCode::CONFLICT, "Sandbox has no container".to_owned()).into_response();
     };
 
     let method = req.method().clone();
-    let query = req.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
+    let query = req.uri().query().map_or_default(|q| format!("?{q}"));
     let mut path = if rest.is_empty() { "/".to_owned() } else { format!("/{rest}") };
     if !path.starts_with('/') {
         path = format!("/{path}");

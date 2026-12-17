@@ -454,15 +454,14 @@ pub async fn update_settings(
     let row = active.update(&state.db).await?;
 
     // Auto-create/update DKIM DNS TXT record via P09 when a provider is linked and DKIM is configured.
-    let mut dns_record = None;
-    if provider_link_touched
+    let dns_record = if provider_link_touched
         && let Some(provider_id) = row.email_dns_provider_id.as_deref()
         && !row.email_domain.is_empty()
         && !row.dkim_selector.is_empty()
         && !row.dkim_public_key_b64.is_empty()
     {
         let dns_value = svc::dkim_txt_value(&row.dkim_public_key_b64);
-        dns_record = Some(
+        Some(
             crate::routers::managed_dns::ensure_dkim_txt_record(
                 &state,
                 provider_id,
@@ -471,8 +470,10 @@ pub async fn update_settings(
                 &dns_value,
             )
             .await?,
-        );
-    }
+        )
+    } else {
+        None
+    };
 
     let mut view = settings_view(&row, fresh_token.as_deref());
     if let Some(rec) = dns_record {
@@ -521,21 +522,19 @@ pub async fn generate_dkim(
     active.updated_at = Set(now());
     let row = active.update(&state.db).await?;
 
-    let dns_record = if !domain.is_empty() {
-        if let Some(provider_id) = dns_provider_id.as_deref() {
-            Some(
-                crate::routers::managed_dns::ensure_dkim_txt_record(
-                    &state,
-                    provider_id,
-                    &domain,
-                    &selector,
-                    &dns_value,
-                )
-                .await?,
+    let dns_record = if domain.is_empty() {
+        None
+    } else if let Some(provider_id) = dns_provider_id.as_deref() {
+        Some(
+            crate::routers::managed_dns::ensure_dkim_txt_record(
+                &state,
+                provider_id,
+                &domain,
+                &selector,
+                &dns_value,
             )
-        } else {
-            None
-        }
+            .await?,
+        )
     } else {
         None
     };
@@ -786,7 +785,9 @@ async fn send_email_inner(
 fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     use hmac::{Hmac, Mac};
     type HmacSha256 = Hmac<sha2::Sha256>;
-    let mut mac = HmacSha256::new_from_slice(key).expect("hmac accepts any key length");
+    let Ok(mut mac) = HmacSha256::new_from_slice(key) else {
+        return Vec::new();
+    };
     mac.update(data);
     mac.finalize().into_bytes().to_vec()
 }
@@ -811,10 +812,10 @@ fn url_host_and_path(base: &str, path: &str) -> Result<(String, String, String),
         .strip_prefix("https://")
         .or_else(|| full.strip_prefix("http://"))
         .ok_or_else(|| "SES endpoint must be http(s)".to_owned())?;
-    let (host, rest) = without_scheme
-        .split_once('/')
-        .map(|(h, r)| (h.to_owned(), format!("/{r}")))
-        .unwrap_or_else(|| (without_scheme.to_owned(), "/".to_owned()));
+    let (host, rest) = without_scheme.split_once('/').map_or_else(
+        || (without_scheme.to_owned(), "/".to_owned()),
+        |(h, r)| (h.to_owned(), format!("/{r}")),
+    );
     Ok((host, rest, full))
 }
 
@@ -1128,7 +1129,7 @@ struct KvRedis {
 }
 
 impl KvRedis {
-    fn key(&self, project_id: &str, key: &str) -> String {
+    fn key(project_id: &str, key: &str) -> String {
         format!("ox:kv:{project_id}:{key}")
     }
 }
@@ -1278,7 +1279,7 @@ pub async fn sdk_kv_get(
     let row = authenticate_service(&state, &project_id, &headers).await?;
     ensure_enabled(&row, "kv", row.kv_enabled)?;
     if let Some(redis) = maybe_kv_redis(&state, &row).await? {
-        let rkey = redis.key(&project_id, &key);
+        let rkey = KvRedis::key(&project_id, &key);
         let out = redis.client.run_text(&["GET".to_owned(), rkey.clone()]).await?;
         if redis_is_nil(&out) {
             return Err(ApiError::NotFound("key not found".to_owned()));
@@ -1329,7 +1330,7 @@ pub async fn sdk_kv_put(
     let expires_at = body.ttl_seconds.map(|s| at + Duration::seconds(s.max(1)));
 
     if let Some(redis) = maybe_kv_redis(&state, &row).await? {
-        let rkey = redis.key(&project_id, &key);
+        let rkey = KvRedis::key(&project_id, &key);
         let existing = redis.client.run_text(&["GET".to_owned(), rkey.clone()]).await?;
         let old_val = existing.trim_end_matches('\n').to_string();
         // --raw: missing key may return empty/nil depending; treat "(nil)" as missing
@@ -1411,7 +1412,7 @@ pub async fn sdk_kv_delete(
     let row = authenticate_service(&state, &project_id, &headers).await?;
     ensure_enabled(&row, "kv", row.kv_enabled)?;
     if let Some(redis) = maybe_kv_redis(&state, &row).await? {
-        let rkey = redis.key(&project_id, &key);
+        let rkey = KvRedis::key(&project_id, &key);
         let existing = redis.client.run_text(&["GET".to_owned(), rkey.clone()]).await?;
         let old_val = existing.trim_end_matches('\n').to_string();
         let old_size = if existing.trim() == "(nil)" {
@@ -1469,7 +1470,7 @@ pub async fn sdk_kv_incr(
     let at = now();
 
     if let Some(redis) = maybe_kv_redis(&state, &row).await? {
-        let rkey = redis.key(&project_id, &key);
+        let rkey = KvRedis::key(&project_id, &key);
         let existing = redis.client.run_text(&["GET".to_owned(), rkey.clone()]).await?;
         let old_val = existing.trim_end_matches('\n').to_string();
         let old_missing = existing.trim() == "(nil)";
@@ -1492,7 +1493,11 @@ pub async fn sdk_kv_incr(
         if actual_used > row.kv_quota_bytes {
             let _ = redis
                 .client
-                .run_text(&["INCRBY".to_owned(), redis.key(&project_id, &key), (-by).to_string()])
+                .run_text(&[
+                    "INCRBY".to_owned(),
+                    KvRedis::key(&project_id, &key),
+                    (-by).to_string(),
+                ])
                 .await;
             return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("kv")));
         }

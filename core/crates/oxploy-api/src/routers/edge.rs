@@ -1614,13 +1614,16 @@ fn cache_key(project_id: &str, version: i64, host: &str, uri: &str) -> String {
 }
 
 fn cache_lookup(key: &str) -> Option<CacheEntry> {
-    let mut guard = asset_cache().lock().ok()?;
-    let entry = guard.map.get(key)?.clone();
-    if entry.stored_at.elapsed().as_secs() > entry.ttl_secs {
-        guard.total_bytes = guard.total_bytes.saturating_sub(entry.body.len());
-        guard.map.remove(key);
-        return None;
-    }
+    let entry = {
+        let mut guard = asset_cache().lock().ok()?;
+        let entry = guard.map.get(key)?.clone();
+        if entry.stored_at.elapsed().as_secs() > entry.ttl_secs {
+            guard.total_bytes = guard.total_bytes.saturating_sub(entry.body.len());
+            guard.map.remove(key);
+            return None;
+        }
+        entry
+    };
     Some(entry)
 }
 
@@ -1759,15 +1762,13 @@ async fn fetch_origin(
                     }
                     // look for 0.0.0.0:PORT->80/tcp
                     for part in line.split_whitespace() {
-                        if let Some((left, right)) = part.split_once("->") {
-                            if right.starts_with("80/tcp") {
-                                if let Some(port) = left.rsplit(':').next() {
-                                    if port.chars().all(|c| c.is_ascii_digit()) && !port.is_empty()
-                                    {
-                                        proxies.push(format!("http://127.0.0.1:{port}"));
-                                    }
-                                }
-                            }
+                        if let Some((left, right)) = part.split_once("->")
+                            && right.starts_with("80/tcp")
+                            && let Some(port) = left.rsplit(':').next()
+                            && port.chars().all(|c| c.is_ascii_digit())
+                            && !port.is_empty()
+                        {
+                            proxies.push(format!("http://127.0.0.1:{port}"));
                         }
                     }
                 }
@@ -1805,10 +1806,10 @@ fn origin_response(
 ) -> Response {
     let mut response = Response::new(axum::body::Body::from(body));
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
-    if let Some(ct) = content_type {
-        if let Ok(v) = ct.parse::<axum::http::HeaderValue>() {
-            response.headers_mut().insert(header::CONTENT_TYPE, v);
-        }
+    if let Some(ct) = content_type
+        && let Ok(v) = ct.parse::<axum::http::HeaderValue>()
+    {
+        response.headers_mut().insert(header::CONTENT_TYPE, v);
     }
     if let Ok(v) = cache.parse::<axum::http::HeaderValue>() {
         response.headers_mut().insert("x-oxploy-cache", v);
@@ -1817,8 +1818,9 @@ fn origin_response(
 }
 
 /// Proxy-level asset cache (P25.S04, EDG-009): serves cached static
-/// asset bodies before the origin when the project's cache is on. The
-/// edge decision runs first, so a blocked/gated/challenged request is
+/// asset bodies before the origin when the project's cache is on.
+///
+/// The edge decision runs first, so a blocked/gated/challenged request is
 /// never served from cache. Cache key includes project, version, host
 /// and URI, so purge-on-deploy (version bump) and project boundaries
 /// prevent stale or cross-project leakage.
@@ -1984,10 +1986,10 @@ pub async fn cache(
                 if (200..300).contains(&status) {
                     let entry = CacheEntry {
                         status,
-                        content_type: content_type.clone(),
-                        body: body.clone(),
+                        content_type,
+                        body,
                         stored_at: std::time::Instant::now(),
-                        ttl_secs: loaded.settings.cache_ttl_secs.max(0) as u64,
+                        ttl_secs: u64::try_from(loaded.settings.cache_ttl_secs.max(0)).unwrap_or(0),
                     };
                     cache_store(ckey, entry.clone());
                     return cache_response(&entry, false);

@@ -60,6 +60,10 @@ pub struct Ready {
     /// application through the proxy, as the scenarios do. Absent where the
     /// host published no web port; the ready line then carries no proxy field.
     pub proxy: Option<String>,
+    /// Where the proxy answers TLS on this machine, for a spec that proves a
+    /// custom certificate served on Caddy. Absent where the host published
+    /// no TLS port; the ready line then carries no proxy_secure field.
+    pub proxy_secure: Option<String>,
     /// Where the stack's S3 stand-in answers on this machine, for a
     /// destination a browser spec makes. Absent where no S3 port was
     /// published; the ready line then carries no s3 field.
@@ -97,6 +101,7 @@ impl Ready {
             database: DATABASE.to_owned(),
             data_dir: env.data_dir().display().to_string(),
             proxy: env.traefik().map(|addr| format!("http://{addr}")),
+            proxy_secure: env.traefik_secure().map(|addr| format!("https://{addr}")),
             s3: env.s3().map(|addr| format!("http://{addr}")),
             telegram: env.telegram_stand_in_url(),
             github: env.fake_github().map(crate::fake_github::FakeGitHub::url),
@@ -123,6 +128,10 @@ impl Ready {
         );
         let line = match &self.proxy {
             Some(proxy) => format!("{line} proxy={proxy}"),
+            None => line,
+        };
+        let line = match &self.proxy_secure {
+            Some(proxy_secure) => format!("{line} proxy_secure={proxy_secure}"),
             None => line,
         };
         let line = match &self.s3 {
@@ -211,6 +220,25 @@ async fn bring_up(env: &mut Env) -> Result<(), Failure> {
     if let Some(remote) = env.remote_container() {
         let drain_dir = env.data_dir().join("log-drain").to_string_lossy().into_owned();
         env.host_exec(&remote, &[], &["mkdir", "-p", &drain_dir]).await?;
+    }
+    // The traffic analytics browser test appends a closed-hour line to the
+    // proxy's access log. The proxy runs as root in the throwaway host, so the
+    // file is made writable by the test process before the proxy opens it.
+    let access_log = env.data_dir().join("traefik").join("dynamic").join("access.log");
+    if let Some(parent) = access_log.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| Failure::new(format!("access log directory: {e}")))?;
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&access_log)
+        .map_err(|e| Failure::new(format!("access log file: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&access_log, std::fs::Permissions::from_mode(0o666))
+            .map_err(|e| Failure::new(format!("access log permissions: {e}")))?;
     }
     seed(env).await?;
     serves_the_spa(env).await
@@ -436,7 +464,7 @@ mod tests {
     /// this line is the one place it is written.
     const LINE: &str = "OXPLOY_E2E: stack ready url=http://127.0.0.1:3000 email=admin@example.com \
                         password=made-up-for-this-line project=browser application=browser-app \
-                        compose=browser-compose database=browser-db data_dir=/tmp/oxploy-e2e-data proxy=http://127.0.0.1:8080 s3=http://127.0.0.1:8333 \
+                        compose=browser-compose database=browser-db data_dir=/tmp/oxploy-e2e-data proxy=http://127.0.0.1:8080 proxy_secure=https://127.0.0.1:8443 s3=http://127.0.0.1:8333 \
                         telegram=http://127.0.0.1:8443 github=http://127.0.0.1:9001 dns=http://127.0.0.1:9002 \
                         oidc=http://172.17.0.1:9003";
 
@@ -475,6 +503,7 @@ mod tests {
         // published proxy port; the fixture's is the one a real stack carries.
         ready.data_dir = "/tmp/oxploy-e2e-data".to_owned();
         ready.proxy = Some("http://127.0.0.1:8080".to_owned());
+        ready.proxy_secure = Some("https://127.0.0.1:8443".to_owned());
         ready.s3 = Some("http://127.0.0.1:8333".to_owned());
         ready.telegram = Some("http://127.0.0.1:8443".to_owned());
         ready.github = Some("http://127.0.0.1:9001".to_owned());

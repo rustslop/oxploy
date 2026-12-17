@@ -20,6 +20,7 @@ pub mod cloudflare;
 pub mod docker;
 pub mod env;
 pub mod fake_github;
+pub mod fake_hetzner;
 pub mod fake_ses;
 pub mod git;
 pub mod nodes;

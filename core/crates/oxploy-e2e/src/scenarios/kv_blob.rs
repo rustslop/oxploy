@@ -60,7 +60,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let redis_id =
             deploy_database(env, api, DatabaseKind::Redis, &redis_request("kv-redis", &env_a))
                 .await?;
-        let redis_done = wait_database_done(env, api, DatabaseKind::Redis, &redis_id).await;
+        let redis_done = wait_database_done(env, &api, DatabaseKind::Redis, &redis_id).await;
         env.is("redis kv database deployed", redis_done, || {
             "redis deploy did not end done".to_owned()
         });

@@ -185,6 +185,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-target-
 
+      - name: Ensure the WireGuard kernel module is loaded
+        run: |
+          sudo modprobe wireguard
+          test -e /sys/module/wireguard && echo "wireguard module loaded"
+
       # P01.S09's acceptance names the eight runnable scenarios of P01.S03, the
       # twelve the harness was built with. The suite has since grown to every
       # feature's scenario; each of those is proven by its own step on the test

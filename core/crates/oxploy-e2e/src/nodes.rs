@@ -76,7 +76,7 @@ pub const SSH_USER: &str = "root";
 /// The daemon is told `--tls=false` on purpose: without it Docker slows its
 /// own start down to warn about the unauthenticated listener.
 pub const NODE_B_COMMAND: &str = "set -eu
-ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+[ -f /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 mkdir -p /root/.ssh && chmod 700 /root/.ssh
 /usr/sbin/sshd -E /var/log/sshd.log -o PermitRootLogin=prohibit-password -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o AllowStreamLocalForwarding=yes -o AllowTcpForwarding=yes
 exec /usr/local/bin/dockerd-entrypoint.sh --tls=false --insecure-registry=172.16.0.0/12 --insecure-registry=10.0.0.0/8 --insecure-registry=192.168.0.0/16";

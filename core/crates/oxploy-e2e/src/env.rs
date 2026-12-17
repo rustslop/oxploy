@@ -1090,8 +1090,41 @@ impl Env {
         let id = crate::docker::container_id(self.dd()?, name)
             .await?
             .ok_or_else(|| Failure::new(format!("no container named {name}")))?;
-        self.dd()?
-            .stop_container(&id, None::<bollard::query_parameters::StopContainerOptions>)
+        crate::docker::kill_container(self.host()?, &id).await?;
+        Ok(())
+    }
+
+    /// Stop node C's container on the host daemon, as losing that node does.
+    ///
+    /// # Errors
+    ///
+    /// When there is no node C, or the host daemon cannot stop it.
+    pub async fn stop_remote_c(&self) -> Result<(), Failure> {
+        let remote = self.remote_c.as_ref().ok_or_else(|| {
+            Failure::new("node C was not started; register the scenario with Scenario::three_nodes")
+        })?;
+        let id = crate::docker::container_id(self.host()?, &remote.node.name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no container named {}", remote.node.name)))?;
+        crate::docker::kill_container(self.host()?, &id).await?;
+        Ok(())
+    }
+
+    /// Start node C's container again after [`Env::stop_remote_c`].
+    ///
+    /// # Errors
+    ///
+    /// When there is no node C, or the host daemon cannot start it.
+    pub async fn start_remote_c(&self) -> Result<(), Failure> {
+        let remote = self.remote_c.as_ref().ok_or_else(|| {
+            Failure::new("node C was not started; register the scenario with Scenario::three_nodes")
+        })?;
+        let details = crate::docker::container_details_all(self.host()?, &remote.node.name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no container named {}", remote.node.name)))?;
+        let id = details.id;
+        self.host()?
+            .start_container(&id, None::<bollard::query_parameters::StartContainerOptions>)
             .await
             .map_err(|e| Failure::new(e.to_string()))?;
         Ok(())

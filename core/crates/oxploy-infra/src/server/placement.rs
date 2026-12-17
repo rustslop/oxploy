@@ -145,6 +145,9 @@ pub fn render_traefik_loadbalancer(app_name: &str, endpoints: &[ReplicaEndpoint]
     if endpoints.is_empty() {
         out.push_str("          - url: \"http://127.0.0.1:1\"\n");
     }
+    out.push_str(
+        "        healthCheck:\n          path: \"/\"\n          interval: \"1s\"\n          timeout: \"1s\"\n",
+    );
     out
 }
 
@@ -203,6 +206,10 @@ mod tests {
         let yaml = render_traefik_loadbalancer("web", &endpoints);
         assert!(yaml.contains("http://10.99.0.2:8080"), "{yaml}");
         assert!(yaml.contains("web.mesh.oxploy.internal"), "{yaml}");
+        assert!(
+            yaml.contains("healthCheck:"),
+            "the load balancer health-checks its replicas: {yaml}"
+        );
         assert_eq!(loadbalancer_path("web"), "/etc/oxploy/traefik/dynamic/mesh-web.yml");
     }
 }

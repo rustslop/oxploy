@@ -26,6 +26,8 @@ export const stack = {
 	dataDir: process.env.OXPLOY_E2E_DATA_DIR || undefined,
 	/** Where the stack's proxy answers, when its Docker host published the web port. A spec that sends a request through the proxy (requests.spec.ts) needs it; the rest do not. */
 	proxy: process.env.OXPLOY_E2E_PROXY || undefined,
+	/** Where the stack's proxy answers TLS, for the Caddy custom-certificate spec (proxy.spec.ts). */
+	proxySecure: process.env.OXPLOY_E2E_PROXY_SECURE || undefined,
 	/** Where the stack's S3 stand-in answers, when its Docker host published the port. A spec that makes a backup destination (databases.spec.ts) needs it. */
 	s3: process.env.OXPLOY_E2E_S3 || undefined,
 	/** Where the stack's Telegram stand-in answers, when the ready line carried it. A spec that proves a message lands in the thread of its event (notifications.spec.ts) needs it. */

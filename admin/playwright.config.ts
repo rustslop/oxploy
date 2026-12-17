@@ -5,7 +5,7 @@ import { SESSION } from "./e2e/session";
 // Playwright keeps what the named groups match in the environment, upper-cased:
 // `url` is OXPLOY_E2E_URL from then on, which e2e/stack.ts hands to the specs.
 const STACK_READY =
-	/OXPLOY_E2E: stack ready url=(?<oxploy_e2e_url>\S+) email=(?<oxploy_e2e_email>\S+) password=(?<oxploy_e2e_password>\S+) project=(?<oxploy_e2e_project>\S+) application=(?<oxploy_e2e_application>\S+) compose=(?<oxploy_e2e_compose>\S+) database=(?<oxploy_e2e_database>\S+) data_dir=(?<oxploy_e2e_data_dir>\S+)(?: proxy=(?<oxploy_e2e_proxy>\S+))?(?: s3=(?<oxploy_e2e_s3>\S+))?(?: telegram=(?<oxploy_e2e_telegram>\S+))?(?: github=(?<oxploy_e2e_github>\S+))?(?: dns=(?<oxploy_e2e_dns>\S+))?(?: oidc=(?<oxploy_e2e_oidc>\S+))?/;
+	/OXPLOY_E2E: stack ready url=(?<oxploy_e2e_url>\S+) email=(?<oxploy_e2e_email>\S+) password=(?<oxploy_e2e_password>\S+) project=(?<oxploy_e2e_project>\S+) application=(?<oxploy_e2e_application>\S+) compose=(?<oxploy_e2e_compose>\S+) database=(?<oxploy_e2e_database>\S+) data_dir=(?<oxploy_e2e_data_dir>\S+)(?: proxy=(?<oxploy_e2e_proxy>\S+))?(?: proxy_secure=(?<oxploy_e2e_proxy_secure>\S+))?(?: s3=(?<oxploy_e2e_s3>\S+))?(?: telegram=(?<oxploy_e2e_telegram>\S+))?(?: github=(?<oxploy_e2e_github>\S+))?(?: dns=(?<oxploy_e2e_dns>\S+))?(?: oidc=(?<oxploy_e2e_oidc>\S+))?/;
 
 export default defineConfig({
 	testDir: "./e2e",

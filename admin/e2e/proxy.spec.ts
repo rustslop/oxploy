@@ -1,4 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { openService } from "./service";
 import { open, stack } from "./stack";
 
 // P17.S06/S20/S21: the Proxy page opens on the local host with its sections, the rebuild
@@ -327,5 +331,208 @@ test("one more certificates request after the proxy is switched away and back", 
 				{ timeout: 60_000 },
 			)
 			.toBe(true);
+	}
+});
+
+// P17.S20 (UI-038, custom-certificate clause): a domain of the application that
+// names an uploaded certificate is served over HTTPS with that certificate by
+// Caddy. Caddy is reached on the TLS port the stack publishes, verified with
+// the uploaded certificate as the trust anchor.
+test("a domain naming an uploaded certificate is served with it on Caddy", async ({
+	page,
+}) => {
+	test.setTimeout(360_000);
+	expect(stack.proxy, "the stack publishes its proxy").toBeTruthy();
+	expect(stack.proxySecure, "the stack publishes its TLS port").toBeTruthy();
+
+	const certPath = resolve(process.cwd(), "e2e/fixtures/caddy-test-cert.pem");
+	const keyPath = resolve(process.cwd(), "e2e/fixtures/caddy-test-key.pem");
+	const host = "custom-caddy.e2e.test";
+
+	const organizations = await page.request.get(`${stack.url}/api/v1/organizations`, {
+		timeout: 30_000,
+	});
+	const orgBody = (await organizations.json()) as
+		| { data?: { id: string }[] }
+		| { id: string }[];
+	const organizationsRows = Array.isArray(orgBody) ? orgBody : (orgBody.data ?? []);
+	const organizationId = organizationsRows[0]?.id;
+	expect(organizationId, "the stack has an organization").toBeTruthy();
+
+	const uploaded = await page.request.post(`${stack.url}/api/v1/certificates`, {
+		data: {
+			name: "e2e-caddy-cert",
+			certificate_chain: readFileSync(certPath, "utf8"),
+			private_key: readFileSync(keyPath, "utf8"),
+			organization_id: organizationId,
+		},
+		timeout: 30_000,
+	});
+	expect(uploaded.ok(), await uploaded.text()).toBe(true);
+	const certificate = (await uploaded.json()) as { id: string };
+	expect(certificate.id, "the uploaded certificate has an id").toBeTruthy();
+
+	let domainId: string | undefined;
+	try {
+		// Switch the local host's proxy from Traefik to Caddy from the Proxy page.
+		await open(page, "dashboard/settings/proxy");
+		await expect(page.getByRole("heading", { name: "Proxy", exact: true, level: 1 })).toBeVisible({
+			timeout: 30_000,
+		});
+		const proxyRegion = page.getByRole("region", { name: "Proxy" });
+		const confirm = page.getByRole("dialog");
+		await proxyRegion.getByLabel("Proxy", { exact: true }).selectOption("caddy", { timeout: 30_000 });
+		await proxyRegion.getByRole("button", { name: "Switch", exact: true }).click({ timeout: 30_000 });
+		await expect(confirm.getByRole("heading", { name: /Switch this server to/ })).toBeVisible({
+			timeout: 30_000,
+		});
+		await confirm.getByRole("button", { name: "Switch", exact: true }).click();
+		await expect(page.getByText(/Switched from Traefik to Caddy/)).toBeVisible({
+			timeout: 240_000,
+		});
+		await expect(page.getByText(/routes through Caddy/)).toBeVisible({ timeout: 30_000 });
+
+		// The stack application must be running for Caddy to proxy to it.
+		const applications = await page.request.get(`${stack.url}/api/v1/applications`);
+		const listed = (await applications.json()) as
+			| { data?: { id: string; name: string }[] }
+			| { id: string; name: string }[];
+		const application = (Array.isArray(listed) ? listed : (listed.data ?? [])).find(
+			(entry) => entry.name === stack.application,
+		);
+		expect(application, "the stack's application is listed").toBeTruthy();
+		const deploymentsOf = async () => {
+			const answer = await page.request.get(
+				`${stack.url}/api/v1/deployments/application/${application!.id}`,
+			);
+			const body = (await answer.json()) as
+				| { status?: string }[]
+				| { data?: { status?: string }[] };
+			return Array.isArray(body) ? body : (body.data ?? []);
+		};
+		if ((await deploymentsOf())[0]?.status !== "done") {
+			const deployed = await page.request.post(
+				`${stack.url}/api/v1/applications/${application!.id}/deploy`,
+			);
+			expect(deployed.ok(), await deployed.text()).toBe(true);
+			await expect
+				.poll(async () => (await deploymentsOf())[0]?.status ?? "", { timeout: 180_000 })
+				.toBe("done");
+		}
+
+		// Add the domain from the application page with HTTPS and the uploaded certificate.
+		await openService(page, stack.application);
+		await page.getByRole("tab", { name: "Domains", exact: true }).click({ timeout: 30_000 });
+		await page.getByRole("button", { name: "Add Domain", exact: true }).first().click({
+			timeout: 30_000,
+		});
+		const dialog = page.getByRole("dialog");
+		await dialog.getByLabel("Host").fill(host, { timeout: 30_000 });
+		await dialog.getByRole("checkbox", { name: "HTTPS", exact: true }).check({ timeout: 30_000 });
+		await dialog.getByLabel("Certificate", { exact: true }).selectOption("custom");
+		const certificateSelect = dialog.getByLabel("Uploaded certificate", { exact: true });
+		await expect(certificateSelect.locator("option", { hasText: "e2e-caddy-cert" })).toBeAttached({
+			timeout: 30_000,
+		});
+		await certificateSelect.selectOption({ label: "e2e-caddy-cert" });
+		await dialog.getByRole("button", { name: "Add Domain", exact: true }).click();
+
+		await expect
+			.poll(
+				async () => {
+					const answer = await page.request.get(
+						`${stack.url}/api/v1/domains?application_id=${application!.id}`,
+					);
+					const body = (await answer.json()) as
+						| { id: string; host: string }[]
+						| { data?: { id: string; host: string }[] };
+					const rows = Array.isArray(body) ? body : (body.data ?? []);
+					domainId = rows.find((entry) => entry.host === host)?.id;
+					return domainId ?? "";
+				},
+				{ timeout: 60_000 },
+			)
+			.not.toBe("");
+		await page.keyboard.press("Escape");
+
+		// The proxy answers over TLS with the uploaded certificate: curl trusts
+		// the fixture certificate alone and asks for the host name.
+		const port = new URL(stack.proxySecure!).port || "443";
+		const servedWithUploadedCertificate = () => {
+			try {
+				const body = execFileSync(
+					"curl",
+					[
+						"-sS",
+						"--fail",
+						"--max-time",
+						"8",
+						"--cacert",
+						certPath,
+						"--resolve",
+						`${host}:${port}:127.0.0.1`,
+						`https://${host}:${port}/`,
+					],
+					{ encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+				);
+				return body.length > 0;
+			} catch {
+				return false;
+			}
+		};
+		await expect.poll(servedWithUploadedCertificate, { timeout: 120_000 }).toBe(true);
+	} finally {
+		if (domainId) {
+			await expect
+				.poll(
+					async () => {
+						try {
+							return (
+								await page.request.delete(`${stack.url}/api/v1/domains/${domainId}`, {
+									timeout: 15_000,
+								})
+							).ok();
+						} catch {
+							return false;
+						}
+					},
+					{ timeout: 60_000 },
+				)
+				.toBe(true);
+		}
+		await page.request
+			.delete(`${stack.url}/api/v1/certificates/${certificate.id}`, { timeout: 30_000 })
+			.catch(() => {});
+		// Put Traefik back for the specs that run after this one.
+		await expect
+			.poll(
+				async () => {
+					try {
+						const answer = await page.request.post(`${stack.url}/api/v1/servers/local/proxy`, {
+							data: { proxy_type: "traefik", confirm: true },
+							timeout: 60_000,
+						});
+						return answer.ok();
+					} catch {
+						return false;
+					}
+				},
+				{ timeout: 120_000 },
+			)
+			.toBe(true);
+		await expect
+			.poll(
+				async () => {
+					try {
+						return (
+							await page.request.get(stack.proxy! + "/", { timeout: 5_000 })
+						).status();
+					} catch {
+						return -1;
+					}
+				},
+				{ timeout: 60_000 },
+			)
+			.toBe(404);
 	}
 });

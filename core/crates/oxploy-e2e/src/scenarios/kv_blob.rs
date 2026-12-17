@@ -58,7 +58,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
 
         // Provision a real Redis engine (P07) and wire it as the KV backend for proj_a.
         let redis_id =
-            deploy_database(env, api, DatabaseKind::Redis, &redis_request("kv-redis", &env_a))
+            deploy_database(env, &api, DatabaseKind::Redis, &redis_request("kv-redis", &env_a))
                 .await?;
         let redis_done = wait_database_done(env, &api, DatabaseKind::Redis, &redis_id).await;
         env.is("redis kv database deployed", redis_done, || {

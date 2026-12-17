@@ -25,12 +25,12 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 604 | 574 | 23 | 7 | 95% |
+| **All reference features** | 604 | 575 | 22 | 7 | 95% |
 | Dokploy | 314 | 301 | 10 | 3 | 96% |
 | Coolify | 344 | 329 | 9 | 6 | 96% |
 | Komodo | 84 | 83 | 1 | 0 | 99% |
 | Pier | 108 | 98 | 8 | 2 | 91% |
-| Temps | 129 | 121 | 8 | 0 | 94% |
+| Temps | 129 | 122 | 7 | 0 | 95% |
 | Ployer | 38 | 38 | 0 | 0 | 100% |
 | Oxploy engineering (O) | 317 | 307 | 7 | 3 | 97% |
 
@@ -61,7 +61,7 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | P18 | [Release 1.0](plans/18-release.md) | 10 | 10 | 9 | 0 | 1 | 90% | 3 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
 | P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
 | P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 11 | 0 | 0 | 100% | 0 | P18 |
-| P21 | [Agents, mesh and federation](plans/21-mesh-federation.md) | 7 | 13 | 5 | 8 | 0 | 38% | 53 | P18 |
+| P21 | [Agents, mesh and federation](plans/21-mesh-federation.md) | 7 | 13 | 6 | 7 | 0 | 46% | 53 | P18 |
 | P22 | [Developer tools](plans/22-developer-tools.md) | 6 | 12 | 12 | 0 | 0 | 100% | 0 | P18 |
 | P23 | [Application observability](plans/23-app-observability.md) | 7 | 16 | 16 | 0 | 0 | 100% | 0 | P18 |
 | P24 | [Application services](plans/24-app-services.md) | 3 | 6 | 6 | 0 | 0 | 100% | 0 | P18, P23 |

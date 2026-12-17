@@ -198,6 +198,7 @@ pub async fn hold(options: &Options, out: &Out) -> i32 {
 
 async fn bring_up(env: &mut Env) -> Result<(), Failure> {
     env.up(Topology::OneNode).await?;
+    env.start_panel_forwarder().await?;
     seed(env).await?;
     serves_the_spa(env).await
 }

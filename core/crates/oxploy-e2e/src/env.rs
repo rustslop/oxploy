@@ -1451,6 +1451,37 @@ impl Env {
         self.host()
     }
 
+    /// Put a forwarder named `oxploy-panel` on the inner Docker network,
+    /// forwarding port 3000 to the panel process on the host, so the proxy in
+    /// the throwaway host can serve the panel's own domain in the browser
+    /// stack (UI-045).
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway daemon or host gateway is unavailable, or the
+    /// forwarder cannot start.
+    pub async fn start_panel_forwarder(&self) -> Result<(), Failure> {
+        let docker = self.dd()?;
+        let gateway = self
+            .host_gateway()
+            .ok_or_else(|| Failure::new("the host daemon names no bridge gateway"))?;
+        let ip: std::net::IpAddr = gateway
+            .parse()
+            .map_err(|e| Failure::new(format!("host gateway {gateway} is not an address: {e}")))?;
+        let target = SocketAddr::new(ip, self.api_port);
+        crate::docker::start_forwarder_on_network(
+            docker,
+            &self.run_id,
+            "panel-forwarder",
+            "alpine/socat",
+            "oxploy-network",
+            "oxploy-panel",
+            target,
+        )
+        .await?;
+        Ok(())
+    }
+
     /// The loopback-facing address of the host daemon's default bridge, as a
     /// sandbox on that bridge reaches the host and its helper containers.
     #[must_use]

@@ -109,7 +109,7 @@ pub fn sudo_command(args: &[&str]) -> Result<String, Failure> {
 /// When the organization, key or server row could not be made, or the host's
 /// SSH server did not accept Oxploy's generated key.
 pub async fn register(
-    env: &Env,
+    env: &mut Env,
     api: &ApiClient,
     name: &str,
 ) -> Result<(String, AuthorizedKeysGuard), Failure> {

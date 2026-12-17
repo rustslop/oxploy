@@ -505,6 +505,7 @@ elif command -v rc-service >/dev/null 2>&1; then
 elif [ "$($SUDO fail2ban-client ping 2>/dev/null)" = "pong" ]; then
     $SUDO fail2ban-client reload
 else
+    $SUDO mkdir -p /run/fail2ban
     $SUDO fail2ban-server -b
 fi
 "#;
@@ -593,7 +594,7 @@ port = __SSH_PORT__
 # Holds the addresses banned by hand from Oxploy: it matches no log and bans on every port until unbanned
 [__MANUAL_JAIL__]
 enabled = true
-filter =
+filter = sshd
 backend = polling
 logpath = /dev/null
 banaction = %(banaction_allports)s
@@ -628,9 +629,19 @@ $SUDO mkdir -p /etc/fail2ban/jail.d
 echo "{jail}" | base64 -d | sed -e "s/__SSH_PORT__/$SSH_PORT/" -e "s/__BANACTION_ALLPORTS__/$BANACTION_ALLPORTS/" -e "s/__BANACTION__/$BANACTION/" | $SUDO tee {jail_path} >/dev/null
 $SUDO mkdir -p /etc/fail2ban/fail2ban.d
 echo "{daemon}" | base64 -d | $SUDO tee {daemon_path} >/dev/null
-# Distributions without auth.log or secure, as Debian 12, log sshd to the journal only
+# Distributions without auth.log or secure, as Debian 12, log sshd to the
+# journal, which only a systemd host has; other hosts get a polling path that
+# exists so fail2ban starts there too.
 if [ ! -f /var/log/auth.log ] && [ ! -f /var/log/secure ]; then
-    printf '[sshd]\nbackend = systemd\n' | $SUDO tee {backend_path} >/dev/null
+    if command -v systemctl >/dev/null 2>&1; then
+        printf '[sshd]\nbackend = systemd\n' | $SUDO tee {backend_path} >/dev/null
+    elif [ -f /var/log/sshd.log ]; then
+        printf '[sshd]\nbackend = polling\nlogpath = /var/log/sshd.log\n' | $SUDO tee {backend_path} >/dev/null
+    elif [ -f /var/log/messages ]; then
+        printf '[sshd]\nbackend = polling\nlogpath = /var/log/messages\n' | $SUDO tee {backend_path} >/dev/null
+    else
+        printf '[sshd]\nbackend = polling\nlogpath = /dev/null\n' | $SUDO tee {backend_path} >/dev/null
+    fi
 else
     $SUDO rm -f {backend_path}
 fi
@@ -661,6 +672,7 @@ if command -v systemctl >/dev/null 2>&1; then
 elif command -v rc-service >/dev/null 2>&1; then
     __OPENRC__
 elif [ "__ENABLED__" = true ]; then
+    $SUDO mkdir -p /run/fail2ban
     $SUDO fail2ban-server -b
 else
     $SUDO fail2ban-client stop

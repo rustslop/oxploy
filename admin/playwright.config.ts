@@ -12,9 +12,9 @@ export default defineConfig({
 	// P01.S05: the specs run in under ten minutes since P17.S11-S27's interactions
 	// (deploys included) joined the page-group smokes. The P17 verification batch
 	// (2026-12-15) added deploys, a build run and proxy switches on top, and the
-	// suite outgrew ten minutes in CI (run 49440372399: 42 passed, global timeout);
-	// CI caps its step at fifteen minutes, the same ceiling this now names.
-	globalTimeout: 15 * 60_000,
+	// P17.S07/S20/S22 browser proofs (cloud provisioning, Caddy, controls) joined
+	// after them; CI caps its step at twenty minutes, the same ceiling this names.
+	globalTimeout: 20 * 60_000,
 	timeout: 30_000,
 	expect: { timeout: 10_000 },
 	fullyParallel: true,

@@ -379,6 +379,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                         .is_ok_and(|response| response.status().is_success())
                 })
                 .await;
+            env.is("Traefik answers through the mesh load balancer", ready, || {
+                format!("{url} with Host: {host} did not answer 200 within 30 seconds")
+            });
             let mut b_hits = 0_usize;
             let mut c_hits = 0_usize;
             let mut failures: Vec<String> = Vec::new();

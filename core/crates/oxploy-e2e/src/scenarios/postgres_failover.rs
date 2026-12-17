@@ -369,28 +369,26 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         }
         let live_view = env
             .wait_for(10, Duration::from_secs(1), || async {
-                api.get(&format!("database-clusters/{cluster_id}")).await.ok().is_some_and(
-                    |response| {
-                        let view = body_of(&response.body);
-                        let members = view["members"].as_array().cloned().unwrap_or_default();
-                        members
+                api.get(&format!("database-clusters/{cluster_id}")).await.is_ok_and(|response| {
+                    let view = body_of(&response.body);
+                    let members = view["members"].as_array().cloned().unwrap_or_default();
+                    members
+                        .iter()
+                        .filter(|m| {
+                            m["role"].as_str() == Some("primary")
+                                && m["reachable"] == Value::Bool(true)
+                        })
+                        .count()
+                        == 1
+                        && members
                             .iter()
                             .filter(|m| {
-                                m["role"].as_str() == Some("primary")
+                                m["role"].as_str() == Some("replica")
                                     && m["reachable"] == Value::Bool(true)
                             })
                             .count()
                             == 1
-                            && members
-                                .iter()
-                                .filter(|m| {
-                                    m["role"].as_str() == Some("replica")
-                                        && m["reachable"] == Value::Bool(true)
-                                })
-                                .count()
-                                == 1
-                    },
-                )
+                })
             })
             .await;
         env.is("the cluster view reports a live primary and a live replica", live_view, || {

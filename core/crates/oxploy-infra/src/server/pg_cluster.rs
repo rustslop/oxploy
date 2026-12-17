@@ -231,9 +231,11 @@ pub async fn replay_lag_bytes(ctx: &ServerContext, container: &str) -> Result<u6
     Ok(answer.parse::<i64>().map_or(u64::MAX, |n| u64::try_from(n.max(0)).unwrap_or(0)))
 }
 
-/// Create or refresh the replication role on a primary, and let replication
-/// connections in over TCP (the official image's pg_hba.conf only lets
-/// non-replication connections in from other hosts by default).
+/// Create or refresh the replication role on a primary.
+///
+/// Also lets replication connections in over TCP (the official image's
+/// pg_hba.conf only lets non-replication connections in from other hosts by
+/// default).
 ///
 /// # Errors
 ///

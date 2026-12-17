@@ -1696,28 +1696,58 @@ async fn fetch_origin(
     uri: &str,
     method_str: &str,
     headers: &HeaderMap,
+    host: &str,
 ) -> Result<(u16, Option<String>, Vec<u8>), String> {
-    let url = format!("{origin}{uri}");
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
-    let mut req_builder = match method_str.to_ascii_uppercase().as_str() {
-        "HEAD" => client.head(&url),
-        _ => client.get(&url),
-    };
-    if let Some(ua) = header_str(headers, "user-agent") {
-        req_builder = req_builder.header("user-agent", ua);
-    }
-    if let Some(accept) = header_str(headers, "accept") {
-        req_builder = req_builder.header("accept", accept);
-    }
-    if let Some(host) =
-        header_str(headers, "x-forwarded-host").or_else(|| header_str(headers, "host"))
-    {
+    let build = |url: &str| {
+        let mut req_builder = match method_str.to_ascii_uppercase().as_str() {
+            "HEAD" => client.head(url),
+            _ => client.get(url),
+        };
+        if let Some(ua) = header_str(headers, "user-agent") {
+            req_builder = req_builder.header("user-agent", ua);
+        }
+        if let Some(accept) = header_str(headers, "accept") {
+            req_builder = req_builder.header("accept", accept);
+        }
         req_builder = req_builder.header("host", host);
-    }
-    let upstream = req_builder.send().await.map_err(|e| e.to_string())?;
+        // Prevent the proxy cache router from looping this fetch back to us.
+        req_builder = req_builder.header("x-oxploy-cache-fetch", "origin");
+        req_builder
+    };
+    // Try the origin service directly (same docker network). If that fails
+    // (e.g. panel not attached to the app's overlay network), fall back to
+    // fetching through the local traefik proxy with the Host header; the
+    // cache router excludes X-Oxploy-Cache-Fetch so this does not loop.
+    let direct_url = format!("{origin}{uri}");
+    let internal = header_str(headers, "x-oxploy-cache-fetch") == Some("origin");
+    let upstream = match build(&direct_url).send().await {
+        Ok(r) => r,
+        Err(first_err) => {
+            if internal {
+                return Err(first_err.to_string());
+            }
+            let mut last_err = first_err.to_string();
+            let mut result = None;
+            for proxy_host in ["oxploy-traefik", "traefik"] {
+                let url = format!("http://{proxy_host}:80{uri}");
+                match build(&url).send().await {
+                    Ok(r) => {
+                        result = Some(r);
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = e.to_string();
+                    }
+                }
+            }
+            result.ok_or(last_err)?
+        }
+    };
     let status = upstream.status().as_u16();
     let content_type = upstream
         .headers()
@@ -1811,7 +1841,7 @@ pub async fn cache(
         }
         // fail-open: bypass cache, proxy to origin
         if let Some(origin) = origin_for_host(&state.db, &resolved).await {
-            return match fetch_origin(&origin, &uri_str, &method_str, &headers).await {
+            return match fetch_origin(&origin, &uri_str, &method_str, &headers, &host).await {
                 Ok((s, ct, b)) => origin_response(s, ct, b, "BYPASS"),
                 Err(error) => {
                     warn!(error = %error, "cache bypass origin fetch failed");
@@ -1838,7 +1868,7 @@ pub async fn cache(
                 });
             }
             if let Some(origin) = origin_for_host(&state.db, &resolved).await {
-                return match fetch_origin(&origin, &uri_str, &method_str, &headers).await {
+                return match fetch_origin(&origin, &uri_str, &method_str, &headers, &host).await {
                     Ok((s, ct, b)) => origin_response(s, ct, b, "BYPASS"),
                     Err(error) => {
                         warn!(error = %error, "cache bypass origin fetch failed");
@@ -1897,7 +1927,9 @@ pub async fn cache(
         return outcome_response(outcome);
     }
 
-    let cacheable = loaded.settings.cache_enabled
+    let internal_fetch = header_str(&headers, "x-oxploy-cache-fetch") == Some("origin");
+    let cacheable = !internal_fetch
+        && loaded.settings.cache_enabled
         && is_static_asset(&req.path)
         && (method_str.eq_ignore_ascii_case("GET") || method_str.eq_ignore_ascii_case("HEAD"));
     let Some(origin) = origin_for_host(&state.db, &resolved).await else {
@@ -1908,7 +1940,7 @@ pub async fn cache(
         if let Some(entry) = cache_lookup(&ckey) {
             return cache_response(&entry, true);
         }
-        match fetch_origin(&origin, &uri_str, &method_str, &headers).await {
+        match fetch_origin(&origin, &uri_str, &method_str, &headers, &host).await {
             Ok((status, content_type, body)) => {
                 if (200..300).contains(&status) {
                     let entry = CacheEntry {
@@ -1929,7 +1961,7 @@ pub async fn cache(
             }
         }
     }
-    match fetch_origin(&origin, &uri_str, &method_str, &headers).await {
+    match fetch_origin(&origin, &uri_str, &method_str, &headers, &host).await {
         Ok((status, content_type, body)) => origin_response(status, content_type, body, "BYPASS"),
         Err(error) => {
             warn!(error = %error, "cache bypass origin fetch failed");

@@ -33,7 +33,7 @@ on:
         required: false
         default: ""
       only:
-        description: "Comma-separated dispatch job groups to run: e2e, browser, browser-ssh, proofs, admin, lint, plan, check, test, billing, bench; empty keeps the default dispatch jobs"
+        description: "Comma-separated dispatch job groups to run: e2e, browser, browser-ssh, proofs, update-proof, coolify-proof, admin, lint, plan, check, test, billing, bench; empty keeps the default dispatch jobs"
         required: false
         default: ""
 
@@ -225,7 +225,7 @@ jobs:
   # the proof can run on the runner's Docker while the test bed is busy.
   panel-update-proof:
     name: panel update proof (manual)
-    if: github.event_name == 'workflow_dispatch' && (inputs.only == '' || contains(inputs.only, 'proofs'))
+    if: github.event_name == 'workflow_dispatch' && (inputs.only == '' || contains(inputs.only, 'proofs') || contains(inputs.only, 'update-proof'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -238,6 +238,14 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+      - name: Build the admin SPA and install the browser
+        working-directory: admin
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bunx playwright install --with-deps chromium
       - name: Cache cargo registry
         uses: actions/cache@v4
         with:
@@ -269,7 +277,7 @@ jobs:
   # memory. Script: scripts/coolify-import-proof.sh.
   coolify-import-proof:
     name: coolify import proof (manual)
-    if: github.event_name == 'workflow_dispatch' && (inputs.only == '' || contains(inputs.only, 'proofs'))
+    if: github.event_name == 'workflow_dispatch' && (inputs.only == '' || contains(inputs.only, 'proofs') || contains(inputs.only, 'coolify-proof'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:

@@ -60,24 +60,29 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let node_b = env.node(Node::B)?.clone();
 
         env.section("A service on node B answers across nodes before any policy");
-        let _web = crate::docker::start(
-            &node_b,
-            &crate::docker::Spec {
-                run_id: env.run_id().to_owned(),
-                role: "netpol-web",
-                image: "nginx:1.29",
-                env: Vec::new(),
-                cmd: Vec::new(),
-                privileged: false,
-                binds: Vec::new(),
-                // Published on node B's own port 80 so the policy port matches.
-                ports: vec![80],
-                network: None,
-                static_ip: None,
-                fixed_ports: true,
-            },
-        )
-        .await?;
+        // nginx runs in node B's outer network namespace (NetworkMode host on
+        // node B's inner daemon), listening on node B's test-network port 80.
+        crate::docker::ensure_image(&node_b, "nginx:1.29").await?;
+        let web_name = format!("oxploy-e2e-{}-netpol-web", env.run_id());
+        let web_body = bollard::models::ContainerCreateBody {
+            image: Some("nginx:1.29".to_owned()),
+            labels: Some(std::collections::HashMap::from([(
+                crate::docker::RUN_LABEL.to_owned(),
+                env.run_id().to_owned(),
+            )])),
+            host_config: Some(bollard::models::HostConfig {
+                network_mode: Some("host".to_owned()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let options = bollard::query_parameters::CreateContainerOptionsBuilder::default()
+            .name(&web_name)
+            .build();
+        let created = node_b.create_container(Some(options), web_body).await?;
+        node_b
+            .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
+            .await?;
         let mut ready = false;
         for _ in 0..30 {
             if web_answers(server.address) {

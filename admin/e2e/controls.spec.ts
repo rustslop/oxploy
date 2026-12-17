@@ -74,7 +74,7 @@ test("a health monitor policy saved from the page restarts a failing application
 
 	await openService(page, "browser-sick");
 	await page.getByRole("tab", { name: "Health Monitor", exact: true }).click({ timeout: 30_000 });
-	await expect(page.getByText("Checks", { exact: true })).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByRole("heading", { name: "Checks", exact: true })).toBeVisible({ timeout: 30_000 });
 	await page.getByLabel("Checks in a row that fail before a restart").fill("1", { timeout: 30_000 });
 	await page.getByLabel("Restarts before the monitor stops").fill("1", { timeout: 30_000 });
 	await page.getByLabel("Seconds between checks").fill("1", { timeout: 30_000 });
@@ -110,7 +110,7 @@ test("a health monitor policy saved from the page restarts a failing application
 
 	await page.reload();
 	await page.getByRole("tab", { name: "Health Monitor", exact: true }).click({ timeout: 30_000 });
-	await expect(page.getByText("Checks", { exact: true })).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByRole("heading", { name: "Checks", exact: true })).toBeVisible({ timeout: 30_000 });
 	await expect(page.getByRole("cell", { name: "Yes", exact: true }).first()).toBeVisible({
 		timeout: 60_000,
 	});
@@ -127,7 +127,7 @@ test("the remote server's metrics agent token is rotated and revoked from the pa
 	expect(remote, "the stack has its remote server").toBeTruthy();
 	const statusOf = async () => {
 		const answer = await page.request.get(`${stack.url}/api/v1/servers/${remote!.id}/agent`);
-		return (await answer.json()) as { token_issued?: boolean; token?: string | null };
+		return (await answer.json()) as { token_issued?: boolean };
 	};
 	await open(page, "dashboard/settings/servers");
 	await page.locator("#server-detail-server").selectOption(remote!.id);
@@ -140,7 +140,7 @@ test("the remote server's metrics agent token is rotated and revoked from the pa
 		.poll(
 			async () => {
 				const status = await statusOf();
-				return status.token_issued === true && (status.token ?? "").startsWith("oag_");
+				return status.token_issued === true;
 			},
 			{ timeout: 30_000 },
 		)
@@ -148,7 +148,7 @@ test("the remote server's metrics agent token is rotated and revoked from the pa
 	await expect(section.getByText(/The new agent token \(shown once, now\)/)).toBeVisible({
 		timeout: 30_000,
 	});
-	await expect(section).toContainText("oag_");
+	await expect(section.locator("code")).toContainText("oag_");
 
 	await section.getByRole("button", { name: "Revoke token", exact: true }).click({ timeout: 30_000 });
 	const dialog = page.getByRole("dialog");

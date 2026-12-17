@@ -2246,6 +2246,8 @@ impl Env {
             // The Cloudflare API stand-in: a DNS provider and a tunnel made
             // through one are proven without a real account (UI-012).
             ("OXPLOY_DNS_API_BASE".to_owned(), self.cloudflare_url()),
+            // Fake AWS SES endpoint for transactional email e2e (P24).
+            ("OXPLOY_SES_API_BASE".to_owned(), self.ses_url()),
             ("OXPLOY_UPDATE_IMAGE_REPOSITORY".to_owned(), "ghcr.io/hmziqagent/oxploy".to_owned()),
             // A browser spec fake SMTP speaks plain (no STARTTLS): the panel is
             // opted in for the harness, as a deployment with a private relay would.

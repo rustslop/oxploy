@@ -8,7 +8,7 @@ export class OxployAppServices {
    * @param {{ baseUrl: string, projectId: string, token: string }} opts
    */
   constructor(opts) {
-    this.baseUrl = String(opts.baseUrl || '').replace(//$/, '');
+    this.baseUrl = String(opts.baseUrl || '').replace(/\/$/, '');
     this.projectId = String(opts.projectId);
     this.token = String(opts.token);
   }

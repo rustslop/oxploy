@@ -11,7 +11,7 @@ export class OxployAppServices {
   token: string;
 
   constructor(opts: SdkOptions) {
-    this.baseUrl = String(opts.baseUrl || '').replace(//$/, '');
+    this.baseUrl = String(opts.baseUrl || '').replace(/\/$/, '');
     this.projectId = String(opts.projectId);
     this.token = String(opts.token);
   }

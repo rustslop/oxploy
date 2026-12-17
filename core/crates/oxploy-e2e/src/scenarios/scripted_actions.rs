@@ -34,10 +34,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
         env.section("A script runs in its container and calls the panel API");
-        let created = api.post("automation/actions", json!({
-            "name": "hello-action",
-            "runtime": "python",
-            "script": "print('hello-from-action')
+        let created = api
+            .post(
+                "automation/actions",
+                json!({
+                    "name": "hello-action",
+                    "runtime": "python",
+                    "script": "print('hello-from-action')
 try:
     # Real end-to-end round trip: create a resource, read it back, then clean up.
     made = client.post('/api/v1/projects', {'name': 'action-callback-proof', 'description': 'made by scripted action'})
@@ -63,10 +66,12 @@ try:
         print('api-other:' + str(made)[:120])
 except Exception as e:
     print('api-unreachable:' + str(e)[:180])",
-            "timeout_secs": 120,
-            "memory_limit": "256m",
-            "cpu_limit": "0.5",
-        })).await?;
+                    "timeout_secs": 120,
+                    "memory_limit": "256m",
+                    "cpu_limit": "0.5",
+                }),
+            )
+            .await?;
         let created: Value = created.decode()?;
         let id = env.need(
             "action id",

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import { push } from "svelte-spa-router";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
@@ -169,11 +170,13 @@
 					allow_groups: [],
 				},
 	);
+	let lastGateApp = "";
 	$effect(() => {
-		if (gateAppId) {
-			gateLoadedFor = "";
-			void gate.refetch();
-		}
+		const id = gateAppId;
+		if (!id || id === lastGateApp) return;
+		lastGateApp = id;
+		gateLoadedFor = "";
+		untrack(() => void gate.refetch());
 	});
 	$effect(() => {
 		if (gate.data && gateLoadedFor !== gateAppId) {
@@ -217,8 +220,12 @@
 	let deliveryUpstream = $state("");
 	let deliveryText = $state("");
 	const delivery = useQuery(async () => (deliveryDomainId ? edgeApi.getDelivery(deliveryDomainId) : null));
+	let lastDeliveryDomain = "";
 	$effect(() => {
-		if (deliveryDomainId) void delivery.refetch();
+		const id = deliveryDomainId;
+		if (!id || id === lastDeliveryDomain) return;
+		lastDeliveryDomain = id;
+		untrack(() => void delivery.refetch());
 	});
 	$effect(() => {
 		if (delivery.data) {

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { Activity, Eye } from "lucide-svelte";
@@ -41,14 +42,16 @@
 	$effect(() => {
 		if (!projectId || refreshedFor === projectId) return;
 		refreshedFor = projectId;
-		settingsQuery.refetch();
-		tracesQuery.refetch();
-		errorsQuery.refetch();
-		analyticsQuery.refetch();
-		monitorsQuery.refetch();
-		alarmsQuery.refetch();
-		logsQuery.refetch();
-		revenueQuery.refetch();
+		untrack(() => {
+			void settingsQuery.refetch();
+			void tracesQuery.refetch();
+			void errorsQuery.refetch();
+			void analyticsQuery.refetch();
+			void monitorsQuery.refetch();
+			void alarmsQuery.refetch();
+			void logsQuery.refetch();
+			void revenueQuery.refetch();
+		});
 	});
 
 	let form = $state<ObsSettings | null>(null);

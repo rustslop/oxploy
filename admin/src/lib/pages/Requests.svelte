@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { Clock, Globe, RefreshCw } from "lucide-svelte";
@@ -43,14 +44,14 @@
 			firstRead = false;
 			return;
 		}
-		void logsQuery.refetch();
+		untrack(() => void logsQuery.refetch());
 	});
 
 	// While Live is on, the log is read again every five seconds.
 	$effect(() => {
 		if (!autoRefresh) return;
-		void logsQuery.refetch();
-		const timer = setInterval(() => void logsQuery.refetch(), 5_000);
+		untrack(() => void logsQuery.refetch());
+		const timer = setInterval(() => untrack(() => void logsQuery.refetch()), 5_000);
 		return () => clearInterval(timer);
 	});
 

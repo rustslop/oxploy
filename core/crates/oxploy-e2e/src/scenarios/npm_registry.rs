@@ -187,7 +187,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let upstream_packument = anonymous
             .send_with_headers(
                 Method::GET,
-                "/npm/is-odd",
+                "/npm/is-number",
                 None,
                 Duration::from_secs(60),
                 &[("Authorization", &bearer)],
@@ -196,17 +196,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         match &upstream_packument {
             Ok(response) => {
                 let body: Value = response.decode().unwrap_or(Value::Null);
-                let first = body["versions"]
-                    .as_object()
-                    .and_then(|versions| versions.iter().next())
-                    .map(|(version, manifest)| {
-                        (
-                            version.clone(),
-                            manifest["dist"]["tarball"].as_str().unwrap_or_default().to_owned(),
-                        )
+                let version = body["dist-tags"]["latest"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        body["versions"]
+                            .as_object()
+                            .and_then(|versions| versions.keys().next().cloned())
                     })
                     .unwrap_or_default();
-                let (version, tarball) = first;
+                let tarball = body["versions"][&version]["dist"]["tarball"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
                 upstream_version = version;
                 env.is(
                     "an upstream package is proxied",
@@ -262,7 +264,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         write_file(
             &down_dir.join("package.json"),
             &format!(
-                "{{\"name\":\"down-consumer\",\"version\":\"1.0.0\",\"dependencies\":{{\"is-odd\":\"{upstream_version}\"}}}}"
+                "{{\"name\":\"down-consumer\",\"version\":\"1.0.0\",\"dependencies\":{{\"is-number\":\"{upstream_version}\"}}}}"
             ),
         )?;
         write_file(&down_dir.join(".npmrc"), &npmrc(&registry_url, &token))?;
@@ -280,8 +282,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             );
             env.is(
                 "the cached package file is in node_modules",
-                down_dir.join("node_modules/is-odd/package.json").is_file(),
-                || format!("no package at {}", down_dir.join("node_modules/is-odd").display()),
+                down_dir.join("node_modules/is-number/package.json").is_file(),
+                || format!("no package at {}", down_dir.join("node_modules/is-number").display()),
             );
         } else {
             env.is("a cached upstream package installs while the upstream is down", false, || {
@@ -289,7 +291,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             });
         }
 
-        let pin = format!("is-odd@{upstream_version}");
+        let pin = format!("is-number@{upstream_version}");
         let pinned_put = api
             .put(
                 "npm/upstream",

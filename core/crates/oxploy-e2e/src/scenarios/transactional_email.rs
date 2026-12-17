@@ -3,7 +3,8 @@
 //! A project enables email, generates a DKIM key, sends a message to a
 //! local SMTP sink (the message must arrive with a DKIM-Signature header),
 //! tracking adds a pixel only when enabled, and a bounce event updates the
-//! record.
+//! record. DKIM DNS TXT is auto-created via P09 DNS provider when linked,
+//! and SES API send works against a local fake SES endpoint.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -88,8 +89,6 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let api = env.api()?;
 
         let (addr, messages) = start_smtp_sink().await?;
-        // Server runs as a local process in E2E; connect to the sink on loopback
-        // unless a test bed overrides the host.
         let smtp_host = std::env::var("OXPLOY_E2E_SMTP_HOST")
             .ok()
             .filter(|host| !host.trim().is_empty())
@@ -97,6 +96,34 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let smtp_port = i64::from(addr.port());
 
         let proj = project(env, &api, "email").await?;
+        let proj_row: Value = api
+            .get(&format!("projects/{proj}"))
+            .await?
+            .decode()
+            .map_err(|e| env.abort(format!("project: {e}")))?;
+        let org_id = proj_row["organizationId"]
+            .as_str()
+            .or_else(|| proj_row["organization_id"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        env.is("project has org", !org_id.is_empty(), || format!("{proj_row}"));
+
+        // Link a Cloudflare DNS provider (fake in e2e stack) so DKIM TXT can be auto-created via P09.
+        let dns_provider: Value = api
+            .post(
+                "dns-providers",
+                json!({
+                    "name": "e2e-cloudflare",
+                    "provider_type": "cloudflare",
+                    "config": { "dnsApiToken": "fake-token" },
+                    "organization_id": org_id
+                }),
+            )
+            .await?
+            .decode()
+            .map_err(|e| env.abort(format!("dns provider: {e}")))?;
+        let dns_provider_id = dns_provider["id"].as_str().unwrap_or_default().to_owned();
+        env.is("dns provider created", !dns_provider_id.is_empty(), || format!("{dns_provider}"));
 
         let settings: Value = api
             .put(
@@ -108,10 +135,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                     "smtp_host": smtp_host,
                     "smtp_port": smtp_port,
                     "smtp_use_tls": false,
-                    "from_email": "sender@example.test",
+                    "from_email": "sender@e2e.test",
                     "from_name": "Oxploy Test",
-                    "email_domain": "example.test",
+                    "email_domain": "e2e.test",
                     "dkim_selector": "test",
+                    "email_dns_provider_id": dns_provider_id,
                     "tracking_enabled": false,
                     "rotate_token": true
                 }),
@@ -129,18 +157,26 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .map_err(|e| env.abort(format!("dkim: {e}")))?;
         let dns_name = dkim["dns_name"].as_str().unwrap_or_default();
         let dns_value = dkim["dns_value"].as_str().unwrap_or_default();
-        env.is("dkim dns name", dns_name.contains("_domainkey.example.test"), || {
-            dns_name.to_owned()
-        });
+        env.is("dkim dns name", dns_name.contains("_domainkey.e2e.test"), || dns_name.to_owned());
         env.is("dkim dns value", dns_value.contains("v=DKIM1") && dns_value.contains("p="), || {
             dns_value.to_owned()
+        });
+        let dns_record = &dkim["dns_record"];
+        env.is(
+            "dkim dns record auto-created",
+            dns_record["action"].as_str() == Some("created")
+                || dns_record["action"].as_str() == Some("updated"),
+            || format!("{dkim}"),
+        );
+        env.is("dkim dns record name", dns_record["name"].as_str() == Some(dns_name), || {
+            format!("{dkim}")
         });
 
         let sent: Value = api
             .post(
                 &format!("projects/{proj}/services/email/messages"),
                 json!({
-                    "to": "rcpt@example.test",
+                    "to": "rcpt@e2e.test",
                     "subject": "hello",
                     "text": "plain body",
                     "html": "<p>hello</p>"
@@ -173,7 +209,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .post(
                 &format!("projects/{proj}/services/email/messages"),
                 json!({
-                    "to": "rcpt2@example.test",
+                    "to": "rcpt2@e2e.test",
                     "subject": "tracked",
                     "html": "<p>tracked</p>"
                 }),
@@ -187,6 +223,42 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("tracking pixel present when enabled", all2.contains("/track/open/"), || {
             all2.clone()
         });
+
+        // SES provider send via fake SES endpoint (OXPLOY_SES_API_BASE in e2e stack).
+        let _: Value = api
+            .put(
+                &format!("projects/{proj}/services"),
+                json!({
+                    "email_provider": "ses",
+                    "ses_region": "us-east-1",
+                    "ses_access_key_id": "AKIAFAKE",
+                    "ses_secret_key": "fake-secret",
+                    "tracking_enabled": false
+                }),
+            )
+            .await?
+            .decode()
+            .map_err(|e| env.abort(format!("ses settings: {e}")))?;
+        let ses_sent: Value = api
+            .post(
+                &format!("projects/{proj}/services/email/messages"),
+                json!({
+                    "to": "ses@e2e.test",
+                    "subject": "hello ses",
+                    "text": "ses body"
+                }),
+            )
+            .await?
+            .decode()
+            .map_err(|e| env.abort(format!("ses send: {e}")))?;
+        env.is("SES message sent", ses_sent["status"].as_str() == Some("sent"), || {
+            format!("{ses_sent}")
+        });
+        env.is(
+            "SES provider message id",
+            ses_sent["provider_message_id"].as_str().is_some(),
+            || format!("{ses_sent}"),
+        );
 
         let _: Value = api
             .post(

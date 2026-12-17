@@ -25,6 +25,7 @@ use crate::checks::{Bug, Checks};
 use crate::cloudflare::Cloudflare;
 use crate::docker::{ContainerExit, ExecResult, ServiceDetails, Throwaway};
 use crate::fake_github::FakeGitHub;
+use crate::fake_ses::FakeSes;
 use crate::git::{GitRepo, GitServer};
 use crate::nodes::{Node, Placement, RemoteNode, RemoteServer, Topology};
 use crate::nodes::{REMOTE_ROLE, SSH_PORT, SSH_USER, SSHD_LOG};
@@ -379,6 +380,8 @@ pub struct Env {
     /// The Cloudflare API stand-in the panel's DNS providers and tunnels are
     /// pointed at (`OXPLOY_DNS_API_BASE`).
     cloudflare: Option<Cloudflare>,
+    /// Fake AWS SES v2 endpoint (`OXPLOY_SES_API_BASE`).
+    ses_fake: Option<FakeSes>,
     /// The OpenID Connect stand-in an SSO provider names as its issuer.
     oidc_fake: Option<Oidc>,
     /// The issuer URL the auth service inside the throwaway host reaches the
@@ -449,6 +452,7 @@ impl Env {
             github_fake: None,
             telegram: None,
             cloudflare: None,
+            ses_fake: None,
             oidc_fake: None,
             oidc_issuer: None,
             repos: HashMap::new(),
@@ -689,6 +693,12 @@ impl Env {
         self.cloudflare
             .as_ref()
             .map_or_else(|| "https://api.cloudflare.com".to_owned(), Cloudflare::url)
+    }
+
+    /// The fake SES endpoint URL, if started.
+    #[must_use]
+    pub fn ses_url(&self) -> String {
+        self.ses_fake.as_ref().map_or_else(|| "http://127.0.0.1:9".to_owned(), FakeSes::url)
     }
 
     /// The Cloudflare API stand-in, where the stack publishes it for a spec.
@@ -2181,6 +2191,7 @@ impl Env {
         self.releases = Some(Releases::start().await?);
         self.telegram = Some(Telegram::start().await?);
         self.cloudflare = Some(Cloudflare::start().await?);
+        self.ses_fake = Some(FakeSes::start().await?);
         let oidc = Oidc::start().await?;
         // The auth service inside the throwaway host reaches the stand-in
         // through the bridge network's gateway, the way its containers reach
@@ -2725,6 +2736,9 @@ impl Env {
         }
         if let Some(cloudflare) = self.cloudflare.take() {
             cloudflare.stop().await;
+        }
+        if let Some(ses) = self.ses_fake.take() {
+            ses.stop().await;
         }
         match &self.host {
             None => self.out.line("== Teardown removed 0 container(s): no daemon was ever reached"),

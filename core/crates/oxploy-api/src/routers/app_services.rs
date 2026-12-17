@@ -748,9 +748,7 @@ async fn send_email_inner(
         .unwrap_or(svc::EmailProvider::Smtp)
     {
         svc::EmailProvider::Smtp => send_via_smtp(row, state, &from_email, &to, &final_bytes).await,
-        svc::EmailProvider::Ses => {
-            send_via_ses(row, state, &from_email, &to, &final_bytes).await
-        }
+        svc::EmailProvider::Ses => send_via_ses(row, state, &from_email, &to, &final_bytes).await,
     };
 
     let (status, err, provider_id) = match send_result {
@@ -784,7 +782,6 @@ async fn send_email_inner(
 
     Ok(Json(message_view(&message_row)))
 }
-
 
 fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
     use hmac::{Hmac, Mac};
@@ -841,9 +838,8 @@ async fn send_via_ses(
     };
     let secret = decrypt_secret(state, &row.ses_secret_key_encrypted)
         .map_err(|e| format!("ses secret decrypt failed: {e:?}"))?;
-    let base = state
-        .ses_api_base()
-        .unwrap_or_else(|| format!("https://email.{region}.amazonaws.com"));
+    let base =
+        state.ses_api_base().unwrap_or_else(|| format!("https://email.{region}.amazonaws.com"));
     let (host, canonical_uri, endpoint) = url_host_and_path(&base, "/v2/email/outbound-emails")?;
 
     let payload = serde_json::json!({
@@ -851,7 +847,8 @@ async fn send_via_ses(
         "Destination": {"ToAddresses": [to]},
         "Content": {"Raw": {"Data": base64::engine::general_purpose::STANDARD.encode(raw)}}
     });
-    let body_bytes = serde_json::to_vec(&payload).map_err(|e| format!("ses payload encode: {e}"))?;
+    let body_bytes =
+        serde_json::to_vec(&payload).map_err(|e| format!("ses payload encode: {e}"))?;
     let payload_hash = sha256_hex_bytes(&body_bytes);
 
     let now = OffsetDateTime::now_utc();
@@ -864,12 +861,7 @@ async fn send_via_ses(
         now.minute(),
         now.second()
     );
-    let date_stamp = format!(
-        "{:04}{:02}{:02}",
-        now.year(),
-        u8::from(now.month()),
-        now.day()
-    );
+    let date_stamp = format!("{:04}{:02}{:02}", now.year(), u8::from(now.month()), now.day());
 
     let canonical_headers = format!(
         "content-type:application/json
@@ -878,13 +870,14 @@ x-amz-date:{amz_date}
 "
     );
     let signed_headers = "content-type;host;x-amz-date";
-    let canonical_request =
-        format!("POST
+    let canonical_request = format!(
+        "POST
 {canonical_uri}
 
 {canonical_headers}
 {signed_headers}
-{payload_hash}");
+{payload_hash}"
+    );
     let credential_scope = format!("{date_stamp}/{region}/ses/aws4_request");
     let string_to_sign = format!(
         "AWS4-HMAC-SHA256
@@ -1130,6 +1123,81 @@ async fn record_tracking(state: &AppState, token: &str, kind: svc::EmailEventKin
 
 // ---------- KV (SVC-003) ----------
 
+#[derive(Clone)]
+struct KvRedis {
+    client: crate::routers::db_nosql::RedisClient,
+}
+
+impl KvRedis {
+    fn key(&self, project_id: &str, key: &str) -> String {
+        format!("ox:kv:{project_id}:{key}")
+    }
+}
+
+async fn open_kv_redis(state: &AppState, database_id: &str) -> Result<KvRedis, ApiError> {
+    use oxploy_infra::db::entities::{engine_database, redis as redis_entity};
+    if let Some(row) =
+        redis_entity::Entity::find_by_id(database_id.to_owned()).one(&state.db).await?
+    {
+        let client = crate::routers::db_nosql::RedisClient::open_for_record(
+            state,
+            oxploy_infra::databases::Engine::Redis,
+            row.server_id.as_deref(),
+            &row.app_name,
+            &row.database_password,
+        )
+        .await?;
+        return Ok(KvRedis { client });
+    }
+    if let Some(row) =
+        engine_database::Entity::find_by_id(database_id.to_owned()).one(&state.db).await?
+    {
+        let engine = oxploy_infra::databases::Engine::from_slug(&row.engine).ok_or_else(|| {
+            ApiError::BadRequest(format!("kv_database_id has unsupported engine '{}'", row.engine))
+        })?;
+        if !matches!(
+            engine,
+            oxploy_infra::databases::Engine::Redis
+                | oxploy_infra::databases::Engine::Valkey
+                | oxploy_infra::databases::Engine::Keydb
+                | oxploy_infra::databases::Engine::Dragonfly
+        ) {
+            return Err(ApiError::BadRequest(format!(
+                "kv_database_id must reference a Redis-family engine, got {}",
+                engine.label()
+            )));
+        }
+        let client = crate::routers::db_nosql::RedisClient::open_for_record(
+            state,
+            engine,
+            row.server_id.as_deref(),
+            &row.app_name,
+            &row.database_password,
+        )
+        .await?;
+        return Ok(KvRedis { client });
+    }
+    Err(ApiError::NotFound(format!("kv database {database_id} not found")))
+}
+
+async fn maybe_kv_redis(
+    state: &AppState,
+    row: &app_service_settings::Model,
+) -> Result<Option<KvRedis>, ApiError> {
+    match row.kv_database_id.as_deref() {
+        Some(id) if !id.is_empty() => Ok(Some(open_kv_redis(state, id).await?)),
+        _ => Ok(None),
+    }
+}
+
+fn redis_unquote(s: &str) -> String {
+    let t = s.trim();
+    if t == "(nil)" {
+        return String::new();
+    }
+    t.to_owned()
+}
+
 fn kv_entry_view(row: &app_kv_entry::Model) -> Value {
     json!({
         "key": row.key,
@@ -1209,6 +1277,25 @@ pub async fn sdk_kv_get(
 ) -> Result<Json<Value>, ApiError> {
     let row = authenticate_service(&state, &project_id, &headers).await?;
     ensure_enabled(&row, "kv", row.kv_enabled)?;
+    if let Some(redis) = maybe_kv_redis(&state, &row).await? {
+        let rkey = redis.key(&project_id, &key);
+        let out = redis.client.run_text(&["GET".to_owned(), rkey.clone()]).await?;
+        let val = out.trim_end_matches('\n').to_string();
+        if val == "(nil)" || val.is_empty() && out.is_empty() {
+            return Err(ApiError::NotFound("key not found".to_owned()));
+        }
+        // redis-cli --raw prints value; "(nil)" for missing
+        if out.trim() == "(nil)" {
+            return Err(ApiError::NotFound("key not found".to_owned()));
+        }
+        let ttl_out = redis.client.run_text(&["PTTL".to_owned(), rkey]).await?;
+        let pttl = ttl_out.trim().parse::<i64>().unwrap_or(-1);
+        let expires_at =
+            if pttl > 0 { Some(ts(now() + Duration::milliseconds(pttl))) } else { None };
+        return Ok(Json(
+            json!({"key": key, "value": val, "expires_at": expires_at, "backend":"redis"}),
+        ));
+    }
     let found = app_kv_entry::Entity::find()
         .filter(app_kv_entry::Column::ProjectId.eq(project_id.clone()))
         .filter(app_kv_entry::Column::Key.eq(key.clone()))
@@ -1244,6 +1331,41 @@ pub async fn sdk_kv_put(
     }
     let at = now();
     let expires_at = body.ttl_seconds.map(|s| at + Duration::seconds(s.max(1)));
+
+    if let Some(redis) = maybe_kv_redis(&state, &row).await? {
+        let rkey = redis.key(&project_id, &key);
+        let existing = redis.client.run_text(&["GET".to_owned(), rkey.clone()]).await?;
+        let old_val = existing.trim_end_matches('\n').to_string();
+        let old_exists = old_val != "(nil)" && !(existing.trim().is_empty() && old_val.is_empty());
+        // --raw: missing key may return empty/nil depending; treat "(nil)" as missing
+        let old_size = if existing.trim() == "(nil)" {
+            0i64
+        } else {
+            i64::try_from(old_val.len()).unwrap_or(i64::MAX)
+        };
+        let new_used = row.kv_used_bytes - old_size + value_bytes;
+        if new_used > row.kv_quota_bytes {
+            return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("kv")));
+        }
+        // no partial write: only persist after quota passes
+        let mut args = vec!["SET".to_owned(), rkey, body.value.clone()];
+        if let Some(ttl) = body.ttl_seconds {
+            args.push("EX".to_owned());
+            args.push(ttl.max(1).to_string());
+        }
+        redis.client.run_text(&args).await?;
+        let mut settings_active = row.into_active_model();
+        settings_active.kv_used_bytes = Set(new_used.max(0));
+        settings_active.updated_at = Set(at);
+        settings_active.update(&state.db).await?;
+        return Ok(Json(json!({
+            "key": key,
+            "value": body.value,
+            "expires_at": expires_at.map(|v| ts(v)),
+            "backend": "redis"
+        })));
+    }
+
     let existing = app_kv_entry::Entity::find()
         .filter(app_kv_entry::Column::ProjectId.eq(project_id.clone()))
         .filter(app_kv_entry::Column::Key.eq(key.clone()))
@@ -1293,6 +1415,25 @@ pub async fn sdk_kv_delete(
 ) -> Result<Json<Value>, ApiError> {
     let row = authenticate_service(&state, &project_id, &headers).await?;
     ensure_enabled(&row, "kv", row.kv_enabled)?;
+    if let Some(redis) = maybe_kv_redis(&state, &row).await? {
+        let rkey = redis.key(&project_id, &key);
+        let existing = redis.client.run_text(&["GET".to_owned(), rkey.clone()]).await?;
+        let old_val = existing.trim_end_matches('\n').to_string();
+        let old_size = if existing.trim() == "(nil)" {
+            0i64
+        } else {
+            i64::try_from(old_val.len()).unwrap_or(i64::MAX)
+        };
+        redis.client.run_text(&["DEL".to_owned(), rkey]).await?;
+        if existing.trim() != "(nil)" {
+            let mut settings_active = row.into_active_model();
+            settings_active.kv_used_bytes =
+                Set((settings_active.kv_used_bytes.as_ref() - old_size).max(0));
+            settings_active.updated_at = Set(now());
+            settings_active.update(&state.db).await?;
+        }
+        return Ok(Json(json!({"deleted": true, "backend": "redis"})));
+    }
     let found = app_kv_entry::Entity::find()
         .filter(app_kv_entry::Column::ProjectId.eq(project_id.clone()))
         .filter(app_kv_entry::Column::Key.eq(key.clone()))
@@ -1331,6 +1472,42 @@ pub async fn sdk_kv_incr(
     }
     let by = body.by.unwrap_or(1);
     let at = now();
+
+    if let Some(redis) = maybe_kv_redis(&state, &row).await? {
+        let rkey = redis.key(&project_id, &key);
+        let existing = redis.client.run_text(&["GET".to_owned(), rkey.clone()]).await?;
+        let old_val = existing.trim_end_matches('\n').to_string();
+        let old_missing = existing.trim() == "(nil)";
+        let current: i64 = if old_missing { 0 } else { old_val.parse().unwrap_or(0) };
+        let old_size =
+            if old_missing { 0i64 } else { i64::try_from(old_val.len()).unwrap_or(i64::MAX) };
+        let new_val = current.saturating_add(by);
+        let new_val_str = new_val.to_string();
+        let value_bytes = i64::try_from(new_val_str.len()).unwrap_or(i64::MAX);
+        let new_used = row.kv_used_bytes - old_size + value_bytes;
+        if new_used > row.kv_quota_bytes {
+            return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("kv")));
+        }
+        // Atomic increment in Redis. If key is missing, INCRBY creates it.
+        let out = redis.client.run_text(&["INCRBY".to_owned(), rkey, by.to_string()]).await?;
+        let got = out.trim().parse::<i64>().unwrap_or(new_val);
+        // If another writer raced and pushed us over quota, roll back (no partial write).
+        let got_bytes = i64::try_from(got.to_string().len()).unwrap_or(i64::MAX);
+        let actual_used = row.kv_used_bytes - old_size + got_bytes;
+        if actual_used > row.kv_quota_bytes {
+            let _ = redis
+                .client
+                .run_text(&["INCRBY".to_owned(), redis.key(&project_id, &key), (-by).to_string()])
+                .await;
+            return Err(ApiError::PayloadTooLarge(svc::quota_exceeded_message("kv")));
+        }
+        let mut settings_active = row.into_active_model();
+        settings_active.kv_used_bytes = Set(actual_used.max(0));
+        settings_active.updated_at = Set(at);
+        settings_active.update(&state.db).await?;
+        return Ok(Json(json!({"key": key, "value": got, "backend":"redis"})));
+    }
+
     // transaction for atomicity
     let txn = state.db.begin().await?;
     let found = app_kv_entry::Entity::find()

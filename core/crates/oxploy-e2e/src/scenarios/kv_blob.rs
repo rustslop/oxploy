@@ -156,6 +156,33 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             format!("{} {}", cross_blob.status, cross_blob.problem())
         });
 
+        // Engine selection is wired: selecting a missing Redis-family DB is reported clearly.
+        let _: Value = api
+            .put(
+                &format!("projects/{proj_a}/services"),
+                json!({"kv_database_id": "missing-redis-db"}),
+            )
+            .await?
+            .decode()
+            .map_err(|e| env.abort(format!("set kv db: {e}")))?;
+        let missing = sdk(
+            &api,
+            Method::PUT,
+            &format!("app-services/v1/{proj_a}/kv/sel"),
+            &ta,
+            Some(json!({"value":"x"})),
+        )
+        .await?;
+        env.is("kv_database_id selection wired (missing db -> 404)", missing.status == 404, || {
+            format!("{} {}", missing.status, missing.problem())
+        });
+        // Restore Postgres fallback mode.
+        let _: Value = api
+            .put(&format!("projects/{proj_a}/services"), json!({"kv_database_id": null}))
+            .await?
+            .decode()
+            .map_err(|e| env.abort(format!("clear kv db: {e}")))?;
+
         Ok(())
     })
 }

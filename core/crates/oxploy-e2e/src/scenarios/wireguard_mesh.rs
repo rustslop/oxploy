@@ -119,6 +119,20 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         );
 
         env.section("Enable, or stop and explain");
+        if let Ok(probe) = env
+            .host_exec(
+                &b_container,
+                &[],
+                &[
+                    "sh",
+                    "-c",
+                    "ls -l /usr/bin/readlink /usr/bin/wg-quick /bin/busybox; /usr/bin/readlink -f /usr/bin/wg-quick; echo readlink_rc=$?; command -v readlink",
+                ],
+            )
+            .await
+        {
+            env.pass(&format!("node B probe: {}", probe.output().trim().replace('\n', " | ")));
+        }
         let enabled = api.post("mesh/enable", json!({})).await?;
         env.is(
             "enable either succeeds or refuses naming the missing piece",

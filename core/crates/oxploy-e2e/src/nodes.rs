@@ -119,14 +119,14 @@ pub fn sshd_image(dind: &str) -> String {
         Some((_, after)) => after.strip_prefix("sha256:").unwrap_or(after),
         None => "latest",
     };
-    // The -fwd6 suffix: node B's sshd must allow the streamlocal forwarding
+    // The -fwd7 suffix: node B's sshd must allow the streamlocal forwarding
     // Oxploy's Docker tunnel uses, which stock sshd_config denies
     // ("Received request to connect to path /var/run/docker.sock, but the
     // request was denied"; appending at the end is not enough because
     // Alpine's config sets AllowTcpForwarding no first and sshd uses the
     // first value), and it carries nftables for network policies, bash and
     // wireguard-tools for the mesh, iputils so the mesh scenario can probe the dataplane, and coreutils/iproute2 for wg-quick, so an image built without them is not reused.
-    format!("oxploy-e2e/dind-sshd:{tag}-fwd6")
+    format!("oxploy-e2e/dind-sshd:{tag}-fwd7")
 }
 
 /// A Docker build context with one file in it, the `Dockerfile` of
@@ -140,7 +140,7 @@ pub fn build_context(dind: &str) -> Result<Vec<u8>, std::io::Error> {
     // through an SSH streamlocal channel to /var/run/docker.sock (P04.S07,
     // via ServerContext's tunnel); stock sshd denies it.
     let dockerfile = format!(
-        "FROM {dind}\nRUN apk add --no-cache openssh-server nftables bash wireguard-tools iputils coreutils iproute2 && rm -rf /usr/bin/readlink && ln -s /bin/busybox /usr/bin/readlink && {{ printf 'AllowStreamLocalForwarding yes\\nAllowTcpForwarding yes\\n'; cat /etc/ssh/sshd_config; }} > /tmp/sshd_config.new && mv /tmp/sshd_config.new /etc/ssh/sshd_config\n"
+        "FROM {dind}\nRUN apk add --no-cache openssh-server nftables bash wireguard-tools iputils coreutils iproute2 && rm -rf /usr/bin/readlink && cp /bin/busybox /usr/bin/readlink && chmod 755 /usr/bin/readlink && {{ printf 'AllowStreamLocalForwarding yes\\nAllowTcpForwarding yes\\n'; cat /etc/ssh/sshd_config; }} > /tmp/sshd_config.new && mv /tmp/sshd_config.new /etc/ssh/sshd_config\n"
     );
     let mut archive = tar::Builder::new(Vec::new());
     let mut header = tar::Header::new_gnu();
@@ -378,18 +378,18 @@ mod tests {
 
     #[test]
     fn the_sshd_image_is_the_docker_in_docker_image_under_a_name_of_its_own() {
-        assert_eq!(sshd_image("docker:29-dind"), "oxploy-e2e/dind-sshd:29-dind-fwd6");
+        assert_eq!(sshd_image("docker:29-dind"), "oxploy-e2e/dind-sshd:29-dind-fwd7");
         assert_eq!(
             sshd_image("registry.example:5000/docker:28-dind"),
-            "oxploy-e2e/dind-sshd:28-dind-fwd6"
+            "oxploy-e2e/dind-sshd:28-dind-fwd7"
         );
         // Pinned by digest: the digest names the image then.
         assert_eq!(
             sshd_image("docker:29-dind@sha256:0123abcd"),
-            "oxploy-e2e/dind-sshd:0123abcd-fwd6"
+            "oxploy-e2e/dind-sshd:0123abcd-fwd7"
         );
-        assert_eq!(sshd_image("registry.example:5000/docker"), "oxploy-e2e/dind-sshd:latest-fwd6");
-        assert_eq!(sshd_image("docker"), "oxploy-e2e/dind-sshd:latest-fwd6", "no tag means latest");
+        assert_eq!(sshd_image("registry.example:5000/docker"), "oxploy-e2e/dind-sshd:latest-fwd7");
+        assert_eq!(sshd_image("docker"), "oxploy-e2e/dind-sshd:latest-fwd7", "no tag means latest");
     }
 
     #[test]

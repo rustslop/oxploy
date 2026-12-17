@@ -18,7 +18,7 @@
 	const policyFields: Field<PolicyValues>[] = [
 		{ kind: "number", name: "failure_threshold", label: "Checks in a row that fail before a restart", min: 1, help: "Three failing checks in a row restart the application." },
 		{ kind: "number", name: "max_restarts", label: "Restarts before the monitor stops", min: 0, help: "While the application keeps failing, this many restarts are made and the channels are told." },
-		{ kind: "number", name: "interval_secs", label: "Seconds between checks", min: 1 },
+		{ kind: "number", name: "interval_secs", label: "Seconds between checks", min: 15, help: "15 seconds or more." },
 	];
 
 	let values = $state<PolicyValues | null>(null);

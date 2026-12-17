@@ -77,7 +77,7 @@ test("a health monitor policy saved from the page restarts a failing application
 	await expect(page.getByRole("heading", { name: "Checks", exact: true })).toBeVisible({ timeout: 30_000 });
 	await page.getByLabel("Checks in a row that fail before a restart").fill("1", { timeout: 30_000 });
 	await page.getByLabel("Restarts before the monitor stops").fill("1", { timeout: 30_000 });
-	await page.getByLabel("Seconds between checks").fill("1", { timeout: 30_000 });
+	await page.getByLabel("Seconds between checks").fill("15", { timeout: 30_000 });
 	await page.getByRole("button", { name: "Save policy", exact: true }).click({ timeout: 30_000 });
 	await expect
 		.poll(
@@ -94,7 +94,7 @@ test("a health monitor policy saved from the page restarts a failing application
 			},
 			{ timeout: 30_000 },
 		)
-		.toBe("1/1/1");
+		.toBe("1/1/15");
 	await expect
 		.poll(
 			async () => {

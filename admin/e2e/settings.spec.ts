@@ -273,3 +273,121 @@ test("the Updates page checks its releases and agrees with the panel", async ({ 
 		await expect(page.getByRole("main")).toContainText("This is the latest release.");
 	}
 });
+
+
+// P17.S10 (UI-020, update clause): the Updates page starts a panel update from
+// its dialog with the image typed, keeps asking while the panel is replaced
+// (an unreachable poll is not the end), and shows the outcome of the update it
+// started. The stack's panel is the process under test, so the update API is
+// answered by this test; the real container replacement is proven by the
+// native panel update proof (P16.S04/S11/S15).
+test("the Updates page starts an update and follows it while the panel is replaced", async ({
+	page,
+}) => {
+	test.setTimeout(120_000);
+	const targetImage = "ghcr.io/hmziqagent/oxploy:v9.9.9";
+	const now = Math.floor(Date.now() / 1000);
+	let phase = -1;
+	let startedImage = "";
+	const update = (stage: string, outcome: string | null) => ({
+		id: "update-e2e-1",
+		startedAt: now,
+		finishedAt: outcome ? now + 12 : null,
+		fromImage: "ghcr.io/hmziqagent/oxploy:0.1.4",
+		toImage: targetImage,
+		toImagePinned: stage === "pulling" ? null : "sha256:0123456789abcdef",
+		stage,
+		outcome,
+		error: null,
+		backup: "before-update.dump",
+		automatic: false,
+	});
+
+	await page.route("**/api/v1/settings/update-server", async (route) => {
+		const body = (route.request().postDataJSON() ?? {}) as { image?: string };
+		startedImage = body.image ?? "";
+		phase = 0;
+		await route.fulfill({
+			status: 202,
+			contentType: "application/json",
+			body: JSON.stringify({
+				status: "started",
+				image: targetImage,
+				backup: true,
+				updaterId: "oxploy-updater-e2e",
+				statusUrl: "/settings/update-status",
+			}),
+		});
+	});
+	await page.route("**/api/v1/settings/update-status", async (route) => {
+		if (phase < 0) {
+			await route.continue();
+			return;
+		}
+		const step = phase;
+		phase += 1;
+		// While the panel container is being replaced, the read is refused once.
+		if (step === 1) {
+			await route.fulfill({
+				status: 502,
+				contentType: "application/problem+json",
+				body: JSON.stringify({
+					type: "https://docs.oxploy.dev/errors/bad-gateway",
+					title: "Bad Gateway",
+					status: 502,
+					detail: "the panel is being replaced",
+				}),
+			});
+			return;
+		}
+		const answer =
+			step === 0
+				? { running: true, last: update("pulling", null), log: "Pulling the image...", error: null }
+				: step === 2
+					? {
+							running: true,
+							last: update("health_check", null),
+							log: "Waiting for the new panel to answer...",
+							error: null,
+						}
+					: {
+							running: false,
+							last: update("health_check", "done"),
+							log: "The panel is up on the new image.",
+							error: null,
+						};
+		await route.fulfill({
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify(answer),
+		});
+	});
+
+	await open(page, "dashboard");
+	await page.getByRole("button", { name: "Updates", exact: true }).click({ timeout: 30_000 });
+	await expect(page.getByRole("heading", { name: "Updates", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+	await page.getByRole("button", { name: "Update the panel", exact: true }).click({
+		timeout: 30_000,
+	});
+	const dialog = page.getByRole("dialog");
+	await dialog.getByLabel("Image", { exact: true }).fill(targetImage, { timeout: 30_000 });
+	await dialog.getByRole("button", { name: "Update", exact: true }).click({ timeout: 30_000 });
+
+	await expect
+		.poll(() => startedImage, { timeout: 30_000 })
+		.toBe(targetImage);
+	await expect(page.getByText(/Updating to/)).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText(targetImage).first()).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText(/The panel could not be asked:/)).toBeVisible({
+		timeout: 30_000,
+	});
+	await expect(page.getByText("Done: the panel runs the new version.")).toBeVisible({
+		timeout: 30_000,
+	});
+	await expect(page.getByRole("button", { name: "Reload the page", exact: true })).toBeVisible({
+		timeout: 30_000,
+	});
+	await expect(page.getByLabel("Update log")).toContainText("The panel is up on the new image.");
+});

@@ -1418,6 +1418,13 @@ impl Env {
         self.host()
     }
 
+    /// The loopback-facing address of the host daemon's default bridge, as a
+    /// sandbox on that bridge reaches the host and its helper containers.
+    #[must_use]
+    pub fn host_gateway(&self) -> Option<&str> {
+        self.host_gateway.as_deref()
+    }
+
     fn host(&self) -> Result<&Docker, Failure> {
         self.host.as_ref().ok_or_else(|| Failure::new("no Docker daemon was ever reached"))
     }

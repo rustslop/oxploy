@@ -304,14 +304,51 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
 
         env.section("Egress allowlist enforcement (not open bridge)");
-        // Create a sandbox with an allowlist that does NOT include 1.1.1.1.
-        // This proves we didn't merely switch to open bridge: non-allowlisted egress is blocked.
-        // The allowlist contains a RFC5737 test IP as an allowed destination (unreachable is fine;
-        // the key assertion is that a different destination is blocked by enforcement).
+        // A second container on the host's default bridge, reachable from the
+        // sandbox only when its address is allowlisted: forwarded traffic from
+        // the sandbox crosses DOCKER-USER, where the default drop and the
+        // destination allow rule live.
+        let (target_ip, target_name) = {
+            let host = env.host_docker()?.clone();
+            let target = crate::docker::start(
+                &host,
+                &crate::docker::Spec {
+                    run_id: env.run_id().to_owned(),
+                    role: "sandbox-egress-target",
+                    image: "nginx:1.29",
+                    env: Vec::new(),
+                    cmd: Vec::new(),
+                    privileged: false,
+                    binds: Vec::new(),
+                    ports: Vec::new(),
+                    network: None,
+                    static_ip: None,
+                    fixed_ports: false,
+                },
+            )
+            .await?;
+            let settings = crate::docker::network_settings(&host, &target.name).await?;
+            let ip = settings
+                .networks
+                .as_ref()
+                .and_then(|networks| networks.get("bridge"))
+                .and_then(|bridge| bridge.ip_address.clone())
+                .unwrap_or_default();
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            (ip, target.name)
+        };
+        env.is(
+            "the allowlist target container has a bridge address",
+            !target_ip.is_empty(),
+            || format!("{target_name} has no bridge IP"),
+        );
+        // Create a sandbox with an allowlist holding the target container and
+        // NOT 1.1.1.1. This proves we didn't merely switch to open bridge:
+        // non-allowlisted egress is blocked and the allowed destination works.
         let allow_sbx = api
             .post(
                 &format!("projects/{project_id}/sandboxes"),
-                json!({"image":"alpine:3.20","provider":"docker","timeout_seconds":120,"egress_allowlist":["203.0.113.10"]}),
+                json!({"image":"alpine:3.20","provider":"docker","timeout_seconds":120,"egress_allowlist":[target_ip]}),
             )
             .await?;
         // Creation may fail if iptables is unavailable (fail closed) - that is also correct.
@@ -334,8 +371,21 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             env.is("non-allowlisted egress blocked", blocked_out.contains("NO_NET"), || {
                 format!("output: {blocked_out}")
             });
-            // allowed destination rule exists (we attempted to allow 203.0.113.10); reaching it may fail due to routing,
-            // but reaching non-allowed must be blocked. This proves selective enforcement over open bridge.
+            let allowed = api
+                .post(
+                    &format!("projects/{project_id}/sandboxes/{allow_id}/exec"),
+                    json!({"command": format!("wget -T 3 -q -O- http://{target_ip}/ 2>/dev/null | grep -qi nginx && echo ALLOWED || echo NO_ALLOWED")}),
+                )
+                .await?;
+            env.eq("allowlisted target exec status", &allowed.code(), &200);
+            let allowed_json: Value = allowed.decode()?;
+            let allowed_out =
+                allowed_json.get("output").and_then(Value::as_str).unwrap_or_default();
+            env.is(
+                "the allowlisted destination is reachable from the sandbox",
+                allowed_out.contains("ALLOWED") && !allowed_out.contains("NO_ALLOWED"),
+                || format!("output: {allowed_out} (target {target_ip})"),
+            );
             let _ = api
                 .post(&format!("projects/{project_id}/sandboxes/{allow_id}/stop"), json!({}))
                 .await?;

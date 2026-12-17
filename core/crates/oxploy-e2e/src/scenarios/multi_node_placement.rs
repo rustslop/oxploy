@@ -8,6 +8,9 @@
 //! addressed as Standalone: the plan/apply/health/LB path is the same,
 //! the two-physical-host traffic split is the verification-pass follow-up.
 
+use std::process::Stdio;
+use std::time::Duration;
+
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
@@ -109,6 +112,77 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 .iter()
                 .any(|w| w.get("server_id").and_then(Value::as_str) == Some(&server.id)),
             || workers.problem(),
+        );
+
+        env.section("The real agent binary self-enrolls as a worker (MSH-007)");
+        let agent_token_answer = api
+            .send(
+                reqwest::Method::POST,
+                &format!("servers/{}/agent/token/rotate", server.id),
+                None,
+                Duration::from_secs(30),
+            )
+            .await?;
+        env.eq("the panel rotates an agent token", &agent_token_answer.code(), &200);
+        let agent_token =
+            body_of(&agent_token_answer.body)["token"].as_str().unwrap_or_default().to_owned();
+        env.is("the agent token is issued", agent_token.starts_with("oag_"), || {
+            agent_token_answer.problem()
+        });
+        let fresh = api.post("cluster/enrollment-tokens", json!({})).await?;
+        env.eq("a fresh enrollment token is issued for the agent", &fresh.code(), &200);
+        let worker_token = body_of(&fresh.body)["token"].as_str().unwrap_or_default().to_owned();
+        env.is("the fresh token is returned once", !worker_token.is_empty(), || fresh.problem());
+        let agent_bin = std::env::current_exe()
+            .map_err(|error| {
+                Failure::new(format!("cannot tell where the runner was built: {error}"))
+            })?
+            .parent()
+            .map(|dir| dir.join("oxploy-agent"))
+            .ok_or_else(|| Failure::new("the runner has no directory"))?;
+        if !agent_bin.is_file() {
+            return Err(env.abort(format!(
+                "there is no agent binary at {}; the e2e recipe builds it beside the runner",
+                agent_bin.display()
+            )));
+        }
+        let buffer_dir = env.work_dir().join("placement-agent-buffer");
+        std::fs::create_dir_all(&buffer_dir)?;
+        let log_path = env.work_dir().join("placement-agent.log");
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
+        let err = log.try_clone()?;
+        let mut agent = tokio::process::Command::new(&agent_bin)
+            .env("DOCKER_HOST", format!("tcp://{}:2375", server.address))
+            .env("OXPLOY_AGENT_PANEL_URL", env.url())
+            .env("OXPLOY_AGENT_SERVER_ID", &server.id)
+            .env("OXPLOY_AGENT_TOKEN", &agent_token)
+            .env("OXPLOY_AGENT_WORKER_ENROLL_TOKEN", &worker_token)
+            .env("OXPLOY_AGENT_INTERVAL_SECS", "2")
+            .env("OXPLOY_AGENT_BUFFER_DIR", &buffer_dir)
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(err))
+            .kill_on_drop(true)
+            .spawn()?;
+        let enrolled_by_agent = env
+            .wait_for(30, Duration::from_millis(500), || async {
+                std::fs::read_to_string(&log_path)
+                    .is_ok_and(|text| text.contains("agent enrolled as a cluster worker"))
+            })
+            .await;
+        let agent_log = std::fs::read_to_string(&log_path).unwrap_or_default();
+        env.is(
+            "the real oxploy-agent binary enrolls as a cluster worker with the single-use token",
+            enrolled_by_agent,
+            || format!("agent log: {}", agent_log.chars().take(500).collect::<String>()),
+        );
+        let _ = agent.kill().await;
+        let immediate_replay = api
+            .post("cluster/enroll", json!({ "token": worker_token, "server_id": server.id }))
+            .await?;
+        env.is(
+            "the agent's enrollment token is single-use",
+            immediate_replay.code() == 401 || immediate_replay.code() == 409,
+            || immediate_replay.problem(),
         );
         Ok(())
     })

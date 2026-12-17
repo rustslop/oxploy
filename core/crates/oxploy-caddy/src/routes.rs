@@ -436,6 +436,13 @@ fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, P
         })?;
         out.push_str(&render_forward_auth(auth)?);
     }
+    if route.edge_cache {
+        let auth = routes
+            .edge_forward_auth
+            .as_ref()
+            .ok_or(ProxyError::Unsupported("edge_cache", ProxyType::Caddy))?;
+        out.push_str(&render_edge_cache(auth)?);
+    }
     if route.edge_forward_auth {
         let auth = routes
             .edge_forward_auth
@@ -539,6 +546,53 @@ fn render_edge_entry(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
 ///
 /// [`ProxyError::InvalidConfig`] for a value that cannot be written as a
 /// Caddyfile token, or an address that is not an http one.
+/// The static-asset cache (P25.S04, EDG-009): cacheable GET/HEAD
+/// requests for static extensions are routed to the panel cache
+/// endpoint, which serves a stored body on a hit and fetches/stores on
+/// a miss. The endpoint enforces the edge decision itself.
+fn render_edge_cache(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
+    let upstream =
+        auth.address.strip_prefix("http://").and_then(|rest| rest.split('/').next()).ok_or_else(
+            || ProxyError::InvalidConfig(format!("'{}' is not an http address", auth.address)),
+        )?;
+    let mut out = String::new();
+    out.push_str(
+        "			@oxploy_edge_cache {
+",
+    );
+    out.push_str(
+        "				method GET HEAD
+",
+    );
+    out.push_str("				path_regexp cacheasset (?i)\\.(css|js|mjs|map|png|jpg|jpeg|gif|svg|webp|avif|ico|woff2?|ttf|otf|eot|pdf|wasm)(\\?.*)?$\n");
+    out.push_str(
+        "			}
+",
+    );
+    out.push_str(
+        "			handle @oxploy_edge_cache {
+",
+    );
+    out.push_str(
+        "				rewrite * /api/v1/edge/cache
+",
+    );
+    let _ = writeln!(out, "				reverse_proxy {} {{", token(upstream)?);
+    out.push_str(
+        "					header_up Host {host}
+",
+    );
+    out.push_str(
+        "				}
+",
+    );
+    out.push_str(
+        "			}
+",
+    );
+    Ok(out)
+}
+
 fn render_edge_forward_auth(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
     let (upstream, path) =
         auth.address.strip_prefix("http://").and_then(|rest| rest.split_once('/')).ok_or_else(
@@ -658,6 +712,7 @@ mod tests {
                 extra_middlewares: Vec::new(),
                 forward_auth: false,
                 edge_forward_auth: false,
+                edge_cache: false,
                 primary: false,
             }],
             disabled_hosts: Vec::new(),

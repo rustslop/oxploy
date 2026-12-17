@@ -1585,6 +1585,360 @@ pub async fn challenge_solve(
 }
 
 // ---------------------------------------------------------------------------
+// Asset cache (P25.S04, EDG-009): proxy-level cached body
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct CacheEntry {
+    status: u16,
+    content_type: Option<String>,
+    body: Vec<u8>,
+    stored_at: std::time::Instant,
+    ttl_secs: u64,
+}
+
+#[derive(Default)]
+struct AssetCache {
+    map: std::collections::HashMap<String, CacheEntry>,
+    total_bytes: usize,
+}
+
+static ASSET_CACHE: std::sync::OnceLock<std::sync::Mutex<AssetCache>> = std::sync::OnceLock::new();
+
+fn asset_cache() -> &'static std::sync::Mutex<AssetCache> {
+    ASSET_CACHE.get_or_init(|| std::sync::Mutex::new(AssetCache::default()))
+}
+
+fn cache_key(project_id: &str, version: i64, host: &str, uri: &str) -> String {
+    format!("{project_id}\0{version}\0{host}\0{uri}")
+}
+
+fn cache_lookup(key: &str) -> Option<CacheEntry> {
+    let mut guard = asset_cache().lock().ok()?;
+    let entry = guard.map.get(key)?.clone();
+    if entry.stored_at.elapsed().as_secs() > entry.ttl_secs {
+        guard.total_bytes = guard.total_bytes.saturating_sub(entry.body.len());
+        guard.map.remove(key);
+        return None;
+    }
+    Some(entry)
+}
+
+fn cache_store(key: String, entry: CacheEntry) {
+    const MAX_ENTRIES: usize = 256;
+    const MAX_BODY: usize = 4 * 1024 * 1024;
+    const MAX_TOTAL: usize = 64 * 1024 * 1024;
+    if entry.body.len() > MAX_BODY {
+        return;
+    }
+    let Ok(mut guard) = asset_cache().lock() else { return };
+    let now = std::time::Instant::now();
+    let expired: Vec<String> = guard
+        .map
+        .iter()
+        .filter(|(_, v)| now.duration_since(v.stored_at).as_secs() > v.ttl_secs)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in expired {
+        if let Some(v) = guard.map.remove(&k) {
+            guard.total_bytes = guard.total_bytes.saturating_sub(v.body.len());
+        }
+    }
+    while guard.map.len() >= MAX_ENTRIES || guard.total_bytes + entry.body.len() > MAX_TOTAL {
+        let Some(oldest) =
+            guard.map.iter().min_by_key(|(_, v)| v.stored_at).map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        if let Some(v) = guard.map.remove(&oldest) {
+            guard.total_bytes = guard.total_bytes.saturating_sub(v.body.len());
+        }
+    }
+    guard.total_bytes += entry.body.len();
+    guard.map.insert(key, entry);
+}
+
+fn cache_response(entry: &CacheEntry, hit: bool) -> Response {
+    let mut response = Response::new(axum::body::Body::from(entry.body.clone()));
+    *response.status_mut() = StatusCode::from_u16(entry.status).unwrap_or(StatusCode::OK);
+    if let Some(ct) = &entry.content_type
+        && let Ok(value) = ct.parse::<axum::http::HeaderValue>()
+    {
+        response.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    let cache_name = if hit { "HIT" } else { "MISS" };
+    if let Ok(value) = cache_name.parse::<axum::http::HeaderValue>() {
+        response.headers_mut().insert("x-oxploy-cache", value);
+    }
+    response
+}
+
+async fn origin_for_host(
+    db: &sea_orm::DatabaseConnection,
+    resolved: &ResolvedHost,
+) -> Option<String> {
+    let row = domain::Entity::find()
+        .filter(domain::Column::Host.eq(resolved.domain_host.clone()))
+        .filter(domain::Column::Enabled.eq(true))
+        .one(db)
+        .await
+        .ok()
+        .flatten()?;
+    let app_id = row.application_id.as_deref()?;
+    let app = application::Entity::find_by_id(app_id.to_owned()).one(db).await.ok().flatten()?;
+    let port = row.port.unwrap_or(80);
+    let service = row.service_name.clone().unwrap_or_else(|| format!("oxploy-{}", app.app_name));
+    Some(format!("http://{service}:{port}"))
+}
+
+async fn fetch_origin(
+    origin: &str,
+    uri: &str,
+    method_str: &str,
+    headers: &HeaderMap,
+) -> Result<(u16, Option<String>, Vec<u8>), String> {
+    let url = format!("{origin}{uri}");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut req_builder = match method_str.to_ascii_uppercase().as_str() {
+        "HEAD" => client.head(&url),
+        _ => client.get(&url),
+    };
+    if let Some(ua) = header_str(headers, "user-agent") {
+        req_builder = req_builder.header("user-agent", ua);
+    }
+    if let Some(accept) = header_str(headers, "accept") {
+        req_builder = req_builder.header("accept", accept);
+    }
+    if let Some(host) =
+        header_str(headers, "x-forwarded-host").or_else(|| header_str(headers, "host"))
+    {
+        req_builder = req_builder.header("host", host);
+    }
+    let upstream = req_builder.send().await.map_err(|e| e.to_string())?;
+    let status = upstream.status().as_u16();
+    let content_type = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_owned());
+    let body = upstream.bytes().await.unwrap_or_default().to_vec();
+    Ok((status, content_type, body))
+}
+
+fn origin_response(
+    status: u16,
+    content_type: Option<String>,
+    body: Vec<u8>,
+    cache: &str,
+) -> Response {
+    let mut response = Response::new(axum::body::Body::from(body));
+    *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    if let Some(ct) = content_type {
+        if let Ok(v) = ct.parse::<axum::http::HeaderValue>() {
+            response.headers_mut().insert(header::CONTENT_TYPE, v);
+        }
+    }
+    if let Ok(v) = cache.parse::<axum::http::HeaderValue>() {
+        response.headers_mut().insert("x-oxploy-cache", v);
+    }
+    response
+}
+
+/// Proxy-level asset cache (P25.S04, EDG-009): serves cached static
+/// asset bodies before the origin when the project's cache is on. The
+/// edge decision runs first, so a blocked/gated/challenged request is
+/// never served from cache. Cache key includes project, version, host
+/// and URI, so purge-on-deploy (version bump) and project boundaries
+/// prevent stale or cross-project leakage.
+pub async fn cache(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+) -> Response {
+    let host_raw = header_str(&headers, "x-forwarded-host")
+        .or_else(|| header_str(&headers, "host"))
+        .unwrap_or_default()
+        .to_owned();
+    let host = host_only(&host_raw);
+    let Some(resolved) = resolve_host(&state.db, &host).await else {
+        return text_response(404, "Unknown host.");
+    };
+    let settings = match settings_row(&state.db, &resolved.project_id).await {
+        Ok(row) => settings_view(row.as_ref()),
+        Err(error) => {
+            warn!(error = %error, host = %host, "edge settings could not be read for cache");
+            return text_response(503, "Edge checks are unavailable.");
+        }
+    };
+    let method_str =
+        header_str(&headers, "x-forwarded-method").unwrap_or(method.as_str()).to_owned();
+    let uri_str = header_str(&headers, "x-forwarded-uri").map_or_else(
+        || uri.path_and_query().map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned()),
+        ToOwned::to_owned,
+    );
+    let cookies = parse_cookies(header_str(&headers, "cookie").unwrap_or_default());
+    let mut req = RequestView::from_parts(
+        &host,
+        &uri_str,
+        &method_str,
+        Vec::new(),
+        headers_map(&headers),
+        cookies.clone(),
+        client_ip_of(&headers),
+    );
+    if let Some(geoip_path) = &settings.geoip_path
+        && let Some(ip) = req.client_ip
+    {
+        req.geo = geo_table_for(geoip_path).lookup(ip);
+    }
+
+    if settings.fault_inject.as_deref() == Some("load_error") {
+        warn!(host = %host, "edge rule service fault injected (cache)");
+        let (status, decision) =
+            if settings.fail_open { (200, "fail_open") } else { (503, "fail_closed") };
+        if status != 200 {
+            return outcome_response(EdgeOutcome {
+                status,
+                headers: vec![("X-Oxploy-Edge-Decision".to_owned(), decision.to_owned())],
+                body: "Edge checks are unavailable.".to_owned(),
+                decision: decision.to_owned(),
+                hits: Vec::new(),
+            });
+        }
+        // fail-open: bypass cache, proxy to origin
+        if let Some(origin) = origin_for_host(&state.db, &resolved).await {
+            return match fetch_origin(&origin, &uri_str, &method_str, &headers).await {
+                Ok((s, ct, b)) => origin_response(s, ct, b, "BYPASS"),
+                Err(error) => {
+                    warn!(error = %error, "cache bypass origin fetch failed");
+                    text_response(502, "Origin fetch failed.")
+                }
+            };
+        }
+        return text_response(502, "No origin.");
+    }
+
+    let loaded = match load_edge(&state.db, &resolved).await {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            warn!(error = %error, host = %host, "edge configuration could not be loaded for cache");
+            let (status, decision) =
+                if settings.fail_open { (200, "fail_open") } else { (503, "fail_closed") };
+            if status != 200 {
+                return outcome_response(EdgeOutcome {
+                    status,
+                    headers: vec![("X-Oxploy-Edge-Decision".to_owned(), decision.to_owned())],
+                    body: "Edge checks are unavailable.".to_owned(),
+                    decision: decision.to_owned(),
+                    hits: Vec::new(),
+                });
+            }
+            if let Some(origin) = origin_for_host(&state.db, &resolved).await {
+                return match fetch_origin(&origin, &uri_str, &method_str, &headers).await {
+                    Ok((s, ct, b)) => origin_response(s, ct, b, "BYPASS"),
+                    Err(error) => {
+                        warn!(error = %error, "cache bypass origin fetch failed");
+                        text_response(502, "Origin fetch failed.")
+                    }
+                };
+            }
+            return text_response(502, "No origin.");
+        }
+    };
+
+    let key = shield_key(&state);
+    let now = shield::unix_now();
+    let visitor = visitor_of(&headers);
+    let clearance = cookies.get(shield::CLEARANCE_COOKIE).is_some_and(|value| {
+        shield::verify_clearance(&key, value, &loaded.project_id, &visitor, now)
+    });
+    let gate_outcome = match &loaded.gate {
+        None => GateOutcome::Allow,
+        Some(gate) => match gate.mode {
+            GateMode::Panel => {
+                let app_id = loaded.application_id.as_deref().unwrap_or_default();
+                let cookie_user = verify_gate_cookie(&key, &headers, app_id, now);
+                let user = match cookie_user {
+                    Some(user) => Some(user),
+                    None => session_gate_user(&state.db, &headers).await,
+                };
+                gate_outcome_for(gate, user.as_ref())
+            }
+            GateMode::CloudflareAccess => match header_str(&headers, "cf-access-jwt-assertion") {
+                None => GateOutcome::Login,
+                Some(token) => {
+                    let team = gate.team_domain.clone().unwrap_or_default();
+                    let audience = gate.audience.clone().unwrap_or_default();
+                    match gate_router::cf_verify(token, &team, &audience).await {
+                        Ok(user) => gate_outcome_for(gate, Some(&user)),
+                        Err(_) => GateOutcome::Forged,
+                    }
+                }
+            },
+        },
+    };
+    let proto = proto_of(&headers);
+    let rd = format!("{proto}://{host}{uri_str}");
+    let gate_entry_url = format!("{ENTRY_PREFIX}/api/v1/edge/entry?rd={}", percent_encode(&rd));
+    let needs_challenge = loaded.settings.attack_mode_enabled
+        || loaded
+            .rules
+            .iter()
+            .any(|rule| rule.mode == Mode::Enforce && rule.action.kind() == ActionKind::Challenge);
+    let challenge = needs_challenge.then(|| build_challenge_page(&state, &loaded, &headers, &rd));
+    let outcome =
+        decide_edge(&loaded, &req, clearance, gate_outcome, &gate_entry_url, challenge.as_ref());
+    record_hits(&state.db, &resolved, &req, &outcome.hits).await;
+    if !(outcome.status == 200 && outcome.decision == "allow") && outcome.decision != "rewrite" {
+        return outcome_response(outcome);
+    }
+
+    let cacheable = loaded.settings.cache_enabled
+        && is_static_asset(&req.path)
+        && (method_str.eq_ignore_ascii_case("GET") || method_str.eq_ignore_ascii_case("HEAD"));
+    let Some(origin) = origin_for_host(&state.db, &resolved).await else {
+        return text_response(502, "No origin.");
+    };
+    if cacheable {
+        let ckey = cache_key(&loaded.project_id, loaded.settings.cache_version, &host, &uri_str);
+        if let Some(entry) = cache_lookup(&ckey) {
+            return cache_response(&entry, true);
+        }
+        match fetch_origin(&origin, &uri_str, &method_str, &headers).await {
+            Ok((status, content_type, body)) => {
+                if (200..300).contains(&status) {
+                    let entry = CacheEntry {
+                        status,
+                        content_type: content_type.clone(),
+                        body: body.clone(),
+                        stored_at: std::time::Instant::now(),
+                        ttl_secs: loaded.settings.cache_ttl_secs.max(0) as u64,
+                    };
+                    cache_store(ckey, entry.clone());
+                    return cache_response(&entry, false);
+                }
+                return origin_response(status, content_type, body, "BYPASS");
+            }
+            Err(error) => {
+                warn!(error = %error, "cache origin fetch failed");
+                return text_response(502, "Cache origin fetch failed.");
+            }
+        }
+    }
+    match fetch_origin(&origin, &uri_str, &method_str, &headers).await {
+        Ok((status, content_type, body)) => origin_response(status, content_type, body, "BYPASS"),
+        Err(error) => {
+            warn!(error = %error, "cache bypass origin fetch failed");
+            text_response(502, "Origin fetch failed.")
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Authenticated: rules, settings, dry run, hits, purge, catalogue
 // ---------------------------------------------------------------------------
 

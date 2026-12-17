@@ -342,6 +342,7 @@ fn observability_ingest_routes(state: &AppState) -> Router<AppState> {
 fn build_edge_public_routes() -> Router<AppState> {
     Router::new()
         .route("/edge/forward-auth", any(edge::forward_auth))
+        .route("/edge/cache", get(edge::cache))
         .route("/edge/entry", get(edge::entry))
         .route("/edge/gate-return", get(edge::gate_return))
         .route("/edge/gate-handoff", get(edge::gate_handoff))

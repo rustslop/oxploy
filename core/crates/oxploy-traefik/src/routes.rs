@@ -405,6 +405,80 @@ pub fn app_config(app_routes: &ProxyAppRoutes) -> TraefikDynamicConfig {
         }
     }
 
+    // Static-asset cache (P25.S04, EDG-009): route cacheable assets to the
+    // panel cache endpoint, which serves a stored body on a hit and
+    // fetches/stores on a miss. The endpoint enforces the edge decision
+    // itself, so this router carries no forward-auth middleware.
+    if app_routes.routes.iter().any(|r| r.edge_cache) {
+        let panel_base = app_routes.edge_forward_auth.as_ref().map_or_else(
+            || format!("http://{}:{}", oxploy_proxy::PANEL_UPSTREAM, oxploy_proxy::PANEL_PORT),
+            |auth| match auth.address.split_once("://") {
+                Some((scheme, rest)) => {
+                    format!("{scheme}://{}", rest.split('/').next().unwrap_or_default())
+                }
+                None => {
+                    format!("http://{}:{}", oxploy_proxy::PANEL_UPSTREAM, oxploy_proxy::PANEL_PORT)
+                }
+            },
+        );
+        let cache_service = format!("oxploy-{app_name}-edge-cache");
+        services.insert(
+            cache_service.clone(),
+            TraefikService::new(TraefikLoadBalancer::new(vec![TraefikServer::new(panel_base)])),
+        );
+        let rewrite = format!("oxploy-{app_name}-edge-cache-rewrite");
+        let mut inner = Mapping::new();
+        inner.insert(
+            serde_yaml::Value::String("path".to_owned()),
+            serde_yaml::Value::String("/api/v1/edge/cache".to_owned()),
+        );
+        let mut wrapper = Mapping::new();
+        wrapper.insert(
+            serde_yaml::Value::String("replacePath".to_owned()),
+            serde_yaml::Value::Mapping(inner),
+        );
+        middlewares.insert(
+            rewrite.clone(),
+            TraefikMiddleware::Custom { config: serde_yaml::Value::Mapping(wrapper) },
+        );
+        let ext_re = r"(?i)\.(css|js|mjs|map|png|jpg|jpeg|gif|svg|webp|avif|ico|woff2?|ttf|otf|eot|pdf|wasm)(\?.*)?$";
+        for (i, route) in app_routes.routes.iter().enumerate().filter(|(_, r)| r.edge_cache) {
+            let mut cache_router = TraefikRouter::new(
+                format!(
+                    "{} && Method(`GET`,`HEAD`) && PathRegexp(`{ext_re}`)",
+                    host_rule_for(&route.host)
+                ),
+                cache_service.clone(),
+            );
+            cache_router.entrypoints = vec![
+                route
+                    .custom_entrypoint
+                    .clone()
+                    .unwrap_or_else(|| oxploy_domain::traefik::entrypoint(route.https).to_owned()),
+            ];
+            if route.https {
+                cache_router.tls = match route.certificate {
+                    oxploy_proxy::ProxyCertificate::LetsEncrypt => {
+                        Some(TraefikTlsConfig::letsencrypt())
+                    }
+                    oxploy_proxy::ProxyCertificate::Custom => {
+                        if route.custom_cert_resolver.as_deref() == Some("letsencrypt") {
+                            Some(TraefikTlsConfig::letsencrypt())
+                        } else {
+                            serde_json::from_value::<TraefikTlsConfig>(
+                                serde_json::json!({ "enabled": true }),
+                            )
+                            .ok()
+                        }
+                    }
+                    oxploy_proxy::ProxyCertificate::None => None,
+                };
+            }
+            cache_router.middlewares.push(rewrite.clone());
+            routers.insert(format!("oxploy-{app_name}-edge-cache-{i}"), cache_router);
+        }
+    }
+
     if options.force_https {
         force_https_routers(app_name, app_routes, &mut routers, &mut middlewares);
     }

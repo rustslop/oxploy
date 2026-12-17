@@ -2736,6 +2736,8 @@ pub struct EdgeProxyAnswer {
     pub body: String,
     /// `Set-Cookie` name=value pairs, for the next request.
     pub set_cookies: Vec<String>,
+    /// `X-Oxploy-Cache` header (`HIT`/`MISS`/`BYPASS`), when the cache handled it.
+    pub cache: String,
 }
 
 /// One request through the proxy to `host` at `path`.
@@ -2785,6 +2787,12 @@ pub async fn edge_proxy_request(
         .filter_map(|v| v.split(';').next())
         .map(|pair| pair.trim().to_owned())
         .collect();
+    let cache = response
+        .headers()
+        .get("x-oxploy-cache")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
     let body = response.text().await.unwrap_or_default();
-    Ok(EdgeProxyAnswer { status, location, body, set_cookies })
+    Ok(EdgeProxyAnswer { status, location, body, set_cookies, cache })
 }

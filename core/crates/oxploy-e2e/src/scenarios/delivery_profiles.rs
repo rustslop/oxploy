@@ -88,7 +88,9 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         }
         env.eq("the domain keeps serving after the switches", &served_status, &200);
 
-        env.section("Asset cache: version signal, manual purge, deploy purge");
+        env.section(
+            "Asset cache: real proxy-level cached hit, purge, deploy purge, bypass, no leakage",
+        );
         let settings = api
             .put(
                 &format!("projects/{}/edge-settings", project.id),
@@ -97,21 +99,43 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await?;
         env.is("the cache is on", (200..300).contains(&settings.code()), || settings.problem());
         let before = cache_version(env, &api, &project.id).await;
-        let mut signalled = false;
-        for _ in 0..15 {
+
+        // First request: MISS (origin fetched) and body stored.
+        let mut first = None;
+        for _ in 0..20 {
             let answer =
                 edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
                     .await?;
-            signalled = answer.status == 200
-                && answer.body.to_ascii_lowercase().contains("x-oxploy-cache-version");
-            if signalled {
+            if answer.status == 200 && answer.cache == "MISS" {
+                first = Some(answer);
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        env.is("a static asset carries the cache version to the app", signalled, || {
-            "want the whoami echo to show X-Oxploy-Cache-Version".to_owned()
+        let first =
+            first.ok_or_else(|| Failure::new("first static asset request was not a cache MISS"))?;
+        env.eq("first static asset is a MISS", first.cache.as_str(), "MISS");
+
+        // Second request: HIT served from cache (no origin fetch).
+        let mut hit = None;
+        for _ in 0..20 {
+            let answer =
+                edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
+                    .await?;
+            if answer.status == 200 && answer.cache == "HIT" {
+                hit = Some(answer);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        let hit =
+            hit.ok_or_else(|| Failure::new("second static asset request was not a cache HIT"))?;
+        env.is("cached asset is served from cache (HIT)", hit.cache == "HIT", || hit.cache.clone());
+        env.is("cached body matches origin body", hit.body == first.body, || {
+            "cache body differed from origin".to_owned()
         });
+
+        // Manual purge bumps version and forces a fresh origin fetch.
         let purge =
             api.post(&format!("projects/{}/edge-cache/purge", project.id), json!({})).await?;
         env.is("the manual purge answers", (200..300).contains(&purge.code()), || purge.problem());
@@ -119,6 +143,22 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the purge bumps the version", after_purge == before + 1, || {
             format!("before {before}, after {after_purge}")
         });
+        let mut after_purge_miss = false;
+        for _ in 0..20 {
+            let answer =
+                edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
+                    .await?;
+            if answer.status == 200 && answer.cache == "MISS" {
+                after_purge_miss = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        env.is("purge forces a fresh origin fetch (MISS)", after_purge_miss, || {
+            "expected MISS after purge".to_owned()
+        });
+
+        // Deploy purges the cache again (version bump) and next request is MISS.
         let status = deploy(env, &api, &app).await?;
         env.eq("the app redeploys", status.as_str(), "done");
         let mut after_deploy = after_purge;
@@ -131,6 +171,84 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         }
         env.is("the deploy purges the cache again", after_deploy > after_purge, || {
             format!("after purge {after_purge}, after deploy {after_deploy}")
+        });
+        let mut after_deploy_miss = false;
+        for _ in 0..20 {
+            let answer =
+                edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
+                    .await?;
+            if answer.status == 200 && answer.cache == "MISS" {
+                after_deploy_miss = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        env.is("deploy forces a fresh origin fetch (MISS)", after_deploy_miss, || {
+            "expected MISS after deploy".to_owned()
+        });
+
+        // Cache off bypasses.
+        let off = api
+            .put(&format!("projects/{}/edge-settings", project.id), json!({"cache_enabled": false}))
+            .await?;
+        env.is("cache is turned off", (200..300).contains(&off.code()), || off.problem());
+        let mut bypassed = false;
+        for _ in 0..20 {
+            let answer =
+                edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
+                    .await?;
+            if answer.status == 200 && answer.cache != "HIT" {
+                bypassed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        env.is("cache off bypasses the cache", bypassed, || {
+            "expected non-HIT when cache off".to_owned()
+        });
+
+        // No cross-project leakage: a different project's cached asset is not served.
+        let project2 = api.create_project("delivery2").await?;
+        let app2 = image_app(env, &api, &project2.id, "deliveryapp2", WHOAMI).await?;
+        let status2 = deploy(env, &api, &app2).await?;
+        env.eq("second app deploys", status2.as_str(), "done");
+        let _ = env.wait_service(&app2.service(), "1/1", 30).await?;
+        let domain2 = create_domain_raw(
+            &api,
+            json!({
+                "host": app2.host(),
+                "https": false,
+                "port": 80,
+                "certificate_type": "none",
+                "application_id": app2.id,
+            }),
+        )
+        .await?;
+        env.is("second domain is accepted", (200..300).contains(&domain2.code()), || {
+            domain2.problem()
+        });
+        let settings2 = api
+            .put(
+                &format!("projects/{}/edge-settings", project2.id),
+                json!({"cache_enabled": true, "cache_ttl_secs": 60}),
+            )
+            .await?;
+        env.is("second cache is on", (200..300).contains(&settings2.code()), || {
+            settings2.problem()
+        });
+        let mut other_miss = false;
+        for _ in 0..20 {
+            let answer =
+                edge_proxy_request(env, "GET", &app2.host(), "/static/app.js", &[], &[], None)
+                    .await?;
+            if answer.status == 200 && answer.cache == "MISS" {
+                other_miss = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        env.is("other project gets its own MISS (no cross-project cache leak)", other_miss, || {
+            "expected MISS for second project".to_owned()
         });
         Ok(())
     })

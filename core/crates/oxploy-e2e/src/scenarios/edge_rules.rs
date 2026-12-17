@@ -270,25 +270,30 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 json!({"fault_inject": "load_error", "fail_open": true}),
             )
             .await?;
-        env.is("fail-open + fault injected is stored", (200..300).contains(&fail_open_on.code()), || {
-            fail_open_on.problem()
-        });
+        env.is(
+            "fail-open + fault injected is stored",
+            (200..300).contains(&fail_open_on.code()),
+            || fail_open_on.problem(),
+        );
         let mut saw_fail_open = false;
         let mut last_fail_open = String::new();
         for _ in 0..15 {
-            let answer = edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
+            let answer =
+                edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
             saw_fail_open = answer.status == 200;
-            last_fail_open = format!("{} {}", answer.status, answer.body.chars().take(120).collect::<String>());
-            if saw_fail_open { break; }
+            last_fail_open =
+                format!("{} {}", answer.status, answer.body.chars().take(120).collect::<String>());
+            if saw_fail_open {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        env.is("fail-open allows the request when the rule service fails", saw_fail_open, || last_fail_open.clone());
+        env.is("fail-open allows the request when the rule service fails", saw_fail_open, || {
+            last_fail_open.clone()
+        });
 
         let fail_closed = api
-            .put(
-                &format!("projects/{}/edge-settings", project.id),
-                json!({"fail_open": false}),
-            )
+            .put(&format!("projects/{}/edge-settings", project.id), json!({"fail_open": false}))
             .await?;
         env.is("fail-closed is stored", (200..300).contains(&fail_closed.code()), || {
             fail_closed.problem()
@@ -296,13 +301,19 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let mut saw_fail_closed = false;
         let mut last_fail_closed = String::new();
         for _ in 0..15 {
-            let answer = edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
+            let answer =
+                edge_proxy_request(env, "GET", &app.host(), "/hello", &[], &[], None).await?;
             saw_fail_closed = answer.status == 503;
-            last_fail_closed = format!("{} {}", answer.status, answer.body.chars().take(120).collect::<String>());
-            if saw_fail_closed { break; }
+            last_fail_closed =
+                format!("{} {}", answer.status, answer.body.chars().take(120).collect::<String>());
+            if saw_fail_closed {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-        env.is("fail-closed blocks with 503 when the rule service fails", saw_fail_closed, || last_fail_closed.clone());
+        env.is("fail-closed blocks with 503 when the rule service fails", saw_fail_closed, || {
+            last_fail_closed.clone()
+        });
 
         // Clear the fault injection and confirm normal service resumes.
         let cleared = api
@@ -329,12 +340,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         samples_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let p50 = samples_ms[samples_ms.len() / 2];
         let p99 = samples_ms[samples_ms.len() * 99 / 100];
-        eprintln!("edge hook latency (40 requests through proxy, live rules active): p50={p50:.2}ms p99={p99:.2}ms");
-        env.is(
-            &format!("edge hook p99 {p99:.2}ms is under 500ms budget"),
-            p99 < 500.0,
-            || format!("p50={p50:.2}ms p99={p99:.2}ms"),
+        eprintln!(
+            "edge hook latency (40 requests through proxy, live rules active): p50={p50:.2}ms p99={p99:.2}ms"
         );
+        env.is(&format!("edge hook p99 {p99:.2}ms is under 500ms budget"), p99 < 500.0, || {
+            format!("p50={p50:.2}ms p99={p99:.2}ms")
+        });
         Ok(())
     })
 }

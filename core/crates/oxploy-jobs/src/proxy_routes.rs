@@ -199,6 +199,7 @@ pub fn routes_from_rows(
                 extra_middlewares: parse_middleware_names(d.middlewares.as_ref()),
                 forward_auth: d.forward_auth_enabled,
                 edge_forward_auth: false,
+                edge_cache: false,
                 primary: d.is_primary,
             })
             .collect(),
@@ -262,6 +263,32 @@ pub async fn forward_auth_service(
         );
         service
     }))
+}
+
+/// Whether the project's asset cache is on (P25.S04, EDG-009).
+async fn edge_cache_enabled(
+    db: &DatabaseConnection,
+    application_id: &str,
+) -> Result<bool, ProxyError> {
+    let load = |e: sea_orm::DbErr| ProxyError::InvalidConfig(format!("edge configuration: {e}"));
+    let Some(app) = find_application_by_id(db, application_id).await.map_err(load)? else {
+        return Ok(false);
+    };
+    let project_id =
+        oxploy_infra::db::entities::environment::Entity::find_by_id(app.environment_id.clone())
+            .one(db)
+            .await
+            .map_err(load)?
+            .map(|env| env.project_id);
+    let Some(project_id) = project_id else { return Ok(false) };
+    let on = edge_settings::Entity::find()
+        .filter(edge_settings::Column::ProjectId.eq(project_id))
+        .all(db)
+        .await
+        .map_err(load)?
+        .iter()
+        .any(|s| s.cache_enabled);
+    Ok(on)
 }
 
 /// The panel edge endpoint a route asks (P25.S01, O-8).
@@ -382,6 +409,7 @@ pub async fn forward_auth_routes(
             extra_middlewares: Vec::new(),
             forward_auth: false,
             edge_forward_auth: false,
+            edge_cache: false,
             primary: false,
         }],
         disabled_hosts: Vec::new(),
@@ -587,6 +615,11 @@ pub async fn application_routes(
             route.edge_forward_auth = true;
         }
     }
+    if edge_cache_enabled(db, application_id).await? {
+        for route in &mut routes.routes {
+            route.edge_cache = true;
+        }
+    }
     routes.access_log = access_log_on(db, server_id).await;
     Ok(routes)
 }
@@ -653,6 +686,7 @@ pub fn preview_routes(
             extra_middlewares: Vec::new(),
             forward_auth: false,
             edge_forward_auth: false,
+            edge_cache: false,
             primary: false,
         }],
         disabled_hosts: Vec::new(),
@@ -841,6 +875,7 @@ pub fn panel_routes(serving: &PanelServing) -> ProxyAppRoutes {
                 extra_middlewares: Vec::new(),
                 forward_auth: false,
                 edge_forward_auth: false,
+                edge_cache: false,
                 primary: false,
             })
             .collect(),

@@ -256,11 +256,12 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         );
 
         env.section("Preview gateway runtime (AIX-006) - real HTTP reverse proxy");
-        // start a real HTTP server inside the sandbox (busybox httpd is present in alpine)
+        // Start a real HTTP server inside the sandbox. busybox httpd applet may be absent in alpine,
+        // so use a tiny busybox nc responder loop (nc is available) and verify it serves content.
         let httpd = api
             .post(
                 &format!("projects/{project_id}/sandboxes/{sbx_id}/exec"),
-                json!({"command":"mkdir -p /tmp/www && echo hello-preview > /tmp/www/index.html && busybox httpd -p 8080 -h /tmp/www && sleep 1 && wget -q -O- http://127.0.0.1:8080/"}),
+                json!({"command":"(while true; do printf 'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 14\r\nConnection: close\r\n\r\nhello-preview\n' | busybox nc -l -p 8080; done) >/tmp/httpd.log 2>&1 & sleep 1 && wget -q -O- http://127.0.0.1:8080/"}),
             )
             .await?;
         env.is("start httpd status", httpd.code() == 200, || {
@@ -268,9 +269,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         });
         let httpd_json: Value = httpd.decode()?;
         let httpd_out = httpd_json.get("output").and_then(Value::as_str).unwrap_or_default();
-        env.is("httpd serves content", httpd_out.contains("hello-preview"), || {
-            format!("exit={:?} output={httpd_out}", httpd_json.get("exit_code"))
-        });
+        let httpd_exit = httpd_json.get("exit_code").and_then(Value::as_i64).unwrap_or(-1);
+        env.is(
+            "httpd serves content",
+            httpd_exit == 0 && httpd_out.contains("hello-preview"),
+            || format!("exit={httpd_exit} output={httpd_out}"),
+        );
+
         let prev = api
             .post(
                 &format!("projects/{project_id}/sandboxes/{sbx_id}/preview"),

@@ -23,6 +23,44 @@ fn body_of(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or(Value::Null)
 }
 
+fn ssh_probe(key: &std::path::Path, address: std::net::IpAddr, remote: &str) -> String {
+    let output = std::process::Command::new("ssh")
+        .arg("-i")
+        .arg(key)
+        .args([
+            "-p",
+            "22",
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            "UserKnownHostsFile=/dev/null",
+            "-o",
+            "LogLevel=ERROR",
+            "-o",
+            "BatchMode=yes",
+        ])
+        .arg(format!("root@{address}"))
+        .arg(remote)
+        .output();
+    match output {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            format!(
+                "rc={:?} {}{}",
+                out.status.code(),
+                stdout.trim().replace('\n', " | "),
+                if stderr.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(" err={}", stderr.trim().replace('\n', " | "))
+                }
+            )
+        }
+        Err(error) => format!("ssh failed: {error}"),
+    }
+}
+
 /// The scenario, checks included.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
@@ -133,7 +171,46 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         {
             env.pass(&format!("node B probe: {}", probe.output().trim().replace('\n', " | ")));
         }
+        let probe_key = env.work_dir().join("mesh-ssh-probe");
+        let _ = std::fs::remove_file(&probe_key);
+        let keygen = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&probe_key)
+            .status();
+        env.is("a probe ssh key is generated", keygen.as_ref().is_ok_and(|s| s.success()), || {
+            format!("{keygen:?}")
+        });
+        let pubkey =
+            std::fs::read_to_string(format!("{}.pub", probe_key.display())).unwrap_or_default();
+        let installed_probe = env
+            .host_exec(
+                &b_container,
+                &[format!("OXPLOY_E2E_PUBLIC_KEY={pubkey}")],
+                &[
+                    "sh",
+                    "-c",
+                    "mkdir -p /root/.ssh && chmod 700 /root/.ssh && printf '%s\\n' \"$OXPLOY_E2E_PUBLIC_KEY\" >> /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys",
+                ],
+            )
+            .await;
+        env.is(
+            "the probe key is installed on node B",
+            installed_probe.as_ref().is_ok_and(|r| r.succeeded()),
+            || format!("{installed_probe:?}"),
+        );
+        let before = ssh_probe(
+            &probe_key,
+            server.address,
+            "id; echo PATH=$PATH; ls -ld / /sbin /usr /bin; ls -l /sbin/ip /usr/bin/wg-quick /bin/stat; /sbin/ip -V; echo direct_rc=$?; bash -c '/sbin/ip -V'; echo bash_rc=$?; sh -c '/sbin/ip -V'; echo sh_rc=$?; ls -l /etc/wireguard 2>&1",
+        );
+        env.pass(&format!("node B ssh probe before enable: {before}"));
         let enabled = api.post("mesh/enable", json!({})).await?;
+        let after = ssh_probe(
+            &probe_key,
+            server.address,
+            "ls -l /etc/wireguard 2>&1; wg-quick up oxploy 2>&1; echo up_rc=$?",
+        );
+        env.pass(&format!("node B ssh probe after enable: {after}"));
         env.is(
             "enable either succeeds or refuses naming the missing piece",
             enabled.code() == 200 || enabled.code() == 422,

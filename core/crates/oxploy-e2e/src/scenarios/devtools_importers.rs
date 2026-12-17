@@ -11,8 +11,9 @@ use crate::api::ApiClient;
 use crate::env::Env;
 
 const KAMAL: &str = "service: myapp\nimage: registry.example.com/myapp:latest\nenv:\n  clear:\n    - RAILS_ENV=production\n  secret:\n    - SECRET_KEY_BASE\naccessories:\n  - label: db\n    image: postgres:16\n    env:\n      clear:\n        - POSTGRES_DB=appdb\n        - POSTGRES_USER=app\n";
-const K8S: &str = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web-config\n  namespace: prod\ndata:\n  MODE: prod\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: prod\nspec:\n  template:\n    metadata:\n      labels:\n        app: web\n    spec:\n      containers:\n        - name: web\n          image: example/web:3\n          envFrom:\n            - configMapRef:\n                name: web-config\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data\n  namespace: prod\n";
-const COMPOSE: &str = "services:\n  web:\n    image: nginx:1.27\n    environment:\n      - MODE=prod\n    build:\n      context: .\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_DB: app\nvolumes:\n  data:\n";
+const K8S: &str = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: k8s-web-config\n  namespace: prod\ndata:\n  MODE: prod\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: k8s-web\n  namespace: prod\nspec:\n  template:\n    metadata:\n      labels:\n        app: k8s-web\n    spec:\n      containers:\n        - name: k8s-web\n          image: example/web:3\n          envFrom:\n            - configMapRef:\n                name: k8s-web-config\n---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: data\n  namespace: prod\n";
+const DOCKER_COMPOSE: &str = "services:\n  docker-web:\n    image: nginx:1.27\n    environment:\n      - MODE=prod\n    build:\n      context: .\n  docker-db:\n    image: postgres:16\n    environment:\n      POSTGRES_DB: dockerdb\n      POSTGRES_PASSWORD: pw123\nvolumes:\n  data:\n";
+const PORTAINER_COMPOSE: &str = "services:\n  portainer-web:\n    image: nginx:1.27\n    environment:\n      - MODE=prod\n  portainer-db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: pw123\n";
 
 async fn start_fake() -> Result<(u16, tokio::task::JoinHandle<()>), Failure> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -47,7 +48,7 @@ async fn start_fake() -> Result<(u16, tokio::task::JoinHandle<()>), Failure> {
         )
         .route(
             "/api/stacks/7/file",
-            axum::routing::get(|| async { axum::Json(json!({"content": COMPOSE})) }),
+            axum::routing::get(|| async { axum::Json(json!({"content": PORTAINER_COMPOSE})) }),
         );
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -146,11 +147,11 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             env,
             &api,
             "docker",
-            &json!({"source_type": "docker", "base_url": "", "token": "", "deploy": false, "content": COMPOSE}),
+            &json!({"source_type": "docker", "base_url": "", "token": "", "deploy": false, "content": DOCKER_COMPOSE}),
             "docker-import",
             1,
             1,
-            "web/build",
+            "docker-web/build",
         )
         .await?;
         env.section("CapRover fixture through a fake API");

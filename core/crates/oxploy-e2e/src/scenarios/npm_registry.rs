@@ -307,8 +307,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let cleanup_body: Value = cleanup.decode()?;
         env.eq(
             "cleanup keeps a pinned cached tarball",
-            cleanup_body["removed"].as_i64().unwrap_or(-1),
-            0,
+            &cleanup_body["removed"].as_i64().unwrap_or(-1),
+            &0,
         );
         env.is(
             "the pinned cached tarball is still counted",

@@ -164,6 +164,21 @@
 	async function importToml() {
 		await act("Import", () => automationApi.importConfig({ toml: configToml }));
 	}
+
+	// Copy
+	let copyType = $state("application");
+	let copyId = $state("");
+	let copyName = $state("");
+	let copyResult = $state("");
+	async function copyResource() {
+		try {
+			const r = await automationApi.copyConfig({ resource_type: copyType, id: copyId, name: copyName || undefined });
+			copyResult = `${r.type}:${r.id} (${r.name})`;
+			notice = `Copied to ${r.name}.`;
+		} catch (e) {
+			notice = `Copy failed: ${e instanceof Error ? e.message : String(e)}`;
+		}
+	}
 </script>
 
 <div class="w-full">
@@ -394,6 +409,18 @@
 					<Button onclick={importToml} disabled={!configToml}>Import TOML below</Button>
 				</div>
 				<Textarea bind:value={configToml} rows={8} placeholder="Exported TOML appears here; paste TOML to import." />
+			</section>
+
+			<section class="flex flex-col gap-3">
+				<h2 class="text-lg font-semibold">Copy a resource</h2>
+				<p class="text-sm text-muted-foreground">Copy any resource with no running state.</p>
+				<div class="grid gap-2 md:grid-cols-4 items-end">
+					<div><Label for="copy-type">Resource type</Label><Input id="copy-type" bind:value={copyType} placeholder="application" /></div>
+					<div><Label for="copy-id">Resource id</Label><Input id="copy-id" bind:value={copyId} placeholder="resource id" /></div>
+					<div><Label for="copy-name">New name (optional)</Label><Input id="copy-name" bind:value={copyName} /></div>
+					<Button onclick={copyResource} disabled={!copyId}>Copy</Button>
+				</div>
+				{#if copyResult}<p class="text-sm">Copied: <code>{copyResult}</code></p>{/if}
 			</section>
 		</div>
 	</Card>

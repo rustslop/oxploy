@@ -169,7 +169,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .await?;
         let git_sync: Value = git_sync.decode()?;
         let git_sync_id = env.need("git sync id", git_sync["id"].as_str().map(str::to_owned))?;
-        let preview = api.post(&format!("automation/syncs/{git_sync_id}/preview"), json!({})).await?;
+        let preview =
+            api.post(&format!("automation/syncs/{git_sync_id}/preview"), json!({})).await?;
         let preview: Value = preview.decode()?;
         let creates = preview["diff"]["creates"].as_array().cloned().unwrap_or_default();
         env.is(
@@ -178,18 +179,20 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             || format!("diff: {}", preview["diff"]),
         );
         api.post(&format!("automation/syncs/{git_sync_id}/apply"), json!({})).await?;
-        let preview = api.post(&format!("automation/syncs/{git_sync_id}/preview"), json!({})).await?;
+        let preview =
+            api.post(&format!("automation/syncs/{git_sync_id}/preview"), json!({})).await?;
         let preview: Value = preview.decode()?;
         let creates = preview["diff"]["creates"].as_array().cloned().unwrap_or_default();
         let updates = preview["diff"]["updates"].as_array().cloned().unwrap_or_default();
-        env.is("the git-source second diff is empty", creates.is_empty() && updates.is_empty(), || {
-            format!("diff: {}", preview["diff"])
-        });
+        env.is(
+            "the git-source second diff is empty",
+            creates.is_empty() && updates.is_empty(),
+            || format!("diff: {}", preview["diff"]),
+        );
 
         env.section("Commit UI changes back to the git sync repository");
-        let commit = api
-            .post(&format!("automation/syncs/{git_sync_id}/commit-back"), json!({}))
-            .await?;
+        let commit =
+            api.post(&format!("automation/syncs/{git_sync_id}/commit-back"), json!({})).await?;
         let commit: Value = commit.decode()?;
         let sha = commit["commit"].as_str().unwrap_or("");
         env.is("commit-back returns a commit sha", sha.len() >= 7, || format!("{commit}"));

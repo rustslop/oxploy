@@ -2246,11 +2246,14 @@ impl Env {
             // bridge gateway IP instead: it is the runner host, reachable
             // from the DinD container and from inner DinD bridge containers
             // routed through it; the panel listens on 0.0.0.0 in e2e.
-            ("OXPLOY_API_URL".to_owned(), format!(
-                "http://{}:{}",
-                self.host_gateway.as_deref().unwrap_or("host.docker.internal"),
-                self.api_port
-            )),
+            (
+                "OXPLOY_API_URL".to_owned(),
+                format!(
+                    "http://{}:{}",
+                    self.host_gateway.as_deref().unwrap_or("host.docker.internal"),
+                    self.api_port
+                ),
+            ),
             // Sandbox feature flags (P26): disabled by default; e2e can opt in.
             (
                 "OXPLOY_SANDBOXES_ENABLED".to_owned(),

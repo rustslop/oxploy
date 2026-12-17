@@ -61,11 +61,11 @@ test("options saved from its forms are shown after a reload, and a cleared port 
 
 	// Build: the Heroku builder version saved here is the one shown after a reload.
 	await openTab("Build");
-	await page.getByLabel("Heroku builder version").fill("24", { timeout: 30_000 });
+	await page.getByLabel("Heroku builder version").fill("26", { timeout: 30_000 });
 	await page.getByRole("button", { name: "Save Builder" }).click({ timeout: 30_000 });
-	await expect.poll(async () => (await applicationOf()).heroku_version, { timeout: 30_000 }).toBe("24");
+	await expect.poll(async () => (await applicationOf()).heroku_version, { timeout: 30_000 }).toBe("26");
 	await openTab("Build");
-	await expect(page.getByLabel("Heroku builder version")).toHaveValue("24");
+	await expect(page.getByLabel("Heroku builder version")).toHaveValue("26");
 
 	// Health Check: set the port, then clear it; empty after the second reload (UI-032).
 	await openTab("Health Check");

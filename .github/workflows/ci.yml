@@ -190,6 +190,14 @@ jobs:
           sudo modprobe wireguard
           test -e /sys/module/wireguard && echo "wireguard module loaded"
 
+      - name: Install pack for buildpack scenarios
+        if: contains(inputs.scenarios, 'app_git_heroku') || contains(inputs.scenarios, 'app_git_paketo')
+        run: |
+          curl -fsSL https://github.com/buildpacks/pack/releases/download/v0.40.11/pack-v0.40.11-linux.tgz -o /tmp/pack.tgz
+          echo "280a53ff6526f1aa26cc903b5c5aab515afef25e3d7abac977fe193331d3b301  /tmp/pack.tgz" | sha256sum -c -
+          sudo tar -xzf /tmp/pack.tgz -C /usr/local/bin pack
+          pack --version
+
       # P01.S09's acceptance names the eight runnable scenarios of P01.S03, the
       # twelve the harness was built with. The suite has since grown to every
       # feature's scenario; each of those is proven by its own step on the test

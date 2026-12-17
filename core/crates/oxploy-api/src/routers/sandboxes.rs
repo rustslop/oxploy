@@ -16,7 +16,6 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use base64::Engine as _;
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::ai_gateway as svc;
@@ -24,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use tracing::instrument;
+use base64::Engine as _;
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SandboxResponse {
@@ -147,7 +147,7 @@ pub async fn create_sandbox(
     .await?;
     // For docker provider we create a real container with no docker socket, no host net, NetworkMode none by default.
     let model = if provider == "docker" {
-        provision_docker_sandbox(model, allow).await?
+        provision_docker_sandbox(&state.db, model, allow).await?
     } else {
         // Firecracker provisioning is host-specific; record as created/pending.
         svc::set_sandbox_status(&state.db, &model.id, "pending_kvm", None).await?.unwrap_or(model)
@@ -312,6 +312,7 @@ fn remove_egress_rules(sandbox_id: &str) {
 }
 
 async fn provision_docker_sandbox(
+    db: &sea_orm::DatabaseConnection,
     model: oxploy_infra::db::entities::sandbox::Model,
     allow: Vec<String>,
 ) -> Result<oxploy_infra::db::entities::sandbox::Model, ApiError> {
@@ -412,7 +413,7 @@ async fn provision_docker_sandbox(
     }
 
     // Record the hard deadline in DB (already set) and keep status running.
-    let updated = svc::set_sandbox_status(&state.db, &model.id, "running", Some(name))
+    let updated = svc::set_sandbox_status(db, &model.id, "running", Some(name))
         .await?
         .unwrap_or(model);
     Ok(updated)

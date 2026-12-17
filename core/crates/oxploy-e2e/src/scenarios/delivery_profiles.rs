@@ -98,10 +98,18 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the cache is on", (200..300).contains(&settings.code()), || settings.problem());
         let before = cache_version(env, &api, &project.id).await;
         let mut first: Option<(String, String)> = None;
+        let mut last = String::from("no answer");
         for _ in 0..15 {
             let answer =
                 edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
                     .await?;
+            last = format!(
+                "status {} cache {:?} location {:?} body {}",
+                answer.status,
+                answer.cache,
+                answer.location,
+                answer.body.chars().take(160).collect::<String>()
+            );
             if answer.status == 200
                 && answer.body.to_ascii_lowercase().contains("x-oxploy-cache-version")
             {
@@ -134,7 +142,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             }
             None => {
                 env.is("a static asset carries the cache version to the app", false, || {
-                    "want the whoami echo to show X-Oxploy-Cache-Version".to_owned()
+                    format!("want the whoami echo to show X-Oxploy-Cache-Version; last: {last}")
                 });
                 env.is("the first static asset is a cache miss", false, || {
                     "no proxy answer carried the cache version".to_owned()

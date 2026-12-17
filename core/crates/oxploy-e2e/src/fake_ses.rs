@@ -19,6 +19,7 @@ use crate::E2eError;
 
 type Calls = Arc<Mutex<Vec<String>>>;
 
+/// A local fake AWS SES v2 endpoint for e2e.
 #[derive(Debug)]
 pub struct FakeSes {
     addr: SocketAddr,
@@ -27,6 +28,7 @@ pub struct FakeSes {
 }
 
 impl FakeSes {
+    /// Start the fake SES server.
     pub async fn start() -> Result<Self, E2eError> {
         let calls: Calls = Arc::new(Mutex::new(Vec::new()));
         let router = Router::new()
@@ -38,16 +40,19 @@ impl FakeSes {
         Ok(Self { addr, calls, server: Some(server) })
     }
 
+    /// Base URL of the fake SES endpoint.
     #[must_use]
     pub fn url(&self) -> String {
         format!("http://{}", self.addr)
     }
 
+    /// Recorded request bodies.
     #[must_use]
     pub fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    /// Stop the fake server.
     pub async fn stop(mut self) {
         if let Some(server) = self.server.take() {
             server.abort();

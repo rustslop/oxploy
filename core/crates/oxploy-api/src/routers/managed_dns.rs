@@ -1863,7 +1863,7 @@ pub(crate) async fn ensure_dkim_txt_record(
         .and_then(|a| a.first())
         .and_then(|v| v.get("id"))
         .and_then(|v| v.as_str())
-        .map(str::to_owned());
+        .map(str::to_owned);
 
     if let Some(record_id) = existing_id {
         let patch = serde_json::json!({

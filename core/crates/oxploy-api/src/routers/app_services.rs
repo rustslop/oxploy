@@ -435,6 +435,7 @@ pub async fn update_settings(
         }
         active.dkim_selector = Set(t);
     }
+    let provider_link_touched = body.email_dns_provider_id.is_some();
     if let Some(v) = body.email_dns_provider_id {
         active.email_dns_provider_id = Set(v.filter(|s| !s.trim().is_empty()));
     }
@@ -454,7 +455,6 @@ pub async fn update_settings(
 
     // Auto-create/update DKIM DNS TXT record via P09 when a provider is linked and DKIM is configured.
     let mut dns_record = None;
-    let provider_link_touched = body.email_dns_provider_id.is_some();
     if provider_link_touched
         && let Some(provider_id) = row.email_dns_provider_id.as_deref()
         && !row.email_domain.is_empty()
@@ -1123,7 +1123,6 @@ async fn record_tracking(state: &AppState, token: &str, kind: svc::EmailEventKin
 
 // ---------- KV (SVC-003) ----------
 
-#[derive(Clone)]
 struct KvRedis {
     client: crate::routers::db_nosql::RedisClient,
 }
@@ -1152,7 +1151,7 @@ async fn open_kv_redis(state: &AppState, database_id: &str) -> Result<KvRedis, A
     if let Some(row) =
         engine_database::Entity::find_by_id(database_id.to_owned()).one(&state.db).await?
     {
-        let engine = oxploy_infra::databases::Engine::from_slug(&row.engine).ok_or_else(|| {
+        let engine = oxploy_infra::databases::Engine::parse(&row.engine).ok_or_else(|| {
             ApiError::BadRequest(format!("kv_database_id has unsupported engine '{}'", row.engine))
         })?;
         if !matches!(
@@ -1190,12 +1189,13 @@ async fn maybe_kv_redis(
     }
 }
 
-fn redis_unquote(s: &str) -> String {
+fn redis_is_nil(s: &str) -> bool {
     let t = s.trim();
-    if t == "(nil)" {
-        return String::new();
-    }
-    t.to_owned()
+    t.is_empty() || t == "(nil)"
+}
+
+fn redis_value(s: &str) -> String {
+    s.trim_end_matches('\n').trim_end_matches('\r').to_owned()
 }
 
 fn kv_entry_view(row: &app_kv_entry::Model) -> Value {
@@ -1332,7 +1332,6 @@ pub async fn sdk_kv_put(
         let rkey = redis.key(&project_id, &key);
         let existing = redis.client.run_text(&["GET".to_owned(), rkey.clone()]).await?;
         let old_val = existing.trim_end_matches('\n').to_string();
-        let old_exists = old_val != "(nil)" && !(existing.trim().is_empty() && old_val.is_empty());
         // --raw: missing key may return empty/nil depending; treat "(nil)" as missing
         let old_size = if existing.trim() == "(nil)" {
             0i64

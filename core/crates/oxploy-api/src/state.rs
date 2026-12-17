@@ -167,6 +167,10 @@ impl AppState {
                 .ok()
                 .map(|base| base.trim().trim_end_matches('/').to_owned())
                 .filter(|base| !base.is_empty()),
+            ses_api_base: std::env::var("OXPLOY_SES_API_BASE")
+                .ok()
+                .map(|base| base.trim().trim_end_matches('/').to_owned())
+                .filter(|base| !base.is_empty()),
             domain_connect: crate::routers::managed_dns::DomainConnectSettings::from_env(),
         }
     }
@@ -230,6 +234,18 @@ impl AppState {
         self.dns_api_base
             .clone()
             .unwrap_or_else(|| "https://api.cloudflare.com/client/v4".to_owned())
+    }
+
+    /// Override where SES calls go, for a local fake SES endpoint in tests.
+    pub fn set_ses_api_base(&mut self, base: impl Into<String>) {
+        let base = base.into();
+        self.ses_api_base = Some(base.trim().trim_end_matches('/').to_owned());
+    }
+
+    /// The base URL of the SES API, or `None` to use the real AWS regional endpoint.
+    #[must_use]
+    pub fn ses_api_base(&self) -> Option<String> {
+        self.ses_api_base.clone()
     }
 
     /// Set the Domain Connect settings, for a test with a throwaway key

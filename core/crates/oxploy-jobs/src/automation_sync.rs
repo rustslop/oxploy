@@ -299,10 +299,12 @@ pub async fn commit_back(
     ctx.files().write(Path::new(&full), text.as_bytes()).await.map_err(JobError::Infra)?;
 
     let commit = format!(
-        "git -C {} add {} && git -C {} commit -m {}",
+        "git -C {} add {} && git -C {} -c user.email={} -c user.name={} commit -m {}",
         shell_quote(&dir),
         shell_quote(&rel_path),
         shell_quote(&dir),
+        shell_quote("sync@oxploy.local"),
+        shell_quote("Oxploy Sync"),
         shell_quote("oxploy: sync resources from the panel")
     );
     let out = executor.exec(&commit).await.map_err(JobError::Infra)?;

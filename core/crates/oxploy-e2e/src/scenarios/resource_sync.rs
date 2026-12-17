@@ -8,6 +8,21 @@ use crate::Failure;
 use crate::env::Env;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use std::process::Command;
+
+fn git(dir: Option<&std::path::Path>, args: &[&str]) -> Result<String, Failure> {
+    let mut cmd = Command::new("git");
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
+    let out = cmd.args(args).output()?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    if !out.status.success() {
+        return Err(Failure::new(format!("git {:?} failed: {} {}", args, stdout, stderr)));
+    }
+    Ok(stdout)
+}
 
 fn first_value(toml: &str, key: &str) -> Option<String> {
     let needle = format!("{key} = \"");
@@ -124,6 +139,77 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the second diff is empty", creates.is_empty() && updates.is_empty(), || {
             format!("diff: {}", preview["diff"])
         });
+
+        env.section("Git-source sync previews, applies, and a second diff is empty");
+        let git_dir = env.work_dir().join("sync-repo.git");
+        let work = env.work_dir().join("sync-repo-work");
+        git(None, &["init", "--bare", "--initial-branch=main", git_dir.to_str().unwrap()])?;
+        git(None, &["clone", git_dir.to_str().unwrap(), work.to_str().unwrap()])?;
+        git(Some(&work), &["config", "user.email", "e2e@oxploy.invalid"])?;
+        git(Some(&work), &["config", "user.name", "oxploy-e2e"])?;
+        let git_desired = format!(
+            "version = 1\n[[resources]]\ntype = \"application\"\nname = \"git-sync-app\"\n[resources.fields]\nname = \"Git Sync App\"\napp_name = \"git-sync-app\"\ndocker_image = \"nginx:1.27\"\norganization_name = \"{organization_name}\"\nproject_name = \"{project_name}\"\nenvironment_name = \"{environment_name}\"\n"
+        );
+        std::fs::write(work.join("oxploy.toml"), &git_desired)?;
+        git(Some(&work), &["add", "oxploy.toml"])?;
+        git(Some(&work), &["commit", "-m", "seed sync toml"])?;
+        git(Some(&work), &["push", "origin", "HEAD:main"])?;
+
+        let git_sync = api
+            .post(
+                "automation/syncs",
+                json!({
+                    "name": "git-sync",
+                    "source_type": "git",
+                    "git_url": git_dir.to_str().unwrap(),
+                    "repo_path": "oxploy.toml",
+                    "branch": "main",
+                }),
+            )
+            .await?;
+        let git_sync: Value = git_sync.decode()?;
+        let git_sync_id = env.need("git sync id", git_sync["id"].as_str().map(str::to_owned))?;
+        let preview =
+            api.post(&format!("automation/syncs/{git_sync_id}/preview"), json!({})).await?;
+        let preview: Value = preview.decode()?;
+        let creates = preview["diff"]["creates"].as_array().cloned().unwrap_or_default();
+        env.is(
+            "the git-source preview lists the application to create",
+            creates.iter().any(|c| c["name"] == "git-sync-app"),
+            || format!("diff: {}", preview["diff"]),
+        );
+        api.post(&format!("automation/syncs/{git_sync_id}/apply"), json!({})).await?;
+        let preview =
+            api.post(&format!("automation/syncs/{git_sync_id}/preview"), json!({})).await?;
+        let preview: Value = preview.decode()?;
+        let creates = preview["diff"]["creates"].as_array().cloned().unwrap_or_default();
+        let updates = preview["diff"]["updates"].as_array().cloned().unwrap_or_default();
+        env.is(
+            "the git-source second diff is empty",
+            creates.is_empty() && updates.is_empty(),
+            || format!("diff: {}", preview["diff"]),
+        );
+
+        env.section("Commit UI changes back to the git sync repository");
+        let commit =
+            api.post(&format!("automation/syncs/{git_sync_id}/commit-back"), json!({})).await?;
+        let commit: Value = commit.decode()?;
+        let sha = commit["commit"].as_str().unwrap_or("");
+        env.is("commit-back returns a commit sha", sha.len() >= 7, || format!("{commit}"));
+        let head = git(Some(&git_dir), &["rev-parse", "refs/heads/main"])?;
+        env.eq("the commit exists in the bare repo", &head, &sha.to_owned());
+        // Read the committed file from the bare repo.
+        let show = git(Some(&git_dir), &["show", "main:oxploy.toml"])?;
+        env.is(
+            "the pushed TOML contains the exported resource",
+            show.contains("git-sync-app") && show.contains("version = 1"),
+            || format!("toml: {show}"),
+        );
+        env.is(
+            "the pushed TOML keeps secrets redacted (no raw password value)",
+            !show.contains("database_password = \"S"),
+            || "exported TOML contains a raw database_password".to_owned(),
+        );
 
         env.section("A resource not in the file survives (deletes off)");
         let still = api.get_application(&survivor.id).await;

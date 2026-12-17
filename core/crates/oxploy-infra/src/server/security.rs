@@ -317,7 +317,7 @@ pub struct Fail2banStatus {
 const FAIL2BAN_STATUS_SCRIPT: &str = r#"
 installed=false; $SUDO sh -c 'command -v fail2ban-client' >/dev/null 2>&1 && installed=true
 active=false
-if [ "$installed" = true ] && [ "$($SUDO fail2ban-client ping 2>/dev/null)" = "pong" ]; then active=true; fi
+if [ "$installed" = true ] && $SUDO fail2ban-client ping 2>/dev/null | grep -q pong; then active=true; fi
 echo "<<status"
 echo "installed=$installed"
 echo "active=$active"
@@ -502,17 +502,17 @@ if command -v systemctl >/dev/null 2>&1; then
 elif command -v rc-service >/dev/null 2>&1; then
     $SUDO rc-update add fail2ban default >/dev/null 2>&1 || true
     $SUDO rc-service fail2ban restart
-elif [ "$($SUDO fail2ban-client ping 2>/dev/null)" = "pong" ]; then
+elif $SUDO fail2ban-client ping 2>/dev/null | grep -q pong; then
     $SUDO fail2ban-client reload
 else
     $SUDO mkdir -p /run/fail2ban
     $SUDO fail2ban-server -b
     n=0
-    while [ "$($SUDO fail2ban-client ping 2>/dev/null)" != "pong" ] && [ "$n" -lt 100 ]; do
+    while [ "$n" -lt 100 ] && ! $SUDO fail2ban-client ping 2>/dev/null | grep -q pong; do
         sleep 0.2
         n=$((n+1))
     done
-    [ "$($SUDO fail2ban-client ping 2>/dev/null)" = "pong" ] || {
+    $SUDO fail2ban-client ping 2>/dev/null | grep -q pong || {
         echo "fail2ban did not answer after it was started" >&2
         exit 1
     }
@@ -691,11 +691,11 @@ elif [ "__ENABLED__" = true ]; then
     $SUDO mkdir -p /run/fail2ban
     $SUDO fail2ban-server -b
     n=0
-    while [ "$($SUDO fail2ban-client ping 2>/dev/null)" != "pong" ] && [ "$n" -lt 100 ]; do
+    while [ "$n" -lt 100 ] && ! $SUDO fail2ban-client ping 2>/dev/null | grep -q pong; do
         sleep 0.2
         n=$((n+1))
     done
-    [ "$($SUDO fail2ban-client ping 2>/dev/null)" = "pong" ] || {
+    $SUDO fail2ban-client ping 2>/dev/null | grep -q pong || {
         echo "fail2ban did not answer after it was started" >&2
         exit 1
     }

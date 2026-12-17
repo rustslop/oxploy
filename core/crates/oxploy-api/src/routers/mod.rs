@@ -1807,10 +1807,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             "/projects/{id}/sandboxes/{sandbox_id}/files",
             get(sandboxes::list_files).put(sandboxes::write_file),
         )
-        .route(
-            "/projects/{id}/sandboxes/{sandbox_id}/files/read",
-            get(sandboxes::read_file),
-        )
+        .route("/projects/{id}/sandboxes/{sandbox_id}/files/read", get(sandboxes::read_file))
         .route(
             "/projects/{id}/sandboxes/{sandbox_id}/snapshots",
             get(sandboxes::list_snapshots).post(sandboxes::create_snapshot),

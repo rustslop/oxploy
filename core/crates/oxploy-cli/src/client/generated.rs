@@ -1992,6 +1992,11 @@ pub mod schemas {
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CreateSnapshotRequest {
+        pub name: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct CreateSshKeyRequest {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub description: Option<String>,
@@ -2966,6 +2971,9 @@ pub mod schemas {
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct ExecRequest {
         pub command: String,
+        #[doc = "Allocate a pseudo-TTY for the command."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub tty: Option<bool>,
     }
 
     #[doc = "Request body for `POST /terminals/execute`: run one command."]
@@ -8580,14 +8588,15 @@ pub mod schemas {
         pub workflow_id: String,
     }
 
-    #[doc = "Request body for writing a file inside a container."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct WriteFileRequest {
-        #[doc = "Truncate-first semantics: base64 round-trip keeps content bytes intact through the `sh -c` layer."]
+        #[doc = "File content as UTF-8 text. For binary use content_base64."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub base64: Option<bool>,
-        #[doc = "File content (plain text)."]
-        pub content: String,
+        pub content: Option<String>,
+        #[doc = "File content as base64."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub content_base64: Option<String>,
+        pub path: String,
     }
 
     #[doc = "Request body for writing Traefik environment variables."]
@@ -40966,6 +40975,89 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `GetProjectsByIdSandboxesBySandboxIdFiles`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdSandboxesBySandboxIdFilesParams {
+        pub id: String,
+        pub sandbox_id: String,
+        pub path: String,
+    }
+
+    #[doc = "`GET /projects/{id}/sandboxes/{sandbox_id}/files` List files in sandbox."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdSandboxesBySandboxIdFiles;
+    impl Operation for GetProjectsByIdSandboxesBySandboxIdFiles {
+        type Params = GetProjectsByIdSandboxesBySandboxIdFilesParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/sandboxes/{sandbox_id}/files";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PutProjectsByIdSandboxesBySandboxIdFiles`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PutProjectsByIdSandboxesBySandboxIdFilesParams {
+        pub id: String,
+        pub sandbox_id: String,
+    }
+
+    #[doc = "`PUT /projects/{id}/sandboxes/{sandbox_id}/files` Write file to sandbox."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PutProjectsByIdSandboxesBySandboxIdFiles;
+    impl Operation for PutProjectsByIdSandboxesBySandboxIdFiles {
+        type Params = PutProjectsByIdSandboxesBySandboxIdFilesParams;
+        type Query = ();
+        type Body = schemas::WriteFileRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Put;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/sandboxes/{sandbox_id}/files";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdSandboxesBySandboxIdFilesRead`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdSandboxesBySandboxIdFilesReadParams {
+        pub id: String,
+        pub sandbox_id: String,
+        pub path: String,
+    }
+
+    #[doc = "`GET /projects/{id}/sandboxes/{sandbox_id}/files/read` Read file from sandbox."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdSandboxesBySandboxIdFilesRead;
+    impl Operation for GetProjectsByIdSandboxesBySandboxIdFilesRead {
+        type Params = GetProjectsByIdSandboxesBySandboxIdFilesReadParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/sandboxes/{sandbox_id}/files/read";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostProjectsByIdSandboxesBySandboxIdPreview`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostProjectsByIdSandboxesBySandboxIdPreviewParams {
@@ -40985,6 +41077,85 @@ pub mod operations {
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/projects/{id}/sandboxes/{sandbox_id}/preview";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetProjectsByIdSandboxesBySandboxIdSnapshots`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetProjectsByIdSandboxesBySandboxIdSnapshotsParams {
+        pub id: String,
+        pub sandbox_id: String,
+    }
+
+    #[doc = "`GET /projects/{id}/sandboxes/{sandbox_id}/snapshots` List sandbox snapshots."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetProjectsByIdSandboxesBySandboxIdSnapshots;
+    impl Operation for GetProjectsByIdSandboxesBySandboxIdSnapshots {
+        type Params = GetProjectsByIdSandboxesBySandboxIdSnapshotsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/sandboxes/{sandbox_id}/snapshots";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdSandboxesBySandboxIdSnapshots`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdSandboxesBySandboxIdSnapshotsParams {
+        pub id: String,
+        pub sandbox_id: String,
+    }
+
+    #[doc = "`POST /projects/{id}/sandboxes/{sandbox_id}/snapshots` Create sandbox snapshot (docker commit)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdSandboxesBySandboxIdSnapshots;
+    impl Operation for PostProjectsByIdSandboxesBySandboxIdSnapshots {
+        type Params = PostProjectsByIdSandboxesBySandboxIdSnapshotsParams;
+        type Query = ();
+        type Body = schemas::CreateSnapshotRequest;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/sandboxes/{sandbox_id}/snapshots";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostProjectsByIdSandboxesBySandboxIdSnapshotsByNameRestore`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdSandboxesBySandboxIdSnapshotsByNameRestoreParams {
+        pub id: String,
+        pub sandbox_id: String,
+        pub name: String,
+    }
+
+    #[doc = "`POST /projects/{id}/sandboxes/{sandbox_id}/snapshots/{name}/restore` Restore sandbox snapshot (recreate container from committed image)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostProjectsByIdSandboxesBySandboxIdSnapshotsByNameRestore;
+    impl Operation for PostProjectsByIdSandboxesBySandboxIdSnapshotsByNameRestore {
+        type Params = PostProjectsByIdSandboxesBySandboxIdSnapshotsByNameRestoreParams;
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::SandboxResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/projects/{id}/sandboxes/{sandbox_id}/snapshots/{name}/restore";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
@@ -44352,33 +44523,6 @@ pub mod operations {
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/rustfs/{id}/users/{name}/privileges";
-        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
-            if body.is_empty() {
-                return Ok(serde_json::Value::Null);
-            }
-            serde_json::from_slice(body)
-        }
-    }
-
-    /// The path parameters of `GetSandboxPreviewByPreviewIdByToken`.
-    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
-    pub struct GetSandboxPreviewByPreviewIdByTokenParams {
-        pub preview_id: String,
-        pub token: String,
-    }
-
-    #[doc = "`GET /sandbox-preview/{preview_id}/{token}` Access preview."]
-    #[derive(Debug, Clone, Copy)]
-    pub struct GetSandboxPreviewByPreviewIdByToken;
-    impl Operation for GetSandboxPreviewByPreviewIdByToken {
-        type Params = GetSandboxPreviewByPreviewIdByTokenParams;
-        type Query = ();
-        type Body = ();
-        type Ok = serde_json::Value;
-
-        const METHOD: Method = Method::Get;
-        const BASE: &'static str = "/api/v1";
-        const PATH: &'static str = "/sandbox-preview/{preview_id}/{token}";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);

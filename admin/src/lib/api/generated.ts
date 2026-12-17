@@ -1272,6 +1272,9 @@ export interface components {
 			/** The name: letters, digits, dots, underscores and hyphens. */
 			"name": string;
 		};
+		"CreateSnapshotRequest": {
+			"name": string;
+		};
 		"CreateSshKeyRequest": {
 			"description"?: string | null;
 			"name": string;
@@ -1918,6 +1921,8 @@ export interface components {
 		};
 		"ExecRequest": {
 			"command": string;
+			/** Allocate a pseudo-TTY for the command. */
+			"tty"?: boolean | null;
 		};
 		"ExecuteRequest": {
 			/** The command, read by `/bin/sh`. */
@@ -5606,10 +5611,11 @@ export interface components {
 			"workflow_id": string;
 		};
 		"WriteFileRequest": {
-			/** Truncate-first semantics: base64 round-trip keeps content bytes intact through the `sh -c` layer. */
-			"base64"?: boolean | null;
-			/** File content (plain text). */
-			"content": string;
+			/** File content as UTF-8 text. For binary use content_base64. */
+			"content"?: string | null;
+			/** File content as base64. */
+			"content_base64"?: string | null;
+			"path": string;
 		};
 		"WriteTraefikEnvRequest": {
 			"env": { [key: string]: string };
@@ -6919,7 +6925,13 @@ export const operations: Record<string, Operation> = {
 	"post /projects/{id}/sandboxes": { request: "CreateSandboxRequest", response: "SandboxResponse" },
 	"get /projects/{id}/sandboxes/{sandbox_id}": { request: null, response: "SandboxResponse" },
 	"post /projects/{id}/sandboxes/{sandbox_id}/exec": { request: "ExecRequest", response: null },
+	"get /projects/{id}/sandboxes/{sandbox_id}/files": { request: null, response: null },
+	"put /projects/{id}/sandboxes/{sandbox_id}/files": { request: "WriteFileRequest", response: null },
+	"get /projects/{id}/sandboxes/{sandbox_id}/files/read": { request: null, response: null },
 	"post /projects/{id}/sandboxes/{sandbox_id}/preview": { request: "PreviewRequest", response: "PreviewResponse" },
+	"get /projects/{id}/sandboxes/{sandbox_id}/snapshots": { request: null, response: null },
+	"post /projects/{id}/sandboxes/{sandbox_id}/snapshots": { request: "CreateSnapshotRequest", response: null },
+	"post /projects/{id}/sandboxes/{sandbox_id}/snapshots/{name}/restore": { request: null, response: "SandboxResponse" },
 	"post /projects/{id}/sandboxes/{sandbox_id}/stop": { request: null, response: "SandboxResponse" },
 	"get /projects/{id}/services": { request: null, response: null },
 	"put /projects/{id}/services": { request: null, response: null },
@@ -7052,7 +7064,6 @@ export const operations: Record<string, Operation> = {
 	"post /rustfs/{id}/users": { request: null, response: "LogicalUser" },
 	"post /rustfs/{id}/users/{name}/drop": { request: "DropRequest", response: null },
 	"post /rustfs/{id}/users/{name}/privileges": { request: null, response: null },
-	"get /sandbox-preview/{preview_id}/{token}": { request: null, response: null },
 	"get /schedules": { request: null, response: "PaginatedResponse_ScheduleResponse" },
 	"post /schedules": { request: "CreateScheduleRequest", response: "ScheduleResponse" },
 	"delete /schedules/{id}": { request: null, response: null },

@@ -1227,9 +1227,9 @@ pub fn all() -> Vec<Scenario> {
             "P21.S03: a scoped grant reads and deploys through the federation agent, revocation stops it at once, a tampered promotion bundle is refused",
             federation::run,
         ),
-        Scenario::two_nodes(
+        Scenario::three_nodes(
             "multi_node_placement",
-            "P21.S04: replicas planned over chosen Standalone nodes, applied with a mesh load balancer, removed whole",
+            "P21.S04: replicas planned over chosen Standalone nodes, two replicas on two nodes share traffic through a real mesh load balancer and fail over when one node stops, removed whole",
             multi_node_placement::run,
         ),
         Scenario::two_nodes(

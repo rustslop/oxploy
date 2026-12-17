@@ -678,7 +678,7 @@ fn shell_quote(s: &str) -> String {
 
 /// List files in sandbox.
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/sandboxes/{sandbox_id}/files", operation_id = "sandbox_files_list", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path), FileQuery), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/sandboxes/{sandbox_id}/files", operation_id = "sandbox_files_list", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn list_files(
     auth: AuthUser,
     State(state): State<AppState>,
@@ -704,7 +704,7 @@ pub async fn list_files(
 
 /// Read file from sandbox.
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/sandboxes/{sandbox_id}/files/read", operation_id = "sandbox_file_read", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path), FileQuery), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/sandboxes/{sandbox_id}/files/read", operation_id = "sandbox_file_read", tag = "sandboxes", params(("id" = String, Path), ("sandbox_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn read_file(
     auth: AuthUser,
     State(state): State<AppState>,

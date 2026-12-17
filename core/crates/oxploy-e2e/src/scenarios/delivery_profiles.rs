@@ -113,7 +113,14 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         match first {
             Some((body, cache)) => {
                 env.pass("a static asset carries the cache version to the app");
-                env.eq("the first static asset is a cache miss", &cache, &"MISS".to_owned());
+                let traefik_logs = if cache == "MISS" {
+                    String::new()
+                } else {
+                    env.container_logs("traefik", 120).await.unwrap_or_default()
+                };
+                env.is("the first static asset is a cache miss", cache == "MISS", || {
+                    format!("cache header was {cache:?}; traefik log: {traefik_logs}")
+                });
                 let second =
                     edge_proxy_request(env, "GET", &app.host(), "/static/app.js", &[], &[], None)
                         .await?;

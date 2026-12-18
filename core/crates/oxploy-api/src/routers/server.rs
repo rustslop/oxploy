@@ -1233,13 +1233,13 @@ pub async fn validate(
             .filter(|check| !check.detail.starts_with(NOT_CHECKED))
             .map(|check| check.passed);
         let valid = docker == Some(true);
-        let message = if !valid {
+        let message = if valid {
+            None
+        } else {
             checks
                 .iter()
                 .find(|check| check.name == "docker_version" && !check.passed)
                 .map(|failed| failed.detail.clone())
-        } else {
-            None
         };
         return Ok(Json(ServerValidationResponse { ssh: true, docker, valid, checks, message }));
     }
@@ -1326,14 +1326,14 @@ pub async fn validate(
         .filter(|check| !check.detail.starts_with(NOT_CHECKED))
         .map(|check| check.passed);
     let valid = ssh && docker == Some(true);
-    let message = if !valid {
+    let message = if valid {
+        None
+    } else {
         // The first of the two a deploy needs that failed says why.
         of("ssh")
             .filter(|check| !check.passed)
             .or_else(|| of("docker_version"))
             .map(|failed| failed.detail.clone())
-    } else {
-        None
     };
     Ok(Json(ServerValidationResponse { ssh, docker, valid, checks, message }))
 }

@@ -132,14 +132,14 @@ impl From<bollard::models::ContainerSummary> for DockerContainerSummary {
                 ip: port.ip.unwrap_or_default(),
                 private_port: port.private_port,
                 public_port: port.public_port.unwrap_or_default(),
-                typ: port.typ.map(|kind| kind.to_string()).unwrap_or_default(),
+                typ: port.typ.map_or_default(|kind| kind.to_string()),
             })
             .collect();
         Self {
             id: container.id.unwrap_or_default(),
             names: container.names.unwrap_or_default(),
             image: container.image.unwrap_or_default(),
-            state: container.state.map(|state| state.to_string()).unwrap_or_default(),
+            state: container.state.map_or_default(|state| state.to_string()),
             status: container.status.unwrap_or_default(),
             created: container.created.unwrap_or_default(),
             ports,

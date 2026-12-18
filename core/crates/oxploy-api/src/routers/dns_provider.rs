@@ -537,8 +537,7 @@ pub async fn list_dns_zones(
     let zones = body
         .pointer("/result")
         .and_then(|r| r.as_array())
-        .map(|zones| zones.iter().filter_map(DnsZone::from_cloudflare).collect())
-        .unwrap_or_default();
+        .map_or_default(|zones| zones.iter().filter_map(DnsZone::from_cloudflare).collect());
     Ok(Json(DnsZonesResponse { zones }))
 }
 
@@ -580,8 +579,7 @@ pub async fn list_dns_records(
     let records = body
         .pointer("/result")
         .and_then(|r| r.as_array())
-        .map(|records| records.iter().filter_map(DnsRecord::from_cloudflare).collect())
-        .unwrap_or_default();
+        .map_or_default(|records| records.iter().filter_map(DnsRecord::from_cloudflare).collect());
     Ok(Json(DnsRecordsResponse { records }))
 }
 

@@ -312,6 +312,7 @@
 					<SidebarMenuItem>
 						<SidebarMenuButton
 							tooltipContent="Updates"
+							aria-label={version.data ? `Version ${version.data}` : "Version"}
 							class="text-xs text-muted-foreground"
 							onclick={() => push("/dashboard/settings/updates")}
 						>

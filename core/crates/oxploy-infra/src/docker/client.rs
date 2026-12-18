@@ -220,6 +220,13 @@ fn container_name_matches(candidate: &str, name: &str) -> bool {
     candidate == name || candidate.starts_with(&format!("{name}."))
 }
 
+/// Options for the shared throwaway-container runner.
+struct RunToExitOptions<'a> {
+    network: Option<&'a str>,
+    env: HashMap<String, String>,
+    auto_remove: bool,
+}
+
 impl DockerClient {
     /// Connect to Docker via a Unix socket at the given path.
     #[instrument(skip_all)]
@@ -1886,7 +1893,8 @@ impl DockerClient {
         argv: &[String],
         binds: Vec<String>,
     ) -> Result<ExecResult, InfraError> {
-        self.run_container_to_exit_with(image, user, argv, binds, None, HashMap::new()).await
+        let options = RunToExitOptions { network: None, env: HashMap::new(), auto_remove: false };
+        self.run_container_to_exit_inner(image, user, argv, binds, options).await
     }
 
     /// Like [`run_container_to_exit`](Self::run_container_to_exit) for a
@@ -1906,7 +1914,8 @@ impl DockerClient {
         argv: &[String],
         binds: Vec<String>,
     ) -> Result<ExecResult, InfraError> {
-        self.run_container_to_exit_inner(image, user, argv, binds, None, HashMap::new(), true).await
+        let options = RunToExitOptions { network: None, env: HashMap::new(), auto_remove: true };
+        self.run_container_to_exit_inner(image, user, argv, binds, options).await
     }
 
     /// Like [`Self::run_container_to_exit`], with a network mode (such as
@@ -1923,20 +1932,19 @@ impl DockerClient {
         network: Option<&str>,
         env: HashMap<String, String>,
     ) -> Result<ExecResult, InfraError> {
-        self.run_container_to_exit_inner(image, user, argv, binds, network, env, false).await
+        let options = RunToExitOptions { network, env, auto_remove: false };
+        self.run_container_to_exit_inner(image, user, argv, binds, options).await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_container_to_exit_inner(
         &self,
         image: &str,
         user: Option<&str>,
         argv: &[String],
         binds: Vec<String>,
-        network: Option<&str>,
-        env: HashMap<String, String>,
-        auto_remove: bool,
+        options: RunToExitOptions<'_>,
     ) -> Result<ExecResult, InfraError> {
+        let RunToExitOptions { network, env, auto_remove } = options;
         use futures_util::StreamExt;
         let (program, arguments) = argv.split_first().ok_or_else(|| {
             InfraError::OperationFailed("run_container_to_exit_with needs a program".to_owned())

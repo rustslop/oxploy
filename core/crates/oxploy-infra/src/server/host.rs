@@ -168,6 +168,9 @@ printf '%s\n' "$TOP" | while IFS='|' read -r pid ppid uid state rss threads tick
     user=$(id -nu "$uid" 2>/dev/null) || user=$uid
     name=""
     { read -r name < "/proc/$pid/comm"; } 2>/dev/null
+    # The process exited between the two samples and this read: leave it out
+    # rather than return a row with no name.
+    [ -n "$name" ] || continue
     cmd=$(tr '\000\n' '  ' < "/proc/$pid/cmdline" 2>/dev/null | head -c 1024)
     printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$pid" "$ppid" "$user" "$state" "$rss" "$threads" "$ticks" "$used" "$name" "$cmd"
 done

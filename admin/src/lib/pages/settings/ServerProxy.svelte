@@ -641,7 +641,7 @@
 				<Button variant="outline" size="sm" disabled={updateTunnelMut.isPending} onclick={() => updateTunnelMut.mutate()}>
 					{updateTunnelMut.isPending ? "Updating…" : "Pull the image and replace the connector"}
 				</Button>
-				<Button variant="outline" size="sm" class="text-destructive hover:text-destructive" onclick={() => (confirmDisableTunnel = true)}>
+				<Button variant="outline" size="sm" class="text-destructive hover:text-destructive" disabled={updateTunnelMut.isPending} onclick={() => (confirmDisableTunnel = true)}>
 					Disable the tunnel
 				</Button>
 				{#if updateTunnelMut.error}

@@ -200,6 +200,10 @@ test("the Cloudflare Tunnel of the remote server is enabled, updated and disable
 	await expect(section).toContainText("oxploy-cloudflared");
 
 	await section.getByRole("button", { name: "Pull the image and replace the connector" }).click();
+	await expect(section.getByRole("status")).toContainText(
+		/replaced|started from the stored token/,
+		{ timeout: 60_000 },
+	);
 	await expect
 		.poll(
 			async () => {

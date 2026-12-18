@@ -44,7 +44,7 @@ use crate::routers::{actor_of, field_validation_error};
 use crate::state::AppState;
 
 /// A build as the API shows it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BuildResponse {
     pub id: String,
@@ -106,7 +106,7 @@ fn rfc3339(at: OffsetDateTime) -> String {
 }
 
 /// The body of `POST /builds`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateBuildRequest {
     /// The build's name, and its image name when `imageName` is not set.
@@ -132,7 +132,7 @@ pub struct CreateBuildRequest {
 
 /// The body of `PATCH /builds/{id}`. A field left out is unchanged, and
 /// `null` clears one that can be empty.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateBuildRequest {
     pub description: Option<String>,
@@ -288,7 +288,7 @@ fn stored_platforms(platforms: &[String]) -> Result<Option<serde_json::Value>, A
     operation_id = "build_list_builds",
     tag = "build",
     params(ListBuildsQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<BuildResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_builds(
@@ -312,8 +312,8 @@ pub async fn list_builds(
     path = "/builds",
     operation_id = "build_create_build",
     tag = "build",
-    request_body = Object,
-    responses((status = CREATED, body = Object)),
+    request_body = CreateBuildRequest,
+    responses((status = CREATED, body = BuildResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_build(
@@ -398,7 +398,7 @@ pub async fn create_build(
     operation_id = "build_get_build",
     tag = "build",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = BuildResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_build(
@@ -422,8 +422,8 @@ pub async fn get_build(
     operation_id = "build_update_build",
     tag = "build",
     params(("id" = String, Path)),
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = UpdateBuildRequest,
+    responses((status = OK, body = BuildResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_build(
@@ -498,6 +498,27 @@ pub async fn update_build(
     Ok(Json(saved.into()))
 }
 
+/// What forgetting a build answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct BuildDeleteResponse {
+    pub ok: bool,
+}
+
+/// What running a build answers: the queued job and its status.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct BuildDeployResponse {
+    pub job_id: String,
+    pub status: String,
+}
+
+/// The log of one run of a build, and where it is kept.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildRunLogsResponse {
+    pub logs: String,
+    pub log_path: String,
+}
+
 /// `DELETE /builds/{id}`: forget a build.
 ///
 /// A build with a run waiting or running is a `409`, and so is one an
@@ -510,14 +531,14 @@ pub async fn update_build(
     operation_id = "build_delete_build",
     tag = "build",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = BuildDeleteResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_build(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BuildDeleteResponse>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
     let row = find(&state, &id).await?;
     if let Some(active) =
@@ -536,7 +557,7 @@ pub async fn delete_build(
         )));
     }
     row.delete(&state.db).await?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(Json(BuildDeleteResponse { ok: true }))
 }
 
 /// `POST /builds/{id}/deploy`: run the build.
@@ -550,14 +571,14 @@ pub async fn delete_build(
     operation_id = "build_deploy_build",
     tag = "build",
     params(("id" = String, Path)),
-    responses((status = ACCEPTED, body = Object)),
+    responses((status = ACCEPTED, body = BuildDeployResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn deploy_build(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<BuildDeployResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     let row = find(&state, &id).await?;
     if let Some(active) =
@@ -581,7 +602,10 @@ pub async fn deploy_build(
         actor_of(&auth),
     )?;
     let queued = oxploy_jobs::queue::enqueue(&state.db, new_job).await?;
-    Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "job_id": queued.id, "status": "queued" }))))
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(BuildDeployResponse { job_id: queued.id, status: "queued".to_owned() }),
+    ))
 }
 
 /// `GET /builds/{id}/versions`: the versions of the build, newest first.
@@ -592,7 +616,7 @@ pub async fn deploy_build(
     operation_id = "build_list_versions",
     tag = "build",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<BuildVersion>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_versions(
@@ -614,7 +638,7 @@ pub async fn list_versions(
     operation_id = "build_monthly_stats",
     tag = "build",
     params(("id" = String, Path), StatsQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = BuildMonthlyStats)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn monthly_stats(
@@ -654,17 +678,17 @@ fn month_bounds(month: &str) -> Result<(i32, u8), ApiError> {
     operation_id = "build_read_run_logs",
     tag = "build",
     params(("id" = String, Path), ("job_id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = BuildRunLogsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn read_run_logs(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, job_id)): Path<(String, String)>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BuildRunLogsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     find(&state, &id).await?;
     let path = build_resource::run_log_path_of(&state.db, &id, &job_id).await.map_err(job_error)?;
     let logs = tokio::fs::read_to_string(&path).await.unwrap_or_default();
-    Ok(Json(serde_json::json!({ "logs": logs, "logPath": path })))
+    Ok(Json(BuildRunLogsResponse { logs, log_path: path }))
 }

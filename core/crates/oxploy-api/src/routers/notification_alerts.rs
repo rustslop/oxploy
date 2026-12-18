@@ -478,7 +478,7 @@ pub async fn delete_route(
     path = "/notifications/routing/coverage",
     operation_id = "notification_alerts_routing_coverage",
     tag = "notification_alerts",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = RoutingCoverageReport)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn routing_coverage(
@@ -530,7 +530,7 @@ pub struct UpdateDigestSettingsRequest {
 }
 
 /// Wire representation of an aggregated weekly digest.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct WeeklyDigestResponse {
     pub window_start: String,
     pub window_end: String,
@@ -554,7 +554,7 @@ impl From<WeeklyDigest> for WeeklyDigestResponse {
 }
 
 /// Response for `POST /notifications/digest/send`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DigestSendResponse {
     pub sent: bool,
     pub subscribed: usize,
@@ -619,7 +619,7 @@ pub async fn update_digest_settings(
     path = "/notifications/digest/preview",
     operation_id = "notification_alerts_preview_weekly_digest",
     tag = "notification_alerts",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = WeeklyDigestResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn preview_weekly_digest(
@@ -642,7 +642,7 @@ pub async fn preview_weekly_digest(
     path = "/notifications/digest/send",
     operation_id = "notification_alerts_send_weekly_digest_now",
     tag = "notification_alerts",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DigestSendResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn send_weekly_digest_now(

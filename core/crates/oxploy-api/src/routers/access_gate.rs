@@ -32,7 +32,7 @@ use crate::state::AppState;
 
 /// The gate of an application as the API returns it. `configured: false`
 /// (with nulls) when the application has no gate row yet.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GateResponse {
     /// The configured.
     pub configured: bool,
@@ -110,7 +110,7 @@ fn validation_error(field: &str, message: impl Into<String>) -> ApiError {
     operation_id = "access_gate_get_access_gate",
     tag = "access_gate",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = GateResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_gate(
@@ -174,7 +174,7 @@ fn default_true() -> bool {
     tag = "access_gate",
     params(("id" = String, Path)),
     request_body = UpsertGateRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = GateResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn put_gate(
@@ -300,7 +300,7 @@ pub struct RemoveGateRequest {
     tag = "access_gate",
     params(("id" = String, Path)),
     request_body = RemoveGateRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = GateResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn remove_gate(
@@ -327,7 +327,7 @@ pub async fn remove_gate(
 }
 
 /// Sign-out answer: where each mode signs the visitor out.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SignOutResponse {
     /// The Cloudflare Access logout URL (ends the team session for
     /// every gated app), when the gate is a Cloudflare one.
@@ -349,7 +349,7 @@ pub struct SignOutResponse {
     operation_id = "access_gate_sign_out",
     tag = "access_gate",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = SignOutResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn sign_out(

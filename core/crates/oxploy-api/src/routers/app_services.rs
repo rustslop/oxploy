@@ -33,7 +33,7 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, ModelTrait, QueryFilter,
     QueryOrder, QuerySelect, Set, TransactionTrait,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
 use tracing::instrument;
@@ -142,73 +142,162 @@ async fn get_or_create_settings(
     Ok((row, Some(token)))
 }
 
-fn settings_view(row: &app_service_settings::Model, fresh_token: Option<&str>) -> Value {
-    json!({
-        "id": row.id,
-        "project_id": row.project_id,
-        "organization_id": row.organization_id,
-        "enabled": row.enabled,
-        "service_token": fresh_token,
-        "kv_enabled": row.kv_enabled,
-        "kv_database_id": row.kv_database_id,
-        "kv_quota_bytes": row.kv_quota_bytes,
-        "kv_used_bytes": row.kv_used_bytes,
-        "blob_enabled": row.blob_enabled,
-        "blob_endpoint": row.blob_endpoint,
-        "blob_bucket": row.blob_bucket,
-        "blob_region": row.blob_region,
-        "blob_access_key_id": row.blob_access_key_id,
-        "blob_secret_configured": !row.blob_secret_key_encrypted.is_empty(),
-        "blob_prefix": row.blob_prefix,
-        "blob_quota_bytes": row.blob_quota_bytes,
-        "blob_used_bytes": row.blob_used_bytes,
-        "email_enabled": row.email_enabled,
-        "email_provider": row.email_provider,
-        "smtp_host": row.smtp_host,
-        "smtp_port": row.smtp_port,
-        "smtp_username": row.smtp_username,
-        "smtp_password_configured": !row.smtp_password_encrypted.is_empty(),
-        "smtp_use_tls": row.smtp_use_tls,
-        "ses_region": row.ses_region,
-        "ses_access_key_id": row.ses_access_key_id,
-        "ses_secret_configured": !row.ses_secret_key_encrypted.is_empty(),
-        "from_email": row.from_email,
-        "from_name": row.from_name,
-        "email_domain": row.email_domain,
-        "dkim_selector": row.dkim_selector,
-        "dkim_public_key_b64": row.dkim_public_key_b64,
-        "dkim_private_key_configured": !row.dkim_private_key_encrypted.is_empty(),
-        "email_dns_provider_id": row.email_dns_provider_id,
-        "tracking_enabled": row.tracking_enabled,
-        "created_at": ts(row.created_at),
-        "updated_at": ts(row.updated_at),
-    })
+/// The application-service settings of a project, as the API returns them.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AppServiceSettingsResponse {
+    pub id: String,
+    pub project_id: String,
+    pub organization_id: String,
+    pub enabled: bool,
+    /// The plaintext service token, only on the request that made or rotated it.
+    pub service_token: Option<String>,
+    pub kv_enabled: bool,
+    pub kv_database_id: Option<String>,
+    pub kv_quota_bytes: i64,
+    pub kv_used_bytes: i64,
+    pub blob_enabled: bool,
+    pub blob_endpoint: String,
+    pub blob_bucket: String,
+    pub blob_region: String,
+    pub blob_access_key_id: String,
+    pub blob_secret_configured: bool,
+    pub blob_prefix: String,
+    pub blob_quota_bytes: i64,
+    pub blob_used_bytes: i64,
+    pub email_enabled: bool,
+    pub email_provider: String,
+    pub smtp_host: String,
+    pub smtp_port: i32,
+    pub smtp_username: String,
+    pub smtp_password_configured: bool,
+    pub smtp_use_tls: bool,
+    pub ses_region: String,
+    pub ses_access_key_id: String,
+    pub ses_secret_configured: bool,
+    pub from_email: String,
+    pub from_name: String,
+    pub email_domain: String,
+    pub dkim_selector: String,
+    pub dkim_public_key_b64: String,
+    pub dkim_private_key_configured: bool,
+    pub email_dns_provider_id: Option<String>,
+    pub tracking_enabled: bool,
+    /// The DNS record made for DKIM, when this request made one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dkim_dns_record: Option<Value>,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
-fn message_view(row: &app_email_message::Model) -> Value {
-    json!({
-        "id": row.id,
-        "project_id": row.project_id,
-        "to": row.to_email,
-        "from": row.from_email,
-        "subject": row.subject,
-        "status": row.status,
-        "provider_message_id": row.provider_message_id,
-        "tracking_enabled": row.tracking_enabled,
-        "error": row.error,
-        "created_at": ts(row.created_at),
-        "updated_at": ts(row.updated_at),
-    })
+fn settings_view(
+    row: &app_service_settings::Model,
+    fresh_token: Option<&str>,
+) -> AppServiceSettingsResponse {
+    AppServiceSettingsResponse {
+        id: row.id.clone(),
+        project_id: row.project_id.clone(),
+        organization_id: row.organization_id.clone(),
+        enabled: row.enabled,
+        service_token: fresh_token.map(str::to_owned),
+        kv_enabled: row.kv_enabled,
+        kv_database_id: row.kv_database_id.clone(),
+        kv_quota_bytes: row.kv_quota_bytes,
+        kv_used_bytes: row.kv_used_bytes,
+        blob_enabled: row.blob_enabled,
+        blob_endpoint: row.blob_endpoint.clone(),
+        blob_bucket: row.blob_bucket.clone(),
+        blob_region: row.blob_region.clone(),
+        blob_access_key_id: row.blob_access_key_id.clone(),
+        blob_secret_configured: !row.blob_secret_key_encrypted.is_empty(),
+        blob_prefix: row.blob_prefix.clone(),
+        blob_quota_bytes: row.blob_quota_bytes,
+        blob_used_bytes: row.blob_used_bytes,
+        email_enabled: row.email_enabled,
+        email_provider: row.email_provider.clone(),
+        smtp_host: row.smtp_host.clone(),
+        smtp_port: row.smtp_port,
+        smtp_username: row.smtp_username.clone(),
+        smtp_password_configured: !row.smtp_password_encrypted.is_empty(),
+        smtp_use_tls: row.smtp_use_tls,
+        ses_region: row.ses_region.clone(),
+        ses_access_key_id: row.ses_access_key_id.clone(),
+        ses_secret_configured: !row.ses_secret_key_encrypted.is_empty(),
+        from_email: row.from_email.clone(),
+        from_name: row.from_name.clone(),
+        email_domain: row.email_domain.clone(),
+        dkim_selector: row.dkim_selector.clone(),
+        dkim_public_key_b64: row.dkim_public_key_b64.clone(),
+        dkim_private_key_configured: !row.dkim_private_key_encrypted.is_empty(),
+        email_dns_provider_id: row.email_dns_provider_id.clone(),
+        tracking_enabled: row.tracking_enabled,
+        dkim_dns_record: None,
+        created_at: ts(row.created_at),
+        updated_at: ts(row.updated_at),
+    }
 }
 
-fn event_view(row: &app_email_event::Model) -> Value {
-    json!({
-        "id": row.id,
-        "message_id": row.message_id,
-        "kind": row.kind,
-        "meta": row.meta,
-        "created_at": ts(row.created_at),
-    })
+/// One email message of the management list.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct EmailMessageResponse {
+    pub id: String,
+    pub project_id: String,
+    pub to: String,
+    pub from: String,
+    pub subject: String,
+    pub status: String,
+    pub provider_message_id: Option<String>,
+    pub tracking_enabled: bool,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Answer of `GET /projects/{id}/services/email/messages`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct EmailMessagesResponse {
+    pub items: Vec<EmailMessageResponse>,
+}
+
+/// One event of an email message.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct EmailEventResponse {
+    pub id: String,
+    pub message_id: String,
+    pub kind: String,
+    pub meta: Value,
+    pub created_at: String,
+}
+
+/// Answer of the message events list.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct EmailEventsResponse {
+    pub items: Vec<EmailEventResponse>,
+}
+
+fn message_view(row: &app_email_message::Model) -> EmailMessageResponse {
+    EmailMessageResponse {
+        id: row.id.clone(),
+        project_id: row.project_id.clone(),
+        to: row.to_email.clone(),
+        from: row.from_email.clone(),
+        subject: row.subject.clone(),
+        status: row.status.clone(),
+        provider_message_id: row.provider_message_id.clone(),
+        tracking_enabled: row.tracking_enabled,
+        error: row.error.clone(),
+        created_at: ts(row.created_at),
+        updated_at: ts(row.updated_at),
+    }
+}
+
+fn event_view(row: &app_email_event::Model) -> EmailEventResponse {
+    EmailEventResponse {
+        id: row.id.clone(),
+        message_id: row.message_id.clone(),
+        kind: row.kind.clone(),
+        meta: row.meta.clone(),
+        created_at: ts(row.created_at),
+    }
 }
 
 async fn require_settings(
@@ -274,7 +363,7 @@ fn ensure_enabled(
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UpdateSettingsBody {
     pub enabled: Option<bool>,
     pub kv_enabled: Option<bool>,
@@ -309,12 +398,12 @@ pub struct UpdateSettingsBody {
 
 /// GET /projects/{id}/services
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/services", operation_id = "app_services_get_settings", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/services", operation_id = "app_services_get_settings", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = AppServiceSettingsResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn get_settings(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<AppServiceSettingsResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Read).await?;
     let (row, fresh) = get_or_create_settings(&state, &proj).await?;
     Ok(Json(settings_view(&row, fresh.as_deref())))
@@ -322,13 +411,13 @@ pub async fn get_settings(
 
 /// PUT /projects/{id}/services
 #[instrument(skip_all)]
-#[utoipa::path(put, path = "/projects/{id}/services", operation_id = "app_services_update_settings", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(put, path = "/projects/{id}/services", operation_id = "app_services_update_settings", tag = "app-services", params(("id" = String, Path)), request_body = UpdateSettingsBody, responses((status = 200, body = AppServiceSettingsResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn update_settings(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateSettingsBody>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<AppServiceSettingsResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let (row, _) = get_or_create_settings(&state, &proj).await?;
     let mut active = row.clone().into_active_model();
@@ -477,19 +566,30 @@ pub async fn update_settings(
 
     let mut view = settings_view(&row, fresh_token.as_deref());
     if let Some(rec) = dns_record {
-        view["dkim_dns_record"] = rec;
+        view.dkim_dns_record = Some(rec);
     }
     Ok(Json(view))
 }
 
+/// Answer of `POST /projects/{id}/services/email/dkim/generate`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DkimGenerateResponse {
+    pub selector: String,
+    pub dns_name: String,
+    pub dns_value: String,
+    pub dkim_public_key_b64: String,
+    pub dns_record: Option<Value>,
+    pub settings: AppServiceSettingsResponse,
+}
+
 /// POST /projects/{id}/services/email/dkim/generate
 #[instrument(skip_all)]
-#[utoipa::path(post, path = "/projects/{id}/services/email/dkim/generate", operation_id = "app_services_generate_dkim", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(post, path = "/projects/{id}/services/email/dkim/generate", operation_id = "app_services_generate_dkim", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = DkimGenerateResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn generate_dkim(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<DkimGenerateResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let row = require_settings(&state, &proj).await?;
     let mut rng = rsa::rand_core::OsRng;
@@ -539,14 +639,14 @@ pub async fn generate_dkim(
         None
     };
 
-    Ok(Json(json!({
-        "selector": selector,
-        "dns_name": dns_name,
-        "dns_value": dns_value,
-        "dkim_public_key_b64": public_b64,
-        "dns_record": dns_record,
-        "settings": settings_view(&row, None),
-    })))
+    Ok(Json(DkimGenerateResponse {
+        selector,
+        dns_name,
+        dns_value,
+        dkim_public_key_b64: public_b64,
+        dns_record,
+        settings: settings_view(&row, None),
+    }))
 }
 
 fn sign_dkim(
@@ -576,7 +676,7 @@ fn sign_dkim(
     Ok(format!("{dkim_unsigned}{sig_b64}"))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct SendEmailBody {
     pub to: String,
     pub subject: String,
@@ -590,13 +690,13 @@ pub struct SendEmailBody {
 
 /// POST /projects/{id}/services/email/messages (management send)
 #[instrument(skip_all)]
-#[utoipa::path(post, path = "/projects/{id}/services/email/messages", operation_id = "app_services_send_email", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(post, path = "/projects/{id}/services/email/messages", operation_id = "app_services_send_email", tag = "app-services", params(("id" = String, Path)), request_body = SendEmailBody, responses((status = 200, body = EmailMessageResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn send_email_management(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SendEmailBody>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<EmailMessageResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let row = require_settings(&state, &proj).await?;
     ensure_enabled(&row, "email", row.email_enabled)?;
@@ -605,13 +705,13 @@ pub async fn send_email_management(
 
 /// POST /app-services/v1/{project_id}/email/send (SDK)
 #[instrument(skip_all)]
-#[utoipa::path(post, path = "/app-services/v1/{project_id}/email/send", operation_id = "app_services_sdk_send_email", tag = "app-services", params(("project_id" = String, Path)), responses((status = 200, body = Object)))]
+#[utoipa::path(post, path = "/app-services/v1/{project_id}/email/send", operation_id = "app_services_sdk_send_email", tag = "app-services", params(("project_id" = String, Path)), request_body = SendEmailBody, responses((status = 200, body = EmailMessageResponse)))]
 pub async fn sdk_send_email(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
     headers: HeaderMap,
     Json(body): Json<SendEmailBody>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<EmailMessageResponse>, ApiError> {
     let row = authenticate_service(&state, &project_id, &headers).await?;
     ensure_enabled(&row, "email", row.email_enabled)?;
     send_email_inner(&state, &row, body, false).await
@@ -622,7 +722,7 @@ async fn send_email_inner(
     row: &app_service_settings::Model,
     body: SendEmailBody,
     _management: bool,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<EmailMessageResponse>, ApiError> {
     let to = body.to.trim().to_owned();
     if !svc::looks_like_email(&to) {
         return Err(refused("to", "invalid email".into()));
@@ -967,13 +1067,13 @@ pub struct ListQuery {
 
 /// GET /projects/{id}/services/email/messages
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/services/email/messages", operation_id = "app_services_list_messages", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/services/email/messages", operation_id = "app_services_list_messages", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = EmailMessagesResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn list_messages(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<ListQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<EmailMessagesResponse>, ApiError> {
     let _proj = project_for(&auth, &state, &id, Action::Read).await?;
     let limit = q.limit.unwrap_or(100).min(500);
     let rows = app_email_message::Entity::find()
@@ -982,17 +1082,17 @@ pub async fn list_messages(
         .limit(limit)
         .all(&state.db)
         .await?;
-    Ok(Json(json!({"items": rows.iter().map(message_view).collect::<Vec<_>>()})))
+    Ok(Json(EmailMessagesResponse { items: rows.iter().map(message_view).collect() }))
 }
 
 /// GET /projects/{id}/services/email/messages/{msg_id}/events
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/services/email/messages/{msg_id}/events", operation_id = "app_services_list_message_events", tag = "app-services", params(("id" = String, Path), ("msg_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/services/email/messages/{msg_id}/events", operation_id = "app_services_list_message_events", tag = "app-services", params(("id" = String, Path), ("msg_id" = String, Path)), responses((status = 200, body = EmailEventsResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn list_message_events(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, msg_id)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<EmailEventsResponse>, ApiError> {
     let _proj = project_for(&auth, &state, &id, Action::Read).await?;
     let rows = app_email_event::Entity::find()
         .filter(app_email_event::Column::ProjectId.eq(id))
@@ -1000,10 +1100,10 @@ pub async fn list_message_events(
         .order_by_asc(app_email_event::Column::CreatedAt)
         .all(&state.db)
         .await?;
-    Ok(Json(json!({"items": rows.iter().map(event_view).collect::<Vec<_>>()})))
+    Ok(Json(EmailEventsResponse { items: rows.iter().map(event_view).collect() }))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct RecordEventBody {
     pub kind: String,
     pub meta: Option<Value>,
@@ -1011,13 +1111,13 @@ pub struct RecordEventBody {
 
 /// POST /projects/{id}/services/email/messages/{msg_id}/events (record bounce/delivery)
 #[instrument(skip_all)]
-#[utoipa::path(post, path = "/projects/{id}/services/email/messages/{msg_id}/events", operation_id = "app_services_record_email_event", tag = "app-services", params(("id" = String, Path), ("msg_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(post, path = "/projects/{id}/services/email/messages/{msg_id}/events", operation_id = "app_services_record_email_event", tag = "app-services", params(("id" = String, Path), ("msg_id" = String, Path)), request_body = RecordEventBody, responses((status = 200, body = EmailEventResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn record_email_event(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, msg_id)): Path<(String, String)>,
     Json(body): Json<RecordEventBody>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<EmailEventResponse>, ApiError> {
     let _proj = project_for(&auth, &state, &id, Action::Update).await?;
     let msg = app_email_message::Entity::find_by_id(msg_id.clone())
         .one(&state.db)
@@ -1768,22 +1868,58 @@ pub async fn sdk_blob_delete(
 
 // ---------- Feature flags (SVC-005) ----------
 
-fn flag_view(row: &app_feature_flag::Model) -> Value {
-    json!({
-        "id": row.id,
-        "project_id": row.project_id,
-        "environment": row.environment,
-        "key": row.key,
-        "kind": row.kind,
-        "enabled": row.enabled,
-        "percentage": row.percentage,
-        "description": row.description,
-        "created_at": ts(row.created_at),
-        "updated_at": ts(row.updated_at),
-    })
+/// A feature flag as the API returns it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct FlagResponse {
+    pub id: String,
+    pub project_id: String,
+    pub environment: String,
+    pub key: String,
+    pub kind: String,
+    pub enabled: bool,
+    pub percentage: i32,
+    pub description: String,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
-#[derive(Debug, Deserialize)]
+/// Answer of `GET /projects/{id}/services/flags`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct FlagsResponse {
+    pub items: Vec<FlagResponse>,
+}
+
+/// Answer of the SDK flags snapshot.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct FlagSnapshotResponse {
+    pub environment: String,
+    pub flags: Vec<FlagResponse>,
+    pub evaluated: BTreeMap<String, bool>,
+}
+
+/// Answer of a delete route.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = AppServicesDeletedResponse)]
+pub struct DeletedResponse {
+    pub deleted: bool,
+}
+
+fn flag_view(row: &app_feature_flag::Model) -> FlagResponse {
+    FlagResponse {
+        id: row.id.clone(),
+        project_id: row.project_id.clone(),
+        environment: row.environment.clone(),
+        key: row.key.clone(),
+        kind: row.kind.clone(),
+        enabled: row.enabled,
+        percentage: row.percentage,
+        description: row.description.clone(),
+        created_at: ts(row.created_at),
+        updated_at: ts(row.updated_at),
+    }
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct FlagBody {
     pub key: String,
     pub environment: Option<String>,
@@ -1796,13 +1932,13 @@ pub struct FlagBody {
 /// GET /projects/{id}/services/flags
 #[instrument(skip_all)]
 #[allow(clippy::implicit_hasher)]
-#[utoipa::path(get, path = "/projects/{id}/services/flags", operation_id = "app_services_flags_list", tag = "app-services", params(("id" = String, Path), ("environment" = Option<String>, Query)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/services/flags", operation_id = "app_services_flags_list", tag = "app-services", params(("id" = String, Path), ("environment" = Option<String>, Query)), responses((status = 200, body = FlagsResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn list_flags(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(q): Query<std::collections::HashMap<String, String>>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<FlagsResponse>, ApiError> {
     let _proj = project_for(&auth, &state, &id, Action::Read).await?;
     let mut find =
         app_feature_flag::Entity::find().filter(app_feature_flag::Column::ProjectId.eq(id));
@@ -1810,18 +1946,18 @@ pub async fn list_flags(
         find = find.filter(app_feature_flag::Column::Environment.eq(env.clone()));
     }
     let rows = find.order_by_asc(app_feature_flag::Column::Key).all(&state.db).await?;
-    Ok(Json(json!({"items": rows.iter().map(flag_view).collect::<Vec<_>>()})))
+    Ok(Json(FlagsResponse { items: rows.iter().map(flag_view).collect() }))
 }
 
 /// POST /projects/{id}/services/flags
 #[instrument(skip_all)]
-#[utoipa::path(post, path = "/projects/{id}/services/flags", operation_id = "app_services_flags_create", tag = "app-services", params(("id" = String, Path)), request_body = Object, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(post, path = "/projects/{id}/services/flags", operation_id = "app_services_flags_create", tag = "app-services", params(("id" = String, Path)), request_body = FlagBody, responses((status = 200, body = FlagResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn create_flag(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<FlagBody>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<FlagResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let key = body.key.trim().to_owned();
     if !svc::valid_flag_key(&key) {
@@ -1852,7 +1988,7 @@ pub async fn create_flag(
     Ok(Json(flag_view(&row)))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct FlagPatchBody {
     pub enabled: Option<bool>,
     pub percentage: Option<i32>,
@@ -1862,13 +1998,13 @@ pub struct FlagPatchBody {
 
 /// PATCH /projects/{id}/services/flags/{flag_id}
 #[instrument(skip_all)]
-#[utoipa::path(patch, path = "/projects/{id}/services/flags/{flag_id}", operation_id = "app_services_flags_update", tag = "app-services", params(("id" = String, Path), ("flag_id" = String, Path)), request_body = Object, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(patch, path = "/projects/{id}/services/flags/{flag_id}", operation_id = "app_services_flags_update", tag = "app-services", params(("id" = String, Path), ("flag_id" = String, Path)), request_body = FlagPatchBody, responses((status = 200, body = FlagResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn update_flag(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, flag_id)): Path<(String, String)>,
     Json(body): Json<FlagPatchBody>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<FlagResponse>, ApiError> {
     let _proj = project_for(&auth, &state, &id, Action::Update).await?;
     let row = app_feature_flag::Entity::find_by_id(flag_id.clone())
         .one(&state.db)
@@ -1899,12 +2035,12 @@ pub async fn update_flag(
 
 /// DELETE /projects/{id}/services/flags/{flag_id}
 #[instrument(skip_all)]
-#[utoipa::path(delete, path = "/projects/{id}/services/flags/{flag_id}", operation_id = "app_services_flags_delete", tag = "app-services", params(("id" = String, Path), ("flag_id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(delete, path = "/projects/{id}/services/flags/{flag_id}", operation_id = "app_services_flags_delete", tag = "app-services", params(("id" = String, Path), ("flag_id" = String, Path)), responses((status = 200, body = DeletedResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn delete_flag(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, flag_id)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<DeletedResponse>, ApiError> {
     let _proj = project_for(&auth, &state, &id, Action::Delete).await?;
     let row = app_feature_flag::Entity::find_by_id(flag_id.clone())
         .one(&state.db)
@@ -1914,7 +2050,7 @@ pub async fn delete_flag(
         return Err(ApiError::NotFound("flag not found".to_owned()));
     }
     row.delete(&state.db).await?;
-    Ok(Json(json!({"deleted": true})))
+    Ok(Json(DeletedResponse { deleted: true }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1925,13 +2061,13 @@ pub struct SnapshotQuery {
 
 /// GET /app-services/v1/{project_id}/flags (SDK snapshot + evaluation)
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/app-services/v1/{project_id}/flags", operation_id = "sdk_flags_snapshot", tag = "app-services", params(("project_id" = String, Path)), responses((status = 200, body = Object)))]
+#[utoipa::path(get, path = "/app-services/v1/{project_id}/flags", operation_id = "sdk_flags_snapshot", tag = "app-services", params(("project_id" = String, Path)), responses((status = 200, body = FlagSnapshotResponse)))]
 pub async fn sdk_flags_snapshot(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
     headers: HeaderMap,
     Query(q): Query<SnapshotQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<FlagSnapshotResponse>, ApiError> {
     let row = authenticate_service(&state, &project_id, &headers).await?;
     if !row.enabled {
         return Err(ApiError::Forbidden(
@@ -1961,11 +2097,11 @@ pub async fn sdk_flags_snapshot(
     if !subject.is_empty() {
         record_flag_exposures(&state, &project_id, &env, &subject, &evaluated).await;
     }
-    Ok(Json(json!({
-        "environment": env,
-        "flags": rows.iter().map(flag_view).collect::<Vec<_>>(),
-        "evaluated": evaluated,
-    })))
+    Ok(Json(FlagSnapshotResponse {
+        environment: env,
+        flags: rows.iter().map(flag_view).collect(),
+        evaluated,
+    }))
 }
 
 async fn record_flag_exposures(

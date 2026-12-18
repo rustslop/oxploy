@@ -393,7 +393,7 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
     let tail = Some(i64::try_from(args.tail.unwrap_or(TAIL)).unwrap_or(i64::MAX));
     // One route per kind, as the document has them; each answers `{ "logs": ... }`.
     let answer: Value = match resource.resource_type.as_str() {
-        "application" => {
+        "application" => serde_json::to_value(
             client
                 .call(
                     ops::GetApplicationsByIdLogs,
@@ -401,9 +401,9 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                     ops::GetApplicationsByIdLogsQuery { tail, since: None, search: None },
                     (),
                 )
-                .await?
-        }
-        "compose" => {
+                .await?,
+        )?,
+        "compose" => serde_json::to_value(
             client
                 .call(
                     ops::GetComposeByIdLogs,
@@ -411,8 +411,8 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                     ops::GetComposeByIdLogsQuery { service: args.service.clone() },
                     (),
                 )
-                .await?
-        }
+                .await?,
+        )?,
         "postgres" => {
             client
                 .call(

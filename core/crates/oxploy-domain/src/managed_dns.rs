@@ -13,6 +13,7 @@
 use std::net::IpAddr;
 
 use serde::Serialize;
+use utoipa::ToSchema;
 
 /// The start of the comment Oxploy leaves on every record it creates. A
 /// record without it is not Oxploy's, however its row reads.
@@ -47,7 +48,7 @@ pub fn is_manageable(host: &str) -> bool {
 }
 
 /// The type of a record, from what it points at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RecordType {
     /// An IPv4 address.
@@ -171,7 +172,7 @@ pub fn longest_covering<'a>(zones: impl IntoIterator<Item = &'a str>, host: &str
 }
 
 /// How the DNS record of a saved or removed domain stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ManagedDnsStatus {
     /// The record was made at the provider.
@@ -207,7 +208,7 @@ pub enum ManagedDnsStatus {
 
 /// What became of the DNS record of a host when its domain was saved or
 /// removed. It is reported and logged, never a reason to refuse the domain.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ManagedDns {
     /// The host the record answers for.
     pub host: String,

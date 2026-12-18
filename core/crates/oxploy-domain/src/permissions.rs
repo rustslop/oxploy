@@ -8,6 +8,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::error::DomainError;
 
@@ -571,7 +572,9 @@ pub fn should_enforce_permission(
 // ---------------------------------------------------------------------------
 
 /// Access tier for an environment or project scope.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AccessTier {
     /// Read-only access (view resources, logs, status).
@@ -722,7 +725,9 @@ impl ResourceAccess {
 ///
 /// Effective token permissions are always intersected with the owning user's
 /// live RBAC permissions so a token can never exceed its owner's rights.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, ToSchema,
+)]
 pub enum TokenScope {
     /// Read non-sensitive resources, metadata, and status. Secrets are masked.
     #[serde(rename = "read")]

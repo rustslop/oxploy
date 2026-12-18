@@ -41,7 +41,7 @@ use crate::state::AppState;
 pub const MAX_BATCH_BYTES: usize = 32 * 1024 * 1024;
 
 /// The agent of a server, and what a request did to it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AgentStatus {
     /// The server.
     pub server_id: String,
@@ -383,7 +383,7 @@ async fn start_agent(
     operation_id = "agent_status",
     tag = "agent",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = AgentStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn status(
@@ -408,7 +408,7 @@ pub async fn status(
     tag = "agent",
     params(("id" = String, Path)),
     request_body = InstallAgentRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = AgentStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn install(
@@ -441,7 +441,7 @@ pub async fn install(
     operation_id = "agent_upgrade",
     tag = "agent",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = AgentStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn upgrade(
@@ -489,7 +489,7 @@ async fn answered(
     operation_id = "agent_rotate_token",
     tag = "agent",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = AgentStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn rotate_token(
@@ -558,7 +558,7 @@ pub async fn rotate_token(
     tag = "agent",
     params(("id" = String, Path)),
     request_body = RevokeTokenRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = AgentStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn revoke_token(
@@ -593,7 +593,7 @@ pub async fn revoke_token(
     operation_id = "agent_uninstall",
     tag = "agent",
     params(("id" = String, Path), UninstallQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = AgentStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn uninstall(

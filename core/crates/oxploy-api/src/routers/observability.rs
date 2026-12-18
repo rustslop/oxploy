@@ -29,7 +29,7 @@ use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, QuerySelect,
     Set,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::{Duration, OffsetDateTime};
 use tracing::instrument;
@@ -139,34 +139,89 @@ pub(crate) async fn get_or_create_settings(
     Ok((row, Some(key)))
 }
 
+/// The observability settings of a project, as the API returns them.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = ObservabilitySettingsResponse)]
+pub struct SettingsResponse {
+    /// The settings row.
+    pub id: String,
+    /// The project.
+    pub project_id: String,
+    /// The organization.
+    pub organization_id: String,
+    /// Master switch.
+    pub enabled: bool,
+    /// Accept OTLP traces, metrics and logs.
+    pub otel_enabled: bool,
+    /// Accept web-analytics collection.
+    pub analytics_enabled: bool,
+    /// Accept Sentry-compatible error ingest.
+    pub error_tracking_enabled: bool,
+    /// Accept session replay segments.
+    pub replay_enabled: bool,
+    /// Accept payment-provider revenue webhooks.
+    pub revenue_enabled: bool,
+    /// Keep pushed logs searchable centrally.
+    pub log_search_enabled: bool,
+    /// The plaintext ingest key, only on the request that made or rotated it.
+    pub ingest_key: Option<String>,
+    /// Whether a revenue webhook secret is stored.
+    pub revenue_secret_set: bool,
+    /// Which payment provider revenue webhooks are verified as.
+    pub revenue_provider: String,
+    /// Bytes of ingest allowed per month.
+    pub monthly_budget_bytes: i64,
+    /// Bytes ingested this month.
+    pub ingest_bytes_month: i64,
+    /// Events dropped over the budget.
+    pub dropped_events: i64,
+    /// Days general observability data is kept.
+    pub retention_days: i32,
+    /// Days session replays are kept.
+    pub replay_retention_days: i32,
+    /// Mask form input in stored replays.
+    pub mask_replay: bool,
+    /// Hash visitor addresses instead of storing them.
+    pub hash_ips: bool,
+    /// Flag and exclude generated bot traffic by default.
+    pub filter_bots: bool,
+    /// When the row was made.
+    pub created_at: String,
+    /// When the row was last changed.
+    pub updated_at: String,
+}
+
 /// Settings as a response: never the ingest key hash, and the plaintext
 /// key only where this request created or rotated it.
-pub(crate) fn settings_view(row: &obs_settings::Model, fresh_key: Option<&str>) -> Value {
-    json!({
-        "id": row.id,
-        "project_id": row.project_id,
-        "organization_id": row.organization_id,
-        "enabled": row.enabled,
-        "otel_enabled": row.otel_enabled,
-        "analytics_enabled": row.analytics_enabled,
-        "error_tracking_enabled": row.error_tracking_enabled,
-        "replay_enabled": row.replay_enabled,
-        "revenue_enabled": row.revenue_enabled,
-        "log_search_enabled": row.log_search_enabled,
-        "ingest_key": fresh_key,
-        "revenue_secret_set": row.revenue_secret_hash.is_some(),
-        "revenue_provider": row.revenue_provider,
-        "monthly_budget_bytes": row.monthly_budget_bytes,
-        "ingest_bytes_month": row.ingest_bytes_month,
-        "dropped_events": row.dropped_events,
-        "retention_days": row.retention_days,
-        "replay_retention_days": row.replay_retention_days,
-        "mask_replay": row.mask_replay,
-        "hash_ips": row.hash_ips,
-        "filter_bots": row.filter_bots,
-        "created_at": ts(row.created_at),
-        "updated_at": ts(row.updated_at),
-    })
+pub(crate) fn settings_view(
+    row: &obs_settings::Model,
+    fresh_key: Option<&str>,
+) -> SettingsResponse {
+    SettingsResponse {
+        id: row.id.clone(),
+        project_id: row.project_id.clone(),
+        organization_id: row.organization_id.clone(),
+        enabled: row.enabled,
+        otel_enabled: row.otel_enabled,
+        analytics_enabled: row.analytics_enabled,
+        error_tracking_enabled: row.error_tracking_enabled,
+        replay_enabled: row.replay_enabled,
+        revenue_enabled: row.revenue_enabled,
+        log_search_enabled: row.log_search_enabled,
+        ingest_key: fresh_key.map(str::to_owned),
+        revenue_secret_set: row.revenue_secret_hash.is_some(),
+        revenue_provider: row.revenue_provider.clone(),
+        monthly_budget_bytes: row.monthly_budget_bytes,
+        ingest_bytes_month: row.ingest_bytes_month,
+        dropped_events: row.dropped_events,
+        retention_days: row.retention_days,
+        replay_retention_days: row.replay_retention_days,
+        mask_replay: row.mask_replay,
+        hash_ips: row.hash_ips,
+        filter_bots: row.filter_bots,
+        created_at: ts(row.created_at),
+        updated_at: ts(row.updated_at),
+    }
 }
 
 /// Require the settings row of a project for a management read: made on
@@ -271,21 +326,118 @@ pub(crate) fn attrs_value(attrs: &obs::Attrs) -> Value {
     Value::Object(map)
 }
 
-fn span_view(row: &otel_span::Model) -> Value {
+/// A span of a trace, as the traces explorer returns it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TraceSpanResponse {
+    /// The span row.
+    pub id: String,
+    /// The trace it belongs to.
+    pub trace_id: String,
+    /// The span id in the trace.
+    pub span_id: String,
+    /// The parent span id, where it has one.
+    pub parent_span_id: Option<String>,
+    /// The span name.
+    pub name: String,
+    /// The span kind.
+    pub kind: i32,
+    /// The service that made it.
+    pub service_name: Option<String>,
+    /// Its start, in nanoseconds since the epoch.
+    pub start_unix_nano: i64,
+    /// Its end, in nanoseconds since the epoch.
+    pub end_unix_nano: i64,
+    /// How long it took, in nanoseconds.
+    pub duration_ns: i64,
+    /// The status code: `2` is an error.
+    pub status_code: i32,
+    /// Whether it is a GenAI span.
+    pub is_genai: bool,
+    /// The model of a GenAI span.
+    pub genai_model: Option<String>,
+    /// Input tokens of a GenAI span.
+    pub genai_input_tokens: Option<i64>,
+    /// Output tokens of a GenAI span.
+    pub genai_output_tokens: Option<i64>,
+    /// Total tokens of a GenAI span.
+    pub genai_total_tokens: Option<i64>,
+    /// Cost of a GenAI span.
+    pub genai_cost: Option<f64>,
+    /// The span attributes.
+    pub attributes: Value,
+    /// When the panel took it.
+    pub ingested_at: String,
+}
+
+/// One trace in the latest-traces list.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TraceRow {
+    /// The trace id.
+    pub trace_id: String,
+    /// How many spans it has.
+    pub span_count: usize,
+    /// The name of its root span.
+    pub name: String,
+    /// The service of its root span.
+    pub service_name: Option<String>,
+    /// How long it took, in nanoseconds.
+    pub duration_ns: i64,
+    /// Whether any span failed.
+    pub has_error: bool,
+    /// Whether any span is a GenAI span.
+    pub has_genai: bool,
+    /// The model of its GenAI span.
+    pub genai_model: Option<String>,
+    /// Input tokens of its GenAI span.
+    pub genai_input_tokens: Option<i64>,
+    /// Output tokens of its GenAI span.
+    pub genai_output_tokens: Option<i64>,
+    /// Total tokens of its GenAI span.
+    pub genai_total_tokens: Option<i64>,
+    /// Cost of its GenAI span.
+    pub genai_cost: Option<f64>,
+    /// When its root span started, in nanoseconds since the epoch.
+    pub start_unix_nano: i64,
+}
+
+/// Answer of `GET /projects/{id}/observability/traces`: one trace's spans,
+/// or the latest traces.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TracesResponse {
+    /// The trace asked for, where one was named.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+    /// The spans of that trace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spans: Option<Vec<TraceSpanResponse>>,
+    /// The latest traces, grouped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traces: Option<Vec<TraceRow>>,
+}
+
+fn span_view(row: &otel_span::Model) -> TraceSpanResponse {
     let genai = obs::genai_info(&obs::attrs_from_value(&row.attributes));
-    json!({
-        "id": row.id, "trace_id": row.trace_id, "span_id": row.span_id,
-        "parent_span_id": row.parent_span_id, "name": row.name, "kind": row.kind,
-        "service_name": row.service_name, "start_unix_nano": row.start_unix_nano,
-        "end_unix_nano": row.end_unix_nano, "duration_ns": row.duration_ns,
-        "status_code": row.status_code, "is_genai": row.is_genai,
-        "genai_model": genai.as_ref().and_then(|g| g.model.clone()),
-        "genai_input_tokens": genai.as_ref().and_then(|g| g.input_tokens),
-        "genai_output_tokens": genai.as_ref().and_then(|g| g.output_tokens),
-        "genai_total_tokens": genai.as_ref().and_then(|g| g.total_tokens),
-        "genai_cost": genai.as_ref().and_then(|g| g.cost),
-        "attributes": row.attributes, "ingested_at": ts(row.ingested_at),
-    })
+    TraceSpanResponse {
+        id: row.id.clone(),
+        trace_id: row.trace_id.clone(),
+        span_id: row.span_id.clone(),
+        parent_span_id: row.parent_span_id.clone(),
+        name: row.name.clone(),
+        kind: row.kind,
+        service_name: row.service_name.clone(),
+        start_unix_nano: row.start_unix_nano,
+        end_unix_nano: row.end_unix_nano,
+        duration_ns: row.duration_ns,
+        status_code: row.status_code,
+        is_genai: row.is_genai,
+        genai_model: genai.as_ref().and_then(|g| g.model.clone()),
+        genai_input_tokens: genai.as_ref().and_then(|g| g.input_tokens),
+        genai_output_tokens: genai.as_ref().and_then(|g| g.output_tokens),
+        genai_total_tokens: genai.as_ref().and_then(|g| g.total_tokens),
+        genai_cost: genai.as_ref().and_then(|g| g.cost),
+        attributes: row.attributes.clone(),
+        ingested_at: ts(row.ingested_at),
+    }
 }
 
 fn log_view(row: &otel_log::Model) -> Value {
@@ -302,19 +454,20 @@ fn log_view(row: &otel_log::Model) -> Value {
 /// disabled row with a fresh key where none exists (the key is returned
 /// this once).
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/observability", operation_id = "observability_get_settings", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/observability", operation_id = "observability_get_settings", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = SettingsResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn get_settings(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<SettingsResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Read).await?;
     let (row, fresh) = get_or_create_settings(&state, &proj).await?;
     Ok(Json(settings_view(&row, fresh.as_deref())))
 }
 
 /// Request body of `PUT /projects/{id}/observability`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[schema(as = ObservabilityUpdateSettingsRequest)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateSettingsRequest {
     /// Master switch: nothing ingests while off.
@@ -354,13 +507,13 @@ pub struct UpdateSettingsRequest {
 /// `PUT /projects/{id}/observability`: turn signals on or off, set budget
 /// and retention, rotate the ingest key, set the revenue secret.
 #[instrument(skip_all)]
-#[utoipa::path(put, path = "/projects/{id}/observability", operation_id = "observability_update_settings", tag = "observability", params(("id" = String, Path)), request_body = Object, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(put, path = "/projects/{id}/observability", operation_id = "observability_update_settings", tag = "observability", params(("id" = String, Path)), request_body = UpdateSettingsRequest, responses((status = 200, body = SettingsResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn update_settings(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateSettingsRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<SettingsResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let (row, created_key) = get_or_create_settings(&state, &proj).await?;
     if let Some(days) = body.retention_days
@@ -470,13 +623,13 @@ pub struct TracesQuery {
 /// `GET /projects/{id}/observability/traces`: a trace by id (every span,
 /// root first), else the latest traces grouped, GenAI spans flagged.
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/observability/traces", operation_id = "observability_traces", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/observability/traces", operation_id = "observability_traces", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = TracesResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn traces(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<TracesQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<TracesResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Read).await?;
     let settings = require_settings(&state, &proj).await?;
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
@@ -487,10 +640,11 @@ pub async fn traces(
             .order_by_asc(otel_span::Column::StartUnixNano)
             .all(&state.db)
             .await?;
-        return Ok(Json(json!({
-            "trace_id": trace_id,
-            "spans": spans.iter().map(span_view).collect::<Vec<_>>(),
-        })));
+        return Ok(Json(TracesResponse {
+            trace_id: Some(trace_id.clone()),
+            spans: Some(spans.iter().map(span_view).collect()),
+            traces: None,
+        }));
     }
     let spans = otel_span::Entity::find()
         .filter(otel_span::Column::SettingsId.eq(settings.id.clone()))
@@ -502,7 +656,7 @@ pub async fn traces(
     for span in &spans {
         grouped.entry(span.trace_id.clone()).or_default().push(span);
     }
-    let mut traces: Vec<Value> = grouped
+    let mut traces: Vec<TraceRow> = grouped
         .into_iter()
         .map(|(trace_id, members)| {
             let root = members.iter().min_by_key(|s| s.start_unix_nano);
@@ -513,28 +667,26 @@ pub async fn traces(
                 }
                 obs::genai_info(&obs::attrs_from_value(&s.attributes))
             });
-            json!({
-                "trace_id": trace_id,
-                "span_count": members.len(),
-                "name": root.map_or_else(String::new, |s| s.name.clone()),
-                "service_name": root.and_then(|s| s.service_name.clone()),
-                "duration_ns": root.map_or(0, |s| end.saturating_sub(s.start_unix_nano)),
-                "has_error": members.iter().any(|s| s.status_code == 2),
-                "has_genai": members.iter().any(|s| s.is_genai),
-                "genai_model": genai.as_ref().and_then(|g| g.model.clone()),
-                "genai_input_tokens": genai.as_ref().and_then(|g| g.input_tokens),
-                "genai_output_tokens": genai.as_ref().and_then(|g| g.output_tokens),
-                "genai_total_tokens": genai.as_ref().and_then(|g| g.total_tokens),
-                "genai_cost": genai.as_ref().and_then(|g| g.cost),
-                "start_unix_nano": root.map_or(0, |s| s.start_unix_nano),
-            })
+            TraceRow {
+                trace_id,
+                span_count: members.len(),
+                name: root.map_or_else(String::new, |s| s.name.clone()),
+                service_name: root.and_then(|s| s.service_name.clone()),
+                duration_ns: root.map_or(0, |s| end.saturating_sub(s.start_unix_nano)),
+                has_error: members.iter().any(|s| s.status_code == 2),
+                has_genai: members.iter().any(|s| s.is_genai),
+                genai_model: genai.as_ref().and_then(|g| g.model.clone()),
+                genai_input_tokens: genai.as_ref().and_then(|g| g.input_tokens),
+                genai_output_tokens: genai.as_ref().and_then(|g| g.output_tokens),
+                genai_total_tokens: genai.as_ref().and_then(|g| g.total_tokens),
+                genai_cost: genai.as_ref().and_then(|g| g.cost),
+                start_unix_nano: root.map_or(0, |s| s.start_unix_nano),
+            }
         })
         .collect();
-    traces.sort_by_key(|t| {
-        std::cmp::Reverse(t.get("start_unix_nano").and_then(Value::as_i64).unwrap_or(0))
-    });
+    traces.sort_by_key(|t| std::cmp::Reverse(t.start_unix_nano));
     traces.truncate(limit);
-    Ok(Json(json!({ "traces": traces })))
+    Ok(Json(TracesResponse { trace_id: None, spans: None, traces: Some(traces) }))
 }
 
 /// Query of `GET /projects/{id}/observability/metrics`.
@@ -668,8 +820,30 @@ pub async fn logs(
     Ok(Json(json!({ "logs": entries })))
 }
 
+/// A saved dashboard.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DashboardResponse {
+    /// The dashboard id.
+    pub id: String,
+    /// The dashboard name.
+    pub name: String,
+    /// The panel definitions.
+    pub definition: Value,
+    /// When it was made.
+    pub created_at: String,
+    /// When it was last changed.
+    pub updated_at: String,
+}
+
+/// Answer of `GET /projects/{id}/observability/dashboards`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DashboardListResponse {
+    /// The saved dashboards.
+    pub dashboards: Vec<DashboardResponse>,
+}
+
 /// Request body of `POST /projects/{id}/observability/dashboards`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateDashboardRequest {
     /// Dashboard name.
@@ -678,14 +852,32 @@ pub struct CreateDashboardRequest {
     pub definition: Value,
 }
 
+/// Answer of a delete route.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = ObservabilityDeletedResponse)]
+pub struct DeletedResponse {
+    /// Whether the row was deleted.
+    pub deleted: bool,
+}
+
+fn dashboard_view(row: &obs_dashboard::Model) -> DashboardResponse {
+    DashboardResponse {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        definition: row.definition.clone(),
+        created_at: ts(row.created_at),
+        updated_at: ts(row.updated_at),
+    }
+}
+
 /// `GET /projects/{id}/observability/dashboards`: saved dashboards.
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/observability/dashboards", operation_id = "observability_list_dashboards", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/observability/dashboards", operation_id = "observability_list_dashboards", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = DashboardListResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn list_dashboards(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<DashboardListResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Read).await?;
     let settings = require_settings(&state, &proj).await?;
     let rows = obs_dashboard::Entity::find()
@@ -693,21 +885,18 @@ pub async fn list_dashboards(
         .order_by_desc(obs_dashboard::Column::CreatedAt)
         .all(&state.db)
         .await?;
-    Ok(Json(json!({ "dashboards": rows.iter().map(|r| json!({
-        "id": r.id, "name": r.name, "definition": r.definition,
-        "created_at": ts(r.created_at), "updated_at": ts(r.updated_at),
-    })).collect::<Vec<_>>() })))
+    Ok(Json(DashboardListResponse { dashboards: rows.iter().map(dashboard_view).collect() }))
 }
 
 /// `POST /projects/{id}/observability/dashboards`: save a dashboard.
 #[instrument(skip_all)]
-#[utoipa::path(post, path = "/projects/{id}/observability/dashboards", operation_id = "observability_create_dashboard", tag = "observability", params(("id" = String, Path)), request_body = Object, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(post, path = "/projects/{id}/observability/dashboards", operation_id = "observability_create_dashboard", tag = "observability", params(("id" = String, Path)), request_body = CreateDashboardRequest, responses((status = 200, body = DashboardResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn create_dashboard(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<CreateDashboardRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<DashboardResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Create).await?;
     let settings = require_settings(&state, &proj).await?;
     let name = body.name.trim().to_owned();
@@ -729,20 +918,17 @@ pub async fn create_dashboard(
     }
     .insert(&state.db)
     .await?;
-    Ok(Json(json!({
-        "id": row.id, "name": row.name, "definition": row.definition,
-        "created_at": ts(row.created_at), "updated_at": ts(row.updated_at),
-    })))
+    Ok(Json(dashboard_view(&row)))
 }
 
 /// `DELETE /projects/{id}/observability/dashboards/{did}`.
 #[instrument(skip_all)]
-#[utoipa::path(delete, path = "/projects/{id}/observability/dashboards/{did}", operation_id = "observability_delete_dashboard", tag = "observability", params(("id" = String, Path), ("did" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(delete, path = "/projects/{id}/observability/dashboards/{did}", operation_id = "observability_delete_dashboard", tag = "observability", params(("id" = String, Path), ("did" = String, Path)), responses((status = 200, body = DeletedResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn delete_dashboard(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, did)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<DeletedResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Delete).await?;
     let settings = require_settings(&state, &proj).await?;
     let row = obs_dashboard::Entity::find_by_id(did.clone())
@@ -753,7 +939,82 @@ pub async fn delete_dashboard(
         return Err(ApiError::NotFound("dashboard not found".to_owned()));
     }
     row.delete(&state.db).await?;
-    Ok(Json(json!({ "deleted": true })))
+    Ok(Json(DeletedResponse { deleted: true }))
+}
+
+/// One error event of a group.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ErrorEventResponse {
+    /// The event row.
+    pub id: String,
+    /// The Sentry event id.
+    pub sentry_event_id: String,
+    /// The level.
+    pub level: String,
+    /// The platform.
+    pub platform: String,
+    /// The title.
+    pub title: String,
+    /// The culprit.
+    pub culprit: String,
+    /// The exception type.
+    pub exception_type: Option<String>,
+    /// The exception value.
+    pub exception_value: Option<String>,
+    /// The message.
+    pub message: Option<String>,
+    /// The stacktrace.
+    pub stacktrace: Value,
+    /// The tags.
+    pub tags: Value,
+    /// When the panel took it.
+    pub received_at: String,
+}
+
+/// One error group by count.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ErrorGroupResponse {
+    /// The group row.
+    pub id: String,
+    /// The title.
+    pub title: String,
+    /// The culprit.
+    pub culprit: String,
+    /// The level.
+    pub level: String,
+    /// The exception type.
+    pub exception_type: String,
+    /// How many events it has.
+    pub count: i64,
+    /// When it was first seen.
+    pub first_seen: String,
+    /// When it was last seen.
+    pub last_seen: String,
+    /// `unresolved`, `resolved` or `ignored`.
+    pub status: String,
+    /// A sample event id.
+    pub sample_event_id: Option<String>,
+}
+
+/// Answer of `GET /projects/{id}/observability/errors`: events of one group,
+/// or the groups.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ErrorsResponse {
+    /// The events, where a group was named.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<ErrorEventResponse>>,
+    /// The groups, where none was named.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groups: Option<Vec<ErrorGroupResponse>>,
+}
+
+/// Answer of `PATCH /projects/{id}/observability/errors/{gid}`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ErrorGroupUpdateResponse {
+    /// The group row.
+    pub id: String,
+    /// Its new status.
+    pub status: String,
 }
 
 /// Query of `GET /projects/{id}/observability/errors`.
@@ -768,13 +1029,13 @@ pub struct ErrorsQuery {
 /// `GET /projects/{id}/observability/errors`: error groups by count, or
 /// one group's events when `group_id` is given.
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/observability/errors", operation_id = "observability_errors", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/observability/errors", operation_id = "observability_errors", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = ErrorsResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn errors(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<ErrorsQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<ErrorsResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Read).await?;
     let settings = require_settings(&state, &proj).await?;
     if let Some(group_id) = &query.group_id {
@@ -785,13 +1046,24 @@ pub async fn errors(
             .limit(100)
             .all(&state.db)
             .await?;
-        return Ok(Json(json!({ "events": events.iter().map(|e| json!({
-            "id": e.id, "sentry_event_id": e.sentry_event_id, "level": e.level,
-            "platform": e.platform, "title": e.title, "culprit": e.culprit,
-            "exception_type": e.exception_type, "exception_value": e.exception_value,
-            "message": e.message, "stacktrace": e.stacktrace, "tags": e.tags,
-            "received_at": ts(e.received_at),
-        })).collect::<Vec<_>>() })));
+        let events = events
+            .iter()
+            .map(|e| ErrorEventResponse {
+                id: e.id.clone(),
+                sentry_event_id: e.sentry_event_id.clone(),
+                level: e.level.clone(),
+                platform: e.platform.clone(),
+                title: e.title.clone(),
+                culprit: e.culprit.clone(),
+                exception_type: e.exception_type.clone(),
+                exception_value: e.exception_value.clone(),
+                message: e.message.clone(),
+                stacktrace: e.stacktrace.clone(),
+                tags: e.tags.clone(),
+                received_at: ts(e.received_at),
+            })
+            .collect();
+        return Ok(Json(ErrorsResponse { events: Some(events), groups: None }));
     }
     let mut find = error_group::Entity::find()
         .filter(error_group::Column::SettingsId.eq(settings.id.clone()))
@@ -800,16 +1072,27 @@ pub async fn errors(
         find = find.filter(error_group::Column::Status.eq(status.clone()));
     }
     let groups = find.limit(200).all(&state.db).await?;
-    Ok(Json(json!({ "groups": groups.iter().map(|g| json!({
-        "id": g.id, "title": g.title, "culprit": g.culprit, "level": g.level,
-        "exception_type": g.exception_type, "count": g.count,
-        "first_seen": ts(g.first_seen), "last_seen": ts(g.last_seen),
-        "status": g.status, "sample_event_id": g.sample_event_id,
-    })).collect::<Vec<_>>() })))
+    let groups = groups
+        .iter()
+        .map(|g| ErrorGroupResponse {
+            id: g.id.clone(),
+            title: g.title.clone(),
+            culprit: g.culprit.clone(),
+            level: g.level.clone(),
+            exception_type: g.exception_type.clone(),
+            count: g.count,
+            first_seen: ts(g.first_seen),
+            last_seen: ts(g.last_seen),
+            status: g.status.clone(),
+            sample_event_id: g.sample_event_id.clone(),
+        })
+        .collect();
+    Ok(Json(ErrorsResponse { events: None, groups: Some(groups) }))
 }
 
 /// Request body of `PATCH /projects/{id}/observability/errors/{gid}`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[schema(as = ObservabilityUpdateGroupRequest)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateGroupRequest {
     /// `unresolved`, `resolved` or `ignored`.
@@ -818,13 +1101,13 @@ pub struct UpdateGroupRequest {
 
 /// `PATCH /projects/{id}/observability/errors/{gid}`: group status.
 #[instrument(skip_all)]
-#[utoipa::path(patch, path = "/projects/{id}/observability/errors/{gid}", operation_id = "observability_update_error_group", tag = "observability", params(("id" = String, Path), ("gid" = String, Path)), request_body = Object, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(patch, path = "/projects/{id}/observability/errors/{gid}", operation_id = "observability_update_error_group", tag = "observability", params(("id" = String, Path), ("gid" = String, Path)), request_body = UpdateGroupRequest, responses((status = 200, body = ErrorGroupUpdateResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn update_error_group(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, gid)): Path<(String, String)>,
     Json(body): Json<UpdateGroupRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<ErrorGroupUpdateResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let settings = require_settings(&state, &proj).await?;
     if !matches!(body.status.as_str(), "unresolved" | "resolved" | "ignored") {
@@ -841,7 +1124,7 @@ pub async fn update_error_group(
     active.status = Set(body.status.clone());
     active.updated_at = Set(now());
     let saved = active.update(&state.db).await?;
-    Ok(Json(json!({ "id": saved.id, "status": saved.status })))
+    Ok(Json(ErrorGroupUpdateResponse { id: saved.id, status: saved.status }))
 }
 
 fn rule_view(r: &error_alert_rule::Model) -> Value {
@@ -966,31 +1249,111 @@ pub struct AnalyticsQuery {
     pub days: Option<i64>,
 }
 
-fn top_counts<'a>(items: impl Iterator<Item = &'a str>, limit: usize) -> Vec<Value> {
+/// A name and how many times it was counted.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AnalyticsCount {
+    /// The name.
+    pub name: String,
+    /// How often it was counted.
+    pub count: usize,
+}
+
+/// The totals of an analytics summary.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AnalyticsTotals {
+    /// Page views.
+    pub pageviews: usize,
+    /// Distinct visitors.
+    pub visitors: usize,
+    /// Distinct sessions.
+    pub sessions: usize,
+    /// Custom events.
+    pub events: usize,
+    /// Bot events filtered out.
+    pub bot_events_filtered: usize,
+    /// Bot events seen.
+    pub bot_events: usize,
+}
+
+/// One Core Web Vital of the performance report.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AnalyticsVital {
+    /// The vital name.
+    pub name: String,
+    /// How many readings it has.
+    pub count: usize,
+    /// The average value.
+    pub average: f64,
+    /// The 75th percentile.
+    pub p75: f64,
+}
+
+/// One step of a funnel.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AnalyticsFunnelStep {
+    /// The step name.
+    pub step: String,
+    /// How many visitors reached it.
+    pub visitors: usize,
+    /// The share of the first step, in percent.
+    pub percent_of_first: f64,
+}
+
+/// Answer of `GET /projects/{id}/observability/analytics`: the summary, a
+/// funnel, or Core Web Vitals.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AnalyticsSummaryResponse {
+    /// `summary`, `funnel` or `performance`.
+    pub report: String,
+    /// The window in days.
+    pub days: i64,
+    /// The totals, for a summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub totals: Option<AnalyticsTotals>,
+    /// Top pages, for a summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages: Option<Vec<AnalyticsCount>>,
+    /// Top sources, for a summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<AnalyticsCount>>,
+    /// Top events, for a summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub events: Option<Vec<AnalyticsCount>>,
+    /// Top browsers, for a summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browsers: Option<Vec<AnalyticsCount>>,
+    /// Top devices, for a summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub devices: Option<Vec<AnalyticsCount>>,
+    /// Core Web Vitals, for the performance report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vitals: Option<Vec<AnalyticsVital>>,
+    /// Funnel steps, for the funnel report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<AnalyticsFunnelStep>>,
+}
+
+fn top_counts<'a>(items: impl Iterator<Item = &'a str>, limit: usize) -> Vec<AnalyticsCount> {
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for item in items {
         *counts.entry(item.to_owned()).or_default() += 1;
     }
     let mut pairs: Vec<(String, usize)> = counts.into_iter().collect();
     pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    pairs
-        .into_iter()
-        .take(limit)
-        .map(|(name, count)| json!({ "name": name, "count": count }))
-        .collect()
+    pairs.into_iter().take(limit).map(|(name, count)| AnalyticsCount { name, count }).collect()
 }
 
 /// `GET /projects/{id}/observability/analytics`: summary (visitors,
 /// pages, sources, events; bots excluded when filtering is on), a funnel
 /// over ordered steps, or Core Web Vitals (performance).
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/observability/analytics", operation_id = "observability_analytics_report", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/observability/analytics", operation_id = "observability_analytics_report", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = AnalyticsSummaryResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn analytics_report(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<AnalyticsQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<AnalyticsSummaryResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Read).await?;
     let settings = require_settings(&state, &proj).await?;
     let days = query.days.unwrap_or(30).clamp(1, 365);
@@ -1016,16 +1379,27 @@ pub async fn analytics_report(
                 }
             }
         }
-        let vitals: Vec<Value> = series
+        let vitals: Vec<AnalyticsVital> = series
             .into_iter()
             .map(|(name, mut values)| {
                 values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                 let avg = values.iter().sum::<f64>() / f64_of(values.len().max(1));
                 let p75 = values.get((values.len() * 3) / 4).copied().unwrap_or(0.0);
-                json!({ "name": name, "count": values.len(), "average": avg, "p75": p75 })
+                AnalyticsVital { name, count: values.len(), average: avg, p75 }
             })
             .collect();
-        return Ok(Json(json!({ "report": "performance", "days": days, "vitals": vitals })));
+        return Ok(Json(AnalyticsSummaryResponse {
+            report: "performance".to_owned(),
+            days,
+            totals: None,
+            pages: None,
+            sources: None,
+            events: None,
+            browsers: None,
+            devices: None,
+            vitals: Some(vitals),
+            steps: None,
+        }));
     }
     if report == "funnel" {
         let steps: Vec<String> = query
@@ -1054,7 +1428,7 @@ pub async fn analytics_report(
         }
         let sequences: Vec<Vec<String>> = sequences_map.into_values().collect();
         let counts = obs::funnel_counts(&sequences, &steps);
-        let funnel_steps: Vec<Value> = steps
+        let funnel_steps: Vec<AnalyticsFunnelStep> = steps
             .iter()
             .enumerate()
             .map(|(i, step)| {
@@ -1064,10 +1438,21 @@ pub async fn analytics_report(
                 } else {
                     f64_of(count) / f64_of(counts[0]) * 100.0
                 };
-                json!({ "step": step, "visitors": count, "percent_of_first": pct })
+                AnalyticsFunnelStep { step: step.clone(), visitors: count, percent_of_first: pct }
             })
             .collect();
-        return Ok(Json(json!({ "report": "funnel", "days": days, "steps": funnel_steps })));
+        return Ok(Json(AnalyticsSummaryResponse {
+            report: "funnel".to_owned(),
+            days,
+            totals: None,
+            pages: None,
+            sources: None,
+            events: None,
+            browsers: None,
+            devices: None,
+            vitals: None,
+            steps: Some(funnel_steps),
+        }));
     }
     let visitors: std::collections::BTreeSet<&str> =
         kept.iter().map(|r| r.visitor_hash.as_str()).collect();
@@ -1075,23 +1460,25 @@ pub async fn analytics_report(
         kept.iter().filter_map(|r| r.session_hash.as_deref()).collect();
     let pageviews = kept.iter().filter(|r| r.kind == "pageview").count();
     let bots = rows.iter().filter(|r| r.is_bot).count();
-    Ok(Json(json!({
-        "report": "summary",
-        "days": days,
-        "totals": {
-            "pageviews": pageviews,
-            "visitors": visitors.len(),
-            "sessions": sessions.len(),
-            "events": kept.iter().filter(|r| r.kind == "custom").count(),
-            "bot_events_filtered": if settings.filter_bots { bots } else { 0 },
-            "bot_events": bots,
-        },
-        "pages": top_counts(kept.iter().filter_map(|r| r.page_path.as_deref()), 20),
-        "sources": top_counts(kept.iter().map(|r| r.source.as_str()), 20),
-        "events": top_counts(kept.iter().filter_map(|r| r.event_name.as_deref()), 20),
-        "browsers": top_counts(kept.iter().map(|r| r.browser.as_str()), 10),
-        "devices": top_counts(kept.iter().map(|r| r.device.as_str()), 10),
-    })))
+    Ok(Json(AnalyticsSummaryResponse {
+        report: "summary".to_owned(),
+        days,
+        totals: Some(AnalyticsTotals {
+            pageviews,
+            visitors: visitors.len(),
+            sessions: sessions.len(),
+            events: kept.iter().filter(|r| r.kind == "custom").count(),
+            bot_events_filtered: if settings.filter_bots { bots } else { 0 },
+            bot_events: bots,
+        }),
+        pages: Some(top_counts(kept.iter().filter_map(|r| r.page_path.as_deref()), 20)),
+        sources: Some(top_counts(kept.iter().map(|r| r.source.as_str()), 20)),
+        events: Some(top_counts(kept.iter().filter_map(|r| r.event_name.as_deref()), 20)),
+        browsers: Some(top_counts(kept.iter().map(|r| r.browser.as_str()), 10)),
+        devices: Some(top_counts(kept.iter().map(|r| r.device.as_str()), 10)),
+        vitals: None,
+        steps: None,
+    }))
 }
 
 /// Query of `GET /projects/{id}/observability/replays`.
@@ -1160,27 +1547,76 @@ pub async fn replays(
     Ok(Json(json!({ "sessions": sessions })))
 }
 
-fn monitor_view(m: &uptime_monitor::Model) -> Value {
-    json!({
-        "id": m.id, "name": m.name, "url": m.url, "method": m.method,
-        "expected_status": m.expected_status, "interval_secs": m.interval_secs,
-        "timeout_secs": m.timeout_secs, "enabled": m.enabled,
-        "last_status": m.last_status, "last_status_code": m.last_status_code,
-        "last_latency_ms": m.last_latency_ms,
-        "consecutive_failures": m.consecutive_failures,
-        "last_checked_at": ts_opt(m.last_checked_at),
-        "created_at": ts(m.created_at), "updated_at": ts(m.updated_at),
-    })
+/// An uptime monitor as the API returns it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct MonitorResponse {
+    /// The monitor row.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// The URL it checks.
+    pub url: String,
+    /// `GET` or `HEAD`.
+    pub method: String,
+    /// Status that counts as up; `0` means any below 400.
+    pub expected_status: i32,
+    /// Seconds between checks.
+    pub interval_secs: i32,
+    /// Seconds a check may take.
+    pub timeout_secs: i32,
+    /// Whether checks run.
+    pub enabled: bool,
+    /// Its last status.
+    pub last_status: Option<String>,
+    /// The status code of its last check.
+    pub last_status_code: Option<i32>,
+    /// How long its last check took, in milliseconds.
+    pub last_latency_ms: Option<i32>,
+    /// How many checks failed in a row.
+    pub consecutive_failures: i32,
+    /// When it was last checked.
+    pub last_checked_at: Option<String>,
+    /// When it was made.
+    pub created_at: String,
+    /// When it was last changed.
+    pub updated_at: String,
+}
+
+/// Answer of `GET /projects/{id}/observability/monitors`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct MonitorListResponse {
+    /// The monitors.
+    pub monitors: Vec<MonitorResponse>,
+}
+
+fn monitor_view(m: &uptime_monitor::Model) -> MonitorResponse {
+    MonitorResponse {
+        id: m.id.clone(),
+        name: m.name.clone(),
+        url: m.url.clone(),
+        method: m.method.clone(),
+        expected_status: m.expected_status,
+        interval_secs: m.interval_secs,
+        timeout_secs: m.timeout_secs,
+        enabled: m.enabled,
+        last_status: m.last_status.clone(),
+        last_status_code: m.last_status_code,
+        last_latency_ms: m.last_latency_ms,
+        consecutive_failures: m.consecutive_failures,
+        last_checked_at: m.last_checked_at.map(ts),
+        created_at: ts(m.created_at),
+        updated_at: ts(m.updated_at),
+    }
 }
 
 /// `GET /projects/{id}/observability/monitors`.
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/observability/monitors", operation_id = "observability_list_monitors", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/observability/monitors", operation_id = "observability_list_monitors", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = MonitorListResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn list_monitors(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<MonitorListResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Read).await?;
     let settings = require_settings(&state, &proj).await?;
     let rows = uptime_monitor::Entity::find()
@@ -1188,11 +1624,11 @@ pub async fn list_monitors(
         .order_by_asc(uptime_monitor::Column::CreatedAt)
         .all(&state.db)
         .await?;
-    Ok(Json(json!({ "monitors": rows.iter().map(monitor_view).collect::<Vec<_>>() })))
+    Ok(Json(MonitorListResponse { monitors: rows.iter().map(monitor_view).collect() }))
 }
 
 /// Request body for creating a monitor.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateMonitorRequest {
     /// Monitor name.
@@ -1222,13 +1658,13 @@ fn ten() -> i32 {
 
 /// `POST /projects/{id}/observability/monitors`.
 #[instrument(skip_all)]
-#[utoipa::path(post, path = "/projects/{id}/observability/monitors", operation_id = "observability_create_monitor", tag = "observability", params(("id" = String, Path)), request_body = Object, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(post, path = "/projects/{id}/observability/monitors", operation_id = "observability_create_monitor", tag = "observability", params(("id" = String, Path)), request_body = CreateMonitorRequest, responses((status = 200, body = MonitorResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn create_monitor(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<CreateMonitorRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<MonitorResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Create).await?;
     let settings = require_settings(&state, &proj).await?;
     let name = body.name.trim().to_owned();
@@ -1268,7 +1704,7 @@ pub async fn create_monitor(
 }
 
 /// Request body of `PATCH /projects/{id}/observability/monitors/{mid}`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateMonitorRequest {
     /// New name.
@@ -1298,13 +1734,13 @@ async fn monitor_of(
 
 /// `PATCH /projects/{id}/observability/monitors/{mid}`.
 #[instrument(skip_all)]
-#[utoipa::path(patch, path = "/projects/{id}/observability/monitors/{mid}", operation_id = "observability_update_monitor", tag = "observability", params(("id" = String, Path), ("mid" = String, Path)), request_body = Object, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(patch, path = "/projects/{id}/observability/monitors/{mid}", operation_id = "observability_update_monitor", tag = "observability", params(("id" = String, Path), ("mid" = String, Path)), request_body = UpdateMonitorRequest, responses((status = 200, body = MonitorResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn update_monitor(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, mid)): Path<(String, String)>,
     Json(body): Json<UpdateMonitorRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<MonitorResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let settings = require_settings(&state, &proj).await?;
     let row = monitor_of(&state, &settings, &mid).await?;
@@ -1333,17 +1769,17 @@ pub async fn update_monitor(
 
 /// `DELETE /projects/{id}/observability/monitors/{mid}`.
 #[instrument(skip_all)]
-#[utoipa::path(delete, path = "/projects/{id}/observability/monitors/{mid}", operation_id = "observability_delete_monitor", tag = "observability", params(("id" = String, Path), ("mid" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(delete, path = "/projects/{id}/observability/monitors/{mid}", operation_id = "observability_delete_monitor", tag = "observability", params(("id" = String, Path), ("mid" = String, Path)), responses((status = 200, body = DeletedResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn delete_monitor(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, mid)): Path<(String, String)>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<DeletedResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Delete).await?;
     let settings = require_settings(&state, &proj).await?;
     let row = monitor_of(&state, &settings, &mid).await?;
     row.delete(&state.db).await?;
-    Ok(Json(json!({ "deleted": true })))
+    Ok(Json(DeletedResponse { deleted: true }))
 }
 
 /// `POST /projects/{id}/observability/monitors/{mid}/check`: run one
@@ -1471,25 +1907,70 @@ pub async fn delete_cron_monitor(
     Ok(Json(json!({ "deleted": true })))
 }
 
-fn alarm_view(a: &alarm::Model) -> Value {
-    json!({
-        "id": a.id, "kind": a.kind, "source_id": a.source_id, "name": a.name,
-        "severity": a.severity, "status": a.status, "message": a.message,
-        "fired_at": ts(a.fired_at), "resolved_at": ts_opt(a.resolved_at),
-        "silenced_until": ts_opt(a.silenced_until),
-        "last_notified_at": ts_opt(a.last_notified_at),
-        "created_at": ts(a.created_at), "updated_at": ts(a.updated_at),
-    })
+/// An alarm as the API returns it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AlarmResponse {
+    /// The alarm row.
+    pub id: String,
+    /// The kind of alarm.
+    pub kind: String,
+    /// The resource it is about.
+    pub source_id: String,
+    /// Its name.
+    pub name: String,
+    /// Its severity.
+    pub severity: String,
+    /// Its status.
+    pub status: String,
+    /// Its message.
+    pub message: String,
+    /// When it fired.
+    pub fired_at: String,
+    /// When it resolved.
+    pub resolved_at: Option<String>,
+    /// Until when it is silenced.
+    pub silenced_until: Option<String>,
+    /// When it was last notified.
+    pub last_notified_at: Option<String>,
+    /// When it was made.
+    pub created_at: String,
+    /// When it was last changed.
+    pub updated_at: String,
+}
+
+/// Answer of `GET /projects/{id}/observability/alarms`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AlarmListResponse {
+    /// The alarms.
+    pub alarms: Vec<AlarmResponse>,
+}
+
+fn alarm_view(a: &alarm::Model) -> AlarmResponse {
+    AlarmResponse {
+        id: a.id.clone(),
+        kind: a.kind.clone(),
+        source_id: a.source_id.clone(),
+        name: a.name.clone(),
+        severity: a.severity.clone(),
+        status: a.status.clone(),
+        message: a.message.clone(),
+        fired_at: ts(a.fired_at),
+        resolved_at: a.resolved_at.map(ts),
+        silenced_until: a.silenced_until.map(ts),
+        last_notified_at: a.last_notified_at.map(ts),
+        created_at: ts(a.created_at),
+        updated_at: ts(a.updated_at),
+    }
 }
 
 /// `GET /projects/{id}/observability/alarms`.
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/projects/{id}/observability/alarms", operation_id = "observability_list_alarms", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(get, path = "/projects/{id}/observability/alarms", operation_id = "observability_list_alarms", tag = "observability", params(("id" = String, Path)), responses((status = 200, body = AlarmListResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn list_alarms(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<AlarmListResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Read).await?;
     let settings = require_settings(&state, &proj).await?;
     let rows = alarm::Entity::find()
@@ -1498,11 +1979,11 @@ pub async fn list_alarms(
         .limit(200)
         .all(&state.db)
         .await?;
-    Ok(Json(json!({ "alarms": rows.iter().map(alarm_view).collect::<Vec<_>>() })))
+    Ok(Json(AlarmListResponse { alarms: rows.iter().map(alarm_view).collect() }))
 }
 
 /// Request body of `POST /projects/{id}/observability/alarms/{aid}/silence`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SilenceRequest {
     /// Seconds to silence for; default one hour.
@@ -1512,13 +1993,13 @@ pub struct SilenceRequest {
 
 /// `POST /projects/{id}/observability/alarms/{aid}/silence`.
 #[instrument(skip_all)]
-#[utoipa::path(post, path = "/projects/{id}/observability/alarms/{aid}/silence", operation_id = "observability_silence_alarm", tag = "observability", params(("id" = String, Path), ("aid" = String, Path)), request_body = Object, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(post, path = "/projects/{id}/observability/alarms/{aid}/silence", operation_id = "observability_silence_alarm", tag = "observability", params(("id" = String, Path), ("aid" = String, Path)), request_body = SilenceRequest, responses((status = 200, body = AlarmResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn silence_alarm(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, aid)): Path<(String, String)>,
     Json(body): Json<SilenceRequest>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<AlarmResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let settings = require_settings(&state, &proj).await?;
     let row = alarm::Entity::find_by_id(aid.clone())
@@ -2075,9 +2556,12 @@ mod tests {
             created_at: at,
             updated_at: at,
         };
-        let view = settings_view(&row, None);
+        let view = serde_json::to_value(settings_view(&row, None)).unwrap();
         assert!(view.get("ingest_key_hash").is_none());
         assert_eq!(view["ingest_key"], Value::Null);
-        assert_eq!(settings_view(&row, Some("oxp_secret"))["ingest_key"], json!("oxp_secret"));
+        assert_eq!(
+            serde_json::to_value(settings_view(&row, Some("oxp_secret"))).unwrap()["ingest_key"],
+            json!("oxp_secret")
+        );
     }
 }

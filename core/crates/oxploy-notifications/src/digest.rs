@@ -15,6 +15,7 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 use tracing::instrument;
+use utoipa::ToSchema;
 
 use crate::alert_history::AlertHistoryState;
 use crate::error::NotificationError;
@@ -61,7 +62,7 @@ impl From<notification_digest_settings::Model> for DigestSettings {
 }
 
 /// Deployment totals over the digest window.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DigestDeploymentsSummary {
     /// Total deployments recorded in the window.
     pub total: usize,
@@ -74,7 +75,7 @@ pub struct DigestDeploymentsSummary {
 }
 
 /// Backup execution totals over the digest window.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DigestBackupsSummary {
     /// Total backup executions started in the window.
     pub total: usize,
@@ -87,7 +88,7 @@ pub struct DigestBackupsSummary {
 }
 
 /// Alert history totals over the digest window.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DigestAlertsSummary {
     /// Alerts opened during the window (excluding digest records themselves).
     pub opened: usize,
@@ -102,7 +103,7 @@ pub struct DigestAlertsSummary {
 }
 
 /// Snapshot of tracked server health.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DigestServersSummary {
     /// Total servers tracked in `server_health`.
     pub total: usize,
@@ -115,11 +116,13 @@ pub struct DigestServersSummary {
 }
 
 /// Aggregated weekly digest across deployments, backups, alerts, and servers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, ToSchema)]
 pub struct WeeklyDigest {
     /// Inclusive start of the 7-day digest window.
+    #[schema(value_type = String)]
     pub window_start: OffsetDateTime,
     /// Inclusive end of the 7-day digest window.
+    #[schema(value_type = String)]
     pub window_end: OffsetDateTime,
     /// Deployment summary for the window.
     pub deployments: DigestDeploymentsSummary,

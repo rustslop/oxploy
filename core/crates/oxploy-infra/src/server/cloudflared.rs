@@ -22,6 +22,7 @@ use bollard::errors::Error as DockerError;
 use bollard::models::{ContainerInspectResponse, HealthConfig};
 use serde::Serialize;
 use tracing::{instrument, warn};
+use utoipa::ToSchema;
 
 use crate::docker::{ContainerResourceLimits, ContainerRunConfig};
 use crate::error::InfraError;
@@ -55,7 +56,7 @@ const READY_POLL: Duration = Duration::from_millis(500);
 const ENC_PREFIX: &str = "enc:";
 
 /// The connector container of a server, as its Docker daemon describes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Connector {
     /// Name of the container.
     pub name: String,

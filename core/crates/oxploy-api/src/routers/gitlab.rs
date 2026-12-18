@@ -96,12 +96,30 @@ pub struct GitlabRepoItem {
 }
 
 /// A GitLab branch item.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GitlabBranchItem {
     /// Branch name.
     pub name: String,
     /// Tip commit SHA.
     pub commit_sha: String,
+}
+
+/// The branches of a GitLab project, or why GitLab answered none.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct GitlabBranchesResponse {
+    /// The branches of the project.
+    pub branches: Vec<GitlabBranchItem>,
+    /// How many branches the project has.
+    pub total: usize,
+    /// The GitLab provider the branches were read through.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// The project, in `namespace/project` form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// Why GitLab answered no branches, where it failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// GitLab token exchange / refresh response.
@@ -111,6 +129,35 @@ pub struct GitlabTokenResponse {
     pub status: String,
     /// Human-readable message.
     pub message: String,
+}
+
+/// A GitLab repository in Oxploy's repository picker.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct GitlabRepositoryItem {
+    /// Project path including its namespace.
+    pub path_with_namespace: String,
+    /// Project visibility.
+    pub visibility: String,
+    /// Default branch name.
+    pub default_branch: String,
+    /// Project description.
+    pub description: Option<String>,
+    /// HTTP clone URL.
+    pub http_url_to_repo: String,
+    /// SSH clone URL.
+    pub ssh_url_to_repo: String,
+}
+
+/// Repositories visible to the configured GitLab accounts.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct GitlabRepositoriesResponse {
+    /// The repositories that were listed.
+    pub repositories: Vec<GitlabRepositoryItem>,
+    /// How many repositories there are.
+    pub total: usize,
+    /// Why nothing could be listed, when a message is needed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -129,14 +176,14 @@ pub struct GitlabTokenResponse {
     operation_id = "gitlab_list_repositories",
     tag = "gitlab",
     params(ListGitlabReposParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = GitlabRepositoriesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_repositories(
     auth: AuthUser,
     Query(params): Query<ListGitlabReposParams>,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<GitlabRepositoriesResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
 
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
@@ -154,11 +201,11 @@ pub async fn list_repositories(
         .collect();
 
     if gitlab_providers.is_empty() {
-        return Ok(Json(serde_json::json!({
-            "repositories": [],
-            "total": 0,
-            "message": "No GitLab providers configured"
-        })));
+        return Ok(Json(GitlabRepositoriesResponse {
+            repositories: Vec::new(),
+            total: 0,
+            message: Some("No GitLab providers configured".to_owned()),
+        }));
     }
 
     let mut all_repos = Vec::new();
@@ -207,14 +254,14 @@ pub async fn list_repositories(
         {
             Ok(repos) => {
                 for r in repos {
-                    all_repos.push(serde_json::json!({
-                        "path_with_namespace": r.path_with_namespace,
-                        "visibility": r.visibility,
-                        "default_branch": r.default_branch,
-                        "description": r.description,
-                        "http_url_to_repo": r.http_url_to_repo,
-                        "ssh_url_to_repo": r.ssh_url_to_repo,
-                    }));
+                    all_repos.push(GitlabRepositoryItem {
+                        path_with_namespace: r.path_with_namespace,
+                        visibility: r.visibility,
+                        default_branch: r.default_branch,
+                        description: r.description,
+                        http_url_to_repo: r.http_url_to_repo,
+                        ssh_url_to_repo: r.ssh_url_to_repo,
+                    });
                 }
             }
             Err(e) => {
@@ -224,10 +271,7 @@ pub async fn list_repositories(
     }
 
     let total = all_repos.len();
-    Ok(Json(serde_json::json!({
-        "repositories": all_repos,
-        "total": total,
-    })))
+    Ok(Json(GitlabRepositoriesResponse { repositories: all_repos, total, message: None }))
 }
 
 /// List branches for a GitLab project.
@@ -246,7 +290,7 @@ pub async fn list_repositories(
     operation_id = "gitlab_list_branches",
     tag = "gitlab",
     params(("id" = String, Path), ListGitlabBranchesParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = GitlabBranchesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_branches(
@@ -254,7 +298,7 @@ pub async fn list_branches(
     Path(provider_id): Path<String>,
     Query(params): Query<ListGitlabBranchesParams>,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<GitlabBranchesResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
 
     let provider = git_provider::provider_for_use(&state.db, &auth, &provider_id).await?;
@@ -294,18 +338,21 @@ pub async fn list_branches(
                 .map(|b| GitlabBranchItem { name: b.name, commit_sha: b.commit_sha })
                 .collect();
             let total = items.len();
-            Ok(Json(serde_json::json!({
-                "branches": items,
-                "total": total,
-                "provider_id": provider_id,
-                "repo": params.repo,
-            })))
+            Ok(Json(GitlabBranchesResponse {
+                branches: items,
+                total,
+                provider_id: Some(provider_id),
+                repo: Some(params.repo),
+                error: None,
+            }))
         }
-        Err(e) => Ok(Json(serde_json::json!({
-            "branches": [],
-            "total": 0,
-            "error": e.to_string()
-        }))),
+        Err(e) => Ok(Json(GitlabBranchesResponse {
+            branches: Vec::new(),
+            total: 0,
+            provider_id: None,
+            repo: None,
+            error: Some(e.to_string()),
+        })),
     }
 }
 

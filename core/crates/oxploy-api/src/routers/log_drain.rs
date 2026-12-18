@@ -41,8 +41,161 @@ const KEY_FIELDS: [(&str, &str); 4] = [
 /// as the request spells it.
 const PARTS: [&str; 4] = ["axiom", "newrelic", "cloudwatch", "custom"];
 
+/// The Axiom settings as an answer shows them: the key is whether there is
+/// one, never its value.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct LogDrainAxiomView {
+    /// Whether an API token is saved.
+    pub api_key: bool,
+    /// Name of the dataset.
+    pub dataset: String,
+    /// Where the Axiom API is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+}
+
+/// The New Relic settings as an answer shows them.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct LogDrainNewRelicView {
+    /// Whether a license key is saved.
+    pub license_key: bool,
+    /// The Logs API.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_uri: Option<String>,
+}
+
+/// The CloudWatch settings as an answer shows them.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct LogDrainCloudwatchView {
+    /// Whether an access key id is saved.
+    pub access_key_id: bool,
+    /// Whether a secret access key is saved.
+    pub secret_access_key: bool,
+    /// The region the group is in.
+    pub region: String,
+    /// Name of the log group.
+    pub group: String,
+    /// What the log streams are named from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_prefix: Option<String>,
+    /// Another endpoint for the CloudWatch Logs API.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+}
+
+/// A custom Fluent Bit config as an answer shows it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct LogDrainCustomView {
+    /// The classic config.
+    pub config: String,
+    /// The parsers file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parsers: Option<String>,
+}
+
+/// The settings of a drain as an answer shows them.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct LogDrainSettingsResponse {
+    /// Which drain it is.
+    pub kind: Kind,
+    /// The Axiom settings, where saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axiom: Option<LogDrainAxiomView>,
+    /// The New Relic settings, where saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub newrelic: Option<LogDrainNewRelicView>,
+    /// The CloudWatch settings, where saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloudwatch: Option<LogDrainCloudwatchView>,
+    /// The custom config, where saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom: Option<LogDrainCustomView>,
+}
+
+/// Axiom settings of a request to save a drain. The key may be left out to
+/// keep the one saved.
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SaveLogDrainAxiom {
+    /// The API token; left out or empty keeps the one saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Name of the dataset.
+    pub dataset: String,
+    /// Where the Axiom API is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+}
+
+/// New Relic settings of a request to save a drain. The key may be left out
+/// to keep the one saved.
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SaveLogDrainNewRelic {
+    /// The license key; left out or empty keeps the one saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_key: Option<String>,
+    /// The Logs API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_uri: Option<String>,
+}
+
+/// CloudWatch settings of a request to save a drain. The keys may be left
+/// out to keep the saved ones.
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SaveLogDrainCloudwatch {
+    /// Access key id; left out or empty keeps the one saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_key_id: Option<String>,
+    /// Secret access key; left out or empty keeps the one saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_access_key: Option<String>,
+    /// The region the group is in.
+    pub region: String,
+    /// Name of the log group.
+    pub group: String,
+    /// What the log streams are named from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_prefix: Option<String>,
+    /// Another endpoint for the CloudWatch Logs API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+}
+
+/// Custom Fluent Bit config of a request to save a drain.
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SaveLogDrainCustom {
+    /// The classic config.
+    pub config: String,
+    /// The parsers file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parsers: Option<String>,
+}
+
+/// Request body of `PUT /servers/{id}/log-drain`.
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SaveLogDrainRequest {
+    /// Which drain it is.
+    pub kind: Kind,
+    /// The Axiom settings, where the kind is `axiom`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axiom: Option<SaveLogDrainAxiom>,
+    /// The New Relic settings, where the kind is `newrelic`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub newrelic: Option<SaveLogDrainNewRelic>,
+    /// The CloudWatch settings, where the kind is `cloudwatch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudwatch: Option<SaveLogDrainCloudwatch>,
+    /// The custom config, where the kind is `custom`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<SaveLogDrainCustom>,
+}
+
 /// The log drain of a server, and what a request did to it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct LogDrainStatus {
     /// The server.
     pub server_id: String,
@@ -50,7 +203,7 @@ pub struct LogDrainStatus {
     pub kind: Kind,
     /// The settings as saved, with each key replaced by whether there is
     /// one; `None` where none are saved.
-    pub settings: Option<serde_json::Value>,
+    pub settings: Option<LogDrainSettingsResponse>,
     /// The drain container as last read: `None` where there is none, or
     /// where the server could not be reached to read it.
     pub container: Option<DrainContainer>,
@@ -144,21 +297,31 @@ fn settings_of(
 
 /// The settings as a request sees them: each key replaced by whether there
 /// is one. A custom config is shown, to be edited.
-fn view(drain: &LogDrain) -> serde_json::Value {
-    let Ok(mut shown) = serde_json::to_value(drain) else {
-        return serde_json::Value::Null;
-    };
-    for (name, key) in KEY_FIELDS {
-        let Some(part) = shown.get_mut(name).and_then(serde_json::Value::as_object_mut) else {
-            continue;
-        };
-        let there = part
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|value| !value.is_empty());
-        part.insert(key.to_owned(), serde_json::Value::Bool(there));
+fn view(drain: &LogDrain) -> LogDrainSettingsResponse {
+    LogDrainSettingsResponse {
+        kind: drain.kind,
+        axiom: drain.axiom.as_ref().map(|axiom| LogDrainAxiomView {
+            api_key: !axiom.api_key.is_empty(),
+            dataset: axiom.dataset.clone(),
+            domain: axiom.domain.clone(),
+        }),
+        newrelic: drain.newrelic.as_ref().map(|newrelic| LogDrainNewRelicView {
+            license_key: !newrelic.license_key.is_empty(),
+            base_uri: newrelic.base_uri.clone(),
+        }),
+        cloudwatch: drain.cloudwatch.as_ref().map(|cloudwatch| LogDrainCloudwatchView {
+            access_key_id: !cloudwatch.access_key_id.is_empty(),
+            secret_access_key: !cloudwatch.secret_access_key.is_empty(),
+            region: cloudwatch.region.clone(),
+            group: cloudwatch.group.clone(),
+            stream_prefix: cloudwatch.stream_prefix.clone(),
+            endpoint: cloudwatch.endpoint.clone(),
+        }),
+        custom: drain.custom.as_ref().map(|custom| LogDrainCustomView {
+            config: custom.config.clone(),
+            parsers: custom.parsers.clone(),
+        }),
     }
-    shown
 }
 
 /// What `GET /servers/{id}/log-drain` answers: the settings as saved and the
@@ -259,7 +422,7 @@ async fn keep(state: &AppState, server_id: &str, drain: Option<&LogDrain>) -> Re
     operation_id = "log_drain_status",
     tag = "log_drain",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = LogDrainStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn status(
@@ -284,18 +447,20 @@ pub async fn status(
     operation_id = "log_drain_save",
     tag = "log_drain",
     params(("id" = String, Path)),
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = SaveLogDrainRequest,
+    responses((status = OK, body = LogDrainStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn save(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Json(body): Json<serde_json::Value>,
+    Json(body): Json<SaveLogDrainRequest>,
 ) -> Result<Json<LogDrainStatus>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
     let server = server_of(&state, &id).await?;
+    let body = serde_json::to_value(&body)
+        .map_err(|e| ApiError::Internal(format!("the log drain could not be read: {e}")))?;
     let drain = settings_of(body, server.log_drain.as_ref())?;
     if let Err(e) = drain.check() {
         return Err(refused(e.field, e.reason));
@@ -345,7 +510,7 @@ pub async fn save(
     operation_id = "log_drain_remove",
     tag = "log_drain",
     params(("id" = String, Path), RemoveQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = LogDrainStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn remove(

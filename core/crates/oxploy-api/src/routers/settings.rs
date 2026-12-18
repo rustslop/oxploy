@@ -26,7 +26,8 @@ use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 /// Response for platform settings.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = PlatformSettingsResponse)]
 pub struct SettingsResponse {
     pub server_ip: Option<String>,
     pub host: Option<String>,
@@ -74,8 +75,9 @@ pub struct SettingsResponse {
 }
 
 /// Request body for updating platform settings.
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = PlatformSettingsRequest)]
 pub struct UpdateSettingsRequest {
     #[garde(skip)]
     pub registry_url: Option<String>,
@@ -143,7 +145,7 @@ fn parse_stored_api_allowed_ips(saved: Option<&serde_json::Value>) -> Vec<String
     path = "/settings",
     operation_id = "settings_get_settings",
     tag = "settings",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = SettingsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_settings(
@@ -215,8 +217,8 @@ fn effective_instance_timezone(stored: Option<&str>) -> String {
     path = "/settings",
     operation_id = "settings_update_settings",
     tag = "settings",
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = UpdateSettingsRequest,
+    responses((status = OK, body = SettingsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_settings(
@@ -2143,10 +2145,30 @@ pub async fn patch_deployment_queue_limit(
     update_deployment_queue_limit(auth, State(state), Json(body)).await
 }
 
+/// Schema mirror of `ProxyType` (`oxploy-proxy`).
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+#[schema(as = ProxyType)]
+pub enum ProxyTypeSchema {
+    Traefik,
+    Caddy,
+    None,
+}
+
+/// Schema mirror of `AccessLogChange` (`oxploy-jobs`).
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[schema(as = AccessLogChange)]
+pub enum AccessLogChangeSchema {
+    Added,
+    Removed,
+    Unchanged,
+}
+
 /// What the switch of the access log of the proxy on the host of the panel
 /// answers: `GET /settings/requests/active` and `POST /settings/requests/toggle`
 /// (OBS-026, OBS-030).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AccessLogSwitchResponse {
     /// Whether the proxy on the host of the panel writes the log
     /// `GET /monitoring/access-logs` reads: Traefik where its configuration
@@ -2157,6 +2179,7 @@ pub struct AccessLogSwitchResponse {
     pub enabled: bool,
     /// The proxy the host routes through; the switch is for Traefik and
     /// Caddy, and `none` has no configuration of Oxploy's.
+    #[schema(value_type = ProxyTypeSchema)]
     pub proxy_type: ProxyType,
     /// Whether this switch is on, which turning the traffic analytics of the
     /// host off leaves the log in for.
@@ -2165,6 +2188,7 @@ pub struct AccessLogSwitchResponse {
     /// host: the `accessLog` block of `traefik.yml` under Traefik, the `log`
     /// directive of the sites under Caddy; `GET` leaves it out.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<AccessLogChangeSchema>)]
     pub change: Option<AccessLogChange>,
     /// Whether Traefik was started again to read its configuration; `GET`
     /// leaves it out.
@@ -2211,7 +2235,7 @@ fn refuse_no_proxy() -> ApiError {
     path = "/settings/requests/active",
     operation_id = "settings_have_activate_requests",
     tag = "settings",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = AccessLogSwitchResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn have_activate_requests(
@@ -2282,7 +2306,7 @@ pub struct ToggleRequestsRequest {
     operation_id = "settings_toggle_requests",
     tag = "settings",
     request_body = ToggleRequestsRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = AccessLogSwitchResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn toggle_requests(
@@ -2954,6 +2978,14 @@ pub async fn clean_monitoring(
     Ok(Json(serde_json::json!({"status": "ok", "message": "Monitoring data cleaned"})))
 }
 
+/// What `POST /settings/clean-deployment-queue` answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CleanDeploymentQueueResponse {
+    pub status: String,
+    pub cancelled: usize,
+    pub message: String,
+}
+
 /// Cancel every deployment job that is still queued, on every server. One a
 /// worker is running is left alone.
 #[instrument(skip_all)]
@@ -2962,21 +2994,21 @@ pub async fn clean_monitoring(
     path = "/settings/clean-deployment-queue",
     operation_id = "settings_clean_all_deployment_queue",
     tag = "settings",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CleanDeploymentQueueResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn clean_all_deployment_queue(
     auth: AuthUser,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CleanDeploymentQueueResponse>, ApiError> {
     auth.require_admin()?;
     let queue = super::deployment::deployment_queue(oxploy_jobs::queue::JobFilter::default());
     let cancelled = oxploy_jobs::queue::cancel_queued(&state.db, queue).await?.len();
-    Ok(Json(serde_json::json!({
-        "status": "ok",
-        "cancelled": cancelled,
-        "message": format!("Cancelled {cancelled} queued deployments")
-    })))
+    Ok(Json(CleanDeploymentQueueResponse {
+        status: "ok".to_owned(),
+        cancelled,
+        message: format!("Cancelled {cancelled} queued deployments"),
+    }))
 }
 
 /// Get Docker disk usage statistics.

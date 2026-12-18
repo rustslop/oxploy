@@ -13,8 +13,28 @@
 use std::net::IpAddr;
 
 use serde::Serialize;
+use utoipa::{PartialSchema, ToSchema};
 
 use crate::cdn::{CdnProvider, detect_cdn};
+
+impl PartialSchema for CdnProvider {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        utoipa::openapi::ObjectBuilder::new()
+            .schema_type(utoipa::openapi::schema::Type::String)
+            .enum_values(Some([
+                "cloudflare",
+                "cloudfront",
+                "fastly",
+                "bunnycdn",
+                "arvancloud",
+                "generic",
+                "unknown",
+            ]))
+            .into()
+    }
+}
+
+impl ToSchema for CdnProvider {}
 
 /// What the lookup of a host returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +59,7 @@ pub struct ServerAddresses {
 }
 
 /// How a host stands against the server it is deployed on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DnsCheckStatus {
     /// An address of the host is an address of the server.
@@ -64,15 +84,17 @@ impl DnsCheckStatus {
 }
 
 /// The DNS pre-check of one host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct DnsCheck {
     /// The host that was checked.
     pub host: String,
     /// How it stands.
     pub status: DnsCheckStatus,
     /// The addresses the host resolves to.
+    #[schema(value_type = Vec<String>)]
     pub resolved: Vec<IpAddr>,
     /// The addresses of the server the host should point at.
+    #[schema(value_type = Vec<String>)]
     pub expected: Vec<IpAddr>,
     /// The CDN one of the addresses belongs to, when one does.
     pub cdn: Option<CdnProvider>,

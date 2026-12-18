@@ -27,7 +27,7 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, Tran
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DomainResponse {
     pub id: String,
     pub host: String,
@@ -72,6 +72,40 @@ pub struct DomainResponse {
     /// zone covers it (P09.S08), on a create, on an update that changes the
     /// host and on a delete. `None` when no zone does.
     pub managed_dns: Option<ManagedDns>,
+}
+
+/// What deleting a domain answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DeleteDomainResponse {
+    pub ok: bool,
+    #[serde(rename = "requiresRedeploy")]
+    pub requires_redeploy: bool,
+    pub managed_dns: Option<ManagedDns>,
+}
+
+/// What `GET /domains/traefik-me/can-generate` answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CanGenerateTraefikMeResponse {
+    #[serde(rename = "canGenerate")]
+    pub can_generate: bool,
+}
+
+/// What `POST /domains/traefik-me/generate` answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct GenerateTraefikMeResponse {
+    pub domain: String,
+    pub source: String,
+    pub wildcard_domain: Option<String>,
+}
+
+/// What `GET /domains/validate` answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ValidateDomainResponse {
+    pub valid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl From<oxploy_infra::db::entities::domain::Model> for DomainResponse {
@@ -232,7 +266,7 @@ fn validate_domain_shape(
     operation_id = "domain_list_domains",
     tag = "domain",
     params(ListDomainsQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = PaginatedResponse<DomainResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_domains(
@@ -275,7 +309,7 @@ pub async fn list_domains(
     operation_id = "domain_get_domain",
     tag = "domain",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DomainResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_domain(
@@ -297,14 +331,14 @@ pub async fn get_domain(
     operation_id = "domain_delete_domain",
     tag = "domain",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DeleteDomainResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_domain(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DeleteDomainResponse>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Domain)?;
     let dom = oxploy_infra::db::services::infra::find_domain_by_id(&state.db, &id)
         .await?
@@ -324,11 +358,7 @@ pub async fn delete_domain(
     // Compose domains route via deploy-time labels — a redeploy is required.
     let requires_redeploy = dom.compose_id.is_some();
 
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "requiresRedeploy": requires_redeploy,
-        "managed_dns": managed_dns,
-    })))
+    Ok(Json(DeleteDomainResponse { ok: true, requires_redeploy, managed_dns }))
 }
 
 /// The wire name of a certificate type.
@@ -468,7 +498,7 @@ async fn domain_dns_check(
     operation_id = "domain_create_domain",
     tag = "domain",
     request_body = CreateDomainRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DomainResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_domain(
@@ -604,7 +634,7 @@ fn change_needs_redeploy(domain: &oxploy_infra::db::entities::domain::Model) -> 
     operation_id = "domain_toggle_domain",
     tag = "domain",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DomainResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn toggle_domain(
@@ -653,7 +683,7 @@ pub async fn toggle_domain(
     operation_id = "domain_set_primary_domain",
     tag = "domain",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DomainResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn set_primary_domain(
@@ -717,7 +747,7 @@ pub async fn set_primary_domain(
     operation_id = "domain_unset_primary_domain",
     tag = "domain",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DomainResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn unset_primary_domain(
@@ -779,7 +809,7 @@ pub struct UpdateDomainRequest {
     tag = "domain",
     params(("id" = String, Path)),
     request_body = UpdateDomainRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DomainResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_domain(
@@ -975,22 +1005,20 @@ pub fn generate_wildcard_domain(app_name: &str, wildcard_domain: &str) -> String
     path = "/domains/traefik-me/can-generate",
     operation_id = "domain_can_generate_traefik_me_domains",
     tag = "domain",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CanGenerateTraefikMeResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn can_generate_traefik_me_domains(
     auth: AuthUser,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CanGenerateTraefikMeResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Domain)?;
     let disabled =
         std::env::var("OXPLOY_DISABLE_TRAEFIK_ME").is_ok_and(|v| v.eq_ignore_ascii_case("true"));
     // Generation falls back to 127.0.0.1 when no server IP is configured, so
     // availability is only gated by the explicit kill-switch.
     let _ = state;
-    Ok(Json(serde_json::json!({
-        "canGenerate": !disabled,
-    })))
+    Ok(Json(CanGenerateTraefikMeResponse { can_generate: !disabled }))
 }
 
 /// Request body for traefik.me domain generation.
@@ -1016,14 +1044,14 @@ pub struct GenerateTraefikMeRequest {
     operation_id = "domain_generate_traefik_me_domain_route",
     tag = "domain",
     request_body = GenerateTraefikMeRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = GenerateTraefikMeResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn generate_traefik_me_domain_route(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<GenerateTraefikMeRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<GenerateTraefikMeResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Domain)?;
     if body.app_name.trim().is_empty() {
         return Err(ApiError::BadRequest("appName is required".into()));
@@ -1051,11 +1079,7 @@ pub async fn generate_traefik_me_domain_route(
         Some(wildcard) => generate_wildcard_domain(body.app_name.trim(), wildcard),
         None => generate_traefik_me_domain(body.app_name.trim(), &server_ip),
     };
-    Ok(Json(serde_json::json!({
-        "domain": domain,
-        "source": source,
-        "wildcard_domain": wildcard_domain,
-    })))
+    Ok(Json(GenerateTraefikMeResponse { domain, source: source.to_owned(), wildcard_domain }))
 }
 
 /// Query for host validation.
@@ -1073,27 +1097,31 @@ pub struct ValidateDomainQuery {
     operation_id = "domain_validate_domain",
     tag = "domain",
     params(ValidateDomainQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ValidateDomainResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn validate_domain(
     _auth: AuthUser,
     Query(query): Query<ValidateDomainQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ValidateDomainResponse>, ApiError> {
     match validate_host(&query.host) {
-        Ok(()) => Ok(Json(serde_json::json!({ "valid": true, "host": query.host.trim() }))),
+        Ok(()) => Ok(Json(ValidateDomainResponse {
+            valid: true,
+            host: Some(query.host.trim().to_owned()),
+            reason: None,
+        })),
         Err(e) => {
             let detail = match &e {
                 ApiError::BadRequest(msg) => msg.clone(),
                 other => format!("{other:?}"),
             };
-            Ok(Json(serde_json::json!({ "valid": false, "reason": detail })))
+            Ok(Json(ValidateDomainResponse { valid: false, host: None, reason: Some(detail) }))
         }
     }
 }
 
 /// Response body for the CDN detection endpoint.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DetectCdnResponse {
     /// The detected CDN provider (or `"unknown"` if none matched).
     pub provider: CdnProvider,
@@ -1121,7 +1149,7 @@ pub struct DetectCdnQuery {
     operation_id = "domain_detect_cdn_provider",
     tag = "domain",
     params(DetectCdnQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DetectCdnResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn detect_cdn_provider(

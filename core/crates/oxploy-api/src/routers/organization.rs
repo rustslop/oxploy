@@ -932,7 +932,7 @@ async fn require_org_owner_or_admin_read(
 // ---------------------------------------------------------------------------
 
 /// Request body for updating a member's granular permissions.
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateMemberPermissionsRequest {
     #[garde(skip)]
@@ -990,7 +990,7 @@ fn ids_json(ids: &[String]) -> sea_orm::prelude::Json {
     operation_id = "organization_update_member_permissions",
     tag = "organization",
     params(("id" = String, Path), ("member_id" = String, Path)),
-    request_body = Object,
+    request_body = UpdateMemberPermissionsRequest,
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

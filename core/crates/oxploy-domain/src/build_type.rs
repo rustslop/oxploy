@@ -6,9 +6,10 @@
 //! the matched enum dispatches statically (no `Box<dyn>`).
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// How an application should be built from source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum BuildType {

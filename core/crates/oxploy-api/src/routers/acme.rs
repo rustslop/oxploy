@@ -98,7 +98,7 @@ pub struct DeleteAcmeCertificatesRequest {
 }
 
 /// Response for `GET /servers/{id}/proxy/acme/certificates`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ListAcmeCertificatesResponse {
     pub server_id: Option<String>,
     pub acme_file_exists: bool,
@@ -106,7 +106,7 @@ pub struct ListAcmeCertificatesResponse {
 }
 
 /// Response for certificate deletion endpoints.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DeleteAcmeCertificatesResponse {
     pub server_id: Option<String>,
     pub deleted: Vec<AcmeCertificate>,
@@ -117,21 +117,21 @@ pub struct DeleteAcmeCertificatesResponse {
 }
 
 /// Response for `GET /servers/{id}/proxy/acme/snapshots`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ListAcmeSnapshotsResponse {
     pub server_id: Option<String>,
     pub snapshots: Vec<AcmeSnapshot>,
 }
 
 /// Response for `POST /servers/{id}/proxy/acme/snapshots`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CreateAcmeSnapshotResponse {
     pub server_id: Option<String>,
     pub snapshot: AcmeSnapshot,
 }
 
 /// Response for `POST /servers/{id}/proxy/acme/snapshots/{name}/restore`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RestoreAcmeSnapshotResponse {
     pub server_id: Option<String>,
     pub restored_snapshot: String,
@@ -140,6 +140,13 @@ pub struct RestoreAcmeSnapshotResponse {
     pub proxy_reloaded: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+}
+
+/// Response for `DELETE /servers/{id}/proxy/acme/snapshots/{name}`.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DeleteAcmeSnapshotResponse {
+    pub ok: bool,
+    pub deleted: String,
 }
 
 async fn resolve_traefik_server(state: &AppState, id: &str) -> Result<Option<String>, ApiError> {
@@ -160,7 +167,7 @@ async fn resolve_traefik_server(state: &AppState, id: &str) -> Result<Option<Str
     operation_id = "acme_list_acme_certificates",
     tag = "acme",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ListAcmeCertificatesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_acme_certificates(
@@ -193,7 +200,7 @@ pub async fn list_acme_certificates(
     tag = "acme",
     params(("id" = String, Path), ("cert_id" = String, Path)),
     request_body = ConfirmAcmeActionRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DeleteAcmeCertificatesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_acme_certificate(
@@ -238,7 +245,7 @@ pub async fn delete_acme_certificate(
     tag = "acme",
     params(("id" = String, Path)),
     request_body = DeleteAcmeCertificatesRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DeleteAcmeCertificatesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_acme_certificates(
@@ -287,7 +294,7 @@ pub async fn delete_acme_certificates(
     operation_id = "acme_list_acme_snapshots",
     tag = "acme",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ListAcmeSnapshotsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_acme_snapshots(
@@ -313,7 +320,7 @@ pub async fn list_acme_snapshots(
     operation_id = "acme_create_acme_snapshot",
     tag = "acme",
     params(("id" = String, Path)),
-    responses((status = CREATED, body = Object)),
+    responses((status = CREATED, body = CreateAcmeSnapshotResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_acme_snapshot(
@@ -341,7 +348,7 @@ pub async fn create_acme_snapshot(
     tag = "acme",
     params(("id" = String, Path), ("name" = String, Path)),
     request_body = ConfirmAcmeActionRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = RestoreAcmeSnapshotResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn restore_acme_snapshot(
@@ -383,7 +390,7 @@ pub async fn restore_acme_snapshot(
     tag = "acme",
     params(("id" = String, Path), ("name" = String, Path)),
     request_body = ConfirmAcmeActionRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DeleteAcmeSnapshotResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_acme_snapshot(
@@ -391,7 +398,7 @@ pub async fn delete_acme_snapshot(
     State(state): State<AppState>,
     Path((id, name)): Path<(String, String)>,
     Json(body): Json<ConfirmAcmeActionRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DeleteAcmeSnapshotResponse>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Certificate)?;
     if !body.confirm {
         return Err(ApiError::BadRequest(
@@ -404,7 +411,7 @@ pub async fn delete_acme_snapshot(
         acme::delete_snapshot(&ctx, server_id.as_deref(), &state.config.data_dir, &name).await;
     ctx.close().await;
     res.map_err(map_acme_error)?;
-    Ok(Json(serde_json::json!({ "ok": true, "deleted": name })))
+    Ok(Json(DeleteAcmeSnapshotResponse { ok: true, deleted: name }))
 }
 
 /// `POST /settings/certificates/check-expiry`: run the 14-day certificate
@@ -415,7 +422,7 @@ pub async fn delete_acme_snapshot(
     path = "/settings/certificates/check-expiry",
     operation_id = "acme_check_certificate_expiry",
     tag = "acme",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CertificateExpiryReport)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn check_certificate_expiry(

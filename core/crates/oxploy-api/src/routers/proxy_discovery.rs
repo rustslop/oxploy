@@ -322,7 +322,7 @@ pub struct ImportRoutersRequest {
 }
 
 /// A router whose hosts became domain rows.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ImportedRouter {
     /// The router.
     pub router: String,
@@ -334,7 +334,7 @@ pub struct ImportedRouter {
 }
 
 /// A router that was not imported.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SkippedRouter {
     /// The router.
     pub router: String,
@@ -343,7 +343,7 @@ pub struct SkippedRouter {
 }
 
 /// What `POST /servers/{id}/proxy/discovery/import` answers.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ImportRoutersResponse {
     /// The routers that became domain rows.
     pub imported: Vec<ImportedRouter>,
@@ -388,7 +388,7 @@ fn reason_of(error: &ApiError) -> String {
     tag = "proxy_discovery",
     params(("id" = String, Path)),
     request_body = ImportRoutersRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ImportRoutersResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn import_routers(

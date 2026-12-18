@@ -37,6 +37,7 @@ use thiserror::Error;
 use time::{OffsetDateTime, UtcOffset};
 use tokio::sync::Mutex as AsyncMutex;
 use tracing::{info, instrument, warn};
+use utoipa::ToSchema;
 
 use crate::proxy_routes::proxy_type_for_server;
 
@@ -127,7 +128,7 @@ pub struct RestoreSnapshotResult {
 }
 
 /// Summary of one certificate expiry check pass (DOM-012).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 pub struct CertificateExpiryReport {
     /// Total certificates inspected across ACME stores, custom uploads,
     /// internal CAs, and Caddy stores.

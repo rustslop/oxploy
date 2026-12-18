@@ -47,6 +47,8 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryF
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+use super::server_security::JobLogResponse;
+
 /// The most names a refusal lists.
 const NAMED_AT_MOST: usize = 30;
 
@@ -98,6 +100,59 @@ pub struct ScriptResponse {
     pub organization_id: String,
     pub script: String,
     pub created_at: String,
+}
+
+/// What deleting a cloud provider token answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CloudTokenDeleteResponse {
+    pub ok: bool,
+}
+
+/// What asking the provider about a token answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CloudTokenValidationResponse {
+    pub id: String,
+    pub provider: String,
+    pub valid: bool,
+}
+
+/// What deleting a cloud-init script answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CloudInitScriptDeleteResponse {
+    pub ok: bool,
+}
+
+/// What making a server at a cloud provider answers: the job and its row.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CreateCloudServerResponse {
+    pub job_id: String,
+    pub server: super::server::ServerResponse,
+}
+
+/// What starting provisioning of a server again answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CloudProvisionRetryResponse {
+    pub job_id: String,
+}
+
+/// What the provider says of a server, and how making it one of Oxploy's goes.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ServerCloudResponse {
+    pub server_id: String,
+    pub provider: Option<String>,
+    pub provider_server_id: Option<String>,
+    pub region: Option<String>,
+    pub size: Option<String>,
+    pub image: Option<String>,
+    pub cloud_init_script_id: Option<String>,
+    pub provision_status: Option<String>,
+    pub provision_error: Option<String>,
+    pub status: Option<String>,
+    pub status_checked_at: Option<i64>,
+    pub name_at_provider: Option<String>,
+    pub ipv4: Option<String>,
+    pub created_at_provider: Option<String>,
+    pub check_error: Option<String>,
 }
 
 fn refuse(field: &str, why: &str) -> ApiError {
@@ -380,14 +435,14 @@ pub async fn update_token(
     operation_id = "cloud_delete_token",
     tag = "cloud",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CloudTokenDeleteResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_token(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CloudTokenDeleteResponse>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Settings)?;
     let existing = token::Entity::find_by_id(id.clone())
         .one(&state.db)
@@ -405,7 +460,7 @@ pub async fn delete_token(
         )));
     }
     token::Entity::delete_by_id(existing.cloud_provider_token_id).exec(&state.db).await?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(Json(CloudTokenDeleteResponse { ok: true }))
 }
 
 /// `POST /cloud-providers/tokens/{id}/validate`: ask the provider whether
@@ -417,23 +472,23 @@ pub async fn delete_token(
     operation_id = "cloud_validate_token",
     tag = "cloud",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CloudTokenValidationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn validate_token(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CloudTokenValidationResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     let (row, client) = token_by_id(&state, &id).await?;
     client.validate().await.map_err(cloud_error)?;
     mark_validated(&state, &row.cloud_provider_token_id).await?;
-    Ok(Json(serde_json::json!({
-        "id": row.cloud_provider_token_id,
-        "provider": row.provider,
-        "valid": true,
-    })))
+    Ok(Json(CloudTokenValidationResponse {
+        id: row.cloud_provider_token_id,
+        provider: row.provider,
+        valid: true,
+    }))
 }
 
 /// `GET /cloud-providers/tokens/{id}/regions`: where a server can be made.
@@ -444,7 +499,7 @@ pub async fn validate_token(
     operation_id = "cloud_list_regions",
     tag = "cloud",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<oxploy_cloud::Region>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_regions(
@@ -472,7 +527,7 @@ pub struct SizesQuery {
     operation_id = "cloud_list_sizes",
     tag = "cloud",
     params(("id" = String, Path), SizesQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<oxploy_cloud::ServerSize>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_sizes(
@@ -495,7 +550,7 @@ pub async fn list_sizes(
     operation_id = "cloud_list_images",
     tag = "cloud",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<oxploy_cloud::Image>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_images(
@@ -516,7 +571,7 @@ pub async fn list_images(
     operation_id = "cloud_list_ssh_keys",
     tag = "cloud",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<oxploy_cloud::SshKeyRef>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_ssh_keys(
@@ -750,20 +805,20 @@ pub async fn update_init_script(
     operation_id = "cloud_delete_init_script",
     tag = "cloud",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CloudInitScriptDeleteResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_init_script(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CloudInitScriptDeleteResponse>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Settings)?;
     let res = script::Entity::delete_by_id(id.clone()).exec(&state.db).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("cloud-init script {id} not found")));
     }
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(Json(CloudInitScriptDeleteResponse { ok: true }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -880,14 +935,14 @@ fn server_type_of(raw: Option<&str>) -> Result<ServerTypeEnum, ApiError> {
     operation_id = "cloud_create_cloud_server",
     tag = "cloud",
     request_body = CreateCloudServerRequest,
-    responses((status = ACCEPTED, body = Object)),
+    responses((status = ACCEPTED, body = CreateCloudServerResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_cloud_server(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<CreateCloudServerRequest>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<CreateCloudServerResponse>), ApiError> {
     auth.require_permission(Action::Create, ResourceType::Server)?;
     let name = required(&body.name, "name")?;
     if !is_hostname(name) {
@@ -979,10 +1034,10 @@ pub async fn create_cloud_server(
         .map_err(ApiError::from)?;
     Ok((
         StatusCode::ACCEPTED,
-        Json(serde_json::json!({
-            "job_id": job_id,
-            "server": super::server::ServerResponse::from(created),
-        })),
+        Json(CreateCloudServerResponse {
+            job_id,
+            server: super::server::ServerResponse::from(created),
+        }),
     ))
 }
 
@@ -1008,14 +1063,14 @@ async fn cloud_server_by_id(state: &AppState, id: &str) -> Result<server::Model,
     operation_id = "cloud_server_cloud",
     tag = "cloud",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ServerCloudResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn server_cloud(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ServerCloudResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
     let server = cloud_server_by_id(&state, &id).await?;
     let asked = ask_now(&state, &server).await;
@@ -1026,33 +1081,34 @@ pub async fn server_cloud(
         Asked::Said(cloud) => Some(cloud),
         _ => None,
     };
-    let status = said.map(|cloud| cloud.status.as_str()).or(kept.cloud_status.as_deref());
-    let name_there = said.map(|cloud| cloud.name.as_str());
-    let created_there = said.and_then(|cloud| cloud.created.as_deref());
+    let status =
+        said.map(|cloud| cloud.status.as_str()).or(kept.cloud_status.as_deref()).map(str::to_owned);
+    let name_there = said.map(|cloud| cloud.name.clone());
+    let created_there = said.and_then(|cloud| cloud.created.clone());
     let address = said.and_then(|cloud| cloud.ipv4.as_deref()).unwrap_or(kept.ip_address.as_str());
-    let ipv4 = (!address.is_empty()).then_some(address);
+    let ipv4 = (!address.is_empty()).then(|| address.to_owned());
     let check_error = match &asked {
         Asked::Said(_) => None,
         Asked::Gone => Some("the provider has no such server any more".to_owned()),
         Asked::NotAsked(reason) => Some(reason.clone()),
     };
-    Ok(Json(serde_json::json!({
-        "server_id": &kept.server_id,
-        "provider": &kept.cloud_provider,
-        "provider_server_id": &kept.cloud_provider_server_id,
-        "region": &kept.cloud_region,
-        "size": &kept.cloud_size,
-        "image": &kept.cloud_image,
-        "cloud_init_script_id": &kept.cloud_init_script_id,
-        "provision_status": &kept.cloud_provision_status,
-        "provision_error": &kept.cloud_provision_error,
-        "status": status,
-        "status_checked_at": &kept.cloud_status_checked_at,
-        "name_at_provider": name_there,
-        "ipv4": ipv4,
-        "created_at_provider": created_there,
-        "check_error": check_error,
-    })))
+    Ok(Json(ServerCloudResponse {
+        server_id: kept.server_id,
+        provider: kept.cloud_provider,
+        provider_server_id: kept.cloud_provider_server_id,
+        region: kept.cloud_region,
+        size: kept.cloud_size,
+        image: kept.cloud_image,
+        cloud_init_script_id: kept.cloud_init_script_id,
+        provision_status: kept.cloud_provision_status,
+        provision_error: kept.cloud_provision_error,
+        status,
+        status_checked_at: kept.cloud_status_checked_at,
+        name_at_provider: name_there,
+        ipv4,
+        created_at_provider: created_there,
+        check_error,
+    }))
 }
 
 /// Why `error` says a request cannot go on, for an answer that reports it.
@@ -1105,14 +1161,14 @@ async fn ask_now(state: &AppState, server: &server::Model) -> Asked {
     operation_id = "cloud_retry_provision",
     tag = "cloud",
     params(("id" = String, Path)),
-    responses((status = ACCEPTED, body = Object)),
+    responses((status = ACCEPTED, body = CloudProvisionRetryResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn retry_provision(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<CloudProvisionRetryResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
     let server = cloud_server_by_id(&state, &id).await?;
     if server.cloud_provision_status.as_deref() != Some(STATUS_FAILED) {
@@ -1139,7 +1195,7 @@ pub async fn retry_provision(
     let job_id = cloud_provision::enqueue(&state.db, &job, super::actor_of(&auth))
         .await
         .map_err(ApiError::from)?;
-    Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "job_id": job_id }))))
+    Ok((StatusCode::ACCEPTED, Json(CloudProvisionRetryResponse { job_id })))
 }
 
 /// `GET /servers/{id}/cloud/jobs/{job_id}/logs`: the log of the job that
@@ -1151,14 +1207,14 @@ pub async fn retry_provision(
     operation_id = "cloud_read_provision_logs",
     tag = "cloud",
     params(("id" = String, Path), ("job_id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = JobLogResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn read_provision_logs(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, job_id)): Path<(String, String)>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<JobLogResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
     let server = cloud_server_by_id(&state, &id).await?;
     let job = find_job(&state.db, &job_id)
@@ -1172,7 +1228,7 @@ pub async fn read_provision_logs(
     let log = JobLog::new(&state.config.data_dir, Some(&server.server_id), &job.id)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let logs = tokio::fs::read_to_string(log.path()).await.unwrap_or_default();
-    Ok(Json(serde_json::json!({ "logs": logs, "status": job.status.to_string() })))
+    Ok(Json(JobLogResponse { logs, status: job.status.to_string() }))
 }
 
 /// Delete at its provider the server that `server` is, and say whether one

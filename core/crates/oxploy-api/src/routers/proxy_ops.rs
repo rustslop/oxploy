@@ -182,7 +182,7 @@ async fn latest_release() -> Option<ProxyVersion> {
     operation_id = "proxy_ops_get_server_proxy_version",
     tag = "proxy_ops",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ProxyVersionReport)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_server_proxy_version(
@@ -507,7 +507,7 @@ pub async fn reconcile_server_proxy(
     operation_id = "proxy_ops_get_server_proxy_overview",
     tag = "proxy_ops",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ProxyOverview)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_server_proxy_overview(

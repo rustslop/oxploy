@@ -197,7 +197,7 @@ describe("settings extensions (tasks 7/16/17)", () => {
 		expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({ ports: [80, 443] });
 
 		mockFetch.mockReset();
-		mockFetch.mockReturnValue(okJson({ server_ip: null, host: "x.y", https: true, lets_encrypt_email: "a@b.c", enable_docker_cleanup: false, traefik_dashboard: null }));
+		mockFetch.mockReturnValue(okJson({ server_ip: null, host: "x.y", https: true, lets_encrypt_email: "a@b.c", enable_docker_cleanup: false, traefik_dashboard: null, instance_timezone: "UTC", allow_privileged_container_options: false, max_restart_count: 0, max_upload_size_mb: 100, rollback_retention_count: 5, remote_servers_only: false, is_registration_enabled: false, is_passkey_enabled: false, api_allowed_ips: [] }));
 		await serverSettingsApi.updateWebDomain({ host: "x.y", https: true });
 		expect(mockFetch.mock.calls[0][0]).toBe("/api/v1/settings");
 		expect(mockFetch.mock.calls[0][1].method).toBe("PATCH");

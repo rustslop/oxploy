@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{instrument, warn};
 
 /// Where the panel answers.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct PanelDomain {
     /// The panel's own domain, when it has one.
     pub host: Option<String>,
@@ -152,7 +152,7 @@ pub(crate) async fn sync_panel_routes(state: &AppState) -> Result<(), ApiError> 
     path = "/settings/panel-domain",
     operation_id = "panel_domain_get_panel_domain",
     tag = "panel_domain",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = PanelDomain)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_panel_domain(
@@ -371,7 +371,7 @@ pub(crate) fn reason(error: &ApiError) -> String {
     operation_id = "panel_domain_set_panel_domain",
     tag = "panel_domain",
     request_body = MovePanelDomainRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = PanelDomain)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn set_panel_domain(
@@ -395,7 +395,7 @@ pub async fn set_panel_domain(
     operation_id = "panel_domain_remove_panel_address",
     tag = "panel_domain",
     params(("host" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = PanelDomain)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn remove_panel_address(

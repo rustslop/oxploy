@@ -94,12 +94,30 @@ pub struct GiteaRepoItem {
 }
 
 /// A Gitea branch item.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GiteaBranchItem {
     /// Branch name.
     pub name: String,
     /// Tip commit SHA.
     pub commit_sha: String,
+}
+
+/// The branches of a Gitea repository, or why Gitea answered none.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct GiteaBranchesResponse {
+    /// The branches of the repository.
+    pub branches: Vec<GiteaBranchItem>,
+    /// How many branches the repository has.
+    pub total: usize,
+    /// The Gitea provider the branches were read through.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// The repository, in `owner/repo` form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// Why Gitea answered no branches, where it failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Gitea token exchange / refresh response.
@@ -109,6 +127,35 @@ pub struct GiteaTokenResponse {
     pub status: String,
     /// Human-readable message.
     pub message: String,
+}
+
+/// A Gitea repository in Oxploy's repository picker.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct GiteaRepositoryItem {
+    /// Owner and repository name.
+    pub full_name: String,
+    /// Whether the repository is private.
+    pub private: bool,
+    /// Default branch name.
+    pub default_branch: String,
+    /// Repository description.
+    pub description: Option<String>,
+    /// HTTPS clone URL.
+    pub clone_url: String,
+    /// SSH clone URL.
+    pub ssh_url: String,
+}
+
+/// Repositories visible to the configured Gitea accounts.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct GiteaRepositoriesResponse {
+    /// The repositories that were listed.
+    pub repositories: Vec<GiteaRepositoryItem>,
+    /// How many repositories there are.
+    pub total: usize,
+    /// Why nothing could be listed, when a message is needed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -127,14 +174,14 @@ pub struct GiteaTokenResponse {
     operation_id = "gitea_list_repositories",
     tag = "gitea",
     params(ListGiteaReposParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = GiteaRepositoriesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_repositories(
     auth: AuthUser,
     Query(params): Query<ListGiteaReposParams>,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<GiteaRepositoriesResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
 
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
@@ -152,11 +199,11 @@ pub async fn list_repositories(
         .collect();
 
     if gitea_providers.is_empty() {
-        return Ok(Json(serde_json::json!({
-            "repositories": [],
-            "total": 0,
-            "message": "No Gitea providers configured"
-        })));
+        return Ok(Json(GiteaRepositoriesResponse {
+            repositories: Vec::new(),
+            total: 0,
+            message: Some("No Gitea providers configured".to_owned()),
+        }));
     }
 
     let mut all_repos = Vec::new();
@@ -203,14 +250,14 @@ pub async fn list_repositories(
         {
             Ok(repos) => {
                 for r in repos {
-                    all_repos.push(serde_json::json!({
-                        "full_name": r.full_name,
-                        "private": r.private,
-                        "default_branch": r.default_branch,
-                        "description": r.description,
-                        "clone_url": r.clone_url,
-                        "ssh_url": r.ssh_url,
-                    }));
+                    all_repos.push(GiteaRepositoryItem {
+                        full_name: r.full_name,
+                        private: r.private,
+                        default_branch: r.default_branch,
+                        description: r.description,
+                        clone_url: r.clone_url,
+                        ssh_url: r.ssh_url,
+                    });
                 }
             }
             Err(e) => {
@@ -220,10 +267,7 @@ pub async fn list_repositories(
     }
 
     let total = all_repos.len();
-    Ok(Json(serde_json::json!({
-        "repositories": all_repos,
-        "total": total,
-    })))
+    Ok(Json(GiteaRepositoriesResponse { repositories: all_repos, total, message: None }))
 }
 
 /// List branches for a Gitea repository.
@@ -242,7 +286,7 @@ pub async fn list_repositories(
     operation_id = "gitea_list_branches",
     tag = "gitea",
     params(("id" = String, Path), ListGiteaBranchesParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = GiteaBranchesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_branches(
@@ -250,7 +294,7 @@ pub async fn list_branches(
     Path(provider_id): Path<String>,
     Query(params): Query<ListGiteaBranchesParams>,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<GiteaBranchesResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
 
     let provider = git_provider::provider_for_use(&state.db, &auth, &provider_id).await?;
@@ -283,23 +327,26 @@ pub async fn list_branches(
 
     match client.list_branches(segments[0], segments[1]).await {
         Ok(branches) => {
-            let items: Vec<serde_json::Value> = branches
+            let items: Vec<GiteaBranchItem> = branches
                 .into_iter()
-                .map(|b| serde_json::json!({"name": b.name, "commit_sha": b.commit_sha}))
+                .map(|b| GiteaBranchItem { name: b.name, commit_sha: b.commit_sha })
                 .collect();
             let total = items.len();
-            Ok(Json(serde_json::json!({
-                "branches": items,
-                "total": total,
-                "provider_id": provider_id,
-                "repo": params.repo,
-            })))
+            Ok(Json(GiteaBranchesResponse {
+                branches: items,
+                total,
+                provider_id: Some(provider_id),
+                repo: Some(params.repo),
+                error: None,
+            }))
         }
-        Err(e) => Ok(Json(serde_json::json!({
-            "branches": [],
-            "total": 0,
-            "error": e.to_string()
-        }))),
+        Err(e) => Ok(Json(GiteaBranchesResponse {
+            branches: Vec::new(),
+            total: 0,
+            provider_id: None,
+            repo: None,
+            error: Some(e.to_string()),
+        })),
     }
 }
 

@@ -90,12 +90,30 @@ pub struct BitbucketRepoItem {
 }
 
 /// A Bitbucket branch item.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct BitbucketBranchItem {
     /// Branch name.
     pub name: String,
     /// Tip commit SHA.
     pub commit_sha: String,
+}
+
+/// The branches of a Bitbucket repository, or why Bitbucket answered none.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct BitbucketBranchesResponse {
+    /// The branches of the repository.
+    pub branches: Vec<BitbucketBranchItem>,
+    /// How many branches the repository has.
+    pub total: usize,
+    /// The Bitbucket provider the branches were read through.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    /// The repository, in `workspace/repo-slug` form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// Why Bitbucket answered no branches, where it failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Bitbucket token exchange / refresh response.
@@ -105,6 +123,42 @@ pub struct BitbucketTokenResponse {
     pub status: String,
     /// Human-readable message.
     pub message: String,
+}
+
+/// One clone link of a Bitbucket repository.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct BitbucketCloneLink {
+    /// Link name, such as `https` or `ssh`.
+    pub name: String,
+    /// The URL.
+    pub href: String,
+}
+
+/// A Bitbucket repository in Oxploy's repository picker.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct BitbucketRepositoryItem {
+    /// Workspace and repository slug.
+    pub full_name: String,
+    /// Whether the repository is private.
+    pub private: bool,
+    /// Main branch name.
+    pub main_branch: String,
+    /// Repository description.
+    pub description: Option<String>,
+    /// Clone links the repository offers.
+    pub clone_links: Vec<BitbucketCloneLink>,
+}
+
+/// Repositories visible to the configured Bitbucket accounts.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct BitbucketRepositoriesResponse {
+    /// The repositories that were listed.
+    pub repositories: Vec<BitbucketRepositoryItem>,
+    /// How many repositories there are.
+    pub total: usize,
+    /// Why nothing could be listed, when a message is needed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -123,14 +177,14 @@ pub struct BitbucketTokenResponse {
     operation_id = "bitbucket_list_repositories",
     tag = "bitbucket",
     params(ListBitbucketReposParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = BitbucketRepositoriesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_repositories(
     auth: AuthUser,
     Query(params): Query<ListBitbucketReposParams>,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BitbucketRepositoriesResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
 
     let providers = oxploy_infra::db::services::infra::find_all_git_providers(&state.db).await?;
@@ -148,11 +202,11 @@ pub async fn list_repositories(
         .collect();
 
     if bitbucket_providers.is_empty() {
-        return Ok(Json(serde_json::json!({
-            "repositories": [],
-            "total": 0,
-            "message": "No Bitbucket providers configured"
-        })));
+        return Ok(Json(BitbucketRepositoriesResponse {
+            repositories: Vec::new(),
+            total: 0,
+            message: Some("No Bitbucket providers configured".to_owned()),
+        }));
     }
 
     let mut all_repos = Vec::new();
@@ -202,13 +256,17 @@ pub async fn list_repositories(
         {
             Ok(repos) => {
                 for r in repos {
-                    all_repos.push(serde_json::json!({
-                        "full_name": r.full_name,
-                        "private": r.private,
-                        "main_branch": r.main_branch,
-                        "description": r.description,
-                        "clone_links": r.clone_links,
-                    }));
+                    all_repos.push(BitbucketRepositoryItem {
+                        full_name: r.full_name,
+                        private: r.private,
+                        main_branch: r.main_branch,
+                        description: r.description,
+                        clone_links: r
+                            .clone_links
+                            .into_iter()
+                            .map(|link| BitbucketCloneLink { name: link.name, href: link.href })
+                            .collect(),
+                    });
                 }
             }
             Err(e) => {
@@ -218,10 +276,7 @@ pub async fn list_repositories(
     }
 
     let total = all_repos.len();
-    Ok(Json(serde_json::json!({
-        "repositories": all_repos,
-        "total": total,
-    })))
+    Ok(Json(BitbucketRepositoriesResponse { repositories: all_repos, total, message: None }))
 }
 
 /// List branches for a Bitbucket repository.
@@ -240,7 +295,7 @@ pub async fn list_repositories(
     operation_id = "bitbucket_list_branches",
     tag = "bitbucket",
     params(("id" = String, Path), ListBitbucketBranchesParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = BitbucketBranchesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_branches(
@@ -248,7 +303,7 @@ pub async fn list_branches(
     Path(provider_id): Path<String>,
     Query(params): Query<ListBitbucketBranchesParams>,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BitbucketBranchesResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
 
     let provider = git_provider::provider_for_use(&state.db, &auth, &provider_id).await?;
@@ -289,23 +344,26 @@ pub async fn list_branches(
 
     match client.list_branches(&params.repo).await {
         Ok(branches) => {
-            let items: Vec<serde_json::Value> = branches
+            let items: Vec<BitbucketBranchItem> = branches
                 .into_iter()
-                .map(|b| serde_json::json!({"name": b.name, "commit_sha": b.commit_sha}))
+                .map(|b| BitbucketBranchItem { name: b.name, commit_sha: b.commit_sha })
                 .collect();
             let total = items.len();
-            Ok(Json(serde_json::json!({
-                "branches": items,
-                "total": total,
-                "provider_id": provider_id,
-                "repo": params.repo,
-            })))
+            Ok(Json(BitbucketBranchesResponse {
+                branches: items,
+                total,
+                provider_id: Some(provider_id),
+                repo: Some(params.repo),
+                error: None,
+            }))
         }
-        Err(e) => Ok(Json(serde_json::json!({
-            "branches": [],
-            "total": 0,
-            "error": e.to_string()
-        }))),
+        Err(e) => Ok(Json(BitbucketBranchesResponse {
+            branches: Vec::new(),
+            total: 0,
+            provider_id: None,
+            repo: None,
+            error: Some(e.to_string()),
+        })),
     }
 }
 

@@ -15,6 +15,7 @@
 use std::fmt::Write as _;
 
 use tracing::instrument;
+use utoipa::ToSchema;
 
 use crate::error::InfraError;
 use crate::process::ProcessExecutor;
@@ -57,7 +58,7 @@ pub const KNOWN_DISTROS: &[&str] = &[
 ];
 
 /// Detected OS / package-manager profile of a remote host.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ToSchema)]
 pub struct DistroProfile {
     /// `/etc/os-release` ID (lowercase), or `"unknown"`.
     pub id: String,
@@ -566,7 +567,7 @@ pub async fn provision_server_full(
 }
 
 /// Result of a server provisioning operation.
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, ToSchema)]
 pub struct ProvisionResult {
     /// Whether Docker was installed.
     pub docker_installed: bool,
@@ -602,7 +603,7 @@ pub struct ProvisionResult {
 }
 
 /// Status of a single prerequisite check.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, ToSchema)]
 pub struct CheckStatus {
     /// Check name (e.g. `ssh`, `docker_version`, `directories`).
     pub name: String,
@@ -613,7 +614,7 @@ pub struct CheckStatus {
 }
 
 /// Report on server prerequisites.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, ToSchema)]
 pub struct PrerequisitesReport {
     /// Docker version string.
     pub docker_version: String,
@@ -806,7 +807,7 @@ async fn dir_exists<E: ProcessExecutor>(executor: &E, dir: &str) -> bool {
 /// Real checks executed over SSH (or locally for the web server): ufw,
 /// sshd password auth / root login, fail2ban, unattended-upgrades, and
 /// non-root sudo.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, ToSchema)]
 pub struct SecurityAuditReport {
     /// Whether ufw (or firewalld) is active.
     pub firewall_active: bool,

@@ -1251,6 +1251,32 @@ async fn load_github_webhook_secrets(state: &AppState) -> Result<Vec<String>, Ap
     Ok(secrets)
 }
 
+/// A GitHub repository in the panel's repository picker.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct GithubRepositoryItem {
+    /// Owner and repository name.
+    pub full_name: String,
+    /// Whether the repository is private.
+    pub private: bool,
+    /// Default branch name.
+    pub default_branch: String,
+    /// Repository description.
+    pub description: Option<String>,
+    /// HTTPS clone URL.
+    pub clone_url: String,
+    /// SSH clone URL.
+    pub ssh_url: String,
+}
+
+/// Repositories visible to the configured GitHub App installations.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct GithubRepositoriesResponse {
+    /// The repositories that were listed.
+    pub repositories: Vec<GithubRepositoryItem>,
+    /// How many repositories there are.
+    pub total: usize,
+}
+
 /// Query parameters for listing GitHub repositories.
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 #[into_params(parameter_in = Query)]
@@ -1274,14 +1300,14 @@ fn default_github_per_page() -> i64 {
     operation_id = "github_list_repositories",
     tag = "github",
     params(ListGithubReposParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = GithubRepositoriesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_repositories(
     auth: AuthUser,
     Query(params): Query<ListGithubReposParams>,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<GithubRepositoriesResponse>, ApiError> {
     use sea_orm::EntityTrait;
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
 
@@ -1298,14 +1324,14 @@ pub async fn list_repositories(
         match client.list_repositories(params.per_page.clamp(1, 100) as u32).await {
             Ok(repos) => {
                 for r in repos {
-                    all_repos.push(serde_json::json!({
-                        "full_name": r.full_name,
-                        "private": r.private,
-                        "default_branch": r.default_branch,
-                        "description": r.description,
-                        "clone_url": r.clone_url,
-                        "ssh_url": r.ssh_url,
-                    }));
+                    all_repos.push(GithubRepositoryItem {
+                        full_name: r.full_name,
+                        private: r.private,
+                        default_branch: r.default_branch,
+                        description: r.description,
+                        clone_url: r.clone_url,
+                        ssh_url: r.ssh_url,
+                    });
                 }
             }
             Err(e) => {
@@ -1315,10 +1341,7 @@ pub async fn list_repositories(
     }
 
     let total = all_repos.len();
-    Ok(Json(serde_json::json!({
-        "repositories": all_repos,
-        "total": total,
-    })))
+    Ok(Json(GithubRepositoriesResponse { repositories: all_repos, total }))
 }
 
 /// The GitHub account of a git provider, by the provider's id.
@@ -1718,12 +1741,25 @@ pub struct ListGithubBranchesParams {
 }
 
 /// A GitHub branch item.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct GithubBranchItem {
     /// Branch name.
     pub name: String,
     /// SHA of the tip commit.
     pub commit_sha: String,
+}
+
+/// The branches of a GitHub repository.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct GithubBranchesResponse {
+    /// The branches of the repository.
+    pub branches: Vec<GithubBranchItem>,
+    /// How many branches the repository has.
+    pub total: usize,
+    /// The GitHub provider the branches were read through.
+    pub provider_id: String,
+    /// The repository, in `owner/repo` form.
+    pub repo: String,
 }
 
 /// Split `owner/repo` into the two path segments GitHub is asked for.
@@ -1758,7 +1794,7 @@ pub(crate) fn split_repo(repo: &str) -> Result<(&str, &str), ApiError> {
     operation_id = "github_list_branches",
     tag = "github",
     params(("id" = String, Path), ListGithubBranchesParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = GithubBranchesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_branches(
@@ -1766,7 +1802,7 @@ pub async fn list_branches(
     Path(provider_id): Path<String>,
     Query(params): Query<ListGithubBranchesParams>,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<GithubBranchesResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
     let provider = git_provider::provider_for_use(&state.db, &auth, &provider_id).await?;
     if !matches!(provider.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Github)
@@ -1789,13 +1825,9 @@ pub async fn list_branches(
         .into_iter()
         .map(|b| GithubBranchItem { name: b.name, commit_sha: b.commit_sha })
         .collect();
+    let total = items.len();
 
-    Ok(Json(serde_json::json!({
-        "branches": items,
-        "total": items.len(),
-        "provider_id": provider_id,
-        "repo": params.repo,
-    })))
+    Ok(Json(GithubBranchesResponse { branches: items, total, provider_id, repo: params.repo }))
 }
 
 /// Read a file of a GitHub repository (GIT-020).

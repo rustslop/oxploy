@@ -85,7 +85,8 @@ pub enum HistoryError {
 }
 
 /// One reading as the history answers it.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = monitoring::Point)]
 pub struct Point {
     /// When the container was read, in milliseconds since the epoch.
     pub timestamp: i64,
@@ -155,7 +156,8 @@ fn fit(text: &str, max: usize) -> String {
 }
 
 /// A container the history keeps, as a list names it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = monitoring::SeriesSummary)]
 pub struct SeriesSummary {
     /// The first [`SERIES_ID_CHARS`] characters of the container's id.
     pub id: String,
@@ -169,7 +171,8 @@ pub struct SeriesSummary {
 }
 
 /// The readings of one container, oldest first.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = monitoring::SeriesHistory)]
 pub struct SeriesHistory {
     /// The first [`SERIES_ID_CHARS`] characters of the container's id.
     pub id: String,

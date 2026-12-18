@@ -13,6 +13,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
+use utoipa::ToSchema;
 
 /// The label a server is given that says which server of Oxploy it is.
 pub const LABEL_SERVER_ID: &str = "oxploy-server-id";
@@ -482,7 +483,7 @@ impl CloudClient {
 }
 
 /// A region a server can be created in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Region {
     /// Its name at the provider, as a request names it: `fsn1`.
     pub name: String,
@@ -493,7 +494,7 @@ pub struct Region {
 }
 
 /// A size a server can be created with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ServerSize {
     /// Its name at the provider, as a request names it: `cx22`.
     pub name: String,
@@ -510,7 +511,7 @@ pub struct ServerSize {
 }
 
 /// A system image a server can start from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Image {
     /// Its name at the provider, as a request names it: `ubuntu-24.04`.
     pub name: String,
@@ -523,7 +524,7 @@ pub struct Image {
 }
 
 /// An SSH key of the account at the provider.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SshKeyRef {
     /// Its id at the provider.
     pub id: String,

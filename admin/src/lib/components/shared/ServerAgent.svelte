@@ -38,13 +38,13 @@
 				panel_url: v.panel_url.trim() || undefined,
 				interval_secs: v.interval_secs ?? undefined,
 			}),
-		{ onSuccess: (result) => answered(result.token) },
+		{ onSuccess: (result) => answered(result.token ?? null) },
 	);
 	const upgradeMut = useMutation(() => agentApi.upgrade(serverId), {
-		onSuccess: (result) => answered(result.token),
+		onSuccess: (result) => answered(result.token ?? null),
 	});
 	const rotateMut = useMutation(() => agentApi.rotateToken(serverId), {
-		onSuccess: (result) => answered(result.token),
+		onSuccess: (result) => answered(result.token ?? null),
 	});
 	let confirmRevoke = $state(false);
 	const revokeMut = useMutation(() => agentApi.revokeToken(serverId), {

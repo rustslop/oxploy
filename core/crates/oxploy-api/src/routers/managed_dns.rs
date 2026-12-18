@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
-use crate::routers::dns_provider::require_cloudflare;
+use crate::routers::dns_provider::{DnsRecord, DnsRecordResponse, require_cloudflare};
 use crate::state::AppState;
 use axum::{
     Json,
@@ -346,6 +346,23 @@ pub struct StoredRecord {
     pub references: u32,
 }
 
+/// One zone as a zone sync found it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SyncedDnsZone {
+    pub provider_zone_id: String,
+    pub name: String,
+    pub account_id: Option<String>,
+    pub account_name: Option<String>,
+}
+
+/// What a zone sync found and stored.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SyncDnsZonesResponse {
+    pub synced: usize,
+    pub zones_synced_at: String,
+    pub zones: Vec<SyncedDnsZone>,
+}
+
 /// The stored zones and tracked records of a provider.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ManagedDnsOverview {
@@ -412,14 +429,14 @@ pub(crate) async fn tracked_record_count(
     operation_id = "managed_dns_sync_dns_zones",
     tag = "managed_dns",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = SyncDnsZonesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn sync_dns_zones(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<SyncDnsZonesResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Settings)?;
     let provider = dns_provider::Entity::find_by_id(&id)
         .one(&state.db)
@@ -479,16 +496,20 @@ pub async fn sync_dns_zones(
     txn.commit().await?;
 
     tracing::info!(provider_id = %id, zones = zones.len(), "dns zones synced");
-    Ok(Json(serde_json::json!({
-        "synced": zones.len(),
-        "zones_synced_at": synced_at,
-        "zones": zones.iter().map(|zone| serde_json::json!({
-            "provider_zone_id": zone.id,
-            "name": zone.name,
-            "account_id": zone.account_id,
-            "account_name": zone.account_name,
-        })).collect::<Vec<_>>(),
-    })))
+    let synced_zones = zones
+        .iter()
+        .map(|zone| SyncedDnsZone {
+            provider_zone_id: zone.id.clone(),
+            name: zone.name.clone(),
+            account_id: zone.account_id.clone(),
+            account_name: zone.account_name.clone(),
+        })
+        .collect();
+    Ok(Json(SyncDnsZonesResponse {
+        synced: zones.len(),
+        zones_synced_at: synced_at,
+        zones: synced_zones,
+    }))
 }
 
 /// The zones a zone sync stored and the records Oxploy tracks for a provider.
@@ -571,7 +592,7 @@ pub struct UpdateRecordRequest {
     tag = "managed_dns",
     params(("id" = String, Path), ("record_id" = String, Path)),
     request_body = UpdateRecordRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DnsRecordResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_dns_record(
@@ -579,7 +600,7 @@ pub async fn update_dns_record(
     State(state): State<AppState>,
     Path((id, record_id)): Path<(String, String)>,
     Json(body): Json<UpdateRecordRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DnsRecordResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Settings)?;
     if body.zone_id.trim().is_empty() || record_id.trim().is_empty() {
         return Err(ApiError::BadRequest("zoneId and the record id are required".into()));
@@ -642,7 +663,9 @@ pub async fn update_dns_record(
         }
     }
 
-    Ok(Json(serde_json::json!({ "record": updated })))
+    let record = DnsRecord::from_cloudflare(&updated)
+        .ok_or_else(|| ApiError::Upstream("the DNS provider returned no record".into()))?;
+    Ok(Json(DnsRecordResponse { record }))
 }
 
 // ---------------------------------------------------------------------------

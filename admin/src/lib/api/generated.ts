@@ -17,6 +17,33 @@ export interface components {
 			"password"?: string | null;
 			"token": string;
 		};
+		"AccessLogChange": "added" | "removed" | "unchanged";
+		"AccessLogSwitchResponse": {
+			"change"?: components["schemas"]["AccessLogChange"] | null;
+			/** Whether the proxy on the host of the panel writes the log `GET /monitoring/access-logs` reads: Traefik where its configuration has an `accessLog` block, by this switch, by the traffic analytics of the host, or by the admin; Caddy where its sites are written with their `log` directive, by this switch or by the traffic analytics of the host. */
+			"enabled": boolean;
+			/** What a request did, or why the log is as it is. */
+			"message"?: string | null;
+			/** Whether Traefik was started again to read its configuration; `GET` leaves it out. */
+			"proxy_restarted"?: boolean | null;
+			/** The proxy the host routes through; the switch is for Traefik and Caddy, and `none` has no configuration of Oxploy's. */
+			"proxy_type": components["schemas"]["ProxyType"];
+			/** Whether this switch is on, which turning the traffic analytics of the host off leaves the log in for. */
+			"request_log_on": boolean;
+			/** What did not go as asked. */
+			"warning"?: string | null;
+		};
+		"AccessLogsResponse": {
+			/** Parsed access log entries for this page. */
+			"data": components["schemas"]["monitoring.AccessLogEntry"][];
+			/** Total number of entries matching the filter (before pagination). */
+			"total_count": number;
+		};
+		"AccessLogsSummaryResponse": {
+			/** Summary statistics. */
+			"summary": components["schemas"]["monitoring.AccessLogSummary"];
+		};
+		"AccessTier": "read" | "deploy" | "write" | "admin";
 		"AccountDeletionBlocker": {
 			"organization_id": string;
 			"organization_name": string;
@@ -25,6 +52,42 @@ export interface components {
 		"AccountDeletionCheckResponse": {
 			"blockers": components["schemas"]["AccountDeletionBlocker"][];
 			"can_delete": boolean;
+		};
+		"AcmeCertificate": {
+			/** True when the certificate is past its `not_after` timestamp. */
+			"expired": boolean;
+			/** Certificate expiry timestamp in RFC 3339 UTC format. */
+			"expires_at"?: string | null;
+			/** Whole days remaining until expiry (negative when already expired). */
+			"expires_in_days"?: number | null;
+			/** True when the certificate expires within [`EXPIRY_ALERT_DAYS`] days (including already expired certificates). */
+			"expiring_soon": boolean;
+			/** Deterministic SHA-256 hex identifier of this entry (computed from public fields only, never from the private key). */
+			"id": string;
+			/** Whether any configured domain on the server matches this certificate, or `None` when active hostnames were not checked. */
+			"in_use"?: boolean | null;
+			/** Certificate issuer Common Name or Distinguished Name. */
+			"issuer"?: string | null;
+			/** Primary domain (`domain.main`). */
+			"main_domain": string;
+			/** Certificate validity start timestamp in RFC 3339 UTC format. */
+			"not_before"?: string | null;
+			/** Name of the Traefik certificate resolver (for example `letsencrypt`). */
+			"resolver": string;
+			/** Subject Alternative Names (`domain.sans`). */
+			"sans": string[];
+			/** Certificate serial number in hex format. */
+			"serial_number"?: string | null;
+			/** Traefik TLS store name (`Store`), if present. */
+			"store"?: string | null;
+		};
+		"AcmeSnapshot": {
+			/** Snapshot creation timestamp in RFC 3339 UTC format (parsed from `name`). */
+			"created_at": string;
+			/** Snapshot filename (`acme.json.backup-YYYYMMDDTHHMMSSZ-<8hex>`). */
+			"name": string;
+			/** File size in bytes. */
+			"size_bytes": number;
 		};
 		"ActionResponse": {
 			"cpu_limit"?: string | null;
@@ -42,6 +105,16 @@ export interface components {
 			"script": string;
 			"timeout_secs": number;
 			"updated_at": string;
+		};
+		"ActiveSession": {
+			/** The address it came from; `None` where the server does not say. */
+			"from"?: string | null;
+			/** When it began, as the server writes it. */
+			"since": string;
+			/** Its terminal, as `pts/0`. */
+			"terminal": string;
+			/** The user of the session. */
+			"user": string;
 		};
 		"AddApplicationServerRequest": {
 			/** The managed network to attach to on that server (RUN-024). */
@@ -106,9 +179,68 @@ export interface components {
 			/** The server the container runs on: the local one when not set. */
 			"server_id"?: string | null;
 		};
+		"AffectedApplication": {
+			/** The application. */
+			"application_id": string;
+			/** Its environment. */
+			"environment_id": string;
+			/** Its name. */
+			"name": string;
+			/** A change waits for its next deploy. */
+			"needs_redeploy": boolean;
+			/** The project of its environment. */
+			"project_id": string;
+		};
+		"AgentContainer": {
+			/** Exit code of the last run that ended. */
+			"exit_code"?: number | null;
+			/** Image the container was created from. */
+			"image"?: string | null;
+			/** Name of the container. */
+			"name": string;
+			/** How often Docker restarted the container. */
+			"restart_count": number;
+			/** Whether the container runs. */
+			"running": boolean;
+			/** When the container last started, as Docker writes it. */
+			"started_at"?: string | null;
+			/** State Docker reports: `running`, `restarting`, `exited`, ... */
+			"status"?: string | null;
+		};
+		"AgentStatus": {
+			/** The version the agent named in its last batch. */
+			"agent_version"?: string | null;
+			"container"?: components["schemas"]["AgentContainer"] | null;
+			/** Seconds between two readings of the agent. */
+			"interval_secs": number;
+			/** When the agent last pushed a batch the panel took, in seconds since the epoch. */
+			"last_push_at"?: number | null;
+			/** What a request did. */
+			"message"?: string | null;
+			/** The panel the agent pushes to, and the seconds between its readings: what the last install was asked for. */
+			"panel_url"?: string | null;
+			/** The server. */
+			"server_id": string;
+			/** The token the agent pushes with from now on. It is in the answer of an install, an upgrade or a rotation, this once, and nowhere after. */
+			"token"?: string | null;
+			/** A token is issued: an install, an upgrade or a rotation made one, and no revoke came since. */
+			"token_issued": boolean;
+			/** When the token was issued, in seconds since the epoch. */
+			"token_issued_at"?: number | null;
+			/** What did not go as asked. */
+			"warning"?: string | null;
+		};
 		"AiCustomProviderInput": {
 			"api_url": string;
 			"name": string;
+		};
+		"AiDeployRequest": {
+			"format"?: components["schemas"]["TemplateFormat"] | null;
+			"name": string;
+			"project_id": string;
+			"server_ip"?: string | null;
+			"template_id": string;
+			"variables"?: { [key: string]: string } | null;
 		};
 		"AiResponse": {
 			"api_url": string;
@@ -121,6 +253,50 @@ export interface components {
 		};
 		"AiSuggestRequest": {
 			"prompt": string;
+		};
+		"AiSuggestResponse": {
+			"remote": components["schemas"]["RemoteSource"];
+			"suggestions": components["schemas"]["AiSuggestion"][];
+		};
+		"AiSuggestion": {
+			"description": string;
+			"format": components["schemas"]["TemplateFormat"];
+			"name": string;
+			"score": number;
+			"tags": string[];
+			"templateId": string;
+		};
+		"AlarmListResponse": {
+			/** The alarms. */
+			"alarms": components["schemas"]["AlarmResponse"][];
+		};
+		"AlarmResponse": {
+			/** When it was made. */
+			"created_at": string;
+			/** When it fired. */
+			"fired_at": string;
+			/** The alarm row. */
+			"id": string;
+			/** The kind of alarm. */
+			"kind": string;
+			/** When it was last notified. */
+			"last_notified_at"?: string | null;
+			/** Its message. */
+			"message": string;
+			/** Its name. */
+			"name": string;
+			/** When it resolved. */
+			"resolved_at"?: string | null;
+			/** Its severity. */
+			"severity": string;
+			/** Until when it is silenced. */
+			"silenced_until"?: string | null;
+			/** The resource it is about. */
+			"source_id": string;
+			/** Its status. */
+			"status": string;
+			/** When it was last changed. */
+			"updated_at": string;
 		};
 		"AlertHistoryResponse": {
 			"body": string;
@@ -143,6 +319,69 @@ export interface components {
 			"title": string;
 			"updated_at": string;
 		};
+		"AlertThresholdsResponse": {
+			/** Current alert thresholds. */
+			"thresholds": components["schemas"]["monitoring.AlertThreshold"];
+		};
+		"AnalyticsCount": {
+			/** How often it was counted. */
+			"count": number;
+			/** The name. */
+			"name": string;
+		};
+		"AnalyticsFunnelStep": {
+			/** The share of the first step, in percent. */
+			"percent_of_first": number;
+			/** The step name. */
+			"step": string;
+			/** How many visitors reached it. */
+			"visitors": number;
+		};
+		"AnalyticsSummaryResponse": {
+			/** Top browsers, for a summary. */
+			"browsers"?: components["schemas"]["AnalyticsCount"][] | null;
+			/** The window in days. */
+			"days": number;
+			/** Top devices, for a summary. */
+			"devices"?: components["schemas"]["AnalyticsCount"][] | null;
+			/** Top events, for a summary. */
+			"events"?: components["schemas"]["AnalyticsCount"][] | null;
+			/** Top pages, for a summary. */
+			"pages"?: components["schemas"]["AnalyticsCount"][] | null;
+			/** `summary`, `funnel` or `performance`. */
+			"report": string;
+			/** Top sources, for a summary. */
+			"sources"?: components["schemas"]["AnalyticsCount"][] | null;
+			/** Funnel steps, for the funnel report. */
+			"steps"?: components["schemas"]["AnalyticsFunnelStep"][] | null;
+			"totals"?: components["schemas"]["AnalyticsTotals"] | null;
+			/** Core Web Vitals, for the performance report. */
+			"vitals"?: components["schemas"]["AnalyticsVital"][] | null;
+		};
+		"AnalyticsTotals": {
+			/** Bot events seen. */
+			"bot_events": number;
+			/** Bot events filtered out. */
+			"bot_events_filtered": number;
+			/** Custom events. */
+			"events": number;
+			/** Page views. */
+			"pageviews": number;
+			/** Distinct sessions. */
+			"sessions": number;
+			/** Distinct visitors. */
+			"visitors": number;
+		};
+		"AnalyticsVital": {
+			/** The average value. */
+			"average": number;
+			/** How many readings it has. */
+			"count": number;
+			/** The vital name. */
+			"name": string;
+			/** The 75th percentile. */
+			"p75": number;
+		};
 		"AnalyzeLogsRequest": {
 			/** Optional AI provider override; must be an enabled provider, and defaults to the most recently created enabled one. */
 			"ai_id"?: string | null;
@@ -156,6 +395,80 @@ export interface components {
 		"ApiIpAllowlistRequest": {
 			/** IPv4/IPv6 addresses or CIDR ranges allowed to authenticate with API tokens. An empty list disables the IP restriction. */
 			"allowed_ips": string[];
+		};
+		"ApiKeyResponse": {
+			"created_at": string;
+			"enabled"?: boolean | null;
+			"expiration_warning_sent_at"?: string | null;
+			"expires_at"?: string | null;
+			"id": string;
+			"name"?: string | null;
+			"prefix"?: string | null;
+			"rate_limit_enabled"?: boolean | null;
+			"scopes": components["schemas"]["TokenScope"][];
+			"updated_at": string;
+			"warning"?: string | null;
+		};
+		"AppServiceSettingsResponse": {
+			"blob_access_key_id": string;
+			"blob_bucket": string;
+			"blob_enabled": boolean;
+			"blob_endpoint": string;
+			"blob_prefix": string;
+			"blob_quota_bytes": number;
+			"blob_region": string;
+			"blob_secret_configured": boolean;
+			"blob_used_bytes": number;
+			"created_at": string;
+			/** The DNS record made for DKIM, when this request made one. */
+			"dkim_dns_record"?: unknown;
+			"dkim_private_key_configured": boolean;
+			"dkim_public_key_b64": string;
+			"dkim_selector": string;
+			"email_dns_provider_id"?: string | null;
+			"email_domain": string;
+			"email_enabled": boolean;
+			"email_provider": string;
+			"enabled": boolean;
+			"from_email": string;
+			"from_name": string;
+			"id": string;
+			"kv_database_id"?: string | null;
+			"kv_enabled": boolean;
+			"kv_quota_bytes": number;
+			"kv_used_bytes": number;
+			"organization_id": string;
+			"project_id": string;
+			/** The plaintext service token, only on the request that made or rotated it. */
+			"service_token"?: string | null;
+			"ses_access_key_id": string;
+			"ses_region": string;
+			"ses_secret_configured": boolean;
+			"smtp_host": string;
+			"smtp_password_configured": boolean;
+			"smtp_port": number;
+			"smtp_use_tls": boolean;
+			"smtp_username": string;
+			"tracking_enabled": boolean;
+			"updated_at": string;
+		};
+		"AppServicesDeletedResponse": {
+			"deleted": boolean;
+		};
+		"ApplicationDeleteResponse": {
+			"ok": boolean;
+			"removed_server_id"?: string | null;
+			"servers"?: components["schemas"]["ServerOutcome"][] | null;
+		};
+		"ApplicationDeployResponse": {
+			"deploymentId": string;
+			"job_id": string;
+			"job_ids": string[];
+			"status": string;
+		};
+		"ApplicationLogsResponse": {
+			"containerId"?: string | null;
+			"logs": string;
 		};
 		"ApplicationResponse": {
 			/** A prefix put on the path of every request before it reaches the app. */
@@ -281,6 +594,10 @@ export interface components {
 			/** The server's name, once it was read; `None` for the one Oxploy itself runs on and where no read was made. */
 			"server_name"?: string | null;
 		};
+		"ApplicationServersResponse": {
+			"ok": boolean;
+			"servers": components["schemas"]["ServerOutcome"][];
+		};
 		"ApplicationUpdateCheck": {
 			/** `redeployed`, `notified` or `none`. */
 			"action": string;
@@ -350,6 +667,20 @@ export interface components {
 			"user_id"?: string | null;
 			"user_role": string;
 		};
+		"AuthorizedKey": {
+			/** The size of the key in bits. */
+			"bits": number;
+			/** Its comment; empty where it has none. */
+			"comment": string;
+			/** Its SHA256 fingerprint. */
+			"fingerprint": string;
+			/** Its type, as `ED25519`. */
+			"key_type": string;
+			/** The line of `authorized_keys` the key is on. */
+			"line": number;
+			/** Whether it is the key Oxploy reaches this server with. */
+			"used_by_oxploy": boolean;
+		};
 		"AutoUpdateRequest": {
 			/** Whether the database is dumped before an update. */
 			"backup_before_update"?: boolean | null;
@@ -367,6 +698,14 @@ export interface components {
 			"timezone": string;
 			/** The window, `HH:MM-HH:MM`, in the instance timezone. */
 			"window": string;
+		};
+		"AutomaticSecurityUpdates": {
+			/** Whether Oxploy turned it on. */
+			"enabled": boolean;
+			/** Whether it can be configured on this server. */
+			"supported": boolean;
+			/** The time of day it runs, as `HH:MM`; `None` where the timer of the distribution keeps its own. */
+			"time"?: string | null;
 		};
 		"AutomationScheduleResponse": {
 			"created_at": string;
@@ -462,6 +801,50 @@ export interface components {
 			"kind": string;
 			"pattern": string;
 		};
+		"BitbucketBranchItem": {
+			/** Tip commit SHA. */
+			"commit_sha": string;
+			/** Branch name. */
+			"name": string;
+		};
+		"BitbucketBranchesResponse": {
+			/** The branches of the repository. */
+			"branches": components["schemas"]["BitbucketBranchItem"][];
+			/** Why Bitbucket answered no branches, where it failed. */
+			"error"?: string | null;
+			/** The Bitbucket provider the branches were read through. */
+			"provider_id"?: string | null;
+			/** The repository, in `workspace/repo-slug` form. */
+			"repo"?: string | null;
+			/** How many branches the repository has. */
+			"total": number;
+		};
+		"BitbucketCloneLink": {
+			/** The URL. */
+			"href": string;
+			/** Link name, such as `https` or `ssh`. */
+			"name": string;
+		};
+		"BitbucketRepositoriesResponse": {
+			/** Why nothing could be listed, when a message is needed. */
+			"message"?: string | null;
+			/** The repositories that were listed. */
+			"repositories": components["schemas"]["BitbucketRepositoryItem"][];
+			/** How many repositories there are. */
+			"total": number;
+		};
+		"BitbucketRepositoryItem": {
+			/** Clone links the repository offers. */
+			"clone_links": components["schemas"]["BitbucketCloneLink"][];
+			/** Repository description. */
+			"description"?: string | null;
+			/** Workspace and repository slug. */
+			"full_name": string;
+			/** Main branch name. */
+			"main_branch": string;
+			/** Whether the repository is private. */
+			"private": boolean;
+		};
 		"BitbucketTokenExchangeRequest": {
 			/** The authorization code received from Bitbucket OAuth callback. */
 			"code": string;
@@ -478,9 +861,160 @@ export interface components {
 			/** Status of the operation. */
 			"status": string;
 		};
+		"BuildDeleteResponse": {
+			"ok": boolean;
+		};
+		"BuildDeployResponse": {
+			"job_id": string;
+			"status": string;
+		};
+		"BuildMonthlyStats": {
+			/** Those of them that failed. */
+			"build_errors": number;
+			/** How long the runs took together. */
+			"build_ms": number;
+			/** The runs that started in the month. */
+			"builds": number;
+			/** When the last of them started. */
+			"last_run_at"?: string | null;
+			/** How long that one took. */
+			"last_run_ms"?: number | null;
+			/** The month, as `2026-12`. */
+			"month": string;
+		};
+		"BuildResponse": {
+			/** The server a run builds on; `None` is the one Oxploy runs on. */
+			"buildServerId"?: string | null;
+			/** The builder a run builds on (BLD-022): a server, or a cloud instance that exists for one run. Not set together with `build_server_id`. */
+			"builderId"?: string | null;
+			/** The source and the builder. */
+			"config": components["schemas"]["BuildSpec"];
+			"createdAt": string;
+			"description"?: string | null;
+			"environmentId": string;
+			"id": string;
+			/** The image name, when the build's name is not used as one. */
+			"imageName"?: string | null;
+			/** The commit that version built. */
+			"latestCommit"?: string | null;
+			/** The image of that version: the repository and its full version tag. */
+			"latestImage"?: string | null;
+			/** The version of the last run that ended well, as `1.2.3`. */
+			"latestVersion"?: string | null;
+			"name": string;
+			/** The platforms of a multi-platform build; empty for the daemon's own. */
+			"platforms": string[];
+			/** The registry the image is pushed to; `None` leaves it on the server that built it. */
+			"registryId"?: string | null;
+			/** How the image of a version is tagged. */
+			"tagRules": components["schemas"]["TagRules"];
+			"updatedAt": string;
+		};
+		"BuildRunLogsResponse": {
+			"logPath": string;
+			"logs": string;
+		};
+		"BuildSourceType": "dockerfile" | "git";
+		"BuildSpec": {
+			/** The branch of a Git source; the repository's default when unset. */
+			"branch"?: string | null;
+			/** Build arguments, as the application's column keeps them: a JSON list of `[name, value]` pairs. */
+			"buildArgs"?: string | null;
+			/** The build command override for Nixpacks and Railpack. */
+			"buildCommand"?: string | null;
+			/** A directory inside the repository to build from. */
+			"buildPath"?: string | null;
+			/** Build secrets, in the same form as the build arguments. */
+			"buildSecrets"?: string | null;
+			/** Which builder runs the build. */
+			"buildType"?: components["schemas"]["BuildType"];
+			/** Build with no cache. */
+			"cleanCache"?: boolean;
+			/** Write a `.env` file into the build context. */
+			"createEnvFile"?: boolean;
+			/** The nginx configuration of a static build. */
+			"customNginxConfiguration"?: string | null;
+			/** The stage a Dockerfile build stops at. */
+			"dockerBuildStage"?: string | null;
+			/** The Docker build context, relative to the repository. */
+			"dockerContextPath"?: string | null;
+			/** The Dockerfile of a Git source, relative to the build directory. */
+			"dockerfile"?: string | null;
+			/** The Dockerfile of a `dockerfile` source, written as it is. */
+			"dockerfileContent"?: string | null;
+			/** Environment variables, as the application's `env` column keeps them. */
+			"env"?: string | null;
+			/** The Heroku builder version of a Heroku buildpack build. */
+			"herokuVersion"?: string | null;
+			/** Pass the commit built as `SOURCE_COMMIT`. */
+			"includeSourceCommitInBuild"?: boolean;
+			/** Inject an `ARG` line per build argument after each `FROM`. */
+			"injectBuildArgsToDockerfile"?: boolean;
+			/** The install command override for Nixpacks and Railpack. */
+			"installCommand"?: string | null;
+			/** Verbose builder output. */
+			"isDebugEnabled"?: boolean;
+			/** Whether a static build is a single-page application. */
+			"isStaticSpa"?: boolean;
+			/** Replace Git LFS pointers with their files. */
+			"lfs"?: boolean;
+			/** The directory a static build serves. */
+			"publishDirectory"?: string | null;
+			/** The Railpack frontend version of a Railpack build. */
+			"railpackVersion"?: string | null;
+			/** The repository of a Git source: an `https://`, `http://` or `git@` URL. */
+			"repository"?: string | null;
+			/** Clone only the newest commit. */
+			"shallowClone"?: boolean;
+			/** Where the files come from. */
+			"sourceType"?: components["schemas"]["BuildSourceType"];
+			/** The SSH key cloned with, for a private repository. */
+			"sshKeyId"?: string | null;
+			/** The start command override for Nixpacks and Railpack. */
+			"startCommand"?: string | null;
+			/** The server image of a static build. */
+			"staticImage"?: string | null;
+			/** Clone with submodules. */
+			"submodules"?: boolean;
+		};
+		"BuildType": "dockerfile" | "heroku_buildpacks" | "paketo_buildpacks" | "nixpacks" | "static" | "railpack";
 		"BuildTypesResponse": {
 			"supported": string[];
 			"unsupported": string[];
+		};
+		"BuildVersion": {
+			/** The commit built, when the source is a Git repository. */
+			"commit"?: string | null;
+			/** How long the run took. */
+			"duration_ms": number;
+			/** When the run ended. */
+			"finished_at"?: string | null;
+			/** The image of the version: the repository and its full version tag. */
+			"image": string;
+			/** The job that built it. */
+			"job_id": string;
+			/** Every reference the version was tagged and pushed under. */
+			"tags": string[];
+			/** The version, as `1.2.3`. */
+			"version": string;
+		};
+		"BuilderDeleteResponse": {
+			"ok": boolean;
+		};
+		"BuilderResponse": {
+			/** The EC2 settings of an AWS builder. */
+			"aws"?: Record<string, unknown> | null;
+			/** What it is: a server, or AWS. */
+			"builderType": string;
+			"createdAt": string;
+			"description"?: string | null;
+			/** Whether the keys of an AWS builder are stored. They are never sent back. */
+			"hasCredentials": boolean;
+			"id": string;
+			"name": string;
+			/** The server of a server builder. */
+			"serverId"?: string | null;
+			"updatedAt": string;
 		};
 		"BulkAssignTagRequest": {
 			"project_ids": string[];
@@ -513,6 +1047,14 @@ export interface components {
 			/** The value. */
 			"value": string;
 		};
+		"BulkVariablesResponse": {
+			/** The applications the change reaches. */
+			"affected": components["schemas"]["AffectedApplication"][];
+			/** Whether the write was a preview. */
+			"preview": boolean;
+			/** The variables as they stand after the write. */
+			"variables": components["schemas"]["VariableResponse"][];
+		};
 		"CaResponse": {
 			/** The certificate, in PEM: what a client trusts to check the certificates the CA issued. */
 			"certificate": string;
@@ -531,6 +1073,71 @@ export interface components {
 			/** When it stops being valid, as RFC 3339. */
 			"valid_until": string;
 		};
+		"CanGenerateTraefikMeResponse": {
+			"canGenerate": boolean;
+		};
+		"CancelDeploymentResponse": {
+			"cancelled": number;
+			"ok": boolean;
+			"stopping": number;
+		};
+		"Capability": "logs" | "inspect" | "terminal" | "attach" | "processes";
+		"CapabilityMatrixResponse": {
+			/** For each kind of resource, the capabilities that are valid on it. */
+			"resources": components["schemas"]["CapabilityMatrixRow"][];
+		};
+		"CapabilityMatrixRow": {
+			/** The capabilities valid on it. */
+			"capabilities": components["schemas"]["Capability"][];
+			/** The kind of resource. */
+			"resource": components["schemas"]["CapabilityResource"];
+		};
+		"CapabilityResource": "server" | "application" | "compose" | "database" | "redis" | "deployment";
+		"CatalogEntry": {
+			/** Category, where the template declares one. */
+			"category"?: string | null;
+			/** Short description. */
+			"description": string;
+			/** Which of the two template formats this entry is. */
+			"format": components["schemas"]["TemplateFormat"];
+			/** Id, unique inside its format: a slug. */
+			"id": string;
+			/** Outbound links. */
+			"links": components["schemas"]["CatalogLinks"];
+			/** Logo file name: inside the catalog for a bundled template, inside the blueprint directory for a registry one. */
+			"logo": string;
+			/** Human-readable name. */
+			"name": string;
+			/** Tags used for search and filtering. */
+			"tags": string[];
+			/** Template version, where the format has one. */
+			"version"?: string | null;
+		};
+		"CatalogLinks": {
+			/** Documentation. */
+			"docs"?: string | null;
+			/** Source repository. */
+			"github"?: string | null;
+			/** Website. */
+			"website"?: string | null;
+		};
+		"CatalogListing": {
+			/** How the remote part of the catalog was got. */
+			"remote": components["schemas"]["RemoteSource"];
+			/** The templates the listing holds. */
+			"templates": components["schemas"]["CatalogEntry"][];
+		};
+		"CdnProvider": "cloudflare" | "cloudfront" | "fastly" | "bunnycdn" | "arvancloud" | "generic" | "unknown";
+		"CertificateExpiryReport": {
+			/** New [`NotificationEvent::CertificateExpiring`] alerts dispatched. */
+			"alerted": number;
+			/** Total certificates inspected across ACME stores, custom uploads, internal CAs, and Caddy stores. */
+			"checked": number;
+			/** Certificates expiring within [`EXPIRY_ALERT_DAYS`] days (or already expired). */
+			"expiring": number;
+			/** Servers skipped because they could not be reached or their ACME file could not be parsed. */
+			"skipped_servers": number;
+		};
 		"CertificateResponse": {
 			"auto_renew"?: boolean | null;
 			"certificate_path": string;
@@ -545,6 +1152,7 @@ export interface components {
 			/** User email (identifies which user to verify). */
 			"email": string;
 		};
+		"ChangeResponse": components["schemas"]["TelemetryProviderResponse"] & ({ "reapplied": boolean; "warning"?: string | null });
 		"ChangeStatusRequest": {
 			/** `idle`, `running`, `done` or `error`. */
 			"application_status": string;
@@ -567,6 +1175,11 @@ export interface components {
 			"citations": components["schemas"]["Citation"][];
 			"pending_action"?: components["schemas"]["PendingActionResponse"] | null;
 		};
+		"CheckStatus": {
+			"detail": string;
+			"name": string;
+			"passed": boolean;
+		};
 		"CiTokenResponse": {
 			"applicationId": string;
 			"createdAt": string;
@@ -584,7 +1197,16 @@ export interface components {
 			"kind": string;
 			"summary": string;
 		};
+		"CleanDeploymentQueueResponse": {
+			"cancelled": number;
+			"message": string;
+			"status": string;
+		};
 		"CleanPatchReposResponse": {
+			"cleaned": number;
+			"ok": boolean;
+		};
+		"CleanQueuesResponse": {
 			"cleaned": number;
 			"ok": boolean;
 		};
@@ -620,9 +1242,30 @@ export interface components {
 			/** Recorded Docker cleanup runs, newest first. */
 			"executions": components["schemas"]["CleanupExecutionResponse"][];
 		};
+		"ClearDeploymentsResponse": {
+			"cancelled": number;
+			"deleted": number;
+			"ok": boolean;
+		};
 		"CliPollRequest": {
 			/** The device code the start answered. */
 			"device_code": string;
+		};
+		"CliRequestResponse": {
+			/** Where the request came from. */
+			"client_ip"?: string | null;
+			/** When the request was made. */
+			"created_at": string;
+			/** What asks to sign in. */
+			"device_name": string;
+			/** When it runs out. */
+			"expires_at": string;
+			/** How many days the approved key lasts. */
+			"expires_in_days"?: number | null;
+			/** What the approved key may do. */
+			"scopes": components["schemas"]["TokenScope"][];
+			/** The code as it is shown. */
+			"user_code": string;
 		};
 		"CliStartResponse": {
 			/** The secret the CLI polls with. */
@@ -640,6 +1283,20 @@ export interface components {
 			/** The code the person typed or followed. */
 			"user_code": string;
 		};
+		"CloneResourceRequest": {
+			/** Explicit unique `app_name` for the clone (otherwise derived automatically). */
+			"app_name"?: string | null;
+			/** When `true`, also stream volume data from source to target in a background job. */
+			"copy_volume_data"?: boolean;
+			/** Display name for the cloned resource (defaults to `"{source} (copy)"`). */
+			"name"?: string | null;
+			/** Target environment ID (defaults to the source resource's environment). */
+			"target_environment_id"?: string | null;
+			/** Optional managed Docker network ID on the target server. */
+			"target_network_id"?: string | null;
+			/** Target server ID (`None` keeps source server; `"local"` / `""` selects the local host). */
+			"target_server_id"?: string | null;
+		};
 		"CloneResourceResponse": {
 			"app_name": string;
 			"copy_volume_data": boolean;
@@ -654,6 +1311,12 @@ export interface components {
 			"source_id": string;
 			"status": string;
 			"transfer_id"?: string | null;
+		};
+		"CloudInitScriptDeleteResponse": {
+			"ok": boolean;
+		};
+		"CloudProvisionRetryResponse": {
+			"job_id": string;
 		};
 		"CloudSummary": {
 			/** The image it was asked from. */
@@ -673,6 +1336,14 @@ export interface components {
 			/** When the provider was last asked, in seconds since the epoch. */
 			"status_checked_at"?: number | null;
 		};
+		"CloudTokenDeleteResponse": {
+			"ok": boolean;
+		};
+		"CloudTokenValidationResponse": {
+			"id": string;
+			"provider": string;
+			"valid": boolean;
+		};
 		"ClusterStatusResponse": {
 			/** Number of managers in the Swarm. */
 			"managers": number;
@@ -684,6 +1355,22 @@ export interface components {
 			"swarm_active": boolean;
 			/** Number of workers in the Swarm. */
 			"workers": number;
+		};
+		"CollectorContainer": {
+			/** Exit code of the last run that ended. */
+			"exit_code"?: number | null;
+			/** Image the container was created from. */
+			"image"?: string | null;
+			/** Name of the container. */
+			"name": string;
+			/** How often Docker restarted the container. */
+			"restart_count": number;
+			/** Whether the container runs. */
+			"running": boolean;
+			/** When the container last started, as Docker writes it. */
+			"started_at"?: string | null;
+			/** State Docker reports: `running`, `restarting`, `exited`, ... */
+			"status"?: string | null;
 		};
 		"ColumnResponse": {
 			"data_type": string;
@@ -698,6 +1385,22 @@ export interface components {
 			"message"?: string | null;
 			/** The file in the repository, relative to its root. The compose file itself when left out. */
 			"path"?: string | null;
+		};
+		"ComposeCommitResponse": {
+			"branch": string;
+			"commit": string;
+			"message": string;
+			"path": string;
+		};
+		"ComposeDeployResponse": {
+			"deploymentId": string;
+			"job_id": string;
+			"status": string;
+		};
+		"ComposeLogsResponse": {
+			"containerId"?: string | null;
+			"logs": string;
+			"service"?: string | null;
 		};
 		"ComposePolicyResponse": {
 			"project_id": string;
@@ -739,6 +1442,25 @@ export interface components {
 			"s3_key"?: string | null;
 			/** Target volume name to restore into. */
 			"volume_name": string;
+		};
+		"ComposeServiceActionResponse": {
+			"action": string;
+			"ok": boolean;
+			"service": string;
+		};
+		"ComposeSourceTypeResponse": {
+			"sourceType": string;
+		};
+		"ComposeStartResponse": {
+			"deploymentId"?: string | null;
+			"job_id"?: string | null;
+			"ok"?: boolean | null;
+			"started"?: boolean | null;
+			"status"?: string | null;
+		};
+		"ComposeStopResponse": {
+			"ok": boolean;
+			"stopped": boolean;
 		};
 		"ConfigRotationResponse": {
 			/** The name the config keeps. */
@@ -805,6 +1527,24 @@ export interface components {
 			/** A fixed IPv6 address on the network. */
 			"ipv6_address"?: string | null;
 		};
+		"Connector": {
+			/** Exit code of the last run that ended. */
+			"exit_code"?: number | null;
+			/** What its health check says: `starting`, `healthy` or `unhealthy`; `None` before the first result. */
+			"health"?: string | null;
+			/** Image the container was created from. */
+			"image"?: string | null;
+			/** Name of the container. */
+			"name": string;
+			/** How often Docker restarted the container. */
+			"restart_count": number;
+			/** Whether the container runs. */
+			"running": boolean;
+			/** When the container last started, as Docker writes it. */
+			"started_at"?: string | null;
+			/** State Docker reports: `running`, `restarting`, `exited`, ... */
+			"status"?: string | null;
+		};
 		"ContainerEndpoint": {
 			/** ID of the container. */
 			"container_id": string;
@@ -819,6 +1559,41 @@ export interface components {
 			/** Name of the container, where Docker says it. */
 			"name"?: string | null;
 		};
+		"ContainerHistoryOfResponse": {
+			/** The container and its readings, oldest first. */
+			"history": components["schemas"]["monitoring.SeriesHistory"];
+			/** How long a reading is answered, in seconds. */
+			"retention_secs": number;
+			/** The server. */
+			"server_id": string;
+		};
+		"ContainerHistoryResponse": {
+			/** The containers read within that time, by name. */
+			"containers": components["schemas"]["monitoring.SeriesSummary"][];
+			/** Why there are none, where there are none. */
+			"message"?: string | null;
+			/** How long a reading is answered, in seconds. */
+			"retention_secs": number;
+			/** The server. */
+			"server_id": string;
+		};
+		"ConvertedComposeResponse": {
+			"composeFile": string;
+		};
+		"CopiedVolumeRecord": {
+			/** Tar stream bytes transferred. */
+			"bytes_transferred": number;
+			/** `"volume"` for a Docker named volume, or `"bind"` for a host directory. */
+			"kind": string;
+			/** Volume name or host path on the source server. */
+			"source": string;
+			/** Deterministic SHA-256 tree checksum computed on the source. */
+			"source_checksum"?: string | null;
+			/** Volume name or host path on the target server. */
+			"target": string;
+			/** Deterministic SHA-256 tree checksum computed on the target. */
+			"target_checksum"?: string | null;
+		};
 		"CopyRequest": {
 			"id": string;
 			"name"?: string | null;
@@ -829,6 +1604,10 @@ export interface components {
 			"id": string;
 			"name": string;
 			"type": string;
+		};
+		"CreateAcmeSnapshotResponse": {
+			"server_id"?: string | null;
+			"snapshot": components["schemas"]["AcmeSnapshot"];
 		};
 		"CreateActionRequest": {
 			"cpu_limit"?: string | null;
@@ -850,6 +1629,113 @@ export interface components {
 			"name": string;
 			"organization_id": string;
 		};
+		"CreateApiKeyRequest": {
+			"expires_in_days"?: number | null;
+			"name"?: string | null;
+			"rate_limit_max"?: number | null;
+			"rate_limit_time_window"?: number | null;
+			/** Token capability scopes (`read`, `read:sensitive`, `write`, `deploy`, `root`). Defaults to `["read"]` when omitted (IAM-012). */
+			"scopes"?: components["schemas"]["TokenScope"][] | null;
+		};
+		"CreateApiKeyResponse": {
+			"created_at": string;
+			"expires_at"?: string | null;
+			"id": string;
+			"key": string;
+			"name"?: string | null;
+			"prefix": string;
+			"scopes": components["schemas"]["TokenScope"][];
+		};
+		"CreateApplicationRequest": {
+			"add_path_prefix"?: string | null;
+			"args"?: unknown;
+			"branch"?: string | null;
+			"build_command"?: string | null;
+			/** The build this application follows (BLD-021), when it follows one. */
+			"build_id"?: string | null;
+			"build_registry_id"?: string | null;
+			"build_secrets"?: string | null;
+			"build_server_id"?: string | null;
+			"build_type"?: string | null;
+			"command"?: string | null;
+			"container_runtime"?: string | null;
+			"custom_container_name"?: string | null;
+			"custom_docker_run_options"?: string | null;
+			"custom_git_branch"?: string | null;
+			"custom_git_url"?: string | null;
+			"custom_labels"?: unknown;
+			"custom_network_aliases"?: unknown;
+			"custom_nginx_configuration"?: string | null;
+			"description"?: string | null;
+			"docker_image"?: string | null;
+			/** Coolify build options (P05.S03: SRC-005, BLD-011, BLD-013..BLD-017). */
+			"dockerfile_content"?: string | null;
+			/** Environment to create in. The project's default when not set. */
+			"environment_id"?: string | null;
+			/** Routing options (P09.S03). `www_redirect` is `none`, `www` or `non_www`; an unknown value is rejected with 422. */
+			"force_https"?: boolean | null;
+			"git_commit_sha"?: string | null;
+			/** Git clone options (P05.S05: SRC-008, SRC-009, SRC-010). */
+			"git_lfs_enabled"?: boolean | null;
+			"git_shallow_clone_enabled"?: boolean | null;
+			"gpu_count"?: string | null;
+			"gpu_device_ids"?: unknown;
+			"gpu_driver"?: string | null;
+			"gpu_enabled"?: boolean | null;
+			"gpu_options"?: string | null;
+			"gzip"?: boolean | null;
+			"health_check_command"?: string | null;
+			"health_check_enabled"?: boolean | null;
+			"health_check_host"?: string | null;
+			"health_check_interval"?: number | null;
+			"health_check_method"?: string | null;
+			"health_check_path"?: string | null;
+			"health_check_port"?: number | null;
+			"health_check_response_text"?: string | null;
+			"health_check_retries"?: number | null;
+			"health_check_return_code"?: number | null;
+			"health_check_scheme"?: string | null;
+			"health_check_start_period"?: number | null;
+			"health_check_timeout"?: number | null;
+			"health_check_type"?: string | null;
+			/** `off`, `notify` or `redeploy` (APP-020): what to do when the image tag points at a new digest. Unknown values are rejected with 422. */
+			"image_update_mode"?: string | null;
+			"include_source_commit_in_build"?: boolean | null;
+			"inject_build_args_to_dockerfile"?: boolean | null;
+			"install_command"?: string | null;
+			"is_consistent_container_name_enabled"?: boolean | null;
+			"is_debug_enabled"?: boolean | null;
+			"is_pr_deployments_public_enabled"?: boolean | null;
+			/** Preview deployments (P05.S06): whether pull requests get a preview, how many the application keeps, whether a pull request from a fork is built only for a collaborator of the repository, whether one from anyone's fork is built, and the template a preview's address is made from. */
+			"is_preview_deployments_active"?: boolean | null;
+			"limits_cpu_shares"?: number | null;
+			"limits_cpuset"?: string | null;
+			"limits_memory_swap"?: string | null;
+			"limits_memory_swappiness"?: number | null;
+			"name": string;
+			"network_id"?: string | null;
+			"owner"?: string | null;
+			"post_deploy_command"?: string | null;
+			"post_deploy_container"?: string | null;
+			/** Pre-deploy and post-deploy command hooks (APP-010): each a shell command and the container it runs in. */
+			"pre_deploy_command"?: string | null;
+			"pre_deploy_container"?: string | null;
+			"preview_limit"?: number | null;
+			"preview_require_collaborator_permissions"?: boolean | null;
+			"preview_url_template"?: string | null;
+			"project_id": string;
+			"registry_id"?: string | null;
+			"registry_url"?: string | null;
+			"repo_url"?: string | null;
+			"repository"?: string | null;
+			"rollback_active"?: boolean | null;
+			"rollback_registry_id"?: string | null;
+			"server_id"?: string | null;
+			"source_type"?: string | null;
+			"start_command"?: string | null;
+			"static_image"?: string | null;
+			"www_redirect"?: string | null;
+		};
 		"CreateAutomationScheduleRequest": {
 			"enabled"?: boolean | null;
 			"expression": string;
@@ -857,6 +1743,64 @@ export interface components {
 			"target_id": string;
 			"target_type": string;
 			"timezone"?: string | null;
+		};
+		"CreateBackupRequest": {
+			"access_key"?: string | null;
+			"bucket"?: string | null;
+			/** CPU percentage the dump compression may use, 1 to 100 (BAK-017). */
+			"compression_cpu_percentage"?: number | null;
+			"database"?: string | null;
+			/** Existing destination to back up to. When absent, inline S3 credentials below are used to create one (databases-backups task 2). */
+			"destination_id"?: string | null;
+			"endpoint"?: string | null;
+			/** Opaque driver metadata persisted on the backup row (task 11: compose-DB dump credentials travel here, encrypted client-side). */
+			"metadata"?: unknown;
+			"region"?: string | null;
+			/** Optional second S3 destination that receives a copy after the primary upload (P08.S04, BAK-013). */
+			"replica_destination_id"?: string | null;
+			/** Retention count; accepted under both the upstream `retention` name and the storage name `keep_latest_count` (databases-backups task 5). */
+			"retention"?: number | null;
+			"schedule"?: string | null;
+			"secret_key"?: string | null;
+			/** Upstream sends an empty string for compose/web-server backups; treat blank as "no linked engine entity". */
+			"service_id": string;
+			/** Target service inside the compose project (databases-backups task 11: compose dump mode targets `{app}_{service}_*` volumes only). */
+			"service_name"?: string | null;
+			"service_type": string;
+			/** For a PostgreSQL backup: keep a continuous archive of WAL in the destination, so the database can be restored to a moment (P08.S05). */
+			"wal_archiving"?: boolean | null;
+		};
+		"CreateBuildRequest": {
+			"buildServerId"?: string | null;
+			/** The builder a run builds on, instead of `build_server_id`. */
+			"builderId"?: string | null;
+			/** The source and the builder. */
+			"config"?: components["schemas"]["BuildSpec"];
+			"description"?: string | null;
+			/** The environment the build belongs to. */
+			"environmentId": string;
+			"imageName"?: string | null;
+			/** The build's name, and its image name when `imageName` is not set. */
+			"name": string;
+			/** The platforms of a multi-platform build. */
+			"platforms"?: string[];
+			"registryId"?: string | null;
+			/** How the image of a version is tagged. */
+			"tagRules"?: components["schemas"]["TagRules"];
+		};
+		"CreateBuilderRequest": {
+			/** The keys of an AWS builder. */
+			"accessKeyId"?: string | null;
+			/** The EC2 settings of an AWS builder. */
+			"aws"?: Record<string, unknown> | null;
+			/** What the builder is: `server` or `aws`. */
+			"builderType": string;
+			"description"?: string | null;
+			"name": string;
+			/** The keys of an AWS builder. */
+			"secretAccessKey"?: string | null;
+			/** The server a server builder builds on. */
+			"serverId"?: string | null;
 		};
 		"CreateCiTokenRequest": {
 			/** How many days the token lasts; it lasts until revoked when left out. */
@@ -894,6 +1838,10 @@ export interface components {
 			"ssh_key_id": string;
 			/** The token through which the provider is asked. */
 			"token_id": string;
+		};
+		"CreateCloudServerResponse": {
+			"job_id": string;
+			"server": components["schemas"]["ServerResponse"];
 		};
 		"CreateClusterRequest": {
 			/** Whether automatic failover may act. Only with mode automatic. */
@@ -950,6 +1898,12 @@ export interface components {
 			/** The labels to give it. */
 			"labels"?: { [key: string]: string };
 			/** The name of the config, unique in the Swarm. */
+			"name": string;
+		};
+		"CreateDashboardRequest": {
+			/** Panel definitions as JSON (metrics, traces, logs queries). */
+			"definition": unknown;
+			/** Dashboard name. */
 			"name": string;
 		};
 		"CreateDestinationRequest": {
@@ -1059,6 +2013,20 @@ export interface components {
 			"name": string;
 			"url": string;
 		};
+		"CreateMonitorRequest": {
+			/** Status that counts as up; `0` means any below 400. */
+			"expected_status"?: number;
+			/** Seconds between checks (minimum 10). */
+			"interval_secs"?: number;
+			/** `GET` or `HEAD`. */
+			"method"?: string | null;
+			/** Monitor name. */
+			"name": string;
+			/** Seconds a check may take. */
+			"timeout_secs"?: number;
+			/** URL to check. */
+			"url": string;
+		};
 		"CreateMountRequest": {
 			"application_id"?: string | null;
 			"compose_id"?: string | null;
@@ -1086,6 +2054,65 @@ export interface components {
 			"name": string;
 			"organization_id"?: string;
 			"server_id"?: string | null;
+		};
+		"CreateNotificationRequest": {
+			"access_token"?: string | null;
+			/** An API token runs out in less than 7 days (NTF-017). */
+			"api_token_expiring"?: boolean;
+			"app_build_error"?: boolean;
+			"app_deploy"?: boolean;
+			"app_token"?: string | null;
+			/** The health monitor restarted an application, or stopped restarting it at the limit (OBS-023). */
+			"app_unhealthy"?: boolean;
+			/** A backup failed, or a schedule made none in time (NTF-011). */
+			"backup_failed"?: boolean;
+			/** A certificate of the proxy runs out in less than 14 days (NTF-016). */
+			"certificate_expiring"?: boolean;
+			"chat_id"?: string | null;
+			/** Making a server at a cloud provider failed, and the server stays there until it is deleted (CLD-007). Off until a channel turns it on. */
+			"cloud_provision_failed"?: boolean;
+			"container_status_changed"?: boolean;
+			"database_backup"?: boolean;
+			"docker_cleanup"?: boolean;
+			"from_address"?: string | null;
+			/** The disk of a server is fuller than its threshold (NTF-013). */
+			"high_disk_usage"?: boolean;
+			/** A newer image exists for an application that checks for one (NTF-027). */
+			"image_update_available"?: boolean;
+			"name": string;
+			"notification_type": string;
+			/** An application-observability alarm fired or resolved (APM-015). */
+			"observability_alarm"?: boolean;
+			/** The proxy of a server stopped answering and the watchdog restarted it (PRX-019). */
+			"proxy_down"?: boolean;
+			/** The proxy of a server runs an older version than the recommended one (PRX-011). */
+			"proxy_outdated"?: boolean;
+			"restart_limit_reached"?: boolean;
+			/** A scheduled task finished, well or badly (NTF-018). */
+			"scheduled_task"?: boolean;
+			"server_backup"?: boolean;
+			"server_restart"?: boolean;
+			"server_threshold"?: boolean;
+			/** A server stopped answering its check, and answers again (NTF-012). */
+			"server_unreachable"?: boolean;
+			/** A server has package updates waiting (SRV-010). Off until a channel turns it on. */
+			"server_updates_pending"?: boolean;
+			"server_url"?: string | null;
+			"service_id"?: string | null;
+			"service_type"?: string | null;
+			"smtp_host"?: string | null;
+			"smtp_password"?: string | null;
+			"smtp_port"?: number | null;
+			"smtp_user"?: string | null;
+			/** Docker Swarm has unhealthy nodes or degraded services (NTF-028). */
+			"swarm_unhealthy"?: boolean;
+			"to_addresses"?: string[] | null;
+			/** A server agent or component version differs from the panel (NTF-028). */
+			"version_mismatch"?: boolean;
+			"volume_backup"?: boolean;
+			"webhook_url"?: string | null;
+			/** Scheduled weekly summary digest (NTF-030). */
+			"weekly_digest"?: boolean;
 		};
 		"CreateNotificationRouteRequest": {
 			"channel_ids": string[];
@@ -1282,6 +2309,18 @@ export interface components {
 			"private_key": string;
 			"public_key"?: string | null;
 		};
+		"CreateSsoProviderRequest": {
+			/** Email domain this provider authenticates (e.g. `example.com`). */
+			"domain": string;
+			/** OIDC issuer URL or SAML IdP Entity ID URI. */
+			"issuer": string;
+			"oidc"?: components["schemas"]["SsoOidcConfig"] | null;
+			/** Organization users are auto-joined into on SSO sign-up. */
+			"organization_id"?: string | null;
+			/** Unique slug ([a-z0-9-]) used in the login/callback URLs. */
+			"provider_id": string;
+			"saml"?: components["schemas"]["SsoSamlConfig"] | null;
+		};
 		"CreateSyncRequest": {
 			"auto_apply"?: boolean | null;
 			"branch"?: string | null;
@@ -1307,6 +2346,21 @@ export interface components {
 			"name": string;
 			/** The application, compose or database record the run deploys, or the backup a `backup` or `restore` template names. */
 			"target_id": string;
+		};
+		"CreateTerminalRequest": {
+			/** Columns of the terminal, 80 by default. */
+			"cols"?: number | null;
+			/** The command `exec` starts in the container. The default is `bash` where the container has it, else `sh`. */
+			"command"?: string | null;
+			/** The container the terminal opens in, by id or by name, for a container terminal. Names the target with `server_id` where given. */
+			"container_id"?: string | null;
+			"mode"?: components["schemas"]["TerminalMode"] | null;
+			/** The name of the session, unique on its target: at most 64 letters, digits, dots, underscores or hyphens. */
+			"name": string;
+			/** Rows of the terminal, 24 by default. */
+			"rows"?: number | null;
+			/** The server a shell opens on, for a shell on a server. The local host is not one: it has no shell to open. */
+			"server_id"?: string | null;
 		};
 		"CreateTokenRequest": {
 			"name": string;
@@ -1411,6 +2465,91 @@ export interface components {
 			/** Granted permissions in `"resource_type:action"` format. */
 			"permissions": string[];
 		};
+		"DashboardListResponse": {
+			/** The saved dashboards. */
+			"dashboards": components["schemas"]["DashboardResponse"][];
+		};
+		"DashboardResponse": {
+			/** When it was made. */
+			"created_at": string;
+			/** The panel definitions. */
+			"definition": unknown;
+			/** The dashboard id. */
+			"id": string;
+			/** The dashboard name. */
+			"name": string;
+			/** When it was last changed. */
+			"updated_at": string;
+		};
+		"DatabaseConnectionCa": {
+			/** The certificate itself, in PEM. */
+			"certificate": string;
+			/** The file name a client keeps it under. */
+			"file": string;
+			/** Where the CA is downloaded from. */
+			"url": string;
+		};
+		"DatabaseConnectionCertificate": {
+			/** The name the certificate answers to. */
+			"common_name": string;
+			/** When it was issued, as RFC 3339. */
+			"issued_at": string;
+			/** The names it answers to, its common name first. */
+			"subject_alternative_names": string[];
+			/** When it stops being valid, as RFC 3339. */
+			"valid_until": string;
+		};
+		"DatabaseConnectionResponse": {
+			"ca"?: components["schemas"]["DatabaseConnectionCa"] | null;
+			"certificate"?: components["schemas"]["DatabaseConnectionCertificate"] | null;
+			/** Whether the server speaks TLS. */
+			"enable_ssl": boolean;
+			/** The engine, as its slug names it. */
+			"engine": string;
+			/** The URL that reaches the address of its server through the published port. */
+			"external_url"?: string | null;
+			/** The URL that reaches the container by its name on the shared network. */
+			"internal_url"?: string | null;
+			/** Whether the password in the URLs is masked. */
+			"masked": boolean;
+			/** What a client is told to ask of the connection. */
+			"ssl_mode": string;
+		};
+		"DatabaseCreateRequest": {
+			"app_name": string;
+			/** The engine's own configuration file, which the deploy mounts into the container. Blank leaves the engine's own. */
+			"config"?: string | null;
+			"database_name"?: string | null;
+			"database_password": string;
+			"database_root_password"?: string | null;
+			"database_user"?: string | null;
+			"description"?: string | null;
+			"docker_image"?: string | null;
+			/** Whether the server speaks TLS, with a certificate the internal CA of its server issues (P07.S03). Off where absent. */
+			"enable_ssl"?: boolean | null;
+			"environment_id": string;
+			"external_admin_port"?: number | null;
+			"external_grpc_port"?: number | null;
+			/** `[{ "filename": ..., "content": ... }]`, which the image runs on the first start alone. */
+			"init_scripts"?: components["schemas"]["InitScript"][] | null;
+			"name": string;
+			"network_id"?: string | null;
+			"server_id"?: string | null;
+			/** The node `sqld` runs as: `primary` (the start) or `replica`. */
+			"sqld_node"?: string | null;
+			/** The gRPC address of the primary a replica follows. */
+			"sqld_primary_url"?: string | null;
+			/** What a client is told to ask of the connection: `require`, `verify-ca` or `verify-full` (P07.S03). `verify-full` where absent. */
+			"ssl_mode"?: string | null;
+		};
+		"DatabaseImportRequest": {
+			/** The S3 destination whose bucket holds the dump. */
+			"destination_id": string;
+			/** Says the import may replace what the database holds. Without it a database that holds anything is left as it is, and the job ends. */
+			"overwrite"?: boolean;
+			/** The key of the object in that bucket. */
+			"s3_key": string;
+		};
 		"DatabaseResponse": {
 			"app_name": string;
 			"application_status": string;
@@ -1430,7 +2569,7 @@ export interface components {
 			"environment_id": string;
 			"id": string;
 			/** The init scripts the image runs on the first start, where it runs any. */
-			"init_scripts"?: unknown;
+			"init_scripts"?: components["schemas"]["InitScript"][] | null;
 			"memory_limit"?: string | null;
 			"memory_reservation"?: string | null;
 			"name": string;
@@ -1439,11 +2578,74 @@ export interface components {
 			/** What a client is told to ask of the connection: `require`, `verify-ca` or `verify-full`. */
 			"ssl_mode": string;
 		};
+		"DatabaseUpdateRequest": {
+			/** Extra container arguments, where the engine keeps them. */
+			"args"?: unknown;
+			/** Container entrypoint override. */
+			"command"?: string | null;
+			/** The engine's own configuration file; blank puts the engine's own back. */
+			"config"?: string | null;
+			/** Hard CPU limit (e.g. "0.50"). */
+			"cpu_limit"?: string | null;
+			/** Soft CPU reservation (e.g. "0.25"). */
+			"cpu_reservation"?: string | null;
+			/** The database of its own, for the engines that have one. */
+			"database_name"?: string | null;
+			/** The application user, for the engines that have one. */
+			"database_user"?: string | null;
+			/** Free-form description. */
+			"description"?: string | null;
+			/** Docker image to run. */
+			"docker_image"?: string | null;
+			/** Whether the server speaks TLS (P07.S03). Takes effect on the next deploy. */
+			"enable_ssl"?: boolean | null;
+			"external_admin_port"?: number | null;
+			"external_grpc_port"?: number | null;
+			/** The init scripts; `[]` removes them. */
+			"init_scripts"?: components["schemas"]["InitScript"][] | null;
+			/** Hard memory limit (Docker format, e.g. "512m"). */
+			"memory_limit"?: string | null;
+			/** Soft memory reservation (Docker format, e.g. "256m"). */
+			"memory_reservation"?: string | null;
+			/** The service's own name, for the engines that have no database of their own. */
+			"name"?: string | null;
+			/** Target managed Docker network ID (null resets it to the default). */
+			"network_id"?: string | null;
+			/** Redeploy after persisting the changes. */
+			"redeploy"?: boolean;
+			/** Target server ID. */
+			"server_id"?: string | null;
+			/** The node `sqld` runs as. */
+			"sqld_node"?: string | null;
+			/** The gRPC address of the primary a replica follows. */
+			"sqld_primary_url"?: string | null;
+			/** What a client is told to ask of the connection (P07.S03). */
+			"ssl_mode"?: string | null;
+		};
+		"DefaultCommandResponse": {
+			"command": string;
+		};
 		"DeleteAcmeCertificatesRequest": {
 			/** One or more certificate IDs returned by `GET /servers/{id}/proxy/acme/certificates`. */
 			"certificate_ids": string[];
 			/** Must be `true`: deleting certificates rewrites `acme.json` and restarts Traefik. */
 			"confirm": boolean;
+		};
+		"DeleteAcmeCertificatesResponse": {
+			"deleted": components["schemas"]["AcmeCertificate"][];
+			"proxy_reloaded": boolean;
+			"server_id"?: string | null;
+			"snapshot"?: components["schemas"]["AcmeSnapshot"] | null;
+			"warning"?: string | null;
+		};
+		"DeleteAcmeSnapshotResponse": {
+			"deleted": string;
+			"ok": boolean;
+		};
+		"DeleteDomainResponse": {
+			"managed_dns"?: components["schemas"]["ManagedDns"] | null;
+			"ok": boolean;
+			"requiresRedeploy": boolean;
 		};
 		"DeleteOrganizationRequest": {
 			/** Typed confirmation matching the organization's exact name. */
@@ -1457,6 +2659,30 @@ export interface components {
 			/** Must be `true`: ending a session ends what runs in it. */
 			"confirm": boolean;
 		};
+		"DeletedVariableResponse": {
+			/** The applications the removal reaches. */
+			"affected": components["schemas"]["AffectedApplication"][];
+			/** Whether the variable was removed. */
+			"ok": boolean;
+			/** The key that was removed. */
+			"removed": string;
+		};
+		"DeliveryResponse": {
+			/** What the check found, as one sentence. */
+			"check_detail": string;
+			/** `ok`, `warning`, `not_configured` or `unchecked`. */
+			"check_status": string;
+			/** The connector kind for the `connector` profile. */
+			"connector"?: string | null;
+			/** The domain id. */
+			"domain_id": string;
+			/** The host. */
+			"host": string;
+			/** `direct`, `tunnel` or `connector`. */
+			"profile": string;
+			/** The upstream URL of a custom connector. */
+			"upstream"?: string | null;
+		};
 		"DependencyResponse": {
 			"created_at": string;
 			"depends_on_id": string;
@@ -1467,6 +2693,12 @@ export interface components {
 			"service_id": string;
 			"service_name": string;
 			"service_type": string;
+		};
+		"DeployByTokenResponse": {
+			"deployed": boolean;
+			"deploymentId"?: string | null;
+			"reason"?: string | null;
+			"status"?: string | null;
 		};
 		"DeployForwardAuthRequest": {
 			/** Host the sign-in page is served on, such as `auth.example.com`. */
@@ -1509,6 +2741,23 @@ export interface components {
 			"project_id": string;
 			/** Variable overrides keyed by variable name. */
 			"variables"?: { [key: string]: string };
+		};
+		"DeployTemplateRequest": {
+			/** Raw compose content (when not using the catalog). */
+			"compose_content"?: string | null;
+			/** The environment the compose goes to (P17.S17); without it, the project's default environment. */
+			"environment_id"?: string | null;
+			"format"?: components["schemas"]["TemplateFormat"] | null;
+			/** Override the isolated opt-out from the template config. */
+			"isolated"?: boolean | null;
+			"name": string;
+			"project_id": string;
+			/** The server the compose runs on (P17.S17). */
+			"server_id"?: string | null;
+			"server_ip"?: string | null;
+			/** Template id (when deploying from the catalog). */
+			"template_id"?: string | null;
+			"variables"?: { [key: string]: string } | null;
 		};
 		"DeployTemplateResponse": {
 			/** The ID of the created application. */
@@ -1573,6 +2822,16 @@ export interface components {
 			/** When the destination was marked unusable, as RFC 3339; `None` when usable. */
 			"unusable_since"?: string | null;
 		};
+		"DetectCdnResponse": {
+			/** Human-readable display name. */
+			"display_name": string;
+			/** Whether the IP belongs to a CDN. */
+			"is_cdn": boolean;
+			/** The detected CDN provider (or `"unknown"` if none matched). */
+			"provider": components["schemas"]["CdnProvider"];
+			/** Warning message to display to the user (empty if not behind a CDN). */
+			"warning_message": string;
+		};
 		"DetectedRepository": {
 			/** The branch `HEAD` points at, where it was read. */
 			"default_branch"?: string | null;
@@ -1588,6 +2847,54 @@ export interface components {
 			"source"?: string | null;
 			/** The URL read. */
 			"url": string;
+		};
+		"DigestAlertsSummary": {
+			/** Count of alerts opened in the window grouped by catalog event name. */
+			"by_event": { [key: string]: number };
+			/** Alerts manually closed during the window. */
+			"closed": number;
+			/** Total alerts still in `open` state as of the end of the window. */
+			"currently_open": number;
+			/** Alerts opened during the window (excluding digest records themselves). */
+			"opened": number;
+			/** Alerts automatically resolved during the window. */
+			"resolved": number;
+		};
+		"DigestBackupsSummary": {
+			/** Backups that ended with `failed`. */
+			"failed": number;
+			/** Backups that completed with `done`. */
+			"succeeded": number;
+			/** Total backup executions started in the window. */
+			"total": number;
+			/** Total uploaded backup size in bytes across the window. */
+			"total_bytes": number;
+		};
+		"DigestDeploymentsSummary": {
+			/** Deployments that finished with `error`. */
+			"failed": number;
+			/** Deployments still running, cancelled, or without a terminal status. */
+			"other": number;
+			/** Deployments that finished with `done`. */
+			"succeeded": number;
+			/** Total deployments recorded in the window. */
+			"total": number;
+		};
+		"DigestSendResponse": {
+			"delivered": number;
+			"digest": components["schemas"]["WeeklyDigestResponse"];
+			"sent": boolean;
+			"subscribed": number;
+		};
+		"DigestServersSummary": {
+			/** Servers currently above their disk alert threshold. */
+			"high_disk": number;
+			/** Servers currently marked reachable. */
+			"reachable": number;
+			/** Total servers tracked in `server_health`. */
+			"total": number;
+			/** Servers currently marked unreachable. */
+			"unreachable": number;
 		};
 		"DigestSettingsResponse": {
 			"cron_expression": string;
@@ -1684,6 +2991,30 @@ export interface components {
 			/** The server that was asked; `null` for the local one. */
 			"server_id"?: string | null;
 		};
+		"DkimGenerateResponse": {
+			"dkim_public_key_b64": string;
+			"dns_name": string;
+			"dns_record"?: unknown;
+			"dns_value": string;
+			"selector": string;
+			"settings": components["schemas"]["AppServiceSettingsResponse"];
+		};
+		"DnsCheck": {
+			"cdn"?: components["schemas"]["CdnProvider"] | null;
+			/** The addresses of the server the host should point at. */
+			"expected": string[];
+			/** The host that was checked. */
+			"host": string;
+			/** What the result means. */
+			"message": string;
+			/** The addresses the host resolves to. */
+			"resolved": string[];
+			/** How it stands. */
+			"status": components["schemas"]["DnsCheckStatus"];
+			/** [`DnsCheck::message`] again when the result is a warning, else `None`. */
+			"warning"?: string | null;
+		};
+		"DnsCheckStatus": "points_to_server" | "points_elsewhere" | "no_record" | "lookup_failed" | "skipped";
 		"DnsProviderResponse": {
 			/** Credential map with every value masked. */
 			"config": unknown;
@@ -1692,6 +3023,62 @@ export interface components {
 			"name": string;
 			"organization_id": string;
 			"provider_type": string;
+		};
+		"DnsRecord": {
+			"comment"?: string | null;
+			"content": string;
+			"id": string;
+			"name": string;
+			"proxied"?: boolean | null;
+			"ttl"?: number | null;
+			"type": string;
+		};
+		"DnsRecordResponse": {
+			"record": components["schemas"]["DnsRecord"];
+		};
+		"DnsRecordsResponse": {
+			"records": components["schemas"]["DnsRecord"][];
+		};
+		"DnsZone": {
+			"id": string;
+			"name": string;
+			"status": string;
+		};
+		"DnsZonesResponse": {
+			"zones": components["schemas"]["DnsZone"][];
+		};
+		"DockerContainerSummary": {
+			"Created": number;
+			"Id": string;
+			"Image": string;
+			"Names": string[];
+			"Ports": components["schemas"]["DockerPortSummary"][];
+			"State": string;
+			"Status": string;
+		};
+		"DockerImageSummary": {
+			"Created": number;
+			"Id": string;
+			"RepoTags": string[];
+			"Size": number;
+		};
+		"DockerNetworkSummary": {
+			"Attachable": boolean;
+			"Driver": string;
+			"Id": string;
+			"Name": string;
+			"Scope": string;
+		};
+		"DockerPortSummary": {
+			"IP": string;
+			"PrivatePort": number;
+			"PublicPort": number;
+			"Type": string;
+		};
+		"DockerVolumeSummary": {
+			"Driver": string;
+			"Mountpoint": string;
+			"Name": string;
 		};
 		"DomainConnectResponse": {
 			/** The address the record points at. */
@@ -1707,6 +3094,40 @@ export interface components {
 			/** The zone the record is in. */
 			"zone"?: string | null;
 		};
+		"DomainResponse": {
+			"application_id"?: string | null;
+			/** The uploaded certificate the domain is served with, by the id of its row, when `certificate_type` is `custom` and it names one (PRX-023). Caddy serves an uploaded certificate only to a domain that names it. */
+			"certificate_id"?: string | null;
+			"certificate_type": string;
+			"compose_id"?: string | null;
+			"custom_cert_resolver"?: string | null;
+			"custom_entrypoint"?: string | null;
+			/** The connector kind for the `connector` profile. */
+			"delivery_connector"?: string | null;
+			/** How traffic reaches the app (P25.S04): `direct`, `tunnel` or `connector`. */
+			"delivery_profile": string;
+			/** The upstream URL of a `custom` connector. */
+			"delivery_upstream"?: string | null;
+			"dns_check"?: components["schemas"]["DnsCheck"] | null;
+			"enabled": boolean;
+			"forward_auth_enabled": boolean;
+			"host": string;
+			"https": boolean;
+			"id": string;
+			"internal_path"?: string | null;
+			/** Whether the domain is the primary one of its application, to which every other domain of it sends its requests (DOM-018). */
+			"is_primary": boolean;
+			"managed_dns"?: components["schemas"]["ManagedDns"] | null;
+			"middlewares": string[];
+			"path"?: string | null;
+			"port"?: number | null;
+			"preview_deployment_id"?: string | null;
+			/** True when the change cannot be applied to the live proxy without a redeploy (compose-owned domains are routed via deploy-time labels). */
+			"requires_redeploy": boolean;
+			"service_name"?: string | null;
+			"strip_path": boolean;
+			"unique_config_key"?: number | null;
+		};
 		"DownloadLinkResponse": {
 			/** When the link stops working, as RFC 3339. */
 			"expires_at": string;
@@ -1718,6 +3139,22 @@ export interface components {
 			"size_bytes": number;
 			/** A URL that downloads the file with no account, until `expires_at`. */
 			"url": string;
+		};
+		"DrainContainer": {
+			/** Exit code of the last run that ended. */
+			"exit_code"?: number | null;
+			/** Image the container was created from. */
+			"image"?: string | null;
+			/** Name of the container. */
+			"name": string;
+			/** How often Docker restarted the container. */
+			"restart_count": number;
+			/** Whether the container runs. */
+			"running": boolean;
+			/** When the container last started, as Docker writes it. */
+			"started_at"?: string | null;
+			/** State Docker reports: `running`, `restarting`, `exited`, ... */
+			"status"?: string | null;
 		};
 		"DropRequest": {
 			"confirm_drop"?: boolean;
@@ -1734,6 +3171,26 @@ export interface components {
 			/** Name for the new (duplicated) project. */
 			"name": string;
 		};
+		"EdgeSettingsResponse": {
+			/** The attack difficulty. */
+			"attack_difficulty": number;
+			/** The attack mode enabled. */
+			"attack_mode_enabled": boolean;
+			/** The cache enabled. */
+			"cache_enabled": boolean;
+			/** The cache ttl secs. */
+			"cache_ttl_secs": number;
+			/** The cache version. */
+			"cache_version": number;
+			/** The fail open. */
+			"fail_open": boolean;
+			/** Controllable test/ops fault injection (P25.S01, EDG-001). */
+			"fault_inject"?: string | null;
+			/** The geoip path. */
+			"geoip_path"?: string | null;
+			/** The signature mode. */
+			"signature_mode": string;
+		};
 		"EmailChannelRequest": {
 			"events"?: components["schemas"]["EventFlags"] | null;
 			"from_address": string;
@@ -1743,6 +3200,32 @@ export interface components {
 			"smtp_server": string;
 			"to_addresses": string[];
 			"username": string;
+		};
+		"EmailEventResponse": {
+			"created_at": string;
+			"id": string;
+			"kind": string;
+			"message_id": string;
+			"meta": unknown;
+		};
+		"EmailEventsResponse": {
+			"items": components["schemas"]["EmailEventResponse"][];
+		};
+		"EmailMessageResponse": {
+			"created_at": string;
+			"error"?: string | null;
+			"from": string;
+			"id": string;
+			"project_id": string;
+			"provider_message_id"?: string | null;
+			"status": string;
+			"subject": string;
+			"to": string;
+			"tracking_enabled": boolean;
+			"updated_at": string;
+		};
+		"EmailMessagesResponse": {
+			"items": components["schemas"]["EmailMessageResponse"][];
 		};
 		"EmailProviderResponse": {
 			"from_address"?: string | null;
@@ -1851,6 +3334,10 @@ export interface components {
 			"entity_type": string;
 			"ok": boolean;
 		};
+		"EnvTextResponse": {
+			"env": string;
+			"masked"?: boolean | null;
+		};
 		"EnvironmentResponse": {
 			"created_at": string;
 			"description"?: string | null;
@@ -1859,11 +3346,77 @@ export interface components {
 			"name": string;
 			"project_id": string;
 		};
+		"ErrorEventResponse": {
+			/** The culprit. */
+			"culprit": string;
+			/** The exception type. */
+			"exception_type"?: string | null;
+			/** The exception value. */
+			"exception_value"?: string | null;
+			/** The event row. */
+			"id": string;
+			/** The level. */
+			"level": string;
+			/** The message. */
+			"message"?: string | null;
+			/** The platform. */
+			"platform": string;
+			/** When the panel took it. */
+			"received_at": string;
+			/** The Sentry event id. */
+			"sentry_event_id": string;
+			/** The stacktrace. */
+			"stacktrace": unknown;
+			/** The tags. */
+			"tags": unknown;
+			/** The title. */
+			"title": string;
+		};
+		"ErrorGroupResponse": {
+			/** How many events it has. */
+			"count": number;
+			/** The culprit. */
+			"culprit": string;
+			/** The exception type. */
+			"exception_type": string;
+			/** When it was first seen. */
+			"first_seen": string;
+			/** The group row. */
+			"id": string;
+			/** When it was last seen. */
+			"last_seen": string;
+			/** The level. */
+			"level": string;
+			/** A sample event id. */
+			"sample_event_id"?: string | null;
+			/** `unresolved`, `resolved` or `ignored`. */
+			"status": string;
+			/** The title. */
+			"title": string;
+		};
+		"ErrorGroupUpdateResponse": {
+			/** The group row. */
+			"id": string;
+			/** Its new status. */
+			"status": string;
+		};
+		"ErrorsResponse": {
+			/** The events, where a group was named. */
+			"events"?: components["schemas"]["ErrorEventResponse"][] | null;
+			/** The groups, where none was named. */
+			"groups"?: components["schemas"]["ErrorGroupResponse"][] | null;
+		};
 		"EvaluateRequest": {
 			/** Narrow to one environment; absent evaluates every rule. The environment id. */
 			"environment_id"?: string | null;
 			/** The sample. */
 			"sample": components["schemas"]["SampleRequest"];
+		};
+		"EvaluateResponse": {
+			/** The evaluation outcome. */
+			"evaluation": Record<string, unknown>;
+			/** The plain-English description of the matched rule, when one matched. */
+			"matched_description"?: string | null;
 		};
 		"EventFlags": {
 			/** An API token runs out in less than 7 days (NTF-017). */
@@ -1919,6 +3472,20 @@ export interface components {
 			/** Scheduled weekly summary digest (NTF-030). */
 			"weekly_digest"?: boolean | null;
 		};
+		"EventRoutingCoverage": {
+			/** Deduplicated IDs of all channels that receive this event (via flags or routes). */
+			"channel_ids": string[];
+			/** Canonical event name (`NotificationEvent::as_str()`). */
+			"event": string;
+			/** Channel IDs subscribed via their per-channel boolean event flag. */
+			"flag_channel_ids": string[];
+			/** Human-readable event label. */
+			"label": string;
+			/** Enabled routing rule IDs that cover this event and assign >= 1 channel. */
+			"route_ids": string[];
+			/** `true` when at least one configured channel receives this event. */
+			"routed": boolean;
+		};
 		"ExecRequest": {
 			"command": string;
 			/** Allocate a pseudo-TTY for the command. */
@@ -1960,6 +3527,90 @@ export interface components {
 			"toml": string;
 			"version": number;
 		};
+		"ExportVariablesResponse": {
+			/** The variables as `.env` text. */
+			"env": string;
+			/** Whether secret values are masked. */
+			"masked": boolean;
+			/** Whether the export is in preview mode. */
+			"preview": boolean;
+		};
+		"ExposedPort": {
+			/** The addresses it listens on. */
+			"addresses": string[];
+			/** The container of Docker that publishes the port, where one does. */
+			"docker_name"?: string | null;
+			/** What the port serves, where it is a known one. */
+			"label"?: string | null;
+			/** The port. */
+			"port": number;
+			/** The process that listens, where the server says so. */
+			"process"?: string | null;
+			/** `tcp` or `udp`. */
+			"protocol": string;
+			/** How much the port should worry about. */
+			"risk": components["schemas"]["PortRisk"];
+		};
+		"ExposedPorts": {
+			/** The ports, each with the addresses it listens on. */
+			"ports": components["schemas"]["ExposedPort"][];
+			/** The firewall of the server. */
+			"ufw": components["schemas"]["UfwStatus"];
+		};
+		"Fail2banBan": {
+			/** When it was banned, as fail2ban writes it; `None` where unknown. */
+			"banned_at"?: string | null;
+			/** When the ban ends; `None` for a permanent ban or where unknown. */
+			"expires_at"?: string | null;
+			/** The banned address. */
+			"ip": string;
+			/** The jail that banned it. */
+			"jail": string;
+			/** Whether the ban never ends by itself. */
+			"permanent": boolean;
+		};
+		"Fail2banConfig": {
+			/** Seconds a ban lasts; -1 until it is lifted by hand. */
+			"bantime": number;
+			/** Seconds in which the failures are counted. */
+			"findtime": number;
+			/** Addresses and networks never banned, as the administrator gave them. */
+			"ignoreip": string[];
+			/** Failures before a ban. */
+			"maxretry": number;
+		};
+		"Fail2banJail": {
+			/** Addresses banned in this jail now. */
+			"currently_banned": number;
+			/** Addresses that failed and are not banned. */
+			"currently_failed": number;
+			/** Name of the jail. */
+			"name": string;
+			/** Addresses banned in this jail since fail2ban started. */
+			"total_banned": number;
+		};
+		"Fail2banStatus": {
+			/** Whether the daemon of fail2ban answers. */
+			"active": boolean;
+			/** The addresses banned, with their jails. */
+			"bans": components["schemas"]["Fail2banBan"][];
+			/** The configuration saved from Oxploy, or the default where none was. */
+			"config": components["schemas"]["Fail2banConfig"];
+			/** Whether `fail2ban-client` is on the server. */
+			"installed": boolean;
+			/** The jails and their counters. */
+			"jails": components["schemas"]["Fail2banJail"][];
+			/** Whether the configuration of fail2ban is the one saved from Oxploy. */
+			"managed_by_oxploy": boolean;
+			/** Why there is nothing to show, where that is so. */
+			"message"?: string | null;
+		};
+		"FailedLoginSource": {
+			/** The failures from it. */
+			"attempts": number;
+			/** The address. */
+			"ip": string;
+		};
 		"FailoverRequest": {
 			/** Has to be true: the risk text in the plan is acknowledged. */
 			"confirm": boolean;
@@ -1979,6 +3630,40 @@ export interface components {
 		"FeatureMaturityList": {
 			/** Every feature of the registry, the Stable ones first. */
 			"features": components["schemas"]["FeatureMaturity"][];
+		};
+		"FlagBody": {
+			"description"?: string | null;
+			"enabled"?: boolean | null;
+			"environment"?: string | null;
+			"key": string;
+			"kind"?: string | null;
+			"percentage"?: number | null;
+		};
+		"FlagPatchBody": {
+			"description"?: string | null;
+			"enabled"?: boolean | null;
+			"kind"?: string | null;
+			"percentage"?: number | null;
+		};
+		"FlagResponse": {
+			"created_at": string;
+			"description": string;
+			"enabled": boolean;
+			"environment": string;
+			"id": string;
+			"key": string;
+			"kind": string;
+			"percentage": number;
+			"project_id": string;
+			"updated_at": string;
+		};
+		"FlagSnapshotResponse": {
+			"environment": string;
+			"evaluated": { [key: string]: boolean };
+			"flags": components["schemas"]["FlagResponse"][];
+		};
+		"FlagsResponse": {
+			"items": components["schemas"]["FlagResponse"][];
 		};
 		"FleetResponse": {
 			/** Every server, the local one first and the rest by name. */
@@ -2049,6 +3734,57 @@ export interface components {
 		"ForgotPasswordRequest": {
 			"email": string;
 		};
+		"ForwardAuthStatus": {
+			/** The host the sign-in page is served on. */
+			"auth_domain"?: string | null;
+			/** The domain a sign-in is valid for. */
+			"base_domain"?: string | null;
+			/** The uploaded certificate the auth domain is served with, by the id of its row, when `certificate_type` is `custom` and it names one (PRX-027). */
+			"certificate_id"?: string | null;
+			/** `letsencrypt`, `none` or `custom`. */
+			"certificate_type"?: string | null;
+			/** False when no auth service is deployed on the server. */
+			"configured": boolean;
+			/** `running`, `exited` or another Docker state, when the container exists. */
+			"container_status"?: string | null;
+			/** Name of the ACME resolver of the auth domain's certificate. */
+			"custom_cert_resolver"?: string | null;
+			"dns_check"?: components["schemas"]["DnsCheck"] | null;
+			/** Why the container could not be read, when it could not. */
+			"error"?: string | null;
+			/** Whether the auth domain is served over HTTPS. */
+			"https": boolean;
+			/** The image the container is made from. */
+			"image": string;
+			/** Domains on this server with forward auth enabled. */
+			"protected_domains": components["schemas"]["ProtectedDomain"][];
+			/** Slug of the SSO provider that signs users in. */
+			"provider_id"?: string | null;
+			/** The proxy of the server, which asks the auth service. */
+			"proxy_type": components["schemas"]["ProxyType"];
+			/** The address an unauthenticated request is redirected to, without `rd`. */
+			"sign_in_url"?: string | null;
+		};
+		"GateResponse": {
+			/** The allow emails. */
+			"allow_emails": string[];
+			/** The allow groups. */
+			"allow_groups": string[];
+			/** The application id. */
+			"application_id": string;
+			/** The audience. */
+			"audience"?: string | null;
+			/** The configured. */
+			"configured": boolean;
+			/** The enabled. */
+			"enabled": boolean;
+			/** The mode. */
+			"mode"?: string | null;
+			/** The provider id. */
+			"provider_id"?: string | null;
+			/** The team domain. */
+			"team_domain"?: string | null;
+		};
 		"GenerateSshKeyRequest": {
 			"description"?: string | null;
 			"name": string;
@@ -2057,6 +3793,11 @@ export interface components {
 		"GenerateTraefikMeRequest": {
 			"app_name": string;
 			"server_id"?: string | null;
+		};
+		"GenerateTraefikMeResponse": {
+			"domain": string;
+			"source": string;
+			"wildcard_domain"?: string | null;
 		};
 		"GenericCloneRequest": {
 			"app_name"?: string | null;
@@ -2074,6 +3815,14 @@ export interface components {
 			"resource_id": string;
 			"resource_type": string;
 			"target_server_id"?: string | null;
+		};
+		"GeoIpStatus": {
+			/** Whether a database that reads is under the directory. */
+			"available": boolean;
+			/** Where the user puts the database, on the host of the panel: the GeoLite2 database of MaxMind, which Oxploy ships none of. */
+			"directory": string;
+			/** The file that is read, where there is one. */
+			"file"?: string | null;
 		};
 		"GitHubAppPermissions": {
 			/** The GitHub App, as GitHub numbers it, when the provider has one. */
@@ -2126,6 +3875,46 @@ export interface components {
 			/** What should be changed about the provider though the test did not fail on it. */
 			"warning"?: string | null;
 		};
+		"GiteaBranchItem": {
+			/** Tip commit SHA. */
+			"commit_sha": string;
+			/** Branch name. */
+			"name": string;
+		};
+		"GiteaBranchesResponse": {
+			/** The branches of the repository. */
+			"branches": components["schemas"]["GiteaBranchItem"][];
+			/** Why Gitea answered no branches, where it failed. */
+			"error"?: string | null;
+			/** The Gitea provider the branches were read through. */
+			"provider_id"?: string | null;
+			/** The repository, in `owner/repo` form. */
+			"repo"?: string | null;
+			/** How many branches the repository has. */
+			"total": number;
+		};
+		"GiteaRepositoriesResponse": {
+			/** Why nothing could be listed, when a message is needed. */
+			"message"?: string | null;
+			/** The repositories that were listed. */
+			"repositories": components["schemas"]["GiteaRepositoryItem"][];
+			/** How many repositories there are. */
+			"total": number;
+		};
+		"GiteaRepositoryItem": {
+			/** HTTPS clone URL. */
+			"clone_url": string;
+			/** Default branch name. */
+			"default_branch": string;
+			/** Repository description. */
+			"description"?: string | null;
+			/** Owner and repository name. */
+			"full_name": string;
+			/** Whether the repository is private. */
+			"private": boolean;
+			/** SSH clone URL. */
+			"ssh_url": string;
+		};
 		"GiteaTokenExchangeRequest": {
 			/** The authorization code received from Gitea OAuth callback. */
 			"code": string;
@@ -2142,11 +3931,87 @@ export interface components {
 			/** Status of the operation. */
 			"status": string;
 		};
+		"GithubBranchItem": {
+			/** SHA of the tip commit. */
+			"commit_sha": string;
+			/** Branch name. */
+			"name": string;
+		};
+		"GithubBranchesResponse": {
+			/** The branches of the repository. */
+			"branches": components["schemas"]["GithubBranchItem"][];
+			/** The GitHub provider the branches were read through. */
+			"provider_id": string;
+			/** The repository, in `owner/repo` form. */
+			"repo": string;
+			/** How many branches the repository has. */
+			"total": number;
+		};
 		"GithubProviderResponse": {
 			"created_at": string;
 			"id": string;
 			"name": string;
 			"provider_type": string;
+		};
+		"GithubRepositoriesResponse": {
+			/** The repositories that were listed. */
+			"repositories": components["schemas"]["GithubRepositoryItem"][];
+			/** How many repositories there are. */
+			"total": number;
+		};
+		"GithubRepositoryItem": {
+			/** HTTPS clone URL. */
+			"clone_url": string;
+			/** Default branch name. */
+			"default_branch": string;
+			/** Repository description. */
+			"description"?: string | null;
+			/** Owner and repository name. */
+			"full_name": string;
+			/** Whether the repository is private. */
+			"private": boolean;
+			/** SSH clone URL. */
+			"ssh_url": string;
+		};
+		"GitlabBranchItem": {
+			/** Tip commit SHA. */
+			"commit_sha": string;
+			/** Branch name. */
+			"name": string;
+		};
+		"GitlabBranchesResponse": {
+			/** The branches of the project. */
+			"branches": components["schemas"]["GitlabBranchItem"][];
+			/** Why GitLab answered no branches, where it failed. */
+			"error"?: string | null;
+			/** The GitLab provider the branches were read through. */
+			"provider_id"?: string | null;
+			/** The project, in `namespace/project` form. */
+			"repo"?: string | null;
+			/** How many branches the project has. */
+			"total": number;
+		};
+		"GitlabRepositoriesResponse": {
+			/** Why nothing could be listed, when a message is needed. */
+			"message"?: string | null;
+			/** The repositories that were listed. */
+			"repositories": components["schemas"]["GitlabRepositoryItem"][];
+			/** How many repositories there are. */
+			"total": number;
+		};
+		"GitlabRepositoryItem": {
+			/** Default branch name. */
+			"default_branch": string;
+			/** Project description. */
+			"description"?: string | null;
+			/** HTTP clone URL. */
+			"http_url_to_repo": string;
+			/** Project path including its namespace. */
+			"path_with_namespace": string;
+			/** SSH clone URL. */
+			"ssh_url_to_repo": string;
+			/** Project visibility. */
+			"visibility": string;
 		};
 		"GitlabTokenExchangeRequest": {
 			/** The authorization code received from GitLab OAuth callback. */
@@ -2249,6 +4114,26 @@ export interface components {
 			/** `healthy`, `unhealthy` or `unknown`. */
 			"status": string;
 		};
+		"HitResponse": {
+			/** The application id. */
+			"application_id"?: string | null;
+			/** The client ip. */
+			"client_ip"?: string | null;
+			/** The created at. */
+			"created_at": string;
+			/** The decision. */
+			"decision": string;
+			/** The host. */
+			"host"?: string | null;
+			/** The id. */
+			"id": string;
+			/** The kind. */
+			"kind": string;
+			/** The name. */
+			"name": string;
+			/** The path. */
+			"path"?: string | null;
+		};
 		"HostStatsResponse": {
 			"cpu_percent": number;
 			"disk_percent": number;
@@ -2258,6 +4143,16 @@ export interface components {
 			"uptime_seconds": number;
 			"used_disk_gb": number;
 			"used_memory_mb": number;
+		};
+		"Image": {
+			/** The architecture it runs on. */
+			"architecture": string;
+			/** Its name at the provider, as a request names it: `ubuntu-24.04`. */
+			"name": string;
+			/** The distribution: `ubuntu`, `debian`, `fedora` or another. */
+			"os": string;
+			/** The version of that distribution, where the provider says. */
+			"version"?: string | null;
 		};
 		"ImageHistoryItem": {
 			/** The comment the build left with it. */
@@ -2317,6 +4212,28 @@ export interface components {
 			"port"?: number | null;
 			/** The routers to import. */
 			"routers": components["schemas"]["ImportRouter"][];
+		};
+		"ImportRoutersResponse": {
+			/** The routers that became domain rows. */
+			"imported": components["schemas"]["ImportedRouter"][];
+			/** What the import does not do. */
+			"note": string;
+			/** The routers that were left alone, each with the reason. */
+			"skipped": components["schemas"]["SkippedRouter"][];
+		};
+		"ImportedRouter": {
+			/** The domain rows it became. */
+			"domains": components["schemas"]["DomainResponse"][];
+			/** The middlewares it went through, which stay where they are defined: they are not imported. */
+			"middlewares": string[];
+			/** The router. */
+			"router": string;
+		};
+		"InitScript": {
+			/** What the file holds. */
+			"content": string;
+			/** The name of the file in the engine's init directory: a plain name with an end the image runs, such as `01-schema.sql`. */
+			"filename": string;
 		};
 		"InstallAgentRequest": {
 			/** Seconds between two readings, from 2 to 3600. `None` keeps what the last install was given, and is 10 where there was none. */
@@ -2388,6 +4305,12 @@ export interface components {
 			/** When it stops being valid, as RFC 3339. */
 			"valid_until": string;
 		};
+		"JobLogResponse": {
+			/** What the job has written to its log. */
+			"logs": string;
+			/** The status of the job. */
+			"status": string;
+		};
 		"JoinClusterRequest": {
 			"join_token": string;
 			"remote_address": string;
@@ -2404,6 +4327,10 @@ export interface components {
 			"prompt_logging": boolean;
 			"rate_limit_per_minute": number;
 			"spent_cents": number;
+		};
+		"KillBuildResponse": {
+			"ok": boolean;
+			"stopping": number;
 		};
 		"LarkChannelRequest": {
 			"events"?: components["schemas"]["EventFlags"] | null;
@@ -2423,11 +4350,77 @@ export interface components {
 			/** `application` or `compose`. */
 			"resource_type": string;
 		};
+		"ListAcmeCertificatesResponse": {
+			"acme_file_exists": boolean;
+			"certificates": components["schemas"]["AcmeCertificate"][];
+			"server_id"?: string | null;
+		};
+		"ListAcmeSnapshotsResponse": {
+			"server_id"?: string | null;
+			"snapshots": components["schemas"]["AcmeSnapshot"][];
+		};
 		"ListBackupFilesResponse": {
 			/** List of matching files (max 100). */
 			"files": components["schemas"]["BackupFileEntry"][];
 			/** Total number of files found before truncation. */
 			"total": number;
+		};
+		"LogDrainAxiomView": {
+			/** Whether an API token is saved. */
+			"api_key": boolean;
+			/** Name of the dataset. */
+			"dataset": string;
+			/** Where the Axiom API is. */
+			"domain"?: string | null;
+		};
+		"LogDrainCloudwatchView": {
+			/** Whether an access key id is saved. */
+			"access_key_id": boolean;
+			/** Another endpoint for the CloudWatch Logs API. */
+			"endpoint"?: string | null;
+			/** Name of the log group. */
+			"group": string;
+			/** The region the group is in. */
+			"region": string;
+			/** Whether a secret access key is saved. */
+			"secret_access_key": boolean;
+			/** What the log streams are named from. */
+			"stream_prefix"?: string | null;
+		};
+		"LogDrainCustomView": {
+			/** The classic config. */
+			"config": string;
+			/** The parsers file. */
+			"parsers"?: string | null;
+		};
+		"LogDrainKind": "none" | "axiom" | "new_relic" | "cloudwatch" | "custom";
+		"LogDrainNewRelicView": {
+			/** The Logs API. */
+			"base_uri"?: string | null;
+			/** Whether a license key is saved. */
+			"license_key": boolean;
+		};
+		"LogDrainSettingsResponse": {
+			"axiom"?: components["schemas"]["LogDrainAxiomView"] | null;
+			"cloudwatch"?: components["schemas"]["LogDrainCloudwatchView"] | null;
+			"custom"?: components["schemas"]["LogDrainCustomView"] | null;
+			/** Which drain it is. */
+			"kind": components["schemas"]["LogDrainKind"];
+			"newrelic"?: components["schemas"]["LogDrainNewRelicView"] | null;
+		};
+		"LogDrainStatus": {
+			"container"?: components["schemas"]["DrainContainer"] | null;
+			/** Which drain the server is saved to send to. */
+			"kind": components["schemas"]["LogDrainKind"];
+			/** What a request did. */
+			"message"?: string | null;
+			/** The label a service of a compose file opts in with, set to `true`. */
+			"resource_label": string;
+			/** The server. */
+			"server_id": string;
+			"settings"?: components["schemas"]["LogDrainSettingsResponse"] | null;
+			/** What did not go as asked. */
+			"warning"?: string | null;
 		};
 		"LogicalDatabase": {
 			"name": string;
@@ -2452,15 +4445,50 @@ export interface components {
 		"LoginStartRequest": {
 			"email": string;
 		};
+		"MadeHostname": {
+			/** The hostname. */
+			"hostname": string;
+			/** The id of the record for it at the provider, where Oxploy tracks one. */
+			"record_id"?: string | null;
+		};
+		"MadeTunnel": {
+			/** The Cloudflare account it is in. */
+			"account_id"?: string | null;
+			/** The DNS provider whose token made it, and whose zone carries its record. */
+			"dns_provider_id"?: string | null;
+			"hostname"?: components["schemas"]["MadeHostname"] | null;
+			/** The id of the tunnel at Cloudflare. */
+			"id": string;
+			/** Its name there: `oxploy-`, then the id of the server. */
+			"name": string;
+		};
 		"MajorUpgradeRequest": {
 			/** The PostgreSQL major to upgrade the data directory to, as its number: `16`. */
 			"target_major": string;
+		};
+		"ManagedDns": {
+			/** The record's content: the address written, or the value found. */
+			"content"?: string | null;
+			/** The host the record answers for. */
+			"host": string;
+			/** What happened, in a sentence. */
+			"message": string;
+			/** Whether Oxploy created the record. */
+			"owned"?: boolean | null;
+			/** The name of the DNS provider, when one was chosen. */
+			"provider"?: string | null;
+			"record_type"?: components["schemas"]["RecordType"] | null;
+			/** How it stands. */
+			"status": components["schemas"]["ManagedDnsStatus"];
+			/** The zone the record is in, when one covers the host. */
+			"zone"?: string | null;
 		};
 		"ManagedDnsOverview": {
 			"records": components["schemas"]["StoredRecord"][];
 			"zones": components["schemas"]["StoredZone"][];
 			"zones_synced_at"?: string | null;
 		};
+		"ManagedDnsStatus": "created" | "updated" | "adopted" | "referenced" | "conflict" | "deleted" | "already_gone" | "changed_externally" | "not_owned" | "in_use" | "failed" | "skipped";
 		"ManifestInstall": {
 			/** Where the App is installed: the page of GitHub that asks on which account. GitHub sends the browser back with the installation. */
 			"install_url": string;
@@ -2587,6 +4615,56 @@ export interface components {
 			"duration_ms": number;
 			"output": string;
 		};
+		"MonitorListResponse": {
+			/** The monitors. */
+			"monitors": components["schemas"]["MonitorResponse"][];
+		};
+		"MonitorResponse": {
+			/** How many checks failed in a row. */
+			"consecutive_failures": number;
+			/** When it was made. */
+			"created_at": string;
+			/** Whether checks run. */
+			"enabled": boolean;
+			/** Status that counts as up; `0` means any below 400. */
+			"expected_status": number;
+			/** The monitor row. */
+			"id": string;
+			/** Seconds between checks. */
+			"interval_secs": number;
+			/** When it was last checked. */
+			"last_checked_at"?: string | null;
+			/** How long its last check took, in milliseconds. */
+			"last_latency_ms"?: number | null;
+			/** Its last status. */
+			"last_status"?: string | null;
+			/** The status code of its last check. */
+			"last_status_code"?: number | null;
+			/** `GET` or `HEAD`. */
+			"method": string;
+			/** Its name. */
+			"name": string;
+			/** Seconds a check may take. */
+			"timeout_secs": number;
+			/** When it was last changed. */
+			"updated_at": string;
+			/** The URL it checks. */
+			"url": string;
+		};
+		"MonitoringSample": {
+			/** CPU usage percentage. */
+			"cpu_percent": number;
+			/** Memory usage in bytes. */
+			"memory_bytes": number;
+			/** Memory limit in bytes. */
+			"memory_limit_bytes": number;
+			/** Network bytes received since container start. */
+			"network_rx_bytes": number;
+			/** Network bytes sent since container start. */
+			"network_tx_bytes": number;
+			/** When the sample was collected. */
+			"timestamp": string;
+		};
 		"MountResponse": {
 			"application_id"?: string | null;
 			"compose_id"?: string | null;
@@ -2683,6 +4761,64 @@ export interface components {
 			"environment_id": string;
 			"server_id"?: string | null;
 		};
+		"NginxQuickstartResponse": {
+			"applicationId": string;
+			"deploymentId": string;
+			"domainUrl": string;
+		};
+		"NotificationResponse": {
+			/** An API token runs out in less than 7 days (NTF-017). */
+			"api_token_expiring": boolean;
+			"app_build_error": boolean;
+			"app_deploy": boolean;
+			/** The health monitor restarted an application, or stopped restarting it at the limit (OBS-023). */
+			"app_unhealthy": boolean;
+			/** A backup failed, or a schedule made none in time (NTF-011). */
+			"backup_failed": boolean;
+			/** A certificate of the proxy runs out in less than 14 days (NTF-016). */
+			"certificate_expiring": boolean;
+			/** Making a server at a cloud provider failed, and the server stays there until it is deleted (CLD-007). Off until a channel turns it on. */
+			"cloud_provision_failed": boolean;
+			/** A resource's live status changed (RUN-032). */
+			"container_status_changed": boolean;
+			"created_at": string;
+			"database_backup": boolean;
+			"docker_cleanup": boolean;
+			/** The disk of a server is fuller than its threshold (NTF-013). */
+			"high_disk_usage": boolean;
+			"id": string;
+			/** A newer image exists for an application that checks for one (NTF-027). */
+			"image_update_available": boolean;
+			"name": string;
+			"notification_type": string;
+			/** An application-observability alarm fired or resolved (APM-015). */
+			"observability_alarm": boolean;
+			/** The proxy of a server stopped answering and the watchdog restarted it (PRX-019). */
+			"proxy_down": boolean;
+			/** The proxy of a server runs an older version than the recommended one (PRX-011). */
+			"proxy_outdated": boolean;
+			/** A resource was stopped because it reached the restart limit (RUN-033). */
+			"restart_limit_reached": boolean;
+			/** A scheduled task finished, well or badly (NTF-018). */
+			"scheduled_task": boolean;
+			"server_backup": boolean;
+			"server_restart": boolean;
+			"server_threshold": boolean;
+			/** A server stopped answering its check, and answers again (NTF-012). */
+			"server_unreachable": boolean;
+			/** A server has package updates waiting (SRV-010). Off until a channel turns it on. */
+			"server_updates_pending": boolean;
+			"service_id"?: string | null;
+			"service_type"?: string | null;
+			/** Docker Swarm has unhealthy nodes or degraded services (NTF-028). */
+			"swarm_unhealthy": boolean;
+			"updated_at": string;
+			/** A server agent or component version differs from the panel (NTF-028). */
+			"version_mismatch": boolean;
+			"volume_backup": boolean;
+			/** Scheduled weekly summary digest (NTF-030). */
+			"weekly_digest": boolean;
+		};
 		"NotificationRouteResponse": {
 			"channel_ids": string[];
 			"created_at": string;
@@ -2723,6 +4859,96 @@ export interface components {
 			"tenant"?: string | null;
 			"updated_at"?: string | null;
 		};
+		"ObservabilityDeletedResponse": {
+			/** Whether the row was deleted. */
+			"deleted": boolean;
+		};
+		"ObservabilitySettingsResponse": {
+			/** Accept web-analytics collection. */
+			"analytics_enabled": boolean;
+			/** When the row was made. */
+			"created_at": string;
+			/** Events dropped over the budget. */
+			"dropped_events": number;
+			/** Master switch. */
+			"enabled": boolean;
+			/** Accept Sentry-compatible error ingest. */
+			"error_tracking_enabled": boolean;
+			/** Flag and exclude generated bot traffic by default. */
+			"filter_bots": boolean;
+			/** Hash visitor addresses instead of storing them. */
+			"hash_ips": boolean;
+			/** The settings row. */
+			"id": string;
+			/** Bytes ingested this month. */
+			"ingest_bytes_month": number;
+			/** The plaintext ingest key, only on the request that made or rotated it. */
+			"ingest_key"?: string | null;
+			/** Keep pushed logs searchable centrally. */
+			"log_search_enabled": boolean;
+			/** Mask form input in stored replays. */
+			"mask_replay": boolean;
+			/** Bytes of ingest allowed per month. */
+			"monthly_budget_bytes": number;
+			/** The organization. */
+			"organization_id": string;
+			/** Accept OTLP traces, metrics and logs. */
+			"otel_enabled": boolean;
+			/** The project. */
+			"project_id": string;
+			/** Accept session replay segments. */
+			"replay_enabled": boolean;
+			/** Days session replays are kept. */
+			"replay_retention_days": number;
+			/** Days general observability data is kept. */
+			"retention_days": number;
+			/** Accept payment-provider revenue webhooks. */
+			"revenue_enabled": boolean;
+			/** Which payment provider revenue webhooks are verified as. */
+			"revenue_provider": string;
+			/** Whether a revenue webhook secret is stored. */
+			"revenue_secret_set": boolean;
+			/** When the row was last changed. */
+			"updated_at": string;
+		};
+		"ObservabilityUpdateGroupRequest": {
+			/** `unresolved`, `resolved` or `ignored`. */
+			"status": string;
+		};
+		"ObservabilityUpdateSettingsRequest": {
+			/** Accept web-analytics collection. */
+			"analytics_enabled"?: boolean | null;
+			/** Master switch: nothing ingests while off. */
+			"enabled"?: boolean | null;
+			/** Accept Sentry-compatible error ingest. */
+			"error_tracking_enabled"?: boolean | null;
+			/** Flag and exclude generated bot traffic by default. */
+			"filter_bots"?: boolean | null;
+			/** Hash visitor addresses instead of storing them (on by default). */
+			"hash_ips"?: boolean | null;
+			/** Keep pushed logs searchable centrally. */
+			"log_search_enabled"?: boolean | null;
+			/** Mask form input in stored replays (on by default). */
+			"mask_replay"?: boolean | null;
+			/** Bytes of ingest allowed per month; `0` refuses all ingest. */
+			"monthly_budget_bytes"?: number | null;
+			/** Accept OTLP traces, metrics and logs. */
+			"otel_enabled"?: boolean | null;
+			/** Accept session replay segments. */
+			"replay_enabled"?: boolean | null;
+			/** Days session replays are kept (short by design). */
+			"replay_retention_days"?: number | null;
+			/** Days general observability data is kept. */
+			"retention_days"?: number | null;
+			/** Accept payment-provider revenue webhooks. */
+			"revenue_enabled"?: boolean | null;
+			/** Which payment provider revenue webhooks are verified as. */
+			"revenue_provider"?: string | null;
+			/** The revenue webhook secret (stored encrypted, never returned). */
+			"revenue_secret"?: string | null;
+			/** Rotate the ingest key; the new key is returned this once. */
+			"rotate_key"?: boolean | null;
+		};
 		"OnboardingKeyRequest": {
 			/** Lifetime in seconds, 60 to 86400. None is one hour. */
 			"ttl_secs"?: number | null;
@@ -2730,6 +4956,9 @@ export interface components {
 		"OnboardingStatus": {
 			"completed": boolean;
 			"completed_at"?: string | null;
+		};
+		"OperationOkResponse": {
+			"ok": boolean;
 		};
 		"OrganizationDeletionPreview": {
 			/** Exact text the caller must supply in `confirm_name` when calling `DELETE /organizations/{id}`. */
@@ -2881,6 +5110,18 @@ export interface components {
 			/** Total number of pages. */
 			"total_pages": number;
 		};
+		"PaginatedResponse_ApiKeyResponse": {
+			/** The items on this page. */
+			"data": ({ "created_at": string; "enabled"?: boolean | null; "expiration_warning_sent_at"?: string | null; "expires_at"?: string | null; "id": string; "name"?: string | null; "prefix"?: string | null; "rate_limit_enabled"?: boolean | null; "scopes": components["schemas"]["TokenScope"][]; "updated_at": string; "warning"?: string | null })[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
 		"PaginatedResponse_ApplicationResponse": {
 			/** The items on this page. */
 			"data": ({ "add_path_prefix"?: string | null; "app_name": string; "application_status": string; "args"?: unknown; "branch"?: string | null; "build_command"?: string | null; "build_id"?: string | null; "build_registry_id"?: string | null; "build_server_id"?: string | null; "build_type": string; "cancel_superseded": string; "command"?: string | null; "container_runtime"?: string | null; "cpu_limit"?: string | null; "cpu_reservation"?: string | null; "created_at": string; "custom_container_name"?: string | null; "custom_docker_run_options"?: string | null; "custom_labels"?: unknown; "custom_network_aliases"?: unknown; "custom_nginx_configuration"?: string | null; "description"?: string | null; "docker_build_stage"?: string | null; "docker_context_path"?: string | null; "docker_image"?: string | null; "dockerfile"?: string | null; "dockerfile_content"?: string | null; "endpoint_spec_swarm"?: unknown; "environment_id": string; "force_https": boolean; "git_commit_sha"?: string | null; "git_lfs_enabled": boolean; "git_shallow_clone_enabled": boolean; "gpu_count"?: string | null; "gpu_device_ids"?: unknown; "gpu_driver"?: string | null; "gpu_enabled": boolean; "gpu_options"?: string | null; "gzip": boolean; "health_check_command"?: string | null; "health_check_enabled": boolean; "health_check_host": string; "health_check_interval": number; "health_check_method": string; "health_check_path": string; "health_check_port"?: number | null; "health_check_response_text"?: string | null; "health_check_retries": number; "health_check_return_code": number; "health_check_scheme": string; "health_check_start_period": number; "health_check_swarm"?: unknown; "health_check_timeout": number; "health_check_type": string; "heroku_version"?: string | null; "id": string; "image_digest"?: string | null; "image_update_mode": string; "include_source_commit_in_build": boolean; "inject_build_args_to_dockerfile": boolean; "install_command"?: string | null; "is_consistent_container_name_enabled": boolean; "is_debug_enabled": boolean; "is_static_spa"?: boolean | null; "labels_swarm"?: unknown; "limits_cpu_shares"?: number | null; "limits_cpuset"?: string | null; "limits_memory_swap"?: string | null; "limits_memory_swappiness"?: number | null; "memory_limit"?: string | null; "memory_reservation"?: string | null; "mode_swarm"?: unknown; "name": string; "network_id"?: string | null; "network_swarm"?: unknown; "placement_swarm"?: unknown; "post_deploy_command"?: string | null; "post_deploy_container"?: string | null; "pre_deploy_command"?: string | null; "pre_deploy_container"?: string | null; "preview": components["schemas"]["PreviewSettingsResponse"]; "publish_directory"?: string | null; "railpack_version"?: string | null; "registry_id"?: string | null; "registry_url"?: string | null; "replicas": number; "repo_url"?: string | null; "restart_policy_swarm"?: unknown; "rollback_active": boolean; "rollback_config_swarm"?: unknown; "rollback_registry_id"?: string | null; "server_id"?: string | null; "servers": components["schemas"]["ApplicationServerResponse"][]; "source_type": string; "start_command"?: string | null; "static_image"?: string | null; "stop_grace_period_swarm"?: number | null; "ulimits_swarm"?: unknown; "update_config_swarm"?: unknown; "updated_at": string; "www_redirect": string })[];
@@ -2991,7 +5232,7 @@ export interface components {
 		};
 		"PaginatedResponse_DatabaseResponse": {
 			/** The items on this page. */
-			"data": ({ "app_name": string; "application_status": string; "args"?: unknown; "command"?: string | null; "config"?: string | null; "cpu_limit"?: string | null; "cpu_reservation"?: string | null; "created_at": string; "database_name"?: string | null; "database_user"?: string | null; "description"?: string | null; "docker_image": string; "enable_ssl": boolean; "environment_id": string; "id": string; "init_scripts"?: unknown; "memory_limit"?: string | null; "memory_reservation"?: string | null; "name": string; "network_id"?: string | null; "server_id"?: string | null; "ssl_mode": string })[];
+			"data": ({ "app_name": string; "application_status": string; "args"?: unknown; "command"?: string | null; "config"?: string | null; "cpu_limit"?: string | null; "cpu_reservation"?: string | null; "created_at": string; "database_name"?: string | null; "database_user"?: string | null; "description"?: string | null; "docker_image": string; "enable_ssl": boolean; "environment_id": string; "id": string; "init_scripts"?: components["schemas"]["InitScript"][] | null; "memory_limit"?: string | null; "memory_reservation"?: string | null; "name": string; "network_id"?: string | null; "server_id"?: string | null; "ssl_mode": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -3016,6 +5257,66 @@ export interface components {
 		"PaginatedResponse_DestinationResponse": {
 			/** The items on this page. */
 			"data": ({ "additional_flags"?: unknown; "bucket": string; "created_at": string; "endpoint": string; "id": string; "is_usable": boolean; "last_checked_at"?: string | null; "last_error"?: string | null; "name": string; "organization_id": string; "provider"?: string | null; "region": string; "unusable_since"?: string | null })[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
+		"PaginatedResponse_DockerContainerSummary": {
+			/** The items on this page. */
+			"data": { "Created": number; "Id": string; "Image": string; "Names": string[]; "Ports": components["schemas"]["DockerPortSummary"][]; "State": string; "Status": string }[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
+		"PaginatedResponse_DockerImageSummary": {
+			/** The items on this page. */
+			"data": { "Created": number; "Id": string; "RepoTags": string[]; "Size": number }[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
+		"PaginatedResponse_DockerNetworkSummary": {
+			/** The items on this page. */
+			"data": { "Attachable": boolean; "Driver": string; "Id": string; "Name": string; "Scope": string }[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
+		"PaginatedResponse_DockerVolumeSummary": {
+			/** The items on this page. */
+			"data": { "Driver": string; "Mountpoint": string; "Name": string }[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
+		"PaginatedResponse_DomainResponse": {
+			/** The items on this page. */
+			"data": ({ "application_id"?: string | null; "certificate_id"?: string | null; "certificate_type": string; "compose_id"?: string | null; "custom_cert_resolver"?: string | null; "custom_entrypoint"?: string | null; "delivery_connector"?: string | null; "delivery_profile": string; "delivery_upstream"?: string | null; "dns_check"?: components["schemas"]["DnsCheck"] | null; "enabled": boolean; "forward_auth_enabled": boolean; "host": string; "https": boolean; "id": string; "internal_path"?: string | null; "is_primary": boolean; "managed_dns"?: components["schemas"]["ManagedDns"] | null; "middlewares": string[]; "path"?: string | null; "port"?: number | null; "preview_deployment_id"?: string | null; "requires_redeploy": boolean; "service_name"?: string | null; "strip_path": boolean; "unique_config_key"?: number | null })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -3064,6 +5365,18 @@ export interface components {
 		"PaginatedResponse_MountResponse": {
 			/** The items on this page. */
 			"data": ({ "application_id"?: string | null; "compose_id"?: string | null; "content"?: string | null; "engine_database_id"?: string | null; "file_path"?: string | null; "host_path"?: string | null; "id": string; "libsql_id"?: string | null; "mariadb_id"?: string | null; "mongo_id"?: string | null; "mount_path": string; "mount_type": string; "mysql_id"?: string | null; "postgres_id"?: string | null; "redis_id"?: string | null; "service_type": string; "volume_name"?: string | null })[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
+		"PaginatedResponse_NotificationResponse": {
+			/** The items on this page. */
+			"data": ({ "api_token_expiring": boolean; "app_build_error": boolean; "app_deploy": boolean; "app_unhealthy": boolean; "backup_failed": boolean; "certificate_expiring": boolean; "cloud_provision_failed": boolean; "container_status_changed": boolean; "created_at": string; "database_backup": boolean; "docker_cleanup": boolean; "high_disk_usage": boolean; "id": string; "image_update_available": boolean; "name": string; "notification_type": string; "observability_alarm": boolean; "proxy_down": boolean; "proxy_outdated": boolean; "restart_limit_reached": boolean; "scheduled_task": boolean; "server_backup": boolean; "server_restart": boolean; "server_threshold": boolean; "server_unreachable": boolean; "server_updates_pending": boolean; "service_id"?: string | null; "service_type"?: string | null; "swarm_unhealthy": boolean; "updated_at": string; "version_mismatch": boolean; "volume_backup": boolean; "weekly_digest": boolean })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -3349,9 +5662,9 @@ export interface components {
 			/** Total number of pages. */
 			"total_pages": number;
 		};
-		"PaginatedResponse_UserResponse": {
+		"PaginatedResponse_TransferResponse": {
 			/** The items on this page. */
-			"data": ({ "avatar_url"?: string | null; "created_at": string; "email": string; "first_name"?: string | null; "force_password_reset": boolean; "id": string; "is_admin": boolean; "is_impersonated"?: boolean; "last_name"?: string | null; "two_factor_enabled": boolean })[];
+			"data": ({ "copied_volumes": components["schemas"]["CopiedVolumeRecord"][]; "copy_volume_data": boolean; "created_at": string; "error"?: string | null; "id": string; "job_id"?: string | null; "log_path"?: string | null; "operation": string; "phase": string; "remove_source_data": boolean; "resource_type": string; "resumable": boolean; "source_app_name": string; "source_id": string; "source_intact": boolean; "source_server_id"?: string | null; "status": string; "target_app_name"?: string | null; "target_id"?: string | null; "target_server_id"?: string | null; "updated_at": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -3361,9 +5674,9 @@ export interface components {
 			/** Total number of pages. */
 			"total_pages": number;
 		};
-		"PaginatedResponse_Value": {
+		"PaginatedResponse_UserResponse": {
 			/** The items on this page. */
-			"data": unknown[];
+			"data": ({ "avatar_url"?: string | null; "created_at": string; "email": string; "first_name"?: string | null; "force_password_reset": boolean; "id": string; "is_admin": boolean; "is_impersonated"?: boolean; "last_name"?: string | null; "two_factor_enabled": boolean })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -3396,6 +5709,25 @@ export interface components {
 			"total": number;
 			/** Total number of pages. */
 			"total_pages": number;
+		};
+		"PanelDomain": {
+			/** Every address the proxy routes to the panel, its own domain first and the ones it was reached at before after it. */
+			"addresses": string[];
+			/** The uploaded certificate the panel is served with, by the id of its row, when `certificate_type` is `custom` and the settings name one (DOM-021). */
+			"certificate_id"?: string | null;
+			/** The certificate type the panel is served with: `letsencrypt`, `none` or `custom` (DOM-020). */
+			"certificate_type": string;
+			/** Why the proxy does not route the panel, when it could not be made to. */
+			"error"?: string | null;
+			/** The panel's own domain, when it has one. */
+			"host"?: string | null;
+			/** Whether the panel is served over HTTPS: the settings ask for it, and name a certificate type other than `none` (DOM-020). */
+			"https": boolean;
+			"managed_dns"?: components["schemas"]["ManagedDns"] | null;
+			/** The nip.io name of the server's address, which the panel is offered at while it has no domain (DOM-015). `None` without an IPv4 address. */
+			"nip_io"?: string | null;
+			/** The proxy of the local host, which routes the panel. Nothing is written for `none`. */
+			"proxy_type": components["schemas"]["ProxyType"];
 		};
 		"PanelPortChange": {
 			/** False when the port was already as asked. */
@@ -3465,17 +5797,112 @@ export interface components {
 			"payload_json": unknown;
 			"status": string;
 		};
+		"PendingUpdate": {
+			/** The version it would go to. */
+			"candidate": string;
+			/** The version installed; `None` where the package manager does not say. */
+			"installed"?: string | null;
+			/** The name of the package, as it is given to update it. */
+			"name": string;
+			/** Whether the update comes from a security repository; `None` where the package manager does not tell. */
+			"security"?: boolean | null;
+		};
+		"PendingUpdates": {
+			/** Whether the lists of packages could be read. */
+			"check_succeeded": boolean;
+			/** When the check ran, as a Unix time in seconds. */
+			"checked_at"?: number | null;
+			/** Why the lists could not be read, when they could not. */
+			"error"?: string | null;
+			/** The packages held back, which an update leaves alone. */
+			"held": string[];
+			/** The `ID` of `/etc/os-release`. */
+			"os_id": string;
+			/** The package manager: `apt`, `dnf`, `zypper`, `pacman` or `apk`. */
+			"package_manager"?: string | null;
+			/** The packages with an update from a security repository. */
+			"pending_security_updates": string[];
+			/** Whether the server asks for a reboot to finish an update. */
+			"reboot_required": boolean;
+			/** The packages whose update needs the reboot. */
+			"reboot_required_by": string[];
+			/** Whether the server has a package manager this reads. */
+			"supported": boolean;
+			/** How many packages have an update. */
+			"total_updates": number;
+			/** Every package with an update. */
+			"updates": components["schemas"]["PendingUpdate"][];
+		};
 		"PermissionStatementsResponse": {
 			/** All actions that can be performed on resources. */
 			"actions": string[];
 			/** All resource types that permissions can target. */
 			"resource_types": string[];
 		};
+		"PermitRootLogin": "yes" | "prohibit-password" | "no";
 		"PlacementNodeRequest": {
 			/** Server to place a replica on. */
 			"server_id": string;
 			/** Load-balancing weight. None is 1. */
 			"weight"?: number | null;
+		};
+		"PlatformSettingsRequest": {
+			/** Explicit admin opt-in allowing privileged custom Docker run options such as `--privileged` (RUN-026). */
+			"allow_privileged_container_options"?: boolean | null;
+			/** Replace the API token IP allow-list (IAM-029). Each entry must be an IPv4/IPv6 address or CIDR range; an empty list clears the restriction. */
+			"api_allowed_ips"?: string[] | null;
+			"data_dir"?: string | null;
+			"docker_socket"?: string | null;
+			"enable_docker_cleanup"?: boolean | null;
+			"host"?: string | null;
+			"https"?: boolean | null;
+			/** IANA timezone name used by cron and display; validated against the IANA database so an invalid name is rejected, never stored (PLT-019). */
+			"instance_timezone"?: string | null;
+			/** Toggle WebAuthn passkeys instance-wide (IAM-021). */
+			"is_passkey_enabled"?: boolean | null;
+			/** Toggle public self-registration (IAM-026). */
+			"is_registration_enabled"?: boolean | null;
+			"lets_encrypt_email"?: string | null;
+			/** Restarts a resource may make on its own before the poller stops it (RUN-033). Negative is a 422; `0` turns the limit off. */
+			"max_restart_count"?: number | null;
+			/** Largest archive an application upload accepts, in MiB; `1` to `oxploy_infra::upload::MAX_UPLOAD_SIZE_MB_CAP` (SRC-006). */
+			"max_upload_size_mb"?: number | null;
+			"registry_url"?: string | null;
+			/** Refuse every deploy to the local host while on (SRV-024). */
+			"remote_servers_only"?: boolean | null;
+			/** Number of rollback snapshots retained per application; `1` to `oxploy_domain::rollback::MAX_ROLLBACK_RETENTION_COUNT` (APP-008). */
+			"rollback_retention_count"?: number | null;
+			"server_ip"?: string | null;
+			"traefik_dashboard"?: boolean | null;
+		};
+		"PlatformSettingsResponse": {
+			/** Explicit admin opt-in allowing privileged custom Docker run options such as `--privileged`, `--device`, host namespaces, or dangerous capabilities (RUN-026). */
+			"allow_privileged_container_options": boolean;
+			/** Optional list of IP addresses or CIDR ranges allowed to authenticate with API tokens (IAM-029). Empty means all addresses are allowed. */
+			"api_allowed_ips": string[];
+			"enable_docker_cleanup": boolean;
+			/** Why the proxy does not route the panel as these settings have it, when its routes could not be written again. Left out when they were. */
+			"error"?: string | null;
+			"host"?: string | null;
+			"https": boolean;
+			/** Instance timezone (IANA name) used by cron and display; defaults to UTC when unset (PLT-019). */
+			"instance_timezone": string;
+			/** Whether WebAuthn passkeys are enabled instance-wide (IAM-021). */
+			"is_passkey_enabled": boolean;
+			/** Whether public self-registration is enabled (IAM-026). When false, the first admin can still register and invitations still succeed. */
+			"is_registration_enabled": boolean;
+			"lets_encrypt_email"?: string | null;
+			"managed_dns"?: components["schemas"]["ManagedDns"] | null;
+			/** Restarts a resource may make on its own before the status poller stops it and tells the channels. `0` never stops it (RUN-033). */
+			"max_restart_count": number;
+			/** Largest archive an application upload accepts, in MiB (SRC-006). */
+			"max_upload_size_mb": number;
+			/** Nothing deploys to the host Oxploy itself runs on while this is on: an application, a compose or a database whose server is the local host is refused, and what is there already keeps running (SRV-024). */
+			"remote_servers_only": boolean;
+			/** Number of rollback snapshots retained per application (APP-008). */
+			"rollback_retention_count": number;
+			"server_ip"?: string | null;
+			"traefik_dashboard"?: boolean | null;
 		};
 		"PluginResponse": {
 			"command": string;
@@ -3500,6 +5927,7 @@ export interface components {
 			"published_port": number;
 			"target_port": number;
 		};
+		"PortRisk": "critical" | "high" | "medium" | "info";
 		"PrefillEnvResponse": {
 			/** The file the names were read from, relative to the root of the repository; `null` when the directory has none. */
 			"file"?: string | null;
@@ -3589,6 +6017,17 @@ export interface components {
 			/** Variable overrides keyed by variable name. */
 			"variables"?: { [key: string]: string };
 		};
+		"PreviewTemplateRequest": {
+			"compose_content"?: string | null;
+			"format"?: components["schemas"]["TemplateFormat"] | null;
+			"project_name"?: string | null;
+			"server_ip"?: string | null;
+			"template_id"?: string | null;
+			"variables": { [key: string]: string };
+		};
+		"PreviewTemplateResponse": {
+			"resolvedCompose": string;
+		};
 		"ProblemJson": {
 			"detail": string;
 			"errors"?: { [key: string]: string[] } | null;
@@ -3612,6 +6051,11 @@ export interface components {
 			"project_name"?: string | null;
 			"server_ip"?: string | null;
 			"variables": { [key: string]: string };
+		};
+		"ProcessTemplateResponse": {
+			"domains": components["schemas"]["TemplateProcessedDomain"][];
+			"envs": string[];
+			"mounts": components["schemas"]["TemplateProcessedMount"][];
 		};
 		"ProjectGroupMemberResponse": {
 			"app_name": string;
@@ -3651,6 +6095,14 @@ export interface components {
 			/** The signed bundle from the exporting panel. */
 			"bundle": unknown;
 		};
+		"ProtectedDomain": {
+			/** The application it routes to. */
+			"application_id": string;
+			/** The domain. */
+			"domain_id": string;
+			/** Its host. */
+			"host": string;
+		};
 		"ProviderResponse": {
 			"api_base_url": string;
 			"default_model": string;
@@ -3660,6 +6112,74 @@ export interface components {
 			"name": string;
 			"project_id": string;
 		};
+		"ProviderSettingsRequest": {
+			/** Access key id of an IAM user. */
+			"access_key_id"?: string | null;
+			/** The API key or token. */
+			"api_key"?: string | null;
+			/** The bucket, where the backend takes one. */
+			"bucket"?: string | null;
+			/** The endpoint of the backend. */
+			"endpoint"?: string | null;
+			/** The index for logs. */
+			"index"?: string | null;
+			/** The license key. */
+			"license_key"?: string | null;
+			/** The log group name. */
+			"log_group"?: string | null;
+			/** The log stream name. */
+			"log_stream"?: string | null;
+			/** The index for metrics. */
+			"metrics_index"?: string | null;
+			/** The organization, where the backend takes one. */
+			"org"?: string | null;
+			/** The region, where the backend takes one. */
+			"region"?: string | null;
+			/** Secret access key of that user. */
+			"secret_access_key"?: string | null;
+			/** The site, where the backend takes one. */
+			"site"?: string | null;
+			/** The source type for logs. */
+			"sourcetype"?: string | null;
+			/** The tenant id, where the backend takes one. */
+			"tenant_id"?: string | null;
+			/** The user name, where the backend takes one. */
+			"username"?: string | null;
+		};
+		"ProviderSettingsResponse": {
+			/** Whether an access key id is saved. */
+			"access_key_id"?: boolean | null;
+			/** Whether an API key is saved. */
+			"api_key"?: boolean | null;
+			/** The bucket, where the backend takes one. */
+			"bucket"?: string | null;
+			/** The endpoint of the backend. */
+			"endpoint"?: string | null;
+			/** The index, where the backend takes one. */
+			"index"?: string | null;
+			/** Whether a license key is saved. */
+			"license_key"?: boolean | null;
+			/** The log group, where the backend takes one. */
+			"log_group"?: string | null;
+			/** The log stream, where the backend takes one. */
+			"log_stream"?: string | null;
+			/** The metrics index, where the backend takes one. */
+			"metrics_index"?: string | null;
+			/** The organization, where the backend takes one. */
+			"org"?: string | null;
+			/** The region, where the backend takes one. */
+			"region"?: string | null;
+			/** Whether a secret access key is saved. */
+			"secret_access_key"?: boolean | null;
+			/** The site, where the backend takes one. */
+			"site"?: string | null;
+			/** The source type, where the backend takes one. */
+			"sourcetype"?: string | null;
+			/** The tenant id, where the backend takes one. */
+			"tenant_id"?: string | null;
+			/** The user name, where the backend takes one. */
+			"username"?: string | null;
+		};
 		"ProviderSummary": {
 			/** `vault_provider_id`. */
 			"id": string;
@@ -3667,6 +6187,107 @@ export interface components {
 			"name": string;
 			/** Which of the seven managers it is. */
 			"provider_type": string;
+		};
+		"ProxyCapabilities": {
+			/** Putting a prefix on the path of every request before the app (P09.S03). */
+			"add_path_prefix": boolean;
+			/** Basic-auth users. */
+			"basic_auth": boolean;
+			/** A named ACME resolver other than the built-in `letsencrypt` one. */
+			"custom_cert_resolver": boolean;
+			/** A certificate uploaded by the user. */
+			"custom_certificate": boolean;
+			/** A Traefik entrypoint other than `web` and `websecure`. */
+			"custom_entrypoint": boolean;
+			/** Middleware names defined in another dynamic config file. */
+			"extra_middlewares": boolean;
+			/** Answering plain HTTP with a `301` to HTTPS (P09.S03). */
+			"force_https": boolean;
+			/** The forward-auth hook (P09.S04). */
+			"forward_auth": boolean;
+			/** Compressing responses (P09.S03). */
+			"gzip": boolean;
+			/** Rewriting the request path onto an internal path. */
+			"internal_path": boolean;
+			/** A Let's Encrypt certificate. */
+			"lets_encrypt": boolean;
+			/** A domain that routes one path prefix of its host. */
+			"path_prefix": boolean;
+			/** A domain served over plain HTTP only. */
+			"plain_http": boolean;
+			/** Regex redirects. */
+			"redirects": boolean;
+			/** Removing the routed prefix before the request reaches the app. */
+			"strip_path": boolean;
+			/** A `*.example.com` host. */
+			"wildcard_host": boolean;
+			/** Sending one of a host and its `www.` variant to the other (P09.S03). */
+			"www_redirect": boolean;
+		};
+		"ProxyContainerState": {
+			/** Its name. */
+			"name": string;
+			/** How many times the daemon restarted it since it was created. */
+			"restart_count": number;
+			/** When its main process last started. */
+			"started_at"?: string | null;
+			/** `running`, `restarting`, `exited` and so on. */
+			"state": string;
+		};
+		"ProxyFeature": "redirects" | "basic_auth" | "path_prefix" | "strip_path" | "internal_path" | "plain_http" | "wildcard_host" | "lets_encrypt" | "custom_certificate" | "custom_cert_resolver" | "custom_entrypoint" | "extra_middlewares" | "forward_auth" | "force_https" | "www_redirect" | "gzip" | "add_path_prefix";
+		"ProxyOverview": {
+			/** The proxy container. */
+			"container": components["schemas"]["ProxyContainerState"];
+			/** The image reference the container was created from. */
+			"image"?: string | null;
+			/** Every HTTP router. */
+			"routers": components["schemas"]["TraefikRouter"][];
+			/** Every HTTP service. */
+			"services": components["schemas"]["TraefikService"][];
+			/** What `/api/overview` reports: the number of routers, services and middlewares of every protocol. */
+			"summary": Record<string, unknown>;
+			"version"?: components["schemas"]["ProxyVersion"] | null;
+		};
+		"ProxyStatus": {
+			/** The feature-support table of that proxy. */
+			"capabilities": components["schemas"]["ProxyCapabilities"];
+			/** `traefik`, `caddy` or `none`. */
+			"proxy_type": components["schemas"]["ProxyType"];
+			/** The features the proxy cannot honour. */
+			"unsupported": components["schemas"]["ProxyFeature"][];
+			/** Set when the proxy is `none`: nothing is written on that server. */
+			"warning"?: string | null;
+		};
+		"ProxySwitch": {
+			/** Every application of the server, and whether its routes were rewritten. */
+			"applications": components["schemas"]["SwitchedApplication"][];
+			/** False when the server already used that proxy and nothing was done. */
+			"changed": boolean;
+			"forward_auth"?: components["schemas"]["SwitchedForwardAuth"] | null;
+			/** What is left to do by hand, when something is. */
+			"note"?: string | null;
+			"panel"?: components["schemas"]["SwitchedPanel"] | null;
+			/** Every running preview of the server, and whether its routes were rewritten (PRX-034). */
+			"previews": components["schemas"]["SwitchedPreview"][];
+			/** The proxy the server routed through before. */
+			"previous": components["schemas"]["ProxyType"];
+			/** Whether the proxy container of the server was replaced. */
+			"proxy_container_replaced"?: boolean | null;
+			/** The proxy it routes through now. */
+			"proxy_type": components["schemas"]["ProxyType"];
+		};
+		"ProxyType": "traefik" | "caddy" | "none";
+		"ProxyVersion": string;
+		"ProxyVersionReport": {
+			"container"?: components["schemas"]["ProxyContainerState"] | null;
+			"current_version"?: components["schemas"]["ProxyVersion"] | null;
+			/** Why something could not be read. */
+			"error"?: string | null;
+			/** The image reference the container was created from. */
+			"image"?: string | null;
+			"recommended_version"?: components["schemas"]["ProxyVersion"] | null;
+			/** Where the running version stands against the recommended one. */
+			"version_status": components["schemas"]["VersionStatus"];
 		};
 		"PruneBuildxRequest": {
 			/** Also the cache Docker keeps for its own build front-ends, not only what no build refers to. On when left out, as `docker buildx prune -a`. */
@@ -3680,6 +6301,12 @@ export interface components {
 			"authorize_path": string;
 			"display_name": string;
 			"provider": string;
+		};
+		"PurgeCacheResponse": {
+			/** The new cache version. */
+			"cache_version": number;
+			/** When the purge happened, in RFC 3339. */
+			"purged_at": string;
 		};
 		"PushoverChannelRequest": {
 			"api_token": string;
@@ -3769,10 +6396,35 @@ export interface components {
 			/** `application`, `compose`, or the slug of the database's engine. */
 			"resource_type": string;
 		};
+		"QueuedImportResponse": {
+			/** The id of the deployment whose log the job writes. */
+			"deploymentId": string;
+			/** The id of the queued import job. */
+			"job_id": string;
+			/** Whether the import may replace what the database holds. */
+			"overwrite": boolean;
+			/** The status of the job: `queued`. */
+			"status": string;
+		};
 		"RebootServerRequest": {
 			/** Must be `true`: a reboot stops every container on the server. */
 			"confirm": boolean;
 		};
+		"RecentLogin": {
+			/** The address it came from. */
+			"from": string;
+			/** The terminal of the login, as the server writes it. */
+			"terminal": string;
+			/** The user that logged in. */
+			"user": string;
+			/** When it was, as the server writes it. */
+			"when": string;
+		};
+		"RecordEventBody": {
+			"kind": string;
+			"meta"?: unknown;
+		};
+		"RecordType": "a" | "aaaa" | "cname";
 		"RedirectResponse": {
 			"application_id": string;
 			"created_at": string;
@@ -3786,6 +6438,18 @@ export interface components {
 			"access": string;
 			"duration_ms": number;
 			"output": string;
+		};
+		"RefreshTokenResponse": {
+			"id": string;
+			"refreshToken": string;
+		};
+		"Region": {
+			/** The city it is in. */
+			"city": string;
+			/** The country it is in, as two letters. */
+			"country": string;
+			/** Its name at the provider, as a request names it: `fsn1`. */
+			"name": string;
 		};
 		"RegisterImageRequest": {
 			/** Whether to deploy the application now that it runs this image. */
@@ -3839,6 +6503,17 @@ export interface components {
 			/** The tag of the release. */
 			"tag_name": string;
 		};
+		"RemoteSource": {
+			/** Why the registry could not be reached, when it could not. */
+			"error"?: string | null;
+			/** When the list was last fetched from the registry, in RFC 3339. */
+			"fetched_at"?: string | null;
+			/** `fetched` from the registry now, `cached` from the disk cache, or `unavailable` when neither had a list. */
+			"status": components["schemas"]["RemoteStatus"];
+			/** The registry the remote part comes from. */
+			"url": string;
+		};
+		"RemoteStatus": "fetched" | "cached" | "unavailable";
 		"RemoveForwardAuthRequest": {
 			/** Must be `true`: every domain the service protected on this server is open to everyone from then on. */
 			"confirm": boolean;
@@ -3911,6 +6586,15 @@ export interface components {
 			"id": string;
 			"name": string;
 		};
+		"ResourceTrafficResponse": components["schemas"]["monitoring.Summary"] & ({ "analytics_enabled": boolean; "from": string; "grain": components["schemas"]["monitoring.Grain"]; "ip_mode": components["schemas"]["monitoring.IpMode"]; "resource_id": string; "resource_type": string; "retention": components["schemas"]["Retention"]; "server_id"?: string | null; "to": string });
+		"RestoreAcmeSnapshotResponse": {
+			"certificates_count": number;
+			"pre_restore_snapshot"?: components["schemas"]["AcmeSnapshot"] | null;
+			"proxy_reloaded": boolean;
+			"restored_snapshot": string;
+			"server_id"?: string | null;
+			"warning"?: string | null;
+		};
 		"RestoreBackupRequest": {
 			/** For a PostgreSQL backup that keeps a continuous archive: the moment the restore ends at, as RFC 3339 writes it, such as `2026-12-05T10:00:00Z`. The data directory is replaced with the newest base backup that ended before it, and the archived WAL is replayed up to it (P08.S05). */
 			"restore_to"?: string | null;
@@ -3958,6 +6642,12 @@ export interface components {
 			"ok": boolean;
 			"s3_key": string;
 		};
+		"Retention": {
+			/** Days a daily row is kept. */
+			"daily_days": number;
+			/** Days an hourly row is kept. */
+			"hourly_days": number;
+		};
 		"RevokeGrantRequest": {
 			/** Has to be true. */
 			"confirm": boolean;
@@ -3995,6 +6685,20 @@ export interface components {
 			/** The new data, base64-encoded; at most 500 KiB once decoded. */
 			"data": string;
 		};
+		"RoutingCoverageReport": {
+			/** Whether any notification channel exists at all. */
+			"any_channel_configured": boolean;
+			/** Per-event breakdown in catalog order. */
+			"events": components["schemas"]["EventRoutingCoverage"][];
+			/** Count of catalog events that reach at least one configured channel. */
+			"routed_count": number;
+			/** Total number of events in the catalog (`NotificationEvent::ALL.len()`). */
+			"total_events": number;
+			/** Count of catalog events that currently reach no channel. */
+			"unrouted_count": number;
+			/** Canonical names of catalog events that currently reach no channel. */
+			"unrouted_events": string[];
+		};
 		"RuleRequest": {
 			/** What a match does, tagged by `type`. The action. */
 			"action": Record<string, unknown>;
@@ -4010,6 +6714,32 @@ export interface components {
 			"name": string;
 			/** Evaluation order (lower first); appended at the end when absent. The position. */
 			"position"?: number | null;
+		};
+		"RuleResponse": {
+			/** The action. */
+			"action": Record<string, unknown>;
+			/** The created at. */
+			"created_at": string;
+			/** The description. */
+			"description": string;
+			/** The enabled. */
+			"enabled": boolean;
+			/** The environment id. */
+			"environment_id"?: string | null;
+			/** The expression. */
+			"expression": Record<string, unknown>;
+			/** The id. */
+			"id": string;
+			/** The mode. */
+			"mode": string;
+			/** The name. */
+			"name": string;
+			/** The position. */
+			"position": number;
+			/** The project id. */
+			"project_id": string;
+			/** The updated at. */
+			"updated_at": string;
 		};
 		"RunAccepted": {
 			"job_id": string;
@@ -4037,6 +6767,13 @@ export interface components {
 			/** The command, as the separate words Docker passes to the service's entrypoint. To let a shell parse a line, name the shell: `["sh", "-c", "..."]`. */
 			"command": string[];
 		};
+		"RunServiceResponse": {
+			"exit_code": number;
+			"ok": boolean;
+			"service": string;
+			"stderr": string;
+			"stdout": string;
+		};
 		"RunVolumeBackupResponse": {
 			/** The deployment whose log the job writes while it runs. */
 			"deployment_id": string;
@@ -4061,6 +6798,13 @@ export interface components {
 			/** Base64-encoded SAML 2.0 `<samlp:Response>` XML. */
 			"SAMLResponse": string;
 		};
+		"SamlAttributeMapping": {
+			/** Custom SAML attribute name carrying the user's email address. */
+			"email"?: string | null;
+			/** Custom SAML attribute name carrying the user's display name. */
+			"name"?: string | null;
+		};
+		"SamlBinding": "redirect" | "post";
 		"SamplePair": {
 			/** The name. */
 			"name": string;
@@ -4126,6 +6870,25 @@ export interface components {
 			"git_shallow_clone_enabled"?: boolean | null;
 			"watch_paths"?: unknown;
 		};
+		"SaveBuildTypeRequest": {
+			"build_command"?: string | null;
+			"build_type": string;
+			"custom_nginx_configuration"?: string | null;
+			"docker_build_stage"?: string | null;
+			"docker_context_path"?: string | null;
+			"dockerfile"?: string | null;
+			"dockerfile_content"?: string | null;
+			"heroku_version"?: string | null;
+			"include_source_commit_in_build"?: boolean | null;
+			"inject_build_args_to_dockerfile"?: boolean | null;
+			"install_command"?: string | null;
+			"is_debug_enabled"?: boolean | null;
+			"is_static_spa"?: boolean | null;
+			"publish_directory"?: string | null;
+			"railpack_version"?: string | null;
+			"start_command"?: string | null;
+			"static_image"?: string | null;
+		};
 		"SaveConnectionRequest": {
 			/** The host port the engine's port is published on; absent means none. */
 			"external_port"?: number | null;
@@ -4139,6 +6902,9 @@ export interface components {
 		"SaveDockerfileProviderRequest": {
 			"dockerfile_content": string;
 			"inject_build_args_to_dockerfile"?: boolean | null;
+		};
+		"SaveEnvironmentRequest": {
+			"env_vars": unknown;
 		};
 		"SaveFileAsPatchRequest": {
 			"content": string;
@@ -4198,6 +6964,48 @@ export interface components {
 			"gitlab_project_id"?: number | null;
 			"gitlab_repository"?: string | null;
 			"watch_paths"?: unknown;
+		};
+		"SaveLogDrainAxiom": {
+			/** The API token; left out or empty keeps the one saved. */
+			"api_key"?: string | null;
+			/** Name of the dataset. */
+			"dataset": string;
+			/** Where the Axiom API is. */
+			"domain"?: string | null;
+		};
+		"SaveLogDrainCloudwatch": {
+			/** Access key id; left out or empty keeps the one saved. */
+			"access_key_id"?: string | null;
+			/** Another endpoint for the CloudWatch Logs API. */
+			"endpoint"?: string | null;
+			/** Name of the log group. */
+			"group": string;
+			/** The region the group is in. */
+			"region": string;
+			/** Secret access key; left out or empty keeps the one saved. */
+			"secret_access_key"?: string | null;
+			/** What the log streams are named from. */
+			"stream_prefix"?: string | null;
+		};
+		"SaveLogDrainCustom": {
+			/** The classic config. */
+			"config": string;
+			/** The parsers file. */
+			"parsers"?: string | null;
+		};
+		"SaveLogDrainNewRelic": {
+			/** The Logs API. */
+			"base_uri"?: string | null;
+			/** The license key; left out or empty keeps the one saved. */
+			"license_key"?: string | null;
+		};
+		"SaveLogDrainRequest": {
+			"axiom"?: components["schemas"]["SaveLogDrainAxiom"] | null;
+			"cloudwatch"?: components["schemas"]["SaveLogDrainCloudwatch"] | null;
+			"custom"?: components["schemas"]["SaveLogDrainCustom"] | null;
+			/** Which drain it is. */
+			"kind": components["schemas"]["LogDrainKind"];
+			"newrelic"?: components["schemas"]["SaveLogDrainNewRelic"] | null;
 		};
 		"SaveSshKeyRequest": {
 			"private_key": string;
@@ -4328,14 +7136,71 @@ export interface components {
 			/** The version index Docker holds for it. */
 			"version"?: number | null;
 		};
+		"SecurityAuditReport": {
+			/** Whether fail2ban is running. */
+			"fail2ban": boolean;
+			/** Human-readable summary of findings. */
+			"findings": string[];
+			/** Whether ufw (or firewalld) is active. */
+			"firewall_active": boolean;
+			/** Firewall detail (e.g. `ufw status` output). */
+			"firewall_detail": string;
+			/** Whether the login user is a non-root sudoer. */
+			"non_root_sudo": boolean;
+			/** Whether sshd permits password authentication. */
+			"ssh_password_auth": boolean;
+			/** Whether sshd permits root login. */
+			"ssh_root_login": boolean;
+			/** Whether unattended-upgrades is enabled. */
+			"unattended_upgrades": boolean;
+		};
 		"SecurityResponse": {
 			"application_id": string;
 			"created_at": string;
 			"id": string;
 			"username": string;
 		};
+		"SendEmailBody": {
+			"from"?: string | null;
+			"from_name"?: string | null;
+			"html"?: string;
+			"subject": string;
+			"text"?: string;
+			"to": string;
+		};
 		"SendVerificationRequest": {
 			"email": string;
+		};
+		"ServerActivity": {
+			/** The sessions logged in now. */
+			"active_sessions": components["schemas"]["ActiveSession"][];
+			/** The addresses that failed to log in, the busiest first. */
+			"failed_logins": components["schemas"]["FailedLoginSource"][];
+			/** How many failures that makes. */
+			"failed_logins_total": number;
+			/** From how many addresses. */
+			"failed_logins_unique_ips": number;
+			/** What the failures were read from: 24 hours of the journal, or the end of a log file, which carries no reliable date. */
+			"failed_logins_window": string;
+			/** The last logins that ended. */
+			"recent_logins": components["schemas"]["RecentLogin"][];
+		};
+		"ServerCloudResponse": {
+			"check_error"?: string | null;
+			"cloud_init_script_id"?: string | null;
+			"created_at_provider"?: string | null;
+			"image"?: string | null;
+			"ipv4"?: string | null;
+			"name_at_provider"?: string | null;
+			"provider"?: string | null;
+			"provider_server_id"?: string | null;
+			"provision_error"?: string | null;
+			"provision_status"?: string | null;
+			"region"?: string | null;
+			"server_id": string;
+			"size"?: string | null;
+			"status"?: string | null;
+			"status_checked_at"?: number | null;
 		};
 		"ServerHealthCheckResponse": {
 			/** Queued cleanup job id when disk usage triggered automatic cleanup. */
@@ -4395,6 +7260,24 @@ export interface components {
 			/** Consecutive failed probes required before marking unreachable and alerting. */
 			"unreachable_threshold": number;
 		};
+		"ServerJobResponse": {
+			/** The id of the job on the queue. */
+			"job_id": string;
+			/** The server the job runs on; `None` for the local host. */
+			"server_id"?: string | null;
+			/** The status of the job. */
+			"status": string;
+		};
+		"ServerOutcome": {
+			/** Why it failed, when it did. */
+			"error"?: string | null;
+			/** The server, or `None` for the one Oxploy itself runs on. */
+			"server_id"?: string | null;
+			/** How the server is named in answers: its name, its id, or `the local server`. */
+			"server_name": string;
+			/** `done` or `error`. */
+			"status": string;
+		};
 		"ServerResponse": {
 			"cloud"?: components["schemas"]["CloudSummary"] | null;
 			"created_at": string;
@@ -4414,6 +7297,74 @@ export interface components {
 			"username": string;
 			/** The domain this server generates its default URLs under, when it has one; `traefik.me` without one (DOM-013). */
 			"wildcard_domain"?: string | null;
+		};
+		"ServerSize": {
+			/** The architectures its machines run: `x86`, `arm64`, or both. */
+			"architecture": string;
+			/** Its CPU cores. */
+			"cores": number;
+			/** Its disk, in gibibytes. */
+			"disk_gb": number;
+			/** Its memory, in mebibytes. */
+			"memory_mb": number;
+			/** Its name at the provider, as a request names it: `cx22`. */
+			"name": string;
+			/** The regions it can be ordered in. */
+			"regions": string[];
+		};
+		"ServerStatus": {
+			"container"?: components["schemas"]["CollectorContainer"] | null;
+			/** Its address. */
+			"ip_address": string;
+			/** What a request did. */
+			"message"?: string | null;
+			/** Its name. */
+			"name": string;
+			/** The server. */
+			"server_id": string;
+			/** `running`, `not-running` (a collector is there and does not run), `stopped` (there is none), or `unknown` (the server could not be asked). */
+			"status": string;
+			/** The providers chosen for it. */
+			"telemetry_provider_ids": string[];
+			/** What did not go as asked. */
+			"warning"?: string | null;
+		};
+		"ServerTrafficResponse": {
+			/** Where the access log is on the server. */
+			"access_log": string;
+			/** Whether the `accessLog` block in the `traefik.yml` of the server is one Oxploy wrote, which turning analytics off takes out again. A switch away from Traefik takes it out too where the switch of the request log is off. The `log` directive of each site of Caddy is Oxploy's, and this says nothing of it: on a server that routes through Caddy it keeps what was saved for its `traefik.yml` (OBS-033). */
+			"access_log_added_by_oxploy": boolean;
+			/** When rows of the server were last written. */
+			"collected_at"?: string | null;
+			/** Whether the access log of its proxy is counted. */
+			"enabled": boolean;
+			/** Whether countries are looked up. */
+			"geoip": components["schemas"]["GeoIpStatus"];
+			/** How a client address is kept. */
+			"ip_mode": components["schemas"]["monitoring.IpMode"];
+			/** How many bytes of the access log the panel has read and kept. */
+			"log_offset": number;
+			/** What a request did. */
+			"message"?: string | null;
+			/** Whether the proxy was started again to read its configuration; `None` when it was not asked to. */
+			"proxy_restarted"?: boolean | null;
+			/** The proxy the server routes through, which writes the access log. */
+			"proxy_type": components["schemas"]["ProxyType"];
+			/** How long rows are kept. */
+			"retention": components["schemas"]["Retention"];
+			/** The server; `None` for the host the panel runs on. */
+			"server_id"?: string | null;
+			/** The proxies whose `X-Forwarded-For` is believed: where the peer of a request is one of them, the visitor is the address that was forwarded. Each is an address or a network in the form `address/prefix`; empty where the peer always is the visitor. */
+			"trusted_proxies": string[];
+			/** What did not go as asked. */
+			"warning"?: string | null;
+		};
+		"ServerValidationResponse": {
+			"checks": components["schemas"]["CheckStatus"][];
+			"docker"?: boolean | null;
+			"message"?: string | null;
+			"ssh": boolean;
+			"valid": boolean;
 		};
 		"ServiceDatabaseResponse": {
 			/** The scheduled backup of the database, when it has one. */
@@ -4508,6 +7459,30 @@ export interface components {
 			"project_id": string;
 			"suggested_scopes": string[];
 		};
+		"SignOutResponse": {
+			/** The Cloudflare Access logout URL (ends the team session for every gated app), when the gate is a Cloudflare one. */
+			"cloudflare_logout_url"?: string | null;
+			/** The panel sign-out entry on the application host (clears the gate and clearance cookies there). */
+			"panel_sign_out_url": string;
+		};
+		"SignatureResponse": {
+			/** The family it belongs to. */
+			"category": string;
+			/** Short name, for logs and the UI. */
+			"name": string;
+			/** Lowercase substrings matched against the normalized path. */
+			"path_contains": string[];
+			/** Lowercase substrings matched against the user agent. */
+			"user_agent_contains": string[];
+		};
+		"SignaturesResponse": {
+			/** Every known signature. */
+			"signatures": components["schemas"]["SignatureResponse"][];
+		};
+		"SilenceRequest": {
+			/** Seconds to silence for; default one hour. */
+			"silence_secs"?: number | null;
+		};
 		"SkillResponse": {
 			"content": string;
 			"id": string;
@@ -4523,6 +7498,12 @@ export interface components {
 			/** The status the deploy of this resource alone would have answered with. */
 			"status": number;
 		};
+		"SkippedRouter": {
+			/** Why it was not imported. */
+			"reason": string;
+			/** The router. */
+			"router": string;
+		};
 		"SlackChannelRequest": {
 			"channel"?: string | null;
 			"events"?: components["schemas"]["EventFlags"] | null;
@@ -4537,6 +7518,14 @@ export interface components {
 			/** The challenge token. */
 			"token": string;
 		};
+		"SshKeyRef": {
+			/** Its id at the provider. */
+			"id": string;
+			/** Its name there. */
+			"name": string;
+			/** The public key it holds. */
+			"public_key": string;
+		};
 		"SshKeyResponse": {
 			"created_at": string;
 			"description"?: string | null;
@@ -4544,6 +7533,94 @@ export interface components {
 			"last_used_at"?: string | null;
 			"name": string;
 			"public_key": string;
+		};
+		"SshSecurity": {
+			/** The keys allowed to log in as the user. */
+			"authorized_keys": components["schemas"]["AuthorizedKey"][];
+			/** Whether the settings come from the file Oxploy wrote. */
+			"managed_by_oxploy": boolean;
+			/** The port sshd listens on. */
+			"port": number;
+			/** Whether a key may log in. */
+			"pubkey_authentication": boolean;
+			/** The settings as sshd applies them now. */
+			"settings": components["schemas"]["SshSettings"];
+			/** The user Oxploy reaches the server with. */
+			"username": string;
+		};
+		"SshSettings": {
+			/** How many attempts to log in one connection allows. */
+			"max_auth_tries": number;
+			/** Whether a password may log in. */
+			"password_authentication": boolean;
+			/** Whether `root` may log in. */
+			"permit_root_login": components["schemas"]["PermitRootLogin"];
+		};
+		"SsoOidcConfig": {
+			/** Authorization endpoint URL. */
+			"authorization_url": string;
+			/** OAuth client id issued by the identity provider. */
+			"client_id": string;
+			/** OAuth client secret (stored encrypted-at-rest by the caller if desired). */
+			"client_secret": string;
+			/** Space-separated scopes to request. */
+			"scopes"?: string;
+			/** Token endpoint URL (code exchange). */
+			"token_url": string;
+			/** Optional userinfo endpoint URL; defaults to OIDC discovery heuristics. */
+			"userinfo_url"?: string | null;
+		};
+		"SsoProtocol": "oidc" | "saml";
+		"SsoProviderResponse": {
+			/** SAML Assertion Consumer Service (ACS) HTTP-POST URL (populated for SAML providers). */
+			"acs_url"?: string | null;
+			"created_at": string;
+			"domain": string;
+			"id": string;
+			"issuer": string;
+			/** Public SAML SP Metadata XML URL (populated for SAML providers). */
+			"metadata_url"?: string | null;
+			"organization_id"?: string | null;
+			/** Protocol configured for this provider (`oidc` or `saml`). */
+			"protocol": components["schemas"]["SsoProtocol"];
+			/** Unique provider slug used in login/callback URLs. */
+			"provider_id": string;
+			/** SAML SP Entity ID (populated for SAML providers). */
+			"sp_entity_id"?: string | null;
+		};
+		"SsoSamlConfig": {
+			/** Set `AllowCreate="true"` on `NameIDPolicy` in outbound `AuthnRequest` messages (default: `true`). */
+			"allow_create"?: boolean;
+			/** Attribute name overrides for email and display name extraction. */
+			"attribute_mapping"?: components["schemas"]["SamlAttributeMapping"];
+			/** Set `ForceAuthn="true"` on outbound `AuthnRequest` messages. */
+			"force_authn"?: boolean;
+			/** IdP signing X.509 certificate in PEM or bare base64 DER form. Required when `idp_metadata_xml` is absent, and also used as the pinned metadata-signing certificate when `require_signed_metadata` is enabled. */
+			"idp_certificate"?: string | null;
+			/** Full IdP SAML 2.0 metadata XML (`<EntityDescriptor>`). When provided, SSO endpoints and IdP signing certificates are read from this document. When omitted, both `idp_sso_url` and `idp_certificate` must be supplied. */
+			"idp_metadata_xml"?: string | null;
+			/** Manual IdP SingleSignOnService URL (used when `idp_metadata_xml` is absent). */
+			"idp_sso_url"?: string | null;
+			/** Advertised `<NameIDFormat>` URN (defaults to `urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress`). */
+			"name_id_format"?: string | null;
+			/** Outbound binding used to deliver `AuthnRequest` to the IdP (default: `redirect`). */
+			"request_binding"?: components["schemas"]["SamlBinding"];
+			/** Require an XML signature directly on the `<Assertion>` element (in addition to the mandatory Response-or-Assertion signature requirement). */
+			"require_signed_assertions"?: boolean;
+			/** Require `idp_metadata_xml` to carry a valid XML signature verified against `idp_certificate`. */
+			"require_signed_metadata"?: boolean;
+			/** Whether outbound `AuthnRequest` messages are signed with `sp_signing_key`. */
+			"sign_authn_requests"?: boolean;
+			/** Optional PEM private key used to decrypt `<EncryptedAssertion>` payloads (encrypted at rest). */
+			"sp_decryption_key"?: string | null;
+			/** Optional PEM X.509 certificate corresponding to `sp_decryption_key`, published in SP metadata. */
+			"sp_encryption_certificate"?: string | null;
+			/** Optional SP Entity ID override; defaults to `{admin_url}/api/v1/sso/{provider_id}/metadata`. */
+			"sp_entity_id"?: string | null;
+			/** Optional PEM X.509 certificate corresponding to `sp_signing_key`, published in SP metadata. */
+			"sp_signing_certificate"?: string | null;
+			/** Optional PEM private key used to sign outbound `AuthnRequest` messages (encrypted at rest). */
+			"sp_signing_key"?: string | null;
 		};
 		"StackListItem": {
 			/** How many configs it has. */
@@ -4665,11 +7742,44 @@ export interface components {
 			/** `traefik`, `caddy` or `none`. */
 			"proxy_type": string;
 		};
+		"SwitchedApplication": {
+			/** Its name, which keys its config files. */
+			"app_name": string;
+			/** The application. */
+			"application_id": string;
+			/** Set when the new proxy could not write its routes. */
+			"error"?: string | null;
+		};
+		"SwitchedForwardAuth": {
+			/** The host the auth service answers at. */
+			"auth_domain": string;
+			/** Set when the new proxy could not write its routes. */
+			"error"?: string | null;
+		};
+		"SwitchedPanel": {
+			/** Set when the new proxy could not write the panel's routes. */
+			"error"?: string | null;
+		};
+		"SwitchedPreview": {
+			/** Its name, which keys its config files. */
+			"app_name": string;
+			/** The application it is a preview of. */
+			"application_id": string;
+			/** Set when the new proxy could not write its routes. */
+			"error"?: string | null;
+			/** The preview deployment. */
+			"preview_deployment_id": string;
+		};
 		"SyncApplyResponse": {
 			"applied": unknown;
 		};
 		"SyncCommitBackResponse": {
 			"commit": string;
+		};
+		"SyncDnsZonesResponse": {
+			"synced": number;
+			"zones": components["schemas"]["SyncedDnsZone"][];
+			"zones_synced_at": string;
 		};
 		"SyncPreviewResponse": {
 			"applied": boolean;
@@ -4692,6 +7802,12 @@ export interface components {
 			"toml_text"?: string | null;
 			"updated_at": string;
 		};
+		"SyncedDnsZone": {
+			"account_id"?: string | null;
+			"account_name"?: string | null;
+			"name": string;
+			"provider_zone_id": string;
+		};
 		"TableResponse": {
 			"columns": string[];
 			"rows": ((string | null)[])[];
@@ -4703,6 +7819,24 @@ export interface components {
 			"id": string;
 			"name": string;
 			"organization_id": string;
+		};
+		"TagRules": {
+			/** Add one to the patch version at the start of each run. */
+			"autoIncrement"?: boolean;
+			/** A postfix added to every tag, as `aarch64` gives `1.2.3-aarch64`. */
+			"imageTag"?: string | null;
+			/** Also push the short hash of the commit built. */
+			"includeCommitTag"?: boolean;
+			/** Also push `latest`. */
+			"includeLatestTag"?: boolean;
+			/** Also push the `1.2` and `1` tags of the version. */
+			"includeVersionTags"?: boolean;
+			/** The major version. */
+			"versionMajor"?: number;
+			/** The minor version. */
+			"versionMinor"?: number;
+			/** The patch version. */
+			"versionPatch"?: number;
 		};
 		"TaskDetail": {
 			/** The exit code it ended with, where it ended. */
@@ -4760,6 +7894,58 @@ export interface components {
 			"name": string;
 			"notification_id": string;
 		};
+		"TelemetryCreateProviderRequest": {
+			/** Whether it ships; `true` where left out. */
+			"enabled"?: boolean;
+			/** Which backend. */
+			"kind": components["schemas"]["TelemetryKind"];
+			/** Name of the provider. */
+			"name": string;
+			/** The settings of the backend. */
+			"settings": components["schemas"]["ProviderSettingsRequest"];
+			/** Which signals go to it; at least one. */
+			"signals": components["schemas"]["TelemetrySignal"][];
+		};
+		"TelemetryDeployRequest": {
+			/** The providers the server sends to; at least one. */
+			"provider_ids": string[];
+		};
+		"TelemetryField": {
+			/** Whether it holds a key: sealed at rest, and never in an answer. */
+			"key": boolean;
+			/** What it is, in a word or two. */
+			"label": string;
+			/** The name of the field, as JSON spells it. */
+			"name": string;
+			/** Whether it is needed. */
+			"needed": components["schemas"]["TelemetryNeeded"];
+		};
+		"TelemetryKind": "otlp" | "loki" | "prometheus_remote_write" | "new_relic" | "influxdb" | "datadog" | "aws_cloudwatch" | "splunk_hec" | "elasticsearch" | "betterstack";
+		"TelemetryNeeded": "always" | "logs" | "metrics" | "never";
+		"TelemetryProviderResponse": {
+			/** When the provider was made, in seconds since the epoch. */
+			"created_at": number;
+			/** Whether it ships. */
+			"enabled": boolean;
+			/** ULID of the provider. */
+			"id": string;
+			/** Which backend. */
+			"kind": components["schemas"]["TelemetryKind"];
+			/** Name the organization gives it. */
+			"name": string;
+			/** The organization it belongs to. */
+			"organization_id": string;
+			/** The settings as saved, with each key replaced by whether there is one. */
+			"settings": components["schemas"]["ProviderSettingsResponse"];
+			/** Which signals go to it. */
+			"signals": components["schemas"]["TelemetrySignal"][];
+		};
+		"TelemetrySignal": "logs" | "metrics";
+		"TemplateDeployment": {
+			"composeId": string;
+			"deploymentId": string;
+			"status": string;
+		};
 		"TemplateDetail": {
 			/** Author / maintainer. */
 			"author"?: string | null;
@@ -4784,6 +7970,36 @@ export interface components {
 			/** Version string. */
 			"version"?: string | null;
 		};
+		"TemplateDomain": {
+			"host": string;
+			"port"?: number | null;
+			"service_name": string;
+		};
+		"TemplateFormat": "blueprint" | "magic-compose";
+		"TemplateGeneratedValuesRequest": {
+			"compose_content"?: string | null;
+			"format"?: components["schemas"]["TemplateFormat"] | null;
+			"name"?: string | null;
+			"server_id"?: string | null;
+			"server_ip"?: string | null;
+			"template_id"?: string | null;
+			"variables"?: { [key: string]: string };
+		};
+		"TemplateGeneratedValuesResponse": {
+			"domains": components["schemas"]["TemplateDomain"][];
+			"generated": string[];
+			"values": { [key: string]: string };
+		};
+		"TemplateProcessedDomain": {
+			"host"?: string | null;
+			"path"?: string | null;
+			"port": number;
+			"service_name": string;
+		};
+		"TemplateProcessedMount": {
+			"content": string;
+			"file_path": string;
+		};
 		"TemplateSummary": {
 			/** Category from `metadata.category` (e.g. `"analytics"`, `"database"`). */
 			"category"?: string | null;
@@ -4797,6 +8013,10 @@ export interface components {
 			"name": string;
 			/** Human-readable title from `metadata.name` or the template name. */
 			"title": string;
+		};
+		"TemplateTagsResponse": {
+			"tags": string[];
+			"templateId"?: string | null;
 		};
 		"TemplateVariableDef": {
 			/** Default value for the variable. */
@@ -4813,6 +8033,43 @@ export interface components {
 			"allowed_ips": string[];
 			/** Whether a terminal of the panel may open a shell on the server. */
 			"enabled": boolean;
+		};
+		"TerminalMode": "shell" | "exec" | "attach";
+		"TerminalState": { "state": "running" } | { "exit_code"?: number | null; "state": "exited" };
+		"TerminalTarget": { "kind": "server"; "server_id": string } | { "container_id": string; "kind": "container"; "server_id"?: string | null };
+		"TerminalView": {
+			/** Browsers attached to it now. */
+			"attached": number;
+			/** The one size of its terminal: the columns, as the last browser attached to it asked, or as it started. */
+			"cols": number;
+			/** When it was started. */
+			"created_at": string;
+			/** The user who started the session. */
+			"created_by": string;
+			/** The id of the session. */
+			"id": string;
+			/** How it reaches what it opens. */
+			"mode": components["schemas"]["TerminalMode"];
+			/** Its name, unique on its target. */
+			"name": string;
+			/** The rows of that size. */
+			"rows": number;
+			/** How much of the past it keeps. */
+			"scrollback_bytes": number;
+			/** The server the process runs on, as it was found; none on the local host. */
+			"server_id"?: string | null;
+			/** Whether its process is still there. */
+			"state": components["schemas"]["TerminalState"];
+			/** Where it opens. */
+			"target": components["schemas"]["TerminalTarget"];
+		};
+		"TestAlertResponse": {
+			/** Human-readable status message. */
+			"message": string;
+			/** Whether the test alert was dispatched successfully. */
+			"success": boolean;
+			/** The alerts that would have been triggered based on current metrics. */
+			"triggered_alerts": components["schemas"]["monitoring.Alert"][];
 		};
 		"TestDestinationRequest": {
 			"access_key": string;
@@ -4837,11 +8094,23 @@ export interface components {
 			/** One flow to decide. */
 			"flow": components["schemas"]["TestFlow"];
 		};
+		"TestProviderRequest": {
+			/** Which backend. */
+			"kind": components["schemas"]["TelemetryKind"];
+			/** The settings of the backend. */
+			"settings": components["schemas"]["ProviderSettingsRequest"];
+			/** Which signals would go to it. */
+			"signals": components["schemas"]["TelemetrySignal"][];
+		};
 		"TestResponse": {
 			/** What was asked and answered. */
 			"message": string;
 			/** Whether the backend answered as it should. */
 			"success": boolean;
+		};
+		"TestSavedRequest": {
+			/** Other signals than those saved. */
+			"signals"?: components["schemas"]["TelemetrySignal"][] | null;
 		};
 		"ToggleDashboardRequest": {
 			"enabled": boolean;
@@ -4862,6 +8131,7 @@ export interface components {
 			/** When the provider last accepted the token; `None` until the first time it did. */
 			"validated_at"?: string | null;
 		};
+		"TokenScope": "read" | "read:sensitive" | "write" | "deploy" | "root";
 		"TokenSummary": {
 			"access": string;
 			"created_at": string;
@@ -4871,6 +8141,112 @@ export interface components {
 			"name": string;
 			"package_pattern"?: string | null;
 		};
+		"TraceRow": {
+			/** How long it took, in nanoseconds. */
+			"duration_ns": number;
+			/** Cost of its GenAI span. */
+			"genai_cost"?: number | null;
+			/** Input tokens of its GenAI span. */
+			"genai_input_tokens"?: number | null;
+			/** The model of its GenAI span. */
+			"genai_model"?: string | null;
+			/** Output tokens of its GenAI span. */
+			"genai_output_tokens"?: number | null;
+			/** Total tokens of its GenAI span. */
+			"genai_total_tokens"?: number | null;
+			/** Whether any span failed. */
+			"has_error": boolean;
+			/** Whether any span is a GenAI span. */
+			"has_genai": boolean;
+			/** The name of its root span. */
+			"name": string;
+			/** The service of its root span. */
+			"service_name"?: string | null;
+			/** How many spans it has. */
+			"span_count": number;
+			/** When its root span started, in nanoseconds since the epoch. */
+			"start_unix_nano": number;
+			/** The trace id. */
+			"trace_id": string;
+		};
+		"TraceSpanResponse": {
+			/** The span attributes. */
+			"attributes": unknown;
+			/** How long it took, in nanoseconds. */
+			"duration_ns": number;
+			/** Its end, in nanoseconds since the epoch. */
+			"end_unix_nano": number;
+			/** Cost of a GenAI span. */
+			"genai_cost"?: number | null;
+			/** Input tokens of a GenAI span. */
+			"genai_input_tokens"?: number | null;
+			/** The model of a GenAI span. */
+			"genai_model"?: string | null;
+			/** Output tokens of a GenAI span. */
+			"genai_output_tokens"?: number | null;
+			/** Total tokens of a GenAI span. */
+			"genai_total_tokens"?: number | null;
+			/** The span row. */
+			"id": string;
+			/** When the panel took it. */
+			"ingested_at": string;
+			/** Whether it is a GenAI span. */
+			"is_genai": boolean;
+			/** The span kind. */
+			"kind": number;
+			/** The span name. */
+			"name": string;
+			/** The parent span id, where it has one. */
+			"parent_span_id"?: string | null;
+			/** The service that made it. */
+			"service_name"?: string | null;
+			/** The span id in the trace. */
+			"span_id": string;
+			/** Its start, in nanoseconds since the epoch. */
+			"start_unix_nano": number;
+			/** The status code: `2` is an error. */
+			"status_code": number;
+			/** The trace it belongs to. */
+			"trace_id": string;
+		};
+		"TracesResponse": {
+			/** The spans of that trace. */
+			"spans"?: components["schemas"]["TraceSpanResponse"][] | null;
+			/** The trace asked for, where one was named. */
+			"trace_id"?: string | null;
+			/** The latest traces, grouped. */
+			"traces"?: components["schemas"]["TraceRow"][] | null;
+		};
+		"TraefikRouter": {
+			/** The ACME resolver the router asks a certificate from, when it names one. */
+			"cert_resolver"?: string | null;
+			/** The entrypoints it listens on. */
+			"entry_points": string[];
+			/** The middlewares it goes through. */
+			"middlewares": string[];
+			/** Its name in the dynamic configuration. */
+			"name": string;
+			/** The provider that defined it. */
+			"provider"?: string | null;
+			/** The rule a request has to match. */
+			"rule": string;
+			/** The service it sends requests to. */
+			"service"?: string | null;
+			/** `enabled` or `disabled`, with the reason appended when it is disabled. */
+			"status": string;
+		};
+		"TraefikService": {
+			/** `loadbalancer`, `weighted`, `failover` or `mirroring`. */
+			"kind"?: string | null;
+			/** Its name in the dynamic configuration. */
+			"name": string;
+			/** How many servers it balances over. */
+			"servers": number;
+			/** `enabled` or `disabled`. */
+			"status": string;
+			/** The routers that send requests to it. */
+			"used_by": string[];
+		};
 		"TransferLogsResponse": {
 			"logs": string;
 			"transfer_id": string;
@@ -4879,8 +8255,67 @@ export interface components {
 			/** User ID of the existing organization member who will become the owner. */
 			"new_owner_id": string;
 		};
+		"TransferResponse": {
+			"copied_volumes": components["schemas"]["CopiedVolumeRecord"][];
+			"copy_volume_data": boolean;
+			"created_at": string;
+			"error"?: string | null;
+			"id": string;
+			"job_id"?: string | null;
+			"log_path"?: string | null;
+			"operation": string;
+			"phase": string;
+			"remove_source_data": boolean;
+			"resource_type": string;
+			"resumable": boolean;
+			"source_app_name": string;
+			"source_id": string;
+			"source_intact": boolean;
+			"source_server_id"?: string | null;
+			"status": string;
+			"target_app_name"?: string | null;
+			"target_id"?: string | null;
+			"target_server_id"?: string | null;
+			"updated_at": string;
+		};
 		"TrustedOriginsRequest": {
 			"origins": string[];
+		};
+		"TunnelResponse": {
+			"container"?: components["schemas"]["Connector"] | null;
+			/** A token is stored: the tunnel was enabled and not disabled since. */
+			"enabled": boolean;
+			/** What a request did. */
+			"message"?: string | null;
+			/** The server. */
+			"server_id": string;
+			/** The hostname of the tunnel that carries the server's SSH. */
+			"ssh_hostname"?: string | null;
+			/** SSH to the server goes through the tunnel. */
+			"ssh_via_tunnel": boolean;
+			"tunnel"?: components["schemas"]["MadeTunnel"] | null;
+			/** What did not go as asked: a connector that could not be read, or removed as asked, or a record or a tunnel Cloudflare kept. */
+			"warning"?: string | null;
+		};
+		"TypeResponse": {
+			/** The fields of the settings. */
+			"fields": components["schemas"]["TelemetryField"][];
+			/** The names of the fields that hold a key. */
+			"key_fields": string[];
+			/** The kind. */
+			"kind": components["schemas"]["TelemetryKind"];
+			/** What a person calls the backend. */
+			"label": string;
+			/** The signals the collector can send to it. */
+			"signals": components["schemas"]["TelemetrySignal"][];
+		};
+		"UfwStatus": {
+			/** Whether it is on. */
+			"active": boolean;
+			/** What it does with a connection nobody allowed: `deny` or `allow`. */
+			"default_incoming"?: string | null;
+			/** Whether `ufw` is on the server. */
+			"installed": boolean;
 		};
 		"UnassignTagRequest": {
 			"project_id": string;
@@ -4910,11 +8345,179 @@ export interface components {
 			"model"?: string | null;
 			"name"?: string | null;
 		};
+		"UpdateAlertThresholdsRequest": {
+			/** New alert thresholds (partial update supported — `None` fields are left unchanged). */
+			"thresholds": components["schemas"]["monitoring.AlertThreshold"];
+		};
+		"UpdateApiKeyRequest": {
+			"enabled"?: boolean | null;
+			/** Update expiration to `now + expires_in_days` (resets expiry warning flag). */
+			"expires_in_days"?: number | null;
+			"name"?: string | null;
+			"rate_limit_enabled"?: boolean | null;
+			"rate_limit_max"?: number | null;
+			"rate_limit_time_window"?: number | null;
+			/** Replace the token's capability scopes (clears any legacy root warning). */
+			"scopes"?: components["schemas"]["TokenScope"][] | null;
+		};
+		"UpdateApplicationRequest": {
+			"add_path_prefix"?: string | null;
+			/** Container arguments (shell-word string or JSON array of strings). */
+			"args"?: unknown;
+			"branch"?: string | null;
+			"build_command"?: string | null;
+			/** The build this application follows (BLD-021); `null` stops following. */
+			"build_id"?: string | null;
+			"build_registry_id"?: string | null;
+			"build_secrets"?: string | null;
+			"build_server_id"?: string | null;
+			"build_type"?: string | null;
+			/** Which older deployments a new one cancels: `never`, `queued_only` or `queued_and_running` (JOB-008). Unknown values are rejected with 422. */
+			"cancel_superseded"?: string | null;
+			/** Container command (entrypoint override, parsed with shell-word rules). */
+			"command"?: string | null;
+			"container_runtime"?: string | null;
+			"cpu_limit"?: string | null;
+			"cpu_reservation"?: string | null;
+			"custom_container_name"?: string | null;
+			"custom_docker_run_options"?: string | null;
+			"custom_git_branch"?: string | null;
+			"custom_git_url"?: string | null;
+			"custom_labels"?: unknown;
+			"custom_network_aliases"?: unknown;
+			"custom_nginx_configuration"?: string | null;
+			"description"?: string | null;
+			"docker_build_stage"?: string | null;
+			"docker_context_path"?: string | null;
+			/** Docker-source fields the entity supports that were previously silently dropped on PATCH (run-2 finding 9) — `docker_image` at minimum, plus the other FE `Partial<Application>` round-trip fields the entity stores as plain columns. */
+			"docker_image"?: string | null;
+			"dockerfile"?: string | null;
+			/** Coolify build options (P05.S03: SRC-005, BLD-011, BLD-013..BLD-017). */
+			"dockerfile_content"?: string | null;
+			"endpoint_spec_swarm"?: unknown;
+			"env_vars"?: unknown;
+			/** Routing options (P09.S03). `www_redirect` is `none`, `www` or `non_www`; an unknown value is rejected with 422. `add_path_prefix` of `null` or `""` clears the prefix. */
+			"force_https"?: boolean | null;
+			"git_commit_sha"?: string | null;
+			/** Git clone options (P05.S05: SRC-008, SRC-009, SRC-010). A `git_commit_sha` of `null` or `""` clears the pin. */
+			"git_lfs_enabled"?: boolean | null;
+			"git_shallow_clone_enabled"?: boolean | null;
+			"gpu_count"?: string | null;
+			"gpu_device_ids"?: unknown;
+			"gpu_driver"?: string | null;
+			"gpu_enabled"?: boolean | null;
+			"gpu_options"?: string | null;
+			"gzip"?: boolean | null;
+			"health_check_command"?: string | null;
+			/** Structured container health check settings (RUN-021). */
+			"health_check_enabled"?: boolean | null;
+			"health_check_host"?: string | null;
+			"health_check_interval"?: number | null;
+			"health_check_method"?: string | null;
+			"health_check_path"?: string | null;
+			"health_check_port"?: number | null;
+			"health_check_response_text"?: string | null;
+			"health_check_retries"?: number | null;
+			"health_check_return_code"?: number | null;
+			"health_check_scheme"?: string | null;
+			"health_check_start_period"?: number | null;
+			"health_check_swarm"?: unknown;
+			"health_check_timeout"?: number | null;
+			"health_check_type"?: string | null;
+			"heroku_version"?: string | null;
+			/** `off`, `notify` or `redeploy` (APP-020). Unknown values are rejected with 422. */
+			"image_update_mode"?: string | null;
+			"include_source_commit_in_build"?: boolean | null;
+			"inject_build_args_to_dockerfile"?: boolean | null;
+			"install_command"?: string | null;
+			"is_consistent_container_name_enabled"?: boolean | null;
+			"is_debug_enabled"?: boolean | null;
+			"is_pr_deployments_public_enabled"?: boolean | null;
+			/** Preview deployments (P05.S06): whether pull requests get a preview, how many the application keeps (`null` for no limit; `0` keeps none), whether a pull request from a fork is built only for a collaborator of the repository, whether one from anyone's fork is built, and the template a preview's address is made from (`null` or `""` for the default `{{pr_id}}.{{domain}}`). */
+			"is_preview_deployments_active"?: boolean | null;
+			"is_static_spa"?: boolean | null;
+			"labels_swarm"?: unknown;
+			"limits_cpu_shares"?: number | null;
+			"limits_cpuset"?: string | null;
+			/** Remaining container options (P04.S06: RUN-008, RUN-026..RUN-031). */
+			"limits_memory_swap"?: string | null;
+			"limits_memory_swappiness"?: number | null;
+			"memory_limit"?: string | null;
+			"memory_reservation"?: string | null;
+			"mode_swarm"?: unknown;
+			"name"?: string | null;
+			"network_id"?: string | null;
+			"network_swarm"?: unknown;
+			"owner"?: string | null;
+			"placement_swarm"?: unknown;
+			"post_deploy_command"?: string | null;
+			"post_deploy_container"?: string | null;
+			/** Pre-deploy and post-deploy command hooks (APP-010): each a shell command and the container it runs in. `null` or `""` clears a column. */
+			"pre_deploy_command"?: string | null;
+			"pre_deploy_container"?: string | null;
+			"preview_limit"?: number | null;
+			"preview_require_collaborator_permissions"?: boolean | null;
+			"preview_url_template"?: string | null;
+			"publish_directory"?: string | null;
+			"railpack_version"?: string | null;
+			"registry_id"?: string | null;
+			"registry_url"?: string | null;
+			/** Resource limits and Swarm settings stored on the application entity. */
+			"replicas"?: number | null;
+			"repo_url"?: string | null;
+			"repository"?: string | null;
+			"restart_policy_swarm"?: unknown;
+			"rollback_active"?: boolean | null;
+			"rollback_config_swarm"?: unknown;
+			"rollback_registry_id"?: string | null;
+			"server_id"?: string | null;
+			"source_type"?: string | null;
+			"start_command"?: string | null;
+			"static_image"?: string | null;
+			"stop_grace_period_swarm"?: number | null;
+			"ulimits_swarm"?: unknown;
+			"update_config_swarm"?: unknown;
+			"www_redirect"?: string | null;
+		};
 		"UpdateAutomationScheduleRequest": {
 			"enabled"?: boolean | null;
 			"expression"?: string | null;
 			"name"?: string | null;
 			"timezone"?: string | null;
+		};
+		"UpdateBackupRequest": {
+			/** CPU percentage the dump compression may use, 1 to 100 (BAK-017). */
+			"compression_cpu_percentage"?: number | null;
+			"database"?: string | null;
+			"destination_id"?: string | null;
+			"enabled"?: boolean | null;
+			"keep_latest_count"?: number | null;
+			"prefix"?: string | null;
+			/** Optional second S3 destination that receives a copy after the primary upload (P08.S04, BAK-013). Pass an empty string to remove the replica. */
+			"replica_destination_id"?: string | null;
+			"schedule"?: string | null;
+			/** For a PostgreSQL backup: keep a continuous archive of WAL in the destination, so the database can be restored to a moment (P08.S05). It is turned on by the next run of the backup, which restarts the database once for it. */
+			"wal_archiving"?: boolean | null;
+		};
+		"UpdateBuildRequest": {
+			"buildServerId"?: string | null;
+			"builderId"?: string | null;
+			"config"?: components["schemas"]["BuildSpec"] | null;
+			"description"?: string | null;
+			"imageName"?: string | null;
+			/** The platforms; an empty list is the daemon's own. */
+			"platforms"?: string[] | null;
+			"registryId"?: string | null;
+			"tagRules"?: components["schemas"]["TagRules"] | null;
+		};
+		"UpdateBuilderRequest": {
+			/** New keys, both at once. */
+			"accessKeyId"?: string | null;
+			/** The EC2 settings, as a whole. */
+			"aws"?: Record<string, unknown> | null;
+			"description"?: string | null;
+			"secretAccessKey"?: string | null;
+			"serverId"?: string | null;
 		};
 		"UpdateBuildsConcurrencyRequest": {
 			"builds_concurrency": number;
@@ -4935,6 +8538,40 @@ export interface components {
 			"refuse_host_mounts"?: boolean | null;
 			"refuse_host_network"?: boolean | null;
 			"refuse_privileged"?: boolean | null;
+		};
+		"UpdateComposeRequest": {
+			"auto_deploy"?: boolean | null;
+			"branch"?: string | null;
+			/** Compose command that builds the images before the stack starts (CMP-012). Sanitized like the start command, here at save time. */
+			"build_command"?: string | null;
+			"command"?: string | null;
+			"compose_content"?: string | null;
+			/** The compose files applied after the compose file, in order (CMP-017). An empty list removes them all. */
+			"compose_files"?: string[] | null;
+			"compose_path"?: string | null;
+			"compose_source_type"?: string | null;
+			/** `docker-compose` (the default) or `stack` for a Swarm stack (CMP-004). */
+			"compose_type"?: string | null;
+			"create_env_file"?: boolean | null;
+			"custom_git_branch"?: string | null;
+			"custom_git_url"?: string | null;
+			"description"?: string | null;
+			"enable_submodules"?: boolean | null;
+			/** The GitHub account (for its App) a `github` compose clones with (CMP-028, CMP-036). */
+			"github_id"?: string | null;
+			"name"?: string | null;
+			"network_id"?: string | null;
+			/** Start nothing on a deploy where no service changed since the last one, and only the services that did (CMP-018). */
+			"only_if_changed"?: boolean | null;
+			"owner"?: string | null;
+			"randomize"?: boolean | null;
+			/** Deploy the compose file exactly as given: no domain labels, no networks, no suffix (CMP-013). */
+			"raw_mode"?: boolean | null;
+			"repository"?: string | null;
+			"server_id"?: string | null;
+			"suffix"?: string | null;
+			"trigger_type"?: string | null;
+			"watch_paths"?: string[] | null;
 		};
 		"UpdateConfigRequest": {
 			/** The labels of the config from now on; a label left out is removed. */
@@ -5051,8 +8688,43 @@ export interface components {
 		"UpdateLogCleanupRequest": {
 			"cron_expression": string;
 		};
+		"UpdateMemberPermissionsRequest": {
+			/** IDs of environments the member may access (`null` = unrestricted). */
+			"accessed_environments"?: string[] | null;
+			/** IDs of git providers the member may access (`null` = unrestricted). */
+			"accessed_git_providers"?: string[] | null;
+			/** IDs of projects the member may access (`null` = unrestricted). */
+			"accessed_projects"?: string[] | null;
+			/** IDs of servers the member may access (`null` = unrestricted). */
+			"accessed_servers"?: string[] | null;
+			/** IDs of services (applications/compose) the member may access (`null` = unrestricted). */
+			"accessed_services"?: string[] | null;
+			"can_access_to_api"?: boolean | null;
+			"can_access_to_docker"?: boolean | null;
+			"can_access_to_git_providers"?: boolean | null;
+			"can_access_to_ssh_keys"?: boolean | null;
+			"can_access_to_traefik_files"?: boolean | null;
+			"can_create_environments"?: boolean | null;
+			"can_create_projects"?: boolean | null;
+			"can_create_services"?: boolean | null;
+			"can_delete_environments"?: boolean | null;
+			"can_delete_projects"?: boolean | null;
+			"can_delete_services"?: boolean | null;
+			/** Per-environment access tier overrides (`environment_id -> "read"|"deploy"|"write"|"admin"`). */
+			"environment_access_tiers"?: { [key: string]: components["schemas"]["AccessTier"] } | null;
+		};
 		"UpdateMemberRoleRequest": {
 			"role": string;
+		};
+		"UpdateMonitorRequest": {
+			/** Whether checks run. */
+			"enabled"?: boolean | null;
+			/** Seconds between checks. */
+			"interval_secs"?: number | null;
+			/** New name. */
+			"name"?: string | null;
+			/** New URL. */
+			"url"?: string | null;
 		};
 		"UpdateMountRequest": {
 			"content"?: string | null;
@@ -5167,6 +8839,16 @@ export interface components {
 			"description"?: string | null;
 			"name"?: string | null;
 		};
+		"UpdateProviderRequest": {
+			/** Whether it ships. */
+			"enabled"?: boolean | null;
+			"kind"?: components["schemas"]["TelemetryKind"] | null;
+			/** A new name. */
+			"name"?: string | null;
+			"settings"?: components["schemas"]["ProviderSettingsRequest"] | null;
+			/** Other signals. */
+			"signals"?: components["schemas"]["TelemetrySignal"][] | null;
+		};
 		"UpdateRandomizeRequest": {
 			"randomize"?: boolean | null;
 			"suffix"?: string | null;
@@ -5255,6 +8937,37 @@ export interface components {
 			/** Replaces the groups the service user is in. */
 			"group_ids"?: string[] | null;
 		};
+		"UpdateSettingsBody": {
+			"blob_access_key_id"?: string | null;
+			"blob_bucket"?: string | null;
+			"blob_enabled"?: boolean | null;
+			"blob_endpoint"?: string | null;
+			"blob_prefix"?: string | null;
+			"blob_quota_bytes"?: number | null;
+			"blob_region"?: string | null;
+			"blob_secret_key"?: string | null;
+			"dkim_selector"?: string | null;
+			"email_dns_provider_id"?: string | null;
+			"email_domain"?: string | null;
+			"email_enabled"?: boolean | null;
+			"email_provider"?: string | null;
+			"enabled"?: boolean | null;
+			"from_email"?: string | null;
+			"from_name"?: string | null;
+			"kv_database_id"?: string | null;
+			"kv_enabled"?: boolean | null;
+			"kv_quota_bytes"?: number | null;
+			"rotate_token"?: boolean | null;
+			"ses_access_key_id"?: string | null;
+			"ses_region"?: string | null;
+			"ses_secret_key"?: string | null;
+			"smtp_host"?: string | null;
+			"smtp_password"?: string | null;
+			"smtp_port"?: number | null;
+			"smtp_use_tls"?: boolean | null;
+			"smtp_username"?: string | null;
+			"tracking_enabled"?: boolean | null;
+		};
 		"UpdateSettingsRequest": {
 			/** The attack difficulty. */
 			"attack_difficulty"?: number | null;
@@ -5276,6 +8989,21 @@ export interface components {
 		"UpdateSshKeyRequest": {
 			"description"?: string | null;
 			"name"?: string | null;
+		};
+		"UpdateSshSettingsRequest": {
+			/** How many attempts to log in one connection allows. */
+			"max_auth_tries": number;
+			/** Whether a password may log in. */
+			"password_authentication": boolean;
+			/** Whether `root` may log in: `yes`, `prohibit-password` or `no`. */
+			"permit_root_login": components["schemas"]["PermitRootLogin"];
+		};
+		"UpdateSsoProviderRequest": {
+			"domain"?: string | null;
+			"issuer"?: string | null;
+			"oidc"?: components["schemas"]["SsoOidcConfig"] | null;
+			"organization_id"?: string | null;
+			"saml"?: components["schemas"]["SsoSamlConfig"] | null;
 		};
 		"UpdateStarted": {
 			/** Whether the database is dumped first. */
@@ -5323,6 +9051,9 @@ export interface components {
 			"name"?: string | null;
 			/** A new token, replacing the one stored. Its provider is asked of it first, as on creation. */
 			"token"?: string | null;
+		};
+		"UpdateTraefikConfigRequest": {
+			"traefik_config": string;
 		};
 		"UpdateTraefikFileRequest": {
 			"content": string;
@@ -5447,6 +9178,15 @@ export interface components {
 			/** Optional server scope (remote servers are not yet wired for file materialization — the local proxy files are always written). */
 			"server_id"?: string | null;
 		};
+		"UploadResponse": {
+			"deploymentId": string;
+			"directories": number;
+			"files": number;
+			"job_id": string;
+			"job_ids": string[];
+			"size_bytes": number;
+			"status": string;
+		};
 		"UpsertGateRequest": {
 			/** Allowed emails or `*@domain` patterns. The allow emails. */
 			"allow_emails"?: string[];
@@ -5502,6 +9242,11 @@ export interface components {
 			"last_name"?: string | null;
 			"two_factor_enabled": boolean;
 		};
+		"ValidateDomainResponse": {
+			"host"?: string | null;
+			"reason"?: string | null;
+			"valid": boolean;
+		};
 		"ValidateRuleRequest": {
 			/** The action. */
 			"action": Record<string, unknown>;
@@ -5509,6 +9254,42 @@ export interface components {
 			"expression": Record<string, unknown>;
 			/** The name. */
 			"name": string;
+		};
+		"ValidateRuleResponse": {
+			/** The issues found, each naming its node and message. */
+			"issues": Record<string, unknown>[];
+			/** Whether the rule passed validation. */
+			"valid": boolean;
+		};
+		"VariableListResponse": {
+			/** The applications a change to a shared variable reaches. */
+			"affected": components["schemas"]["AffectedApplication"][];
+			/** Whether secret values are masked. */
+			"masked": boolean;
+			/** Whether the list was read in preview mode. */
+			"preview": boolean;
+			/** The variables in the list. */
+			"variables": components["schemas"]["VariableResponse"][];
+		};
+		"VariableResponse": {
+			/** The build of the application gets the variable. */
+			"build_time": boolean;
+			/** `null` for a line of the older blob that has no record yet. */
+			"id"?: string | null;
+			/** Variable name. */
+			"key": string;
+			/** A deploy leaves the value as it is. */
+			"literal": boolean;
+			/** The value has a line break. */
+			"multiline": boolean;
+			/** The variable belongs to the preview overlay of an application. */
+			"preview": boolean;
+			/** The container of the application gets the variable. */
+			"runtime": boolean;
+			/** Where the variable stands in the list. */
+			"sort_order": number;
+			/** The value, or `********` for a caller whose token cannot read it. */
+			"value": string;
 		};
 		"VaultProviderResponse": {
 			"assignments": unknown;
@@ -5533,6 +9314,7 @@ export interface components {
 			/** The servers whose outdated proxy the channels were told of. */
 			"outdated": number;
 		};
+		"VersionStatus": "not_found" | "custom" | "unknown" | "outdated" | "up_to_date" | "newer";
 		"VolumeBackupResponse": {
 			"app_name": string;
 			"application_id"?: string | null;
@@ -5568,6 +9350,14 @@ export interface components {
 			"target_type": string;
 			"trigger_path": string;
 			"updated_at": string;
+		};
+		"WeeklyDigestResponse": {
+			"alerts": components["schemas"]["DigestAlertsSummary"];
+			"backups": components["schemas"]["DigestBackupsSummary"];
+			"deployments": components["schemas"]["DigestDeploymentsSummary"];
+			"servers": components["schemas"]["DigestServersSummary"];
+			"window_end": string;
+			"window_start": string;
 		};
 		"WhitelabelSettings": {
 			/** Accent color (hex). */
@@ -5628,6 +9418,210 @@ export interface components {
 			/** File content: plain text, or base64 where `base64` is `true`. */
 			"content": string;
 		};
+		"WrittenVariableResponse": components["schemas"]["VariableResponse"] & ({ "affected"?: components["schemas"]["AffectedApplication"][] | null });
+		"monitoring.AccessLogEntry": {
+			/** Number of bytes sent to the downstream client. */
+			"bytes_sent": number;
+			/** Client hostname. */
+			"client_host": string;
+			/** Client IP address. */
+			"client_ip": string;
+			/** Downstream content type. */
+			"downstream_content_type"?: string | null;
+			/** Total request duration in milliseconds. */
+			"duration_ms": number;
+			/** Traefik entry point name (e.g., "web", "websecure"). */
+			"entry_point"?: string | null;
+			/** Time to receive the response from the origin in nanoseconds. */
+			"origin_duration_ns"?: number | null;
+			/** Origin (backend) response status code. */
+			"origin_status"?: number | null;
+			/** Request content type. */
+			"request_content_type"?: string | null;
+			/** Request host header value. */
+			"request_host": string;
+			/** HTTP request method (GET, POST, etc.). */
+			"request_method": string;
+			/** Request path (including query string). */
+			"request_path": string;
+			/** Number of retry attempts. */
+			"retry_attempts": number;
+			/** Traefik router name that matched the request. */
+			"router_name"?: string | null;
+			/** Traefik service name that handled the request. */
+			"service_name"?: string | null;
+			/** HTTP response status code. */
+			"status_code": number;
+			/** ISO 8601 timestamp of the request (UTC). */
+			"timestamp": string;
+		};
+		"monitoring.AccessLogSummary": {
+			/** Average response time in milliseconds. */
+			"avg_duration_ms": number;
+			/** Number of 1xx responses. */
+			"count_1xx": number;
+			/** Number of 2xx responses. */
+			"count_2xx": number;
+			/** Number of 3xx responses. */
+			"count_3xx": number;
+			/** Number of 4xx responses. */
+			"count_4xx": number;
+			/** Number of 5xx responses. */
+			"count_5xx": number;
+			/** Max response time in milliseconds. */
+			"max_duration_ms": number;
+			/** Min response time in milliseconds. */
+			"min_duration_ms": number;
+			/** Status code distribution. */
+			"status_counts": components["schemas"]["monitoring.StatusCounts"];
+			/** Top N request hosts by frequency. */
+			"top_hosts": components["schemas"]["monitoring.HostCount"][];
+			/** Top N request paths by frequency. */
+			"top_paths": components["schemas"]["monitoring.PathCount"][];
+			/** Total bytes sent downstream. */
+			"total_bytes_sent": number;
+			/** Total number of requests. */
+			"total_requests": number;
+		};
+		"monitoring.Alert": {
+			/** Current observed value (percentage). */
+			"current_value": number;
+			/** Human-readable message describing the alert. */
+			"message": string;
+			/** The metric name that exceeded the threshold (e.g. `"cpu"`, `"memory"`, `"disk"`). */
+			"metric": string;
+			/** The configured threshold (percentage). */
+			"threshold": number;
+		};
+		"monitoring.AlertThreshold": {
+			/** CPU usage percentage that triggers an alert (e.g. `90.0` for 90%). */
+			"cpu_percent"?: number | null;
+			/** Disk usage percentage that triggers an alert. */
+			"disk_percent"?: number | null;
+			/** Memory usage percentage that triggers an alert. */
+			"memory_percent"?: number | null;
+		};
+		"monitoring.Bucket": components["schemas"]["monitoring.Counters"] & { "bucket": string };
+		"monitoring.Counters": {
+			/** Bytes of the requests. */
+			"bytes_in": number;
+			/** Bytes of the answers. */
+			"bytes_out": number;
+			/** Milliseconds the requests took, added up. */
+			"duration_ms_sum": number;
+			/** Requests. */
+			"requests": number;
+			/** Requests answered `2xx`. */
+			"s2xx": number;
+			/** Requests answered `3xx`. */
+			"s3xx": number;
+			/** Requests answered `4xx`. */
+			"s4xx": number;
+			/** Requests answered `5xx`. */
+			"s5xx": number;
+		};
+		"monitoring.Entry": {
+			/** Bytes of the answers. */
+			"bytes_out": number;
+			/** Requests. */
+			"requests": number;
+			/** The host, path, country or visitor key. */
+			"value": string;
+		};
+		"monitoring.Grain": "hourly" | "daily";
+		"monitoring.HostCount": {
+			/** Number of requests to this host. */
+			"count": number;
+			/** The request host. */
+			"host": string;
+		};
+		"monitoring.IpMode": "hashed" | "full" | "off";
+		"monitoring.Overview": {
+			/** How long a request took on average, in milliseconds. */
+			"avg_duration_ms": number;
+			/** Bytes of the requests. */
+			"bytes_in": number;
+			/** Bytes of the answers. */
+			"bytes_out": number;
+			/** Requests. */
+			"requests": number;
+			/** Requests answered `2xx`. */
+			"s2xx": number;
+			/** Requests answered `3xx`. */
+			"s3xx": number;
+			/** Requests answered `4xx`. */
+			"s4xx": number;
+			/** Requests answered `5xx`. */
+			"s5xx": number;
+		};
+		"monitoring.PathCount": {
+			/** Number of requests to this path. */
+			"count": number;
+			/** The request path. */
+			"path": string;
+		};
+		"monitoring.Point": {
+			/** CPU in use, where `100.0` is one core busy. */
+			"cpu_percent": number;
+			/** Memory in use, without the page cache. */
+			"memory_bytes": number;
+			/** Memory the container may use at most. */
+			"memory_limit_bytes": number;
+			/** Bytes received over the container's interfaces since it started. */
+			"network_rx_bytes": number;
+			/** Bytes sent. */
+			"network_tx_bytes": number;
+			/** When the container was read, in milliseconds since the epoch. */
+			"timestamp": number;
+		};
+		"monitoring.SeriesHistory": {
+			/** The first [`SERIES_ID_CHARS`] characters of the container's id. */
+			"id": string;
+			/** The name the container was read under last. */
+			"name": string;
+			/** The readings kept, oldest first. */
+			"points": components["schemas"]["monitoring.Point"][];
+		};
+		"monitoring.SeriesSummary": {
+			/** The first [`SERIES_ID_CHARS`] characters of the container's id. */
+			"id": string;
+			/** When the container was read last, in milliseconds since the epoch. */
+			"last_at": number;
+			/** The name the container was read under last. */
+			"name": string;
+			/** How many readings the ring holds, before [`RETENTION_SECS`] is applied to them. */
+			"points": number;
+		};
+		"monitoring.StatusCounts": {
+			/** 4xx client error responses. */
+			"client_error": number;
+			/** 1xx informational responses. */
+			"info": number;
+			/** 3xx redirect responses. */
+			"redirect": number;
+			/** 5xx server error responses. */
+			"server_error": number;
+			/** 2xx success responses. */
+			"success": number;
+		};
+		"monitoring.Summary": {
+			/** Every request of the range, added up. */
+			"overview": components["schemas"]["monitoring.Overview"];
+			/** The total of each bucket, by time. */
+			"series": components["schemas"]["monitoring.Bucket"][];
+			/** The countries with the most requests. */
+			"top_countries": components["schemas"]["monitoring.Entry"][];
+			/** The hosts with the most requests. */
+			"top_hosts": components["schemas"]["monitoring.Entry"][];
+			/** The paths with the most requests. */
+			"top_paths": components["schemas"]["monitoring.Entry"][];
+			/** The visitors with the most requests; empty in mode `off`. */
+			"top_visitors": components["schemas"]["monitoring.Entry"][];
+			/** How many visitors the range has, by their key. */
+			"unique_visitors": number;
+			/** Whether [`Summary::unique_visitors`] is a floor: some visitors were cut into [`OTHER`] in at least one bucket. */
+			"unique_visitors_approximate": boolean;
+		};
 	}
 }
 
@@ -5669,12 +9663,12 @@ export const operations: Record<string, Operation> = {
 	"delete /ai/{id}": { request: null, response: null },
 	"get /ai/{id}": { request: null, response: "AiResponse" },
 	"patch /ai/{id}": { request: "UpdateAiRequest", response: "AiResponse" },
-	"get /api-keys": { request: null, response: null },
-	"post /api-keys": { request: null, response: null },
+	"get /api-keys": { request: null, response: "PaginatedResponse_ApiKeyResponse" },
+	"post /api-keys": { request: "CreateApiKeyRequest", response: "CreateApiKeyResponse" },
 	"post /api-keys/check-expiry": { request: null, response: null },
 	"delete /api-keys/{id}": { request: null, response: null },
-	"get /api-keys/{id}": { request: null, response: null },
-	"patch /api-keys/{id}": { request: null, response: null },
+	"get /api-keys/{id}": { request: null, response: "ApiKeyResponse" },
+	"patch /api-keys/{id}": { request: "UpdateApiKeyRequest", response: "ApiKeyResponse" },
 	"post /api-keys/{id}/revoke": { request: null, response: null },
 	"get /api/openapi.json": { request: null, response: null },
 	"post /api/{sid}/envelope/": { request: null, response: null },
@@ -5685,68 +9679,68 @@ export const operations: Record<string, Operation> = {
 	"delete /app-services/v1/{project_id}/blob/{key}": { request: null, response: null },
 	"get /app-services/v1/{project_id}/blob/{key}": { request: null, response: null },
 	"put /app-services/v1/{project_id}/blob/{key}": { request: null, response: null },
-	"post /app-services/v1/{project_id}/email/send": { request: null, response: null },
-	"get /app-services/v1/{project_id}/flags": { request: null, response: null },
+	"post /app-services/v1/{project_id}/email/send": { request: "SendEmailBody", response: "EmailMessageResponse" },
+	"get /app-services/v1/{project_id}/flags": { request: null, response: "FlagSnapshotResponse" },
 	"get /app-services/v1/{project_id}/kv": { request: null, response: null },
 	"delete /app-services/v1/{project_id}/kv/{key}": { request: null, response: null },
 	"get /app-services/v1/{project_id}/kv/{key}": { request: null, response: null },
 	"put /app-services/v1/{project_id}/kv/{key}": { request: null, response: null },
 	"post /app-services/v1/{project_id}/kv/{key}/incr": { request: null, response: null },
 	"get /applications": { request: null, response: "PaginatedResponse_ApplicationResponse" },
-	"post /applications": { request: null, response: "ApplicationResponse" },
+	"post /applications": { request: "CreateApplicationRequest", response: "ApplicationResponse" },
 	"post /applications/adopt": { request: "AdoptContainerRequest", response: null },
 	"post /applications/image-update/run": { request: null, response: "ImageUpdateReport" },
-	"post /applications/nginx-quickstart": { request: "NginxQuickstartRequest", response: null },
+	"post /applications/nginx-quickstart": { request: "NginxQuickstartRequest", response: "NginxQuickstartResponse" },
 	"get /applications/search": { request: null, response: "PaginatedResponse_ApplicationResponse" },
-	"delete /applications/{id}": { request: null, response: null },
+	"delete /applications/{id}": { request: null, response: "ApplicationDeleteResponse" },
 	"get /applications/{id}": { request: null, response: "ApplicationResponse" },
-	"patch /applications/{id}": { request: null, response: "ApplicationResponse" },
-	"delete /applications/{id}/access-gate": { request: "RemoveGateRequest", response: null },
-	"get /applications/{id}/access-gate": { request: null, response: null },
-	"put /applications/{id}/access-gate": { request: "UpsertGateRequest", response: null },
-	"post /applications/{id}/access-gate/sign-out": { request: null, response: null },
-	"post /applications/{id}/cancel-deployment": { request: null, response: null },
+	"patch /applications/{id}": { request: "UpdateApplicationRequest", response: "ApplicationResponse" },
+	"delete /applications/{id}/access-gate": { request: "RemoveGateRequest", response: "GateResponse" },
+	"get /applications/{id}/access-gate": { request: null, response: "GateResponse" },
+	"put /applications/{id}/access-gate": { request: "UpsertGateRequest", response: "GateResponse" },
+	"post /applications/{id}/access-gate/sign-out": { request: null, response: "SignOutResponse" },
+	"post /applications/{id}/cancel-deployment": { request: null, response: "CancelDeploymentResponse" },
 	"get /applications/{id}/ci-tokens": { request: null, response: "CiTokenResponse[]" },
 	"post /applications/{id}/ci-tokens": { request: "CreateCiTokenRequest", response: "CreateCiTokenResponse" },
 	"delete /applications/{id}/ci-tokens/{token_id}": { request: null, response: "CiTokenResponse" },
-	"post /applications/{id}/clean-queues": { request: null, response: null },
-	"post /applications/{id}/clear-deployments": { request: null, response: null },
-	"post /applications/{id}/clone": { request: null, response: "CloneResourceResponse" },
+	"post /applications/{id}/clean-queues": { request: null, response: "CleanQueuesResponse" },
+	"post /applications/{id}/clear-deployments": { request: null, response: "ClearDeploymentsResponse" },
+	"post /applications/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
 	"get /applications/{id}/dependencies": { request: null, response: "DependencyResponse[]" },
 	"post /applications/{id}/dependencies": { request: null, response: "DependencyResponse" },
 	"delete /applications/{id}/dependencies/{dependency_id}": { request: null, response: null },
-	"post /applications/{id}/deploy": { request: null, response: null },
+	"post /applications/{id}/deploy": { request: null, response: "ApplicationDeployResponse" },
 	"post /applications/{id}/detect-preset": { request: null, response: null },
 	"post /applications/{id}/disconnect-git-provider": { request: null, response: "ApplicationResponse" },
-	"get /applications/{id}/env-vars": { request: null, response: null },
-	"post /applications/{id}/env-vars": { request: "CreateVariableRequest", response: null },
-	"post /applications/{id}/env-vars/bulk": { request: "BulkRequest", response: null },
-	"get /applications/{id}/env-vars/export": { request: null, response: null },
-	"post /applications/{id}/env-vars/import": { request: null, response: null },
+	"get /applications/{id}/env-vars": { request: null, response: "VariableListResponse" },
+	"post /applications/{id}/env-vars": { request: "CreateVariableRequest", response: "WrittenVariableResponse" },
+	"post /applications/{id}/env-vars/bulk": { request: "BulkRequest", response: "BulkVariablesResponse" },
+	"get /applications/{id}/env-vars/export": { request: null, response: "ExportVariablesResponse" },
+	"post /applications/{id}/env-vars/import": { request: "ImportRequest", response: "BulkVariablesResponse" },
 	"post /applications/{id}/env-vars/prefill": { request: null, response: "PrefillEnvResponse" },
-	"delete /applications/{id}/env-vars/{var_id}": { request: null, response: null },
-	"patch /applications/{id}/env-vars/{var_id}": { request: "UpdateVariableRequest", response: null },
-	"get /applications/{id}/environment": { request: null, response: null },
+	"delete /applications/{id}/env-vars/{var_id}": { request: null, response: "DeletedVariableResponse" },
+	"patch /applications/{id}/env-vars/{var_id}": { request: "UpdateVariableRequest", response: "WrittenVariableResponse" },
+	"get /applications/{id}/environment": { request: null, response: "EnvTextResponse" },
 	"delete /applications/{id}/health-monitor": { request: null, response: null },
 	"get /applications/{id}/health-monitor": { request: null, response: "HealthMonitorResponse" },
 	"put /applications/{id}/health-monitor": { request: "UpdateHealthMonitorRequest", response: "HealthMonitorResponse" },
 	"get /applications/{id}/health-monitor/results": { request: null, response: "HealthResultResponse[]" },
-	"post /applications/{id}/kill-build": { request: null, response: null },
-	"get /applications/{id}/logs": { request: null, response: null },
+	"post /applications/{id}/kill-build": { request: null, response: "KillBuildResponse" },
+	"get /applications/{id}/logs": { request: null, response: "ApplicationLogsResponse" },
 	"get /applications/{id}/manual-webhook": { request: null, response: "ManualWebhooksResponse" },
 	"delete /applications/{id}/manual-webhook/{host}": { request: null, response: null },
 	"put /applications/{id}/manual-webhook/{host}": { request: null, response: "ManualWebhookSetResponse" },
-	"post /applications/{id}/mark-running": { request: null, response: null },
-	"get /applications/{id}/monitoring": { request: null, response: null },
+	"post /applications/{id}/mark-running": { request: null, response: "OperationOkResponse" },
+	"get /applications/{id}/monitoring": { request: null, response: "MonitoringSample[]" },
 	"post /applications/{id}/move": { request: "MoveApplicationRequest", response: "ApplicationResponse" },
-	"post /applications/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /applications/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /applications/{id}/patches": { request: null, response: "PatchResponse[]" },
 	"post /applications/{id}/patches/ensure-repo": { request: null, response: "EnsureRepoResponse" },
 	"post /applications/{id}/patches/mark-deletion": { request: "MarkFileForDeletionRequest", response: "PatchResponse" },
 	"get /applications/{id}/patches/repo-directories": { request: null, response: null },
 	"get /applications/{id}/patches/repo-file": { request: null, response: "RepoFileResponse" },
 	"post /applications/{id}/patches/save-file": { request: "SaveFileAsPatchRequest", response: "PatchResponse" },
-	"post /applications/{id}/pause": { request: null, response: null },
+	"post /applications/{id}/pause": { request: null, response: "ApplicationServersResponse" },
 	"delete /applications/{id}/placement": { request: null, response: null },
 	"get /applications/{id}/placement": { request: null, response: null },
 	"put /applications/{id}/placement": { request: "PutPlacementRequest", response: null },
@@ -5754,14 +9748,14 @@ export const operations: Record<string, Operation> = {
 	"post /applications/{id}/preview-deploy": { request: "PreviewDeployRequest", response: "PreviewDeployResponse" },
 	"delete /applications/{id}/preview-deploy/{preview_id}": { request: null, response: null },
 	"post /applications/{id}/preview-deploy/{preview_id}/redeploy": { request: null, response: null },
-	"post /applications/{id}/redeploy": { request: null, response: null },
-	"post /applications/{id}/refresh-token": { request: null, response: null },
-	"post /applications/{id}/reload": { request: null, response: null },
+	"post /applications/{id}/redeploy": { request: null, response: "ApplicationDeployResponse" },
+	"post /applications/{id}/refresh-token": { request: null, response: "RefreshTokenResponse" },
+	"post /applications/{id}/reload": { request: null, response: "ApplicationServersResponse" },
 	"post /applications/{id}/save-bitbucket-provider": { request: "SaveBitbucketProviderRequest", response: "ApplicationResponse" },
-	"post /applications/{id}/save-build-type": { request: null, response: "ApplicationResponse" },
+	"post /applications/{id}/save-build-type": { request: "SaveBuildTypeRequest", response: "ApplicationResponse" },
 	"post /applications/{id}/save-docker-provider": { request: "SaveDockerProviderRequest", response: "ApplicationResponse" },
 	"post /applications/{id}/save-dockerfile-provider": { request: "SaveDockerfileProviderRequest", response: "ApplicationResponse" },
-	"post /applications/{id}/save-environment": { request: null, response: null },
+	"post /applications/{id}/save-environment": { request: "SaveEnvironmentRequest", response: "OperationOkResponse" },
 	"post /applications/{id}/save-git-provider": { request: "SaveGitProviderRequest", response: "ApplicationResponse" },
 	"post /applications/{id}/save-gitea-provider": { request: "SaveGiteaProviderRequest", response: "ApplicationResponse" },
 	"post /applications/{id}/save-github-provider": { request: "SaveGithubProviderRequest", response: "ApplicationResponse" },
@@ -5777,13 +9771,13 @@ export const operations: Record<string, Operation> = {
 	"get /applications/{id}/secret-manager/secrets": { request: null, response: null },
 	"get /applications/{id}/servers": { request: null, response: "ApplicationServerResponse[]" },
 	"post /applications/{id}/servers": { request: "AddApplicationServerRequest", response: "ApplicationResponse" },
-	"post /applications/{id}/start": { request: null, response: null },
-	"post /applications/{id}/stop": { request: null, response: null },
+	"post /applications/{id}/start": { request: null, response: "ApplicationServersResponse" },
+	"post /applications/{id}/stop": { request: null, response: "ApplicationServersResponse" },
 	"get /applications/{id}/traefik-config": { request: null, response: null },
-	"put /applications/{id}/traefik-config": { request: null, response: null },
-	"get /applications/{id}/traffic": { request: null, response: null },
-	"post /applications/{id}/unpause": { request: null, response: null },
-	"post /applications/{id}/upload": { request: null, response: null },
+	"put /applications/{id}/traefik-config": { request: "UpdateTraefikConfigRequest", response: "OperationOkResponse" },
+	"get /applications/{id}/traffic": { request: null, response: "ResourceTrafficResponse" },
+	"post /applications/{id}/unpause": { request: null, response: "ApplicationServersResponse" },
+	"post /applications/{id}/upload": { request: null, response: "UploadResponse" },
 	"post /applications/{id}/wake": { request: null, response: null },
 	"get /audit-logs": { request: null, response: "PaginatedResponse_AuditLogResponse" },
 	"get /audit-logs/export": { request: null, response: "AuditLogResponse[]" },
@@ -5797,7 +9791,7 @@ export const operations: Record<string, Operation> = {
 	"post /auth/cli/approve": { request: "CliUserCodeRequest", response: null },
 	"post /auth/cli/deny": { request: "CliUserCodeRequest", response: null },
 	"post /auth/cli/poll": { request: "CliPollRequest", response: null },
-	"get /auth/cli/request": { request: null, response: null },
+	"get /auth/cli/request": { request: null, response: "CliRequestResponse" },
 	"post /auth/cli/start": { request: null, response: "CliStartResponse" },
 	"post /auth/force-password-reset": { request: null, response: null },
 	"post /auth/forgot-password": { request: "ForgotPasswordRequest", response: null },
@@ -5855,10 +9849,10 @@ export const operations: Record<string, Operation> = {
 	"post /automation/webhooks": { request: "CreateWebhookRequest", response: "WebhookResponse" },
 	"delete /automation/webhooks/{id}": { request: null, response: null },
 	"get /backups": { request: null, response: "PaginatedResponse_BackupResponse" },
-	"post /backups": { request: null, response: "BackupResponse" },
+	"post /backups": { request: "CreateBackupRequest", response: "BackupResponse" },
 	"delete /backups/{id}": { request: null, response: null },
 	"get /backups/{id}": { request: null, response: "BackupResponse" },
-	"patch /backups/{id}": { request: null, response: "BackupResponse" },
+	"patch /backups/{id}": { request: "UpdateBackupRequest", response: "BackupResponse" },
 	"get /backups/{id}/download-url": { request: null, response: "DownloadLinkResponse" },
 	"get /backups/{id}/executions": { request: null, response: "PaginatedResponse_BackupExecutionResponse" },
 	"get /backups/{id}/files": { request: null, response: "ListBackupFilesResponse" },
@@ -5883,29 +9877,29 @@ export const operations: Record<string, Operation> = {
 	"post /backups/{id}/restore/webserver": { request: "WebServerRestoreRequest", response: "RestoreWithLogsResponse" },
 	"post /bitbucket/access-token": { request: "BitbucketTokenExchangeRequest", response: "BitbucketTokenResponse" },
 	"post /bitbucket/refresh-token": { request: "BitbucketTokenRefreshRequest", response: "BitbucketTokenResponse" },
-	"get /bitbucket/repositories": { request: null, response: null },
+	"get /bitbucket/repositories": { request: null, response: "BitbucketRepositoriesResponse" },
 	"post /bitbucket/webhook": { request: null, response: null },
 	"delete /bitbucket/{id}/account": { request: null, response: null },
 	"get /bitbucket/{id}/account": { request: null, response: null },
 	"patch /bitbucket/{id}/account": { request: null, response: null },
 	"post /bitbucket/{id}/account": { request: null, response: null },
-	"get /bitbucket/{id}/branches": { request: null, response: null },
+	"get /bitbucket/{id}/branches": { request: null, response: "BitbucketBranchesResponse" },
 	"get /bitbucket/{id}/file": { request: null, response: null },
-	"get /builders": { request: null, response: null },
-	"post /builders": { request: null, response: null },
-	"delete /builders/{id}": { request: null, response: null },
-	"get /builders/{id}": { request: null, response: null },
-	"patch /builders/{id}": { request: null, response: null },
-	"get /builds": { request: null, response: null },
-	"post /builds": { request: null, response: null },
-	"delete /builds/{id}": { request: null, response: null },
-	"get /builds/{id}": { request: null, response: null },
-	"patch /builds/{id}": { request: null, response: null },
-	"post /builds/{id}/deploy": { request: null, response: null },
-	"get /builds/{id}/runs/{job_id}/logs": { request: null, response: null },
-	"get /builds/{id}/stats": { request: null, response: null },
-	"get /builds/{id}/versions": { request: null, response: null },
-	"get /capabilities": { request: null, response: null },
+	"get /builders": { request: null, response: "BuilderResponse[]" },
+	"post /builders": { request: "CreateBuilderRequest", response: "BuilderResponse" },
+	"delete /builders/{id}": { request: null, response: "BuilderDeleteResponse" },
+	"get /builders/{id}": { request: null, response: "BuilderResponse" },
+	"patch /builders/{id}": { request: "UpdateBuilderRequest", response: "BuilderResponse" },
+	"get /builds": { request: null, response: "BuildResponse[]" },
+	"post /builds": { request: "CreateBuildRequest", response: "BuildResponse" },
+	"delete /builds/{id}": { request: null, response: "BuildDeleteResponse" },
+	"get /builds/{id}": { request: null, response: "BuildResponse" },
+	"patch /builds/{id}": { request: "UpdateBuildRequest", response: "BuildResponse" },
+	"post /builds/{id}/deploy": { request: null, response: "BuildDeployResponse" },
+	"get /builds/{id}/runs/{job_id}/logs": { request: null, response: "BuildRunLogsResponse" },
+	"get /builds/{id}/stats": { request: null, response: "BuildMonthlyStats" },
+	"get /builds/{id}/versions": { request: null, response: "BuildVersion[]" },
+	"get /capabilities": { request: null, response: "CapabilityMatrixResponse" },
 	"get /certificates": { request: null, response: "PaginatedResponse_CertificateResponse" },
 	"post /certificates": { request: "UploadCertificateRequest", response: "CertificateResponse" },
 	"delete /certificates/{id}": { request: null, response: null },
@@ -5913,7 +9907,7 @@ export const operations: Record<string, Operation> = {
 	"patch /certificates/{id}": { request: "UpdateCertificateRequest", response: "CertificateResponse" },
 	"post /ci/images": { request: "RegisterImageRequest", response: "RegisterImageResponse" },
 	"get /clickhouse": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /clickhouse": { request: null, response: "DatabaseResponse" },
+	"post /clickhouse": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /clickhouse/search": { request: null, response: null },
 	"delete /clickhouse/{id}": { request: null, response: null },
 	"get /clickhouse/{id}": { request: null, response: "DatabaseResponse" },
@@ -5928,21 +9922,21 @@ export const operations: Record<string, Operation> = {
 	"get /clickhouse/{id}/ca": { request: null, response: null },
 	"post /clickhouse/{id}/change-password": { request: null, response: null },
 	"post /clickhouse/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /clickhouse/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /clickhouse/{id}/connection": { request: null, response: null },
+	"post /clickhouse/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /clickhouse/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /clickhouse/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /clickhouse/{id}/databases": { request: null, response: "LogicalDatabase" },
 	"post /clickhouse/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /clickhouse/{id}/deploy": { request: null, response: null },
 	"post /clickhouse/{id}/deploy-with-logs": { request: null, response: null },
 	"post /clickhouse/{id}/flush": { request: "FlushRequest", response: null },
-	"post /clickhouse/{id}/import": { request: null, response: null },
+	"post /clickhouse/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /clickhouse/{id}/logs": { request: null, response: null },
 	"get /clickhouse/{id}/mongo/collections": { request: null, response: null },
 	"get /clickhouse/{id}/mongo/documents": { request: null, response: null },
 	"post /clickhouse/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /clickhouse/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /clickhouse/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /clickhouse/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /clickhouse/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /clickhouse/{id}/rebuild": { request: null, response: null },
 	"get /clickhouse/{id}/redis/keys": { request: null, response: null },
@@ -5955,27 +9949,27 @@ export const operations: Record<string, Operation> = {
 	"post /clickhouse/{id}/start": { request: null, response: null },
 	"get /clickhouse/{id}/stats": { request: null, response: null },
 	"post /clickhouse/{id}/stop": { request: null, response: null },
-	"post /clickhouse/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /clickhouse/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /clickhouse/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /clickhouse/{id}/users": { request: null, response: "LogicalUser" },
 	"post /clickhouse/{id}/users/{name}/drop": { request: "DropRequest", response: null },
 	"post /clickhouse/{id}/users/{name}/privileges": { request: null, response: null },
 	"get /cloud-init-scripts": { request: null, response: "ScriptSummary[]" },
 	"post /cloud-init-scripts": { request: "CreateInitScriptRequest", response: "ScriptResponse" },
-	"delete /cloud-init-scripts/{id}": { request: null, response: null },
+	"delete /cloud-init-scripts/{id}": { request: null, response: "CloudInitScriptDeleteResponse" },
 	"get /cloud-init-scripts/{id}": { request: null, response: "ScriptResponse" },
 	"patch /cloud-init-scripts/{id}": { request: "UpdateInitScriptRequest", response: "ScriptResponse" },
-	"post /cloud-providers/servers": { request: "CreateCloudServerRequest", response: null },
+	"post /cloud-providers/servers": { request: "CreateCloudServerRequest", response: "CreateCloudServerResponse" },
 	"get /cloud-providers/tokens": { request: null, response: "TokenResponse[]" },
 	"post /cloud-providers/tokens": { request: "CreateTokenRequest", response: "TokenResponse" },
-	"delete /cloud-providers/tokens/{id}": { request: null, response: null },
+	"delete /cloud-providers/tokens/{id}": { request: null, response: "CloudTokenDeleteResponse" },
 	"get /cloud-providers/tokens/{id}": { request: null, response: "TokenResponse" },
 	"patch /cloud-providers/tokens/{id}": { request: "UpdateTokenRequest", response: "TokenResponse" },
-	"get /cloud-providers/tokens/{id}/images": { request: null, response: null },
-	"get /cloud-providers/tokens/{id}/regions": { request: null, response: null },
-	"get /cloud-providers/tokens/{id}/sizes": { request: null, response: null },
-	"get /cloud-providers/tokens/{id}/ssh-keys": { request: null, response: null },
-	"post /cloud-providers/tokens/{id}/validate": { request: null, response: null },
+	"get /cloud-providers/tokens/{id}/images": { request: null, response: "Image[]" },
+	"get /cloud-providers/tokens/{id}/regions": { request: null, response: "Region[]" },
+	"get /cloud-providers/tokens/{id}/sizes": { request: null, response: "ServerSize[]" },
+	"get /cloud-providers/tokens/{id}/ssh-keys": { request: null, response: "SshKeyRef[]" },
+	"post /cloud-providers/tokens/{id}/validate": { request: null, response: "CloudTokenValidationResponse" },
 	"post /cluster/add-manager": { request: "AddManagerRequest", response: null },
 	"post /cluster/add-node": { request: "AddNodeRequest", response: null },
 	"post /cluster/enroll": { request: "EnrollWorkerRequest", response: null },
@@ -5989,79 +9983,79 @@ export const operations: Record<string, Operation> = {
 	"get /cluster/workers": { request: null, response: null },
 	"get /compose": { request: null, response: "PaginatedResponse_ComposeResponse" },
 	"post /compose": { request: "CreateComposeRequest", response: "ComposeResponse" },
-	"post /compose-deploy/{refresh_token}": { request: null, response: null },
+	"post /compose-deploy/{refresh_token}": { request: null, response: "DeployByTokenResponse" },
 	"post /compose/adopt": { request: "AdoptComposeProjectRequest", response: null },
-	"post /compose/ai/deploy": { request: null, response: null },
-	"post /compose/ai/suggest": { request: "AiSuggestRequest", response: null },
+	"post /compose/ai/deploy": { request: "AiDeployRequest", response: "TemplateDeployment" },
+	"post /compose/ai/suggest": { request: "AiSuggestRequest", response: "AiSuggestResponse" },
 	"get /compose/discover": { request: null, response: "DiscoverResponse" },
-	"post /compose/import": { request: "ImportComposeRequest", response: null },
+	"post /compose/import": { request: "ImportComposeRequest", response: "TemplateDeployment" },
 	"get /compose/search": { request: null, response: "PaginatedResponse_ComposeResponse" },
-	"get /compose/templates": { request: null, response: null },
-	"post /compose/templates/deploy": { request: null, response: null },
-	"post /compose/templates/generated-values": { request: null, response: null },
-	"post /compose/templates/preview": { request: null, response: null },
-	"post /compose/templates/process": { request: "ProcessTemplateRequest", response: null },
-	"post /compose/templates/refresh": { request: null, response: null },
-	"get /compose/templates/tags": { request: null, response: null },
-	"delete /compose/{id}": { request: null, response: null },
+	"get /compose/templates": { request: null, response: "CatalogListing" },
+	"post /compose/templates/deploy": { request: "DeployTemplateRequest", response: "TemplateDeployment" },
+	"post /compose/templates/generated-values": { request: "TemplateGeneratedValuesRequest", response: "TemplateGeneratedValuesResponse" },
+	"post /compose/templates/preview": { request: "PreviewTemplateRequest", response: "PreviewTemplateResponse" },
+	"post /compose/templates/process": { request: "ProcessTemplateRequest", response: "ProcessTemplateResponse" },
+	"post /compose/templates/refresh": { request: null, response: "CatalogListing" },
+	"get /compose/templates/tags": { request: null, response: "TemplateTagsResponse" },
+	"delete /compose/{id}": { request: null, response: "OperationOkResponse" },
 	"get /compose/{id}": { request: null, response: "ComposeResponse" },
-	"patch /compose/{id}": { request: null, response: "ComposeResponse" },
-	"post /compose/{id}/cancel-deployment": { request: null, response: null },
-	"post /compose/{id}/clean-queues": { request: null, response: null },
-	"post /compose/{id}/clear-deployments": { request: null, response: null },
-	"post /compose/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"post /compose/{id}/commit": { request: "CommitComposeRequest", response: null },
-	"get /compose/{id}/converted-compose": { request: null, response: null },
+	"patch /compose/{id}": { request: "UpdateComposeRequest", response: "ComposeResponse" },
+	"post /compose/{id}/cancel-deployment": { request: null, response: "CancelDeploymentResponse" },
+	"post /compose/{id}/clean-queues": { request: null, response: "CleanQueuesResponse" },
+	"post /compose/{id}/clear-deployments": { request: null, response: "ClearDeploymentsResponse" },
+	"post /compose/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"post /compose/{id}/commit": { request: "CommitComposeRequest", response: "ComposeCommitResponse" },
+	"get /compose/{id}/converted-compose": { request: null, response: "ConvertedComposeResponse" },
 	"get /compose/{id}/databases": { request: null, response: "ServiceDatabaseResponse[]" },
 	"post /compose/{id}/databases/{service}/backup": { request: "ScheduleServiceDatabaseBackupRequest", response: null },
-	"get /compose/{id}/default-command": { request: null, response: null },
+	"get /compose/{id}/default-command": { request: null, response: "DefaultCommandResponse" },
 	"get /compose/{id}/dependencies": { request: null, response: "DependencyResponse[]" },
 	"post /compose/{id}/dependencies": { request: null, response: "DependencyResponse" },
 	"delete /compose/{id}/dependencies/{dependency_id}": { request: null, response: null },
-	"post /compose/{id}/deploy": { request: null, response: null },
+	"post /compose/{id}/deploy": { request: null, response: "ComposeDeployResponse" },
 	"post /compose/{id}/disconnect-git-provider": { request: null, response: "ComposeResponse" },
-	"get /compose/{id}/env-vars": { request: null, response: null },
-	"post /compose/{id}/env-vars": { request: "CreateVariableRequest", response: null },
-	"post /compose/{id}/env-vars/bulk": { request: "BulkRequest", response: null },
-	"get /compose/{id}/env-vars/export": { request: null, response: null },
-	"post /compose/{id}/env-vars/import": { request: null, response: null },
+	"get /compose/{id}/env-vars": { request: null, response: "VariableListResponse" },
+	"post /compose/{id}/env-vars": { request: "CreateVariableRequest", response: "WrittenVariableResponse" },
+	"post /compose/{id}/env-vars/bulk": { request: "BulkRequest", response: "BulkVariablesResponse" },
+	"get /compose/{id}/env-vars/export": { request: null, response: "ExportVariablesResponse" },
+	"post /compose/{id}/env-vars/import": { request: "ImportRequest", response: "BulkVariablesResponse" },
 	"post /compose/{id}/env-vars/prefill": { request: null, response: "PrefillEnvResponse" },
-	"delete /compose/{id}/env-vars/{var_id}": { request: null, response: null },
-	"patch /compose/{id}/env-vars/{var_id}": { request: "UpdateVariableRequest", response: null },
-	"get /compose/{id}/environment": { request: null, response: null },
-	"get /compose/{id}/fetch-source-type": { request: null, response: null },
+	"delete /compose/{id}/env-vars/{var_id}": { request: null, response: "DeletedVariableResponse" },
+	"patch /compose/{id}/env-vars/{var_id}": { request: "UpdateVariableRequest", response: "WrittenVariableResponse" },
+	"get /compose/{id}/environment": { request: null, response: "EnvTextResponse" },
+	"get /compose/{id}/fetch-source-type": { request: null, response: "ComposeSourceTypeResponse" },
 	"post /compose/{id}/isolated-deployment": { request: "UpdateIsolatedRequest", response: "ComposeResponse" },
-	"post /compose/{id}/kill-build": { request: null, response: null },
+	"post /compose/{id}/kill-build": { request: null, response: "KillBuildResponse" },
 	"get /compose/{id}/load-mounts": { request: null, response: null },
 	"get /compose/{id}/load-services": { request: null, response: null },
-	"get /compose/{id}/logs": { request: null, response: null },
+	"get /compose/{id}/logs": { request: null, response: "ComposeLogsResponse" },
 	"post /compose/{id}/move": { request: "MoveComposeRequest", response: "ComposeResponse" },
-	"post /compose/{id}/move-server": { request: "MoveServerRequest", response: null },
-	"post /compose/{id}/move-stateless": { request: "MoveStatelessRequest", response: null },
+	"post /compose/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
+	"post /compose/{id}/move-stateless": { request: "MoveStatelessRequest", response: "TransferResponse" },
 	"get /compose/{id}/patches": { request: null, response: "PatchResponse[]" },
 	"post /compose/{id}/patches/ensure-repo": { request: null, response: "EnsureRepoResponse" },
 	"post /compose/{id}/patches/mark-deletion": { request: "MarkFileForDeletionRequest", response: "PatchResponse" },
 	"get /compose/{id}/patches/repo-directories": { request: null, response: null },
 	"get /compose/{id}/patches/repo-file": { request: null, response: "RepoFileResponse" },
 	"post /compose/{id}/patches/save-file": { request: "SaveFileAsPatchRequest", response: "PatchResponse" },
-	"post /compose/{id}/pause": { request: null, response: null },
+	"post /compose/{id}/pause": { request: null, response: "OperationOkResponse" },
 	"post /compose/{id}/randomize": { request: "UpdateRandomizeRequest", response: "ComposeResponse" },
-	"post /compose/{id}/redeploy": { request: null, response: null },
-	"post /compose/{id}/refresh-token": { request: null, response: null },
-	"post /compose/{id}/save-environment": { request: null, response: null },
+	"post /compose/{id}/redeploy": { request: null, response: "ComposeDeployResponse" },
+	"post /compose/{id}/refresh-token": { request: null, response: "RefreshTokenResponse" },
+	"post /compose/{id}/save-environment": { request: "SaveEnvironmentRequest", response: "OperationOkResponse" },
 	"delete /compose/{id}/secret-manager": { request: null, response: null },
 	"get /compose/{id}/secret-manager": { request: null, response: "LinkResponse" },
 	"put /compose/{id}/secret-manager": { request: "LinkRequest", response: "LinkResponse" },
 	"post /compose/{id}/secret-manager/import": { request: null, response: null },
 	"get /compose/{id}/secret-manager/secrets": { request: null, response: null },
-	"post /compose/{id}/services/{service}/restart": { request: null, response: null },
-	"post /compose/{id}/services/{service}/run": { request: "RunServiceRequest", response: null },
-	"post /compose/{id}/services/{service}/start": { request: null, response: null },
-	"post /compose/{id}/services/{service}/stop": { request: null, response: null },
-	"post /compose/{id}/start": { request: null, response: null },
-	"post /compose/{id}/stop": { request: null, response: null },
-	"get /compose/{id}/traffic": { request: null, response: null },
-	"post /compose/{id}/unpause": { request: null, response: null },
+	"post /compose/{id}/services/{service}/restart": { request: null, response: "ComposeServiceActionResponse" },
+	"post /compose/{id}/services/{service}/run": { request: "RunServiceRequest", response: "RunServiceResponse" },
+	"post /compose/{id}/services/{service}/start": { request: null, response: "ComposeServiceActionResponse" },
+	"post /compose/{id}/services/{service}/stop": { request: null, response: "ComposeServiceActionResponse" },
+	"post /compose/{id}/start": { request: null, response: "ComposeStartResponse" },
+	"post /compose/{id}/stop": { request: null, response: "ComposeStopResponse" },
+	"get /compose/{id}/traffic": { request: null, response: "ResourceTrafficResponse" },
+	"post /compose/{id}/unpause": { request: null, response: "OperationOkResponse" },
 	"post /config/copy": { request: "CopyRequest", response: "CopyResponse" },
 	"post /config/export": { request: "ExportRequest", response: "ExportResponse" },
 	"post /config/import": { request: "ImportRequest", response: "ImportResponse" },
@@ -6085,7 +10079,7 @@ export const operations: Record<string, Operation> = {
 	"post /database-clusters/{id}/replication/setup": { request: "SetupReplicationRequest", response: null },
 	"get /database-engines": { request: null, response: "EngineDescription[]" },
 	"post /deploy": { request: "DeployRequest", response: "DeployResponse" },
-	"post /deploy/{refresh_token}": { request: null, response: null },
+	"post /deploy/{refresh_token}": { request: null, response: "DeployByTokenResponse" },
 	"get /deployments": { request: null, response: "PaginatedResponse_DeploymentResponse" },
 	"get /deployments/application/{id}": { request: null, response: "DeploymentResponse[]" },
 	"get /deployments/centralized": { request: null, response: "PaginatedResponse_DeploymentResponse" },
@@ -6114,16 +10108,16 @@ export const operations: Record<string, Operation> = {
 	"patch /dns-providers/{id}": { request: "UpdateDnsProviderRequest", response: "DnsProviderResponse" },
 	"get /dns-providers/{id}/managed-dns": { request: null, response: "ManagedDnsOverview" },
 	"delete /dns-providers/{id}/records": { request: null, response: null },
-	"get /dns-providers/{id}/records": { request: null, response: null },
-	"post /dns-providers/{id}/records": { request: "CreateRecordRequest", response: null },
-	"patch /dns-providers/{id}/records/{record_id}": { request: "UpdateRecordRequest", response: null },
-	"post /dns-providers/{id}/sync-zones": { request: null, response: null },
+	"get /dns-providers/{id}/records": { request: null, response: "DnsRecordsResponse" },
+	"post /dns-providers/{id}/records": { request: "CreateRecordRequest", response: "DnsRecordResponse" },
+	"patch /dns-providers/{id}/records/{record_id}": { request: "UpdateRecordRequest", response: "DnsRecordResponse" },
+	"post /dns-providers/{id}/sync-zones": { request: null, response: "SyncDnsZonesResponse" },
 	"post /dns-providers/{id}/test-connection": { request: null, response: null },
-	"get /dns-providers/{id}/zones": { request: null, response: null },
+	"get /dns-providers/{id}/zones": { request: null, response: "DnsZonesResponse" },
 	"get /docker/build-cache": { request: null, response: null },
 	"post /docker/buildx/prune": { request: "PruneBuildxRequest", response: null },
 	"get /docker/container/{id}": { request: null, response: null },
-	"get /docker/containers": { request: null, response: "PaginatedResponse_Value" },
+	"get /docker/containers": { request: null, response: "PaginatedResponse_DockerContainerSummary" },
 	"get /docker/containers/by-app-label": { request: null, response: null },
 	"get /docker/containers/by-app-name": { request: null, response: null },
 	"get /docker/containers/service/{app_name}": { request: null, response: null },
@@ -6145,10 +10139,10 @@ export const operations: Record<string, Operation> = {
 	"get /docker/health": { request: null, response: null },
 	"get /docker/image-config": { request: null, response: null },
 	"get /docker/image-history": { request: null, response: "ImageHistoryItem[]" },
-	"get /docker/images": { request: null, response: "PaginatedResponse_Value" },
+	"get /docker/images": { request: null, response: "PaginatedResponse_DockerImageSummary" },
 	"post /docker/images/remove": { request: "RemoveImageRequest", response: null },
-	"get /docker/networks": { request: null, response: "PaginatedResponse_Value" },
-	"get /docker/volumes": { request: null, response: "PaginatedResponse_Value" },
+	"get /docker/networks": { request: null, response: "PaginatedResponse_DockerNetworkSummary" },
+	"get /docker/volumes": { request: null, response: "PaginatedResponse_DockerVolumeSummary" },
 	"delete /docker/volumes/{name}": { request: null, response: null },
 	"get /docker/volumes/{name}/config": { request: null, response: null },
 	"delete /docker/volumes/{name}/file": { request: null, response: null },
@@ -6156,23 +10150,23 @@ export const operations: Record<string, Operation> = {
 	"put /docker/volumes/{name}/file": { request: "WriteVolumeFileRequest", response: null },
 	"get /docker/volumes/{name}/files": { request: null, response: null },
 	"get /docker/volumes/{name}/size": { request: null, response: null },
-	"get /domains": { request: null, response: null },
-	"post /domains": { request: "CreateDomainRequest", response: null },
-	"get /domains/detect-cdn": { request: null, response: null },
-	"get /domains/traefik-me/can-generate": { request: null, response: null },
-	"post /domains/traefik-me/generate": { request: "GenerateTraefikMeRequest", response: null },
-	"get /domains/validate": { request: null, response: null },
-	"delete /domains/{id}": { request: null, response: null },
-	"get /domains/{id}": { request: null, response: null },
-	"patch /domains/{id}": { request: "UpdateDomainRequest", response: null },
-	"get /domains/{id}/delivery": { request: null, response: null },
-	"put /domains/{id}/delivery": { request: "UpdateDeliveryRequest", response: null },
+	"get /domains": { request: null, response: "PaginatedResponse_DomainResponse" },
+	"post /domains": { request: "CreateDomainRequest", response: "DomainResponse" },
+	"get /domains/detect-cdn": { request: null, response: "DetectCdnResponse" },
+	"get /domains/traefik-me/can-generate": { request: null, response: "CanGenerateTraefikMeResponse" },
+	"post /domains/traefik-me/generate": { request: "GenerateTraefikMeRequest", response: "GenerateTraefikMeResponse" },
+	"get /domains/validate": { request: null, response: "ValidateDomainResponse" },
+	"delete /domains/{id}": { request: null, response: "DeleteDomainResponse" },
+	"get /domains/{id}": { request: null, response: "DomainResponse" },
+	"patch /domains/{id}": { request: "UpdateDomainRequest", response: "DomainResponse" },
+	"get /domains/{id}/delivery": { request: null, response: "DeliveryResponse" },
+	"put /domains/{id}/delivery": { request: "UpdateDeliveryRequest", response: "DeliveryResponse" },
 	"get /domains/{id}/domain-connect": { request: null, response: "DomainConnectResponse" },
-	"delete /domains/{id}/primary": { request: null, response: null },
-	"post /domains/{id}/primary": { request: null, response: null },
-	"post /domains/{id}/toggle": { request: null, response: null },
+	"delete /domains/{id}/primary": { request: null, response: "DomainResponse" },
+	"post /domains/{id}/primary": { request: null, response: "DomainResponse" },
+	"post /domains/{id}/toggle": { request: null, response: "DomainResponse" },
 	"get /dragonfly": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /dragonfly": { request: null, response: "DatabaseResponse" },
+	"post /dragonfly": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /dragonfly/search": { request: null, response: null },
 	"delete /dragonfly/{id}": { request: null, response: null },
 	"get /dragonfly/{id}": { request: null, response: "DatabaseResponse" },
@@ -6187,21 +10181,21 @@ export const operations: Record<string, Operation> = {
 	"get /dragonfly/{id}/ca": { request: null, response: null },
 	"post /dragonfly/{id}/change-password": { request: null, response: null },
 	"post /dragonfly/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /dragonfly/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /dragonfly/{id}/connection": { request: null, response: null },
+	"post /dragonfly/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /dragonfly/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /dragonfly/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /dragonfly/{id}/databases": { request: null, response: "LogicalDatabase" },
 	"post /dragonfly/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /dragonfly/{id}/deploy": { request: null, response: null },
 	"post /dragonfly/{id}/deploy-with-logs": { request: null, response: null },
 	"post /dragonfly/{id}/flush": { request: "FlushRequest", response: null },
-	"post /dragonfly/{id}/import": { request: null, response: null },
+	"post /dragonfly/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /dragonfly/{id}/logs": { request: null, response: null },
 	"get /dragonfly/{id}/mongo/collections": { request: null, response: null },
 	"get /dragonfly/{id}/mongo/documents": { request: null, response: null },
 	"post /dragonfly/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /dragonfly/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /dragonfly/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /dragonfly/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /dragonfly/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /dragonfly/{id}/rebuild": { request: null, response: null },
 	"get /dragonfly/{id}/redis/keys": { request: null, response: null },
@@ -6214,7 +10208,7 @@ export const operations: Record<string, Operation> = {
 	"post /dragonfly/{id}/start": { request: null, response: null },
 	"get /dragonfly/{id}/stats": { request: null, response: null },
 	"post /dragonfly/{id}/stop": { request: null, response: null },
-	"post /dragonfly/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /dragonfly/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /dragonfly/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /dragonfly/{id}/users": { request: null, response: "LogicalUser" },
 	"post /dragonfly/{id}/users/{name}/drop": { request: "DropRequest", response: null },
@@ -6226,7 +10220,7 @@ export const operations: Record<string, Operation> = {
 	"get /edge/gate-handoff": { request: null, response: null },
 	"get /edge/gate-return": { request: null, response: null },
 	"get /edge/gate-sign-out": { request: null, response: null },
-	"get /edge/signatures": { request: null, response: null },
+	"get /edge/signatures": { request: null, response: "SignaturesResponse" },
 	"get /environments/search": { request: null, response: "EnvironmentResponse[]" },
 	"delete /environments/{id}": { request: null, response: null },
 	"patch /environments/{id}": { request: "UpdateEnvironmentRequest", response: "EnvironmentResponse" },
@@ -6243,8 +10237,8 @@ export const operations: Record<string, Operation> = {
 	"post /federation/peers/{id}/sync": { request: null, response: null },
 	"post /federation/peers/{peer_id}/{kind}/{external_id}/{action}": { request: null, response: null },
 	"post /federation/promote/import": { request: "PromoteImportRequest", response: null },
-	"get /forward-auth/providers": { request: null, response: null },
-	"post /forward-auth/providers": { request: null, response: null },
+	"get /forward-auth/providers": { request: null, response: "SsoProviderResponse[]" },
+	"post /forward-auth/providers": { request: "CreateSsoProviderRequest", response: "SsoProviderResponse" },
 	"get /git-providers": { request: null, response: "PaginatedResponse_GitProviderResponse" },
 	"post /git-providers": { request: "CreateGitProviderRequest", response: "GitProviderResponse" },
 	"delete /git-providers/{id}": { request: null, response: null },
@@ -6254,38 +10248,38 @@ export const operations: Record<string, Operation> = {
 	"post /git-providers/{id}/toggle-share": { request: "ToggleShareRequest", response: "GitProviderResponse" },
 	"post /gitea/access-token": { request: "GiteaTokenExchangeRequest", response: "GiteaTokenResponse" },
 	"post /gitea/refresh-token": { request: "GiteaTokenRefreshRequest", response: "GiteaTokenResponse" },
-	"get /gitea/repositories": { request: null, response: null },
+	"get /gitea/repositories": { request: null, response: "GiteaRepositoriesResponse" },
 	"post /gitea/webhook": { request: null, response: null },
 	"delete /gitea/{id}/account": { request: null, response: null },
 	"get /gitea/{id}/account": { request: null, response: null },
 	"patch /gitea/{id}/account": { request: null, response: null },
 	"post /gitea/{id}/account": { request: null, response: null },
-	"get /gitea/{id}/branches": { request: null, response: null },
+	"get /gitea/{id}/branches": { request: null, response: "GiteaBranchesResponse" },
 	"get /gitea/{id}/file": { request: null, response: null },
 	"get /github/installations": { request: null, response: "PaginatedResponse_GithubProviderResponse" },
 	"get /github/manifest/{id}/callback": { request: null, response: "ManifestMade" },
 	"get /github/manifest/{id}/installed": { request: null, response: "ManifestInstalled" },
 	"post /github/refresh-token": { request: null, response: null },
-	"get /github/repositories": { request: null, response: null },
+	"get /github/repositories": { request: null, response: "GithubRepositoriesResponse" },
 	"post /github/webhook": { request: null, response: null },
 	"delete /github/{id}/account": { request: null, response: null },
 	"get /github/{id}/account": { request: null, response: null },
 	"patch /github/{id}/account": { request: null, response: null },
 	"post /github/{id}/account": { request: null, response: null },
-	"get /github/{id}/branches": { request: null, response: null },
+	"get /github/{id}/branches": { request: null, response: "GithubBranchesResponse" },
 	"get /github/{id}/file": { request: null, response: null },
 	"post /github/{id}/manifest": { request: "StartManifestRequest", response: "ManifestStart" },
 	"get /github/{id}/manifest/install": { request: null, response: "ManifestInstall" },
 	"get /github/{id}/permissions": { request: null, response: "GitHubAppPermissions" },
 	"post /gitlab/access-token": { request: "GitlabTokenExchangeRequest", response: "GitlabTokenResponse" },
 	"post /gitlab/refresh-token": { request: "GitlabTokenRefreshRequest", response: "GitlabTokenResponse" },
-	"get /gitlab/repositories": { request: null, response: null },
+	"get /gitlab/repositories": { request: null, response: "GitlabRepositoriesResponse" },
 	"post /gitlab/webhook": { request: null, response: null },
 	"delete /gitlab/{id}/account": { request: null, response: null },
 	"get /gitlab/{id}/account": { request: null, response: null },
 	"patch /gitlab/{id}/account": { request: null, response: null },
 	"post /gitlab/{id}/account": { request: null, response: null },
-	"get /gitlab/{id}/branches": { request: null, response: null },
+	"get /gitlab/{id}/branches": { request: null, response: "GitlabBranchesResponse" },
 	"get /gitlab/{id}/file": { request: null, response: null },
 	"get /health": { request: null, response: null },
 	"post /imports": { request: null, response: null },
@@ -6304,7 +10298,7 @@ export const operations: Record<string, Operation> = {
 	"post /invitations/{token}/accept": { request: null, response: null },
 	"post /invitations/{token}/decline": { request: null, response: null },
 	"get /keydb": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /keydb": { request: null, response: "DatabaseResponse" },
+	"post /keydb": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /keydb/search": { request: null, response: null },
 	"delete /keydb/{id}": { request: null, response: null },
 	"get /keydb/{id}": { request: null, response: "DatabaseResponse" },
@@ -6319,21 +10313,21 @@ export const operations: Record<string, Operation> = {
 	"get /keydb/{id}/ca": { request: null, response: null },
 	"post /keydb/{id}/change-password": { request: null, response: null },
 	"post /keydb/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /keydb/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /keydb/{id}/connection": { request: null, response: null },
+	"post /keydb/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /keydb/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /keydb/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /keydb/{id}/databases": { request: null, response: "LogicalDatabase" },
 	"post /keydb/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /keydb/{id}/deploy": { request: null, response: null },
 	"post /keydb/{id}/deploy-with-logs": { request: null, response: null },
 	"post /keydb/{id}/flush": { request: "FlushRequest", response: null },
-	"post /keydb/{id}/import": { request: null, response: null },
+	"post /keydb/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /keydb/{id}/logs": { request: null, response: null },
 	"get /keydb/{id}/mongo/collections": { request: null, response: null },
 	"get /keydb/{id}/mongo/documents": { request: null, response: null },
 	"post /keydb/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /keydb/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /keydb/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /keydb/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /keydb/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /keydb/{id}/rebuild": { request: null, response: null },
 	"get /keydb/{id}/redis/keys": { request: null, response: null },
@@ -6346,13 +10340,13 @@ export const operations: Record<string, Operation> = {
 	"post /keydb/{id}/start": { request: null, response: null },
 	"get /keydb/{id}/stats": { request: null, response: null },
 	"post /keydb/{id}/stop": { request: null, response: null },
-	"post /keydb/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /keydb/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /keydb/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /keydb/{id}/users": { request: null, response: "LogicalUser" },
 	"post /keydb/{id}/users/{name}/drop": { request: "DropRequest", response: null },
 	"post /keydb/{id}/users/{name}/privileges": { request: null, response: null },
 	"get /libsql": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /libsql": { request: null, response: "DatabaseResponse" },
+	"post /libsql": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /libsql/search": { request: null, response: null },
 	"delete /libsql/{id}": { request: null, response: null },
 	"get /libsql/{id}": { request: null, response: "DatabaseResponse" },
@@ -6367,21 +10361,21 @@ export const operations: Record<string, Operation> = {
 	"get /libsql/{id}/ca": { request: null, response: null },
 	"post /libsql/{id}/change-password": { request: null, response: null },
 	"post /libsql/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /libsql/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /libsql/{id}/connection": { request: null, response: null },
+	"post /libsql/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /libsql/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /libsql/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /libsql/{id}/databases": { request: null, response: "LogicalDatabase" },
 	"post /libsql/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /libsql/{id}/deploy": { request: null, response: null },
 	"post /libsql/{id}/deploy-with-logs": { request: null, response: null },
 	"post /libsql/{id}/flush": { request: "FlushRequest", response: null },
-	"post /libsql/{id}/import": { request: null, response: null },
+	"post /libsql/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /libsql/{id}/logs": { request: null, response: null },
 	"get /libsql/{id}/mongo/collections": { request: null, response: null },
 	"get /libsql/{id}/mongo/documents": { request: null, response: null },
 	"post /libsql/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /libsql/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /libsql/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /libsql/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /libsql/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /libsql/{id}/rebuild": { request: null, response: null },
 	"get /libsql/{id}/redis/keys": { request: null, response: null },
@@ -6394,7 +10388,7 @@ export const operations: Record<string, Operation> = {
 	"post /libsql/{id}/start": { request: null, response: null },
 	"get /libsql/{id}/stats": { request: null, response: null },
 	"post /libsql/{id}/stop": { request: null, response: null },
-	"post /libsql/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /libsql/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /libsql/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /libsql/{id}/users": { request: null, response: "LogicalUser" },
 	"post /libsql/{id}/users/{name}/drop": { request: "DropRequest", response: null },
@@ -6404,7 +10398,7 @@ export const operations: Record<string, Operation> = {
 	"post /license/activate": { request: null, response: null },
 	"get /license/features": { request: null, response: null },
 	"get /mariadb": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /mariadb": { request: null, response: "DatabaseResponse" },
+	"post /mariadb": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /mariadb/search": { request: null, response: null },
 	"delete /mariadb/{id}": { request: null, response: null },
 	"get /mariadb/{id}": { request: null, response: "DatabaseResponse" },
@@ -6419,22 +10413,22 @@ export const operations: Record<string, Operation> = {
 	"get /mariadb/{id}/ca": { request: null, response: null },
 	"post /mariadb/{id}/change-password": { request: null, response: null },
 	"post /mariadb/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /mariadb/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /mariadb/{id}/connection": { request: null, response: null },
+	"post /mariadb/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /mariadb/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /mariadb/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /mariadb/{id}/databases": { request: null, response: "LogicalDatabase" },
-	"post /mariadb/{id}/databases/{database}/import": { request: null, response: null },
+	"post /mariadb/{id}/databases/{database}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"post /mariadb/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /mariadb/{id}/deploy": { request: null, response: null },
 	"post /mariadb/{id}/deploy-with-logs": { request: null, response: null },
 	"post /mariadb/{id}/flush": { request: "FlushRequest", response: null },
-	"post /mariadb/{id}/import": { request: null, response: null },
+	"post /mariadb/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /mariadb/{id}/logs": { request: null, response: null },
 	"get /mariadb/{id}/mongo/collections": { request: null, response: null },
 	"get /mariadb/{id}/mongo/documents": { request: null, response: null },
 	"post /mariadb/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /mariadb/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /mariadb/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /mariadb/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /mariadb/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /mariadb/{id}/rebuild": { request: null, response: null },
 	"get /mariadb/{id}/redis/keys": { request: null, response: null },
@@ -6447,7 +10441,7 @@ export const operations: Record<string, Operation> = {
 	"post /mariadb/{id}/start": { request: null, response: null },
 	"get /mariadb/{id}/stats": { request: null, response: null },
 	"post /mariadb/{id}/stop": { request: null, response: null },
-	"post /mariadb/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /mariadb/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /mariadb/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /mariadb/{id}/users": { request: null, response: "LogicalUser" },
 	"post /mariadb/{id}/users/{name}/drop": { request: "DropRequest", response: null },
@@ -6462,7 +10456,7 @@ export const operations: Record<string, Operation> = {
 	"get /mesh/service-dns": { request: null, response: null },
 	"get /metrics": { request: null, response: null },
 	"get /mongo": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /mongo": { request: null, response: "DatabaseResponse" },
+	"post /mongo": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /mongo/search": { request: null, response: null },
 	"delete /mongo/{id}": { request: null, response: null },
 	"get /mongo/{id}": { request: null, response: "DatabaseResponse" },
@@ -6477,21 +10471,21 @@ export const operations: Record<string, Operation> = {
 	"get /mongo/{id}/ca": { request: null, response: null },
 	"post /mongo/{id}/change-password": { request: null, response: null },
 	"post /mongo/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /mongo/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /mongo/{id}/connection": { request: null, response: null },
+	"post /mongo/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /mongo/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /mongo/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /mongo/{id}/databases": { request: null, response: "LogicalDatabase" },
 	"post /mongo/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /mongo/{id}/deploy": { request: null, response: null },
 	"post /mongo/{id}/deploy-with-logs": { request: null, response: null },
 	"post /mongo/{id}/flush": { request: "FlushRequest", response: null },
-	"post /mongo/{id}/import": { request: null, response: null },
+	"post /mongo/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /mongo/{id}/logs": { request: null, response: null },
 	"get /mongo/{id}/mongo/collections": { request: null, response: null },
 	"get /mongo/{id}/mongo/documents": { request: null, response: null },
 	"post /mongo/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /mongo/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /mongo/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /mongo/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /mongo/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /mongo/{id}/rebuild": { request: null, response: null },
 	"get /mongo/{id}/redis/keys": { request: null, response: null },
@@ -6504,18 +10498,18 @@ export const operations: Record<string, Operation> = {
 	"post /mongo/{id}/start": { request: null, response: null },
 	"get /mongo/{id}/stats": { request: null, response: null },
 	"post /mongo/{id}/stop": { request: null, response: null },
-	"post /mongo/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /mongo/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /mongo/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /mongo/{id}/users": { request: null, response: "LogicalUser" },
 	"post /mongo/{id}/users/{name}/drop": { request: "DropRequest", response: null },
 	"post /mongo/{id}/users/{name}/privileges": { request: null, response: null },
-	"get /monitoring/access-logs": { request: null, response: null },
-	"get /monitoring/access-logs/summary": { request: null, response: null },
-	"get /monitoring/alert-thresholds": { request: null, response: null },
-	"put /monitoring/alert-thresholds": { request: null, response: null },
+	"get /monitoring/access-logs": { request: null, response: "AccessLogsResponse" },
+	"get /monitoring/access-logs/summary": { request: null, response: "AccessLogsSummaryResponse" },
+	"get /monitoring/alert-thresholds": { request: null, response: "AlertThresholdsResponse" },
+	"put /monitoring/alert-thresholds": { request: "UpdateAlertThresholdsRequest", response: "AlertThresholdsResponse" },
 	"get /monitoring/fleet": { request: null, response: "FleetResponse" },
 	"get /monitoring/host": { request: null, response: "HostStatsResponse" },
-	"post /monitoring/test-alert": { request: null, response: null },
+	"post /monitoring/test-alert": { request: null, response: "TestAlertResponse" },
 	"get /mounts": { request: null, response: "PaginatedResponse_MountResponse" },
 	"post /mounts": { request: "CreateMountRequest", response: "MountResponse" },
 	"get /mounts/application/{id}/named": { request: null, response: "MountResponse[]" },
@@ -6526,7 +10520,7 @@ export const operations: Record<string, Operation> = {
 	"get /mounts/{id}": { request: null, response: "MountResponse" },
 	"patch /mounts/{id}": { request: "UpdateMountRequest", response: "MountResponse" },
 	"get /mysql": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /mysql": { request: null, response: "DatabaseResponse" },
+	"post /mysql": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /mysql/search": { request: null, response: null },
 	"delete /mysql/{id}": { request: null, response: null },
 	"get /mysql/{id}": { request: null, response: "DatabaseResponse" },
@@ -6541,22 +10535,22 @@ export const operations: Record<string, Operation> = {
 	"get /mysql/{id}/ca": { request: null, response: null },
 	"post /mysql/{id}/change-password": { request: null, response: null },
 	"post /mysql/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /mysql/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /mysql/{id}/connection": { request: null, response: null },
+	"post /mysql/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /mysql/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /mysql/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /mysql/{id}/databases": { request: null, response: "LogicalDatabase" },
-	"post /mysql/{id}/databases/{database}/import": { request: null, response: null },
+	"post /mysql/{id}/databases/{database}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"post /mysql/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /mysql/{id}/deploy": { request: null, response: null },
 	"post /mysql/{id}/deploy-with-logs": { request: null, response: null },
 	"post /mysql/{id}/flush": { request: "FlushRequest", response: null },
-	"post /mysql/{id}/import": { request: null, response: null },
+	"post /mysql/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /mysql/{id}/logs": { request: null, response: null },
 	"get /mysql/{id}/mongo/collections": { request: null, response: null },
 	"get /mysql/{id}/mongo/documents": { request: null, response: null },
 	"post /mysql/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /mysql/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /mysql/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /mysql/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /mysql/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /mysql/{id}/rebuild": { request: null, response: null },
 	"get /mysql/{id}/redis/keys": { request: null, response: null },
@@ -6569,7 +10563,7 @@ export const operations: Record<string, Operation> = {
 	"post /mysql/{id}/start": { request: null, response: null },
 	"get /mysql/{id}/stats": { request: null, response: null },
 	"post /mysql/{id}/stop": { request: null, response: null },
-	"post /mysql/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /mysql/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /mysql/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /mysql/{id}/users": { request: null, response: "LogicalUser" },
 	"post /mysql/{id}/users/{name}/drop": { request: "DropRequest", response: null },
@@ -6589,66 +10583,66 @@ export const operations: Record<string, Operation> = {
 	"post /networks/{id}/connect": { request: "ConnectNetworkRequest", response: null },
 	"post /networks/{id}/disconnect": { request: "DisconnectNetworkRequest", response: null },
 	"post /networks/{id}/recreate": { request: "ConfirmNetworkRequest", response: null },
-	"get /notifications": { request: null, response: null },
-	"post /notifications": { request: null, response: null },
+	"get /notifications": { request: null, response: "PaginatedResponse_NotificationResponse" },
+	"post /notifications": { request: "CreateNotificationRequest", response: "NotificationResponse" },
 	"get /notifications/alerts": { request: null, response: "PaginatedResponse_AlertHistoryResponse" },
 	"get /notifications/alerts/{id}": { request: null, response: "AlertHistoryResponse" },
 	"post /notifications/alerts/{id}/close": { request: null, response: "AlertHistoryResponse" },
 	"get /notifications/channels": { request: null, response: null },
 	"post /notifications/custom": { request: "CustomChannelRequest", response: "ChannelCreateResponse" },
-	"patch /notifications/custom/{id}": { request: "CustomChannelRequest", response: null },
+	"patch /notifications/custom/{id}": { request: "CustomChannelRequest", response: "NotificationResponse" },
 	"post /notifications/custom/{id}/test": { request: null, response: null },
-	"get /notifications/digest/preview": { request: null, response: null },
-	"post /notifications/digest/send": { request: null, response: null },
+	"get /notifications/digest/preview": { request: null, response: "WeeklyDigestResponse" },
+	"post /notifications/digest/send": { request: null, response: "DigestSendResponse" },
 	"get /notifications/digest/settings": { request: null, response: "DigestSettingsResponse" },
 	"patch /notifications/digest/settings": { request: "UpdateDigestSettingsRequest", response: "DigestSettingsResponse" },
 	"post /notifications/discord": { request: "DiscordChannelRequest", response: "ChannelCreateResponse" },
-	"patch /notifications/discord/{id}": { request: "DiscordChannelRequest", response: null },
+	"patch /notifications/discord/{id}": { request: "DiscordChannelRequest", response: "NotificationResponse" },
 	"post /notifications/discord/{id}/test": { request: null, response: null },
 	"post /notifications/email": { request: "EmailChannelRequest", response: "ChannelCreateResponse" },
 	"get /notifications/email-providers": { request: null, response: "EmailProviderResponse[]" },
-	"patch /notifications/email/{id}": { request: "EmailChannelRequest", response: null },
+	"patch /notifications/email/{id}": { request: "EmailChannelRequest", response: "NotificationResponse" },
 	"post /notifications/email/{id}/test": { request: null, response: null },
 	"get /notifications/events": { request: null, response: null },
 	"post /notifications/gotify": { request: "GotifyChannelRequest", response: "ChannelCreateResponse" },
-	"patch /notifications/gotify/{id}": { request: "GotifyChannelRequest", response: null },
+	"patch /notifications/gotify/{id}": { request: "GotifyChannelRequest", response: "NotificationResponse" },
 	"post /notifications/gotify/{id}/test": { request: null, response: null },
 	"post /notifications/lark": { request: "LarkChannelRequest", response: "ChannelCreateResponse" },
-	"patch /notifications/lark/{id}": { request: "LarkChannelRequest", response: null },
+	"patch /notifications/lark/{id}": { request: "LarkChannelRequest", response: "NotificationResponse" },
 	"post /notifications/lark/{id}/test": { request: null, response: null },
 	"post /notifications/mattermost": { request: "MattermostChannelRequest", response: "ChannelCreateResponse" },
-	"patch /notifications/mattermost/{id}": { request: "MattermostChannelRequest", response: null },
+	"patch /notifications/mattermost/{id}": { request: "MattermostChannelRequest", response: "NotificationResponse" },
 	"post /notifications/mattermost/{id}/test": { request: null, response: null },
 	"post /notifications/ntfy": { request: "NtfyChannelRequest", response: "ChannelCreateResponse" },
-	"patch /notifications/ntfy/{id}": { request: "NtfyChannelRequest", response: null },
+	"patch /notifications/ntfy/{id}": { request: "NtfyChannelRequest", response: "NotificationResponse" },
 	"post /notifications/ntfy/{id}/test": { request: null, response: null },
 	"post /notifications/pushover": { request: "PushoverChannelRequest", response: "ChannelCreateResponse" },
-	"patch /notifications/pushover/{id}": { request: "PushoverChannelRequest", response: null },
+	"patch /notifications/pushover/{id}": { request: "PushoverChannelRequest", response: "NotificationResponse" },
 	"post /notifications/pushover/{id}/test": { request: null, response: null },
 	"post /notifications/receiver/threshold": { request: null, response: null },
 	"post /notifications/resend": { request: "ResendChannelRequest", response: "ChannelCreateResponse" },
-	"patch /notifications/resend/{id}": { request: "ResendChannelRequest", response: null },
+	"patch /notifications/resend/{id}": { request: "ResendChannelRequest", response: "NotificationResponse" },
 	"post /notifications/resend/{id}/test": { request: null, response: null },
 	"get /notifications/routes": { request: null, response: "NotificationRouteResponse[]" },
 	"post /notifications/routes": { request: "CreateNotificationRouteRequest", response: "NotificationRouteResponse" },
 	"delete /notifications/routes/{id}": { request: null, response: null },
 	"get /notifications/routes/{id}": { request: null, response: "NotificationRouteResponse" },
 	"patch /notifications/routes/{id}": { request: "UpdateNotificationRouteRequest", response: "NotificationRouteResponse" },
-	"get /notifications/routing/coverage": { request: null, response: null },
+	"get /notifications/routing/coverage": { request: null, response: "RoutingCoverageReport" },
 	"post /notifications/slack": { request: "SlackChannelRequest", response: "ChannelCreateResponse" },
-	"patch /notifications/slack/{id}": { request: "SlackChannelRequest", response: null },
+	"patch /notifications/slack/{id}": { request: "SlackChannelRequest", response: "NotificationResponse" },
 	"post /notifications/slack/{id}/test": { request: null, response: null },
 	"post /notifications/teams": { request: "TeamsChannelRequest", response: "ChannelCreateResponse" },
-	"patch /notifications/teams/{id}": { request: "TeamsChannelRequest", response: null },
+	"patch /notifications/teams/{id}": { request: "TeamsChannelRequest", response: "NotificationResponse" },
 	"post /notifications/teams/{id}/test": { request: null, response: null },
 	"post /notifications/telegram": { request: "TelegramChannelRequest", response: "ChannelCreateResponse" },
 	"get /notifications/telegram/{id}": { request: null, response: "TelegramConfigResponse" },
-	"patch /notifications/telegram/{id}": { request: "TelegramChannelRequest", response: null },
+	"patch /notifications/telegram/{id}": { request: "TelegramChannelRequest", response: "NotificationResponse" },
 	"post /notifications/telegram/{id}/test": { request: null, response: null },
 	"post /notifications/test-all": { request: null, response: null },
 	"delete /notifications/{id}": { request: null, response: null },
-	"get /notifications/{id}": { request: null, response: null },
-	"patch /notifications/{id}": { request: "UpdateNotificationRequest", response: null },
+	"get /notifications/{id}": { request: null, response: "NotificationResponse" },
+	"patch /notifications/{id}": { request: "UpdateNotificationRequest", response: "NotificationResponse" },
 	"post /notifications/{id}/test": { request: null, response: null },
 	"get /npm/packages": { request: null, response: "PackageSummary[]" },
 	"get /npm/tokens": { request: null, response: "TokenSummary[]" },
@@ -6665,13 +10659,13 @@ export const operations: Record<string, Operation> = {
 	"patch /organizations/{id}": { request: "UpdateOrganizationRequest", response: "OrganizationResponse" },
 	"post /organizations/{id}/activate": { request: null, response: null },
 	"get /organizations/{id}/delete-preview": { request: null, response: "OrganizationDeletionPreview" },
-	"get /organizations/{id}/env-vars": { request: null, response: null },
-	"post /organizations/{id}/env-vars": { request: "CreateVariableRequest", response: null },
-	"post /organizations/{id}/env-vars/bulk": { request: "BulkRequest", response: null },
-	"get /organizations/{id}/env-vars/export": { request: null, response: null },
-	"post /organizations/{id}/env-vars/import": { request: null, response: null },
-	"delete /organizations/{id}/env-vars/{var_id}": { request: null, response: null },
-	"patch /organizations/{id}/env-vars/{var_id}": { request: "UpdateVariableRequest", response: null },
+	"get /organizations/{id}/env-vars": { request: null, response: "VariableListResponse" },
+	"post /organizations/{id}/env-vars": { request: "CreateVariableRequest", response: "WrittenVariableResponse" },
+	"post /organizations/{id}/env-vars/bulk": { request: "BulkRequest", response: "BulkVariablesResponse" },
+	"get /organizations/{id}/env-vars/export": { request: null, response: "ExportVariablesResponse" },
+	"post /organizations/{id}/env-vars/import": { request: "ImportRequest", response: "BulkVariablesResponse" },
+	"delete /organizations/{id}/env-vars/{var_id}": { request: null, response: "DeletedVariableResponse" },
+	"patch /organizations/{id}/env-vars/{var_id}": { request: "UpdateVariableRequest", response: "WrittenVariableResponse" },
 	"get /organizations/{id}/groups": { request: null, response: "GroupResponse[]" },
 	"post /organizations/{id}/groups": { request: "CreateGroupRequest", response: "GroupResponse" },
 	"delete /organizations/{id}/groups/{group_id}": { request: null, response: null },
@@ -6684,7 +10678,7 @@ export const operations: Record<string, Operation> = {
 	"delete /organizations/{id}/invitations/{invitation_id}": { request: null, response: null },
 	"get /organizations/{id}/members": { request: null, response: "MemberResponse[]" },
 	"delete /organizations/{id}/members/{member_id}": { request: null, response: null },
-	"patch /organizations/{id}/members/{member_id}/permissions": { request: null, response: null },
+	"patch /organizations/{id}/members/{member_id}/permissions": { request: "UpdateMemberPermissionsRequest", response: null },
 	"patch /organizations/{id}/members/{member_id}/role": { request: "UpdateMemberRoleRequest", response: null },
 	"get /organizations/{id}/service-users": { request: null, response: "ServiceUserResponse[]" },
 	"post /organizations/{id}/service-users": { request: "CreateServiceUserRequest", response: "ServiceUserResponse" },
@@ -6729,7 +10723,7 @@ export const operations: Record<string, Operation> = {
 	"get /ports/{id}": { request: null, response: "PortResponse" },
 	"patch /ports/{id}": { request: "UpdatePortRequest", response: "PortResponse" },
 	"get /postgis": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /postgis": { request: null, response: "DatabaseResponse" },
+	"post /postgis": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /postgis/search": { request: null, response: null },
 	"delete /postgis/{id}": { request: null, response: null },
 	"get /postgis/{id}": { request: null, response: "DatabaseResponse" },
@@ -6744,22 +10738,22 @@ export const operations: Record<string, Operation> = {
 	"get /postgis/{id}/ca": { request: null, response: null },
 	"post /postgis/{id}/change-password": { request: null, response: null },
 	"post /postgis/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /postgis/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /postgis/{id}/connection": { request: null, response: null },
+	"post /postgis/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /postgis/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /postgis/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /postgis/{id}/databases": { request: null, response: "LogicalDatabase" },
-	"post /postgis/{id}/databases/{database}/import": { request: null, response: null },
+	"post /postgis/{id}/databases/{database}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"post /postgis/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /postgis/{id}/deploy": { request: null, response: null },
 	"post /postgis/{id}/deploy-with-logs": { request: null, response: null },
 	"post /postgis/{id}/flush": { request: "FlushRequest", response: null },
-	"post /postgis/{id}/import": { request: null, response: null },
+	"post /postgis/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /postgis/{id}/logs": { request: null, response: null },
 	"get /postgis/{id}/mongo/collections": { request: null, response: null },
 	"get /postgis/{id}/mongo/documents": { request: null, response: null },
 	"post /postgis/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /postgis/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /postgis/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /postgis/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /postgis/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /postgis/{id}/rebuild": { request: null, response: null },
 	"get /postgis/{id}/redis/keys": { request: null, response: null },
@@ -6772,13 +10766,13 @@ export const operations: Record<string, Operation> = {
 	"post /postgis/{id}/start": { request: null, response: null },
 	"get /postgis/{id}/stats": { request: null, response: null },
 	"post /postgis/{id}/stop": { request: null, response: null },
-	"post /postgis/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /postgis/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /postgis/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /postgis/{id}/users": { request: null, response: "LogicalUser" },
 	"post /postgis/{id}/users/{name}/drop": { request: "DropRequest", response: null },
 	"post /postgis/{id}/users/{name}/privileges": { request: null, response: null },
 	"get /postgres": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /postgres": { request: null, response: "DatabaseResponse" },
+	"post /postgres": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /postgres/search": { request: null, response: null },
 	"delete /postgres/{id}": { request: null, response: null },
 	"get /postgres/{id}": { request: null, response: "DatabaseResponse" },
@@ -6793,23 +10787,23 @@ export const operations: Record<string, Operation> = {
 	"get /postgres/{id}/ca": { request: null, response: null },
 	"post /postgres/{id}/change-password": { request: null, response: null },
 	"post /postgres/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /postgres/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /postgres/{id}/connection": { request: null, response: null },
+	"post /postgres/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /postgres/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /postgres/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /postgres/{id}/databases": { request: null, response: "LogicalDatabase" },
-	"post /postgres/{id}/databases/{database}/import": { request: null, response: null },
+	"post /postgres/{id}/databases/{database}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"post /postgres/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /postgres/{id}/deploy": { request: null, response: null },
 	"post /postgres/{id}/deploy-with-logs": { request: null, response: null },
 	"post /postgres/{id}/flush": { request: "FlushRequest", response: null },
-	"post /postgres/{id}/import": { request: null, response: null },
+	"post /postgres/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /postgres/{id}/logs": { request: null, response: null },
 	"post /postgres/{id}/major-upgrade": { request: "MajorUpgradeRequest", response: null },
 	"get /postgres/{id}/mongo/collections": { request: null, response: null },
 	"get /postgres/{id}/mongo/documents": { request: null, response: null },
 	"post /postgres/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /postgres/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /postgres/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /postgres/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /postgres/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /postgres/{id}/rebuild": { request: null, response: null },
 	"get /postgres/{id}/redis/keys": { request: null, response: null },
@@ -6822,7 +10816,7 @@ export const operations: Record<string, Operation> = {
 	"post /postgres/{id}/start": { request: null, response: null },
 	"get /postgres/{id}/stats": { request: null, response: null },
 	"post /postgres/{id}/stop": { request: null, response: null },
-	"post /postgres/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /postgres/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /postgres/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /postgres/{id}/users": { request: null, response: "LogicalUser" },
 	"post /postgres/{id}/users/{name}/drop": { request: "DropRequest", response: null },
@@ -6876,40 +10870,40 @@ export const operations: Record<string, Operation> = {
 	"post /projects/{id}/dependencies": { request: null, response: "DependencyResponse" },
 	"delete /projects/{id}/dependencies/{dependency_id}": { request: null, response: null },
 	"post /projects/{id}/duplicate": { request: "DuplicateProjectRequest", response: "ProjectResponse" },
-	"post /projects/{id}/edge-cache/purge": { request: null, response: null },
-	"get /projects/{id}/edge-hits": { request: null, response: null },
-	"get /projects/{id}/edge-rules": { request: null, response: null },
-	"post /projects/{id}/edge-rules": { request: "RuleRequest", response: null },
-	"post /projects/{id}/edge-rules/evaluate": { request: "EvaluateRequest", response: null },
-	"post /projects/{id}/edge-rules/validate": { request: "ValidateRuleRequest", response: null },
+	"post /projects/{id}/edge-cache/purge": { request: null, response: "PurgeCacheResponse" },
+	"get /projects/{id}/edge-hits": { request: null, response: "HitResponse[]" },
+	"get /projects/{id}/edge-rules": { request: null, response: "RuleResponse[]" },
+	"post /projects/{id}/edge-rules": { request: "RuleRequest", response: "RuleResponse" },
+	"post /projects/{id}/edge-rules/evaluate": { request: "EvaluateRequest", response: "EvaluateResponse" },
+	"post /projects/{id}/edge-rules/validate": { request: "ValidateRuleRequest", response: "ValidateRuleResponse" },
 	"delete /projects/{id}/edge-rules/{rule_id}": { request: "DeleteRuleRequest", response: null },
-	"get /projects/{id}/edge-rules/{rule_id}": { request: null, response: null },
-	"patch /projects/{id}/edge-rules/{rule_id}": { request: "RuleRequest", response: null },
-	"get /projects/{id}/edge-settings": { request: null, response: null },
-	"put /projects/{id}/edge-settings": { request: "UpdateSettingsRequest", response: null },
+	"get /projects/{id}/edge-rules/{rule_id}": { request: null, response: "RuleResponse" },
+	"patch /projects/{id}/edge-rules/{rule_id}": { request: "RuleRequest", response: "RuleResponse" },
+	"get /projects/{id}/edge-settings": { request: null, response: "EdgeSettingsResponse" },
+	"put /projects/{id}/edge-settings": { request: "UpdateSettingsRequest", response: "EdgeSettingsResponse" },
 	"get /projects/{id}/home-stats": { request: null, response: "ProjectHomeStats" },
-	"get /projects/{id}/observability": { request: null, response: null },
-	"put /projects/{id}/observability": { request: null, response: null },
-	"get /projects/{id}/observability/alarms": { request: null, response: null },
-	"post /projects/{id}/observability/alarms/{aid}/silence": { request: null, response: null },
-	"get /projects/{id}/observability/analytics": { request: null, response: null },
+	"get /projects/{id}/observability": { request: null, response: "ObservabilitySettingsResponse" },
+	"put /projects/{id}/observability": { request: "ObservabilityUpdateSettingsRequest", response: "ObservabilitySettingsResponse" },
+	"get /projects/{id}/observability/alarms": { request: null, response: "AlarmListResponse" },
+	"post /projects/{id}/observability/alarms/{aid}/silence": { request: "SilenceRequest", response: "AlarmResponse" },
+	"get /projects/{id}/observability/analytics": { request: null, response: "AnalyticsSummaryResponse" },
 	"get /projects/{id}/observability/cron-monitors": { request: null, response: null },
 	"post /projects/{id}/observability/cron-monitors": { request: null, response: null },
 	"delete /projects/{id}/observability/cron-monitors/{cid}": { request: null, response: null },
-	"get /projects/{id}/observability/dashboards": { request: null, response: null },
-	"post /projects/{id}/observability/dashboards": { request: null, response: null },
-	"delete /projects/{id}/observability/dashboards/{did}": { request: null, response: null },
+	"get /projects/{id}/observability/dashboards": { request: null, response: "DashboardListResponse" },
+	"post /projects/{id}/observability/dashboards": { request: "CreateDashboardRequest", response: "DashboardResponse" },
+	"delete /projects/{id}/observability/dashboards/{did}": { request: null, response: "ObservabilityDeletedResponse" },
 	"get /projects/{id}/observability/error-alerts": { request: null, response: null },
 	"post /projects/{id}/observability/error-alerts": { request: null, response: null },
 	"delete /projects/{id}/observability/error-alerts/{rid}": { request: null, response: null },
-	"get /projects/{id}/observability/errors": { request: null, response: null },
-	"patch /projects/{id}/observability/errors/{gid}": { request: null, response: null },
+	"get /projects/{id}/observability/errors": { request: null, response: "ErrorsResponse" },
+	"patch /projects/{id}/observability/errors/{gid}": { request: "ObservabilityUpdateGroupRequest", response: "ErrorGroupUpdateResponse" },
 	"get /projects/{id}/observability/logs": { request: null, response: null },
 	"get /projects/{id}/observability/metrics": { request: null, response: null },
-	"get /projects/{id}/observability/monitors": { request: null, response: null },
-	"post /projects/{id}/observability/monitors": { request: null, response: null },
-	"delete /projects/{id}/observability/monitors/{mid}": { request: null, response: null },
-	"patch /projects/{id}/observability/monitors/{mid}": { request: null, response: null },
+	"get /projects/{id}/observability/monitors": { request: null, response: "MonitorListResponse" },
+	"post /projects/{id}/observability/monitors": { request: "CreateMonitorRequest", response: "MonitorResponse" },
+	"delete /projects/{id}/observability/monitors/{mid}": { request: null, response: "ObservabilityDeletedResponse" },
+	"patch /projects/{id}/observability/monitors/{mid}": { request: "UpdateMonitorRequest", response: "MonitorResponse" },
 	"post /projects/{id}/observability/monitors/{mid}/check": { request: null, response: null },
 	"get /projects/{id}/observability/replays": { request: null, response: null },
 	"get /projects/{id}/observability/requests": { request: null, response: null },
@@ -6921,7 +10915,7 @@ export const operations: Record<string, Operation> = {
 	"patch /projects/{id}/observability/status-pages/{pid}": { request: null, response: null },
 	"post /projects/{id}/observability/status-pages/{pid}/incidents": { request: null, response: null },
 	"patch /projects/{id}/observability/status-pages/{pid}/incidents/{iid}": { request: null, response: null },
-	"get /projects/{id}/observability/traces": { request: null, response: null },
+	"get /projects/{id}/observability/traces": { request: null, response: "TracesResponse" },
 	"get /projects/{id}/project-groups": { request: null, response: "ProjectGroupResponse[]" },
 	"post /projects/{id}/project-groups": { request: null, response: "ProjectGroupResponse" },
 	"get /projects/{id}/sandboxes": { request: null, response: "SandboxResponse[]" },
@@ -6936,18 +10930,18 @@ export const operations: Record<string, Operation> = {
 	"post /projects/{id}/sandboxes/{sandbox_id}/snapshots": { request: "CreateSnapshotRequest", response: null },
 	"post /projects/{id}/sandboxes/{sandbox_id}/snapshots/{name}/restore": { request: null, response: "SandboxResponse" },
 	"post /projects/{id}/sandboxes/{sandbox_id}/stop": { request: null, response: "SandboxResponse" },
-	"get /projects/{id}/services": { request: null, response: null },
-	"put /projects/{id}/services": { request: null, response: null },
+	"get /projects/{id}/services": { request: null, response: "AppServiceSettingsResponse" },
+	"put /projects/{id}/services": { request: "UpdateSettingsBody", response: "AppServiceSettingsResponse" },
 	"get /projects/{id}/services/blob": { request: null, response: null },
-	"post /projects/{id}/services/email/dkim/generate": { request: null, response: null },
-	"get /projects/{id}/services/email/messages": { request: null, response: null },
-	"post /projects/{id}/services/email/messages": { request: null, response: null },
-	"get /projects/{id}/services/email/messages/{msg_id}/events": { request: null, response: null },
-	"post /projects/{id}/services/email/messages/{msg_id}/events": { request: null, response: null },
-	"get /projects/{id}/services/flags": { request: null, response: null },
-	"post /projects/{id}/services/flags": { request: null, response: null },
-	"delete /projects/{id}/services/flags/{flag_id}": { request: null, response: null },
-	"patch /projects/{id}/services/flags/{flag_id}": { request: null, response: null },
+	"post /projects/{id}/services/email/dkim/generate": { request: null, response: "DkimGenerateResponse" },
+	"get /projects/{id}/services/email/messages": { request: null, response: "EmailMessagesResponse" },
+	"post /projects/{id}/services/email/messages": { request: "SendEmailBody", response: "EmailMessageResponse" },
+	"get /projects/{id}/services/email/messages/{msg_id}/events": { request: null, response: "EmailEventsResponse" },
+	"post /projects/{id}/services/email/messages/{msg_id}/events": { request: "RecordEventBody", response: "EmailEventResponse" },
+	"get /projects/{id}/services/flags": { request: null, response: "FlagsResponse" },
+	"post /projects/{id}/services/flags": { request: "FlagBody", response: "FlagResponse" },
+	"delete /projects/{id}/services/flags/{flag_id}": { request: null, response: "AppServicesDeletedResponse" },
+	"patch /projects/{id}/services/flags/{flag_id}": { request: "FlagPatchBody", response: "FlagResponse" },
 	"get /projects/{id}/services/kv": { request: null, response: null },
 	"get /projects/{projectId}/environments": { request: null, response: "PaginatedResponse_EnvironmentResponse" },
 	"post /projects/{projectId}/environments": { request: "CreateEnvironmentRequest", response: "EnvironmentResponse" },
@@ -6959,7 +10953,7 @@ export const operations: Record<string, Operation> = {
 	"patch /redirects/{id}": { request: "UpdateRedirectRequest", response: "RedirectResponse" },
 	"post /redirects/{id}/generate-config": { request: null, response: null },
 	"get /redis": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /redis": { request: null, response: "DatabaseResponse" },
+	"post /redis": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /redis/search": { request: null, response: null },
 	"delete /redis/{id}": { request: null, response: null },
 	"get /redis/{id}": { request: null, response: "DatabaseResponse" },
@@ -6974,21 +10968,21 @@ export const operations: Record<string, Operation> = {
 	"get /redis/{id}/ca": { request: null, response: null },
 	"post /redis/{id}/change-password": { request: null, response: null },
 	"post /redis/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /redis/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /redis/{id}/connection": { request: null, response: null },
+	"post /redis/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /redis/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /redis/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /redis/{id}/databases": { request: null, response: "LogicalDatabase" },
 	"post /redis/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /redis/{id}/deploy": { request: null, response: null },
 	"post /redis/{id}/deploy-with-logs": { request: null, response: null },
 	"post /redis/{id}/flush": { request: "FlushRequest", response: null },
-	"post /redis/{id}/import": { request: null, response: null },
+	"post /redis/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /redis/{id}/logs": { request: null, response: null },
 	"get /redis/{id}/mongo/collections": { request: null, response: null },
 	"get /redis/{id}/mongo/documents": { request: null, response: null },
 	"post /redis/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /redis/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /redis/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /redis/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /redis/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /redis/{id}/rebuild": { request: null, response: null },
 	"get /redis/{id}/redis/keys": { request: null, response: null },
@@ -7001,7 +10995,7 @@ export const operations: Record<string, Operation> = {
 	"post /redis/{id}/start": { request: null, response: null },
 	"get /redis/{id}/stats": { request: null, response: null },
 	"post /redis/{id}/stop": { request: null, response: null },
-	"post /redis/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /redis/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /redis/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /redis/{id}/users": { request: null, response: "LogicalUser" },
 	"post /redis/{id}/users/{name}/drop": { request: "DropRequest", response: null },
@@ -7020,7 +11014,7 @@ export const operations: Record<string, Operation> = {
 	"get /rollbacks/{id}": { request: null, response: "RollbackResponse" },
 	"post /rollbacks/{id}/restore": { request: null, response: null },
 	"get /rustfs": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /rustfs": { request: null, response: "DatabaseResponse" },
+	"post /rustfs": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /rustfs/search": { request: null, response: null },
 	"delete /rustfs/{id}": { request: null, response: null },
 	"get /rustfs/{id}": { request: null, response: "DatabaseResponse" },
@@ -7035,21 +11029,21 @@ export const operations: Record<string, Operation> = {
 	"get /rustfs/{id}/ca": { request: null, response: null },
 	"post /rustfs/{id}/change-password": { request: null, response: null },
 	"post /rustfs/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /rustfs/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /rustfs/{id}/connection": { request: null, response: null },
+	"post /rustfs/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /rustfs/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /rustfs/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /rustfs/{id}/databases": { request: null, response: "LogicalDatabase" },
 	"post /rustfs/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /rustfs/{id}/deploy": { request: null, response: null },
 	"post /rustfs/{id}/deploy-with-logs": { request: null, response: null },
 	"post /rustfs/{id}/flush": { request: "FlushRequest", response: null },
-	"post /rustfs/{id}/import": { request: null, response: null },
+	"post /rustfs/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /rustfs/{id}/logs": { request: null, response: null },
 	"get /rustfs/{id}/mongo/collections": { request: null, response: null },
 	"get /rustfs/{id}/mongo/documents": { request: null, response: null },
 	"post /rustfs/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /rustfs/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /rustfs/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /rustfs/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /rustfs/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /rustfs/{id}/rebuild": { request: null, response: null },
 	"get /rustfs/{id}/redis/keys": { request: null, response: null },
@@ -7062,7 +11056,7 @@ export const operations: Record<string, Operation> = {
 	"post /rustfs/{id}/start": { request: null, response: null },
 	"get /rustfs/{id}/stats": { request: null, response: null },
 	"post /rustfs/{id}/stop": { request: null, response: null },
-	"post /rustfs/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /rustfs/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /rustfs/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /rustfs/{id}/users": { request: null, response: "LogicalUser" },
 	"post /rustfs/{id}/users/{name}/drop": { request: "DropRequest", response: null },
@@ -7105,13 +11099,13 @@ export const operations: Record<string, Operation> = {
 	"delete /servers/{id}": { request: null, response: null },
 	"get /servers/{id}": { request: null, response: "ServerResponse" },
 	"patch /servers/{id}": { request: "UpdateServerRequest", response: "ServerResponse" },
-	"delete /servers/{id}/agent": { request: null, response: null },
-	"get /servers/{id}/agent": { request: null, response: null },
-	"post /servers/{id}/agent/install": { request: "InstallAgentRequest", response: null },
+	"delete /servers/{id}/agent": { request: null, response: "AgentStatus" },
+	"get /servers/{id}/agent": { request: null, response: "AgentStatus" },
+	"post /servers/{id}/agent/install": { request: "InstallAgentRequest", response: "AgentStatus" },
 	"post /servers/{id}/agent/onboarding-key": { request: "OnboardingKeyRequest", response: null },
-	"post /servers/{id}/agent/token/revoke": { request: "RevokeTokenRequest", response: null },
-	"post /servers/{id}/agent/token/rotate": { request: null, response: null },
-	"post /servers/{id}/agent/upgrade": { request: null, response: null },
+	"post /servers/{id}/agent/token/revoke": { request: "RevokeTokenRequest", response: "AgentStatus" },
+	"post /servers/{id}/agent/token/rotate": { request: null, response: "AgentStatus" },
+	"post /servers/{id}/agent/upgrade": { request: null, response: "AgentStatus" },
 	"post /servers/{id}/build": { request: null, response: null },
 	"get /servers/{id}/builds-concurrency": { request: null, response: null },
 	"patch /servers/{id}/builds-concurrency": { request: "UpdateBuildsConcurrencyRequest", response: null },
@@ -7121,102 +11115,102 @@ export const operations: Record<string, Operation> = {
 	"post /servers/{id}/ca/rotate": { request: "RotateCaRequest", response: "CaResponse" },
 	"post /servers/{id}/cleanup": { request: null, response: null },
 	"get /servers/{id}/cleanup-executions": { request: null, response: "CleanupExecutionsResponse" },
-	"get /servers/{id}/cloud": { request: null, response: null },
-	"get /servers/{id}/cloud/jobs/{job_id}/logs": { request: null, response: null },
-	"post /servers/{id}/cloud/provision": { request: null, response: null },
-	"get /servers/{id}/cloudflare-tunnel": { request: null, response: null },
-	"post /servers/{id}/cloudflare-tunnel/disable": { request: null, response: null },
-	"post /servers/{id}/cloudflare-tunnel/enable": { request: "EnableTunnelRequest", response: null },
-	"post /servers/{id}/cloudflare-tunnel/update": { request: null, response: null },
+	"get /servers/{id}/cloud": { request: null, response: "ServerCloudResponse" },
+	"get /servers/{id}/cloud/jobs/{job_id}/logs": { request: null, response: "JobLogResponse" },
+	"post /servers/{id}/cloud/provision": { request: null, response: "CloudProvisionRetryResponse" },
+	"get /servers/{id}/cloudflare-tunnel": { request: null, response: "TunnelResponse" },
+	"post /servers/{id}/cloudflare-tunnel/disable": { request: null, response: "TunnelResponse" },
+	"post /servers/{id}/cloudflare-tunnel/enable": { request: "EnableTunnelRequest", response: "TunnelResponse" },
+	"post /servers/{id}/cloudflare-tunnel/update": { request: null, response: "TunnelResponse" },
 	"post /servers/{id}/containers/actions": { request: null, response: null },
-	"get /servers/{id}/containers/metrics": { request: null, response: null },
-	"get /servers/{id}/containers/{container}/metrics": { request: null, response: null },
+	"get /servers/{id}/containers/metrics": { request: null, response: "ContainerHistoryResponse" },
+	"get /servers/{id}/containers/{container}/metrics": { request: null, response: "ContainerHistoryOfResponse" },
 	"get /servers/{id}/default-command": { request: null, response: null },
 	"get /servers/{id}/deployment-queue-limit": { request: null, response: null },
 	"patch /servers/{id}/deployment-queue-limit": { request: "UpdateDeploymentQueueLimitRequest", response: null },
-	"get /servers/{id}/env-vars": { request: null, response: null },
-	"post /servers/{id}/env-vars": { request: "CreateVariableRequest", response: null },
-	"post /servers/{id}/env-vars/bulk": { request: "BulkRequest", response: null },
-	"get /servers/{id}/env-vars/export": { request: null, response: null },
-	"post /servers/{id}/env-vars/import": { request: null, response: null },
-	"delete /servers/{id}/env-vars/{var_id}": { request: null, response: null },
-	"patch /servers/{id}/env-vars/{var_id}": { request: "UpdateVariableRequest", response: null },
+	"get /servers/{id}/env-vars": { request: null, response: "VariableListResponse" },
+	"post /servers/{id}/env-vars": { request: "CreateVariableRequest", response: "WrittenVariableResponse" },
+	"post /servers/{id}/env-vars/bulk": { request: "BulkRequest", response: "BulkVariablesResponse" },
+	"get /servers/{id}/env-vars/export": { request: null, response: "ExportVariablesResponse" },
+	"post /servers/{id}/env-vars/import": { request: "ImportRequest", response: "BulkVariablesResponse" },
+	"delete /servers/{id}/env-vars/{var_id}": { request: null, response: "DeletedVariableResponse" },
+	"patch /servers/{id}/env-vars/{var_id}": { request: "UpdateVariableRequest", response: "WrittenVariableResponse" },
 	"post /servers/{id}/federation/promote-bundle": { request: "PromoteBundleRequest", response: null },
-	"delete /servers/{id}/forward-auth": { request: "RemoveForwardAuthRequest", response: null },
-	"get /servers/{id}/forward-auth": { request: null, response: null },
-	"post /servers/{id}/forward-auth/deploy": { request: "DeployForwardAuthRequest", response: null },
+	"delete /servers/{id}/forward-auth": { request: "RemoveForwardAuthRequest", response: "ForwardAuthStatus" },
+	"get /servers/{id}/forward-auth": { request: null, response: "ForwardAuthStatus" },
+	"post /servers/{id}/forward-auth/deploy": { request: "DeployForwardAuthRequest", response: "ForwardAuthStatus" },
 	"get /servers/{id}/health": { request: null, response: "ServerHealthResponse" },
 	"put /servers/{id}/health": { request: "UpdateServerHealthRequest", response: "ServerHealthResponse" },
 	"post /servers/{id}/health/check": { request: null, response: "ServerHealthCheckResponse" },
-	"delete /servers/{id}/log-drain": { request: null, response: null },
-	"get /servers/{id}/log-drain": { request: null, response: null },
-	"put /servers/{id}/log-drain": { request: null, response: null },
+	"delete /servers/{id}/log-drain": { request: null, response: "LogDrainStatus" },
+	"get /servers/{id}/log-drain": { request: null, response: "LogDrainStatus" },
+	"put /servers/{id}/log-drain": { request: "SaveLogDrainRequest", response: "LogDrainStatus" },
 	"get /servers/{id}/logs": { request: null, response: null },
 	"get /servers/{id}/logs/units": { request: null, response: null },
 	"post /servers/{id}/mesh/service-dns": { request: "ApplyServiceDnsRequest", response: null },
 	"get /servers/{id}/metrics": { request: null, response: null },
 	"get /servers/{id}/prerequisites": { request: null, response: null },
 	"get /servers/{id}/processes": { request: null, response: null },
-	"get /servers/{id}/proxy": { request: null, response: null },
-	"post /servers/{id}/proxy": { request: "SwitchProxyRequest", response: null },
-	"get /servers/{id}/proxy/acme/certificates": { request: null, response: null },
-	"post /servers/{id}/proxy/acme/certificates/delete": { request: "DeleteAcmeCertificatesRequest", response: null },
-	"delete /servers/{id}/proxy/acme/certificates/{cert_id}": { request: "ConfirmAcmeActionRequest", response: null },
-	"get /servers/{id}/proxy/acme/snapshots": { request: null, response: null },
-	"post /servers/{id}/proxy/acme/snapshots": { request: null, response: null },
-	"delete /servers/{id}/proxy/acme/snapshots/{name}": { request: "ConfirmAcmeActionRequest", response: null },
-	"post /servers/{id}/proxy/acme/snapshots/{name}/restore": { request: "ConfirmAcmeActionRequest", response: null },
+	"get /servers/{id}/proxy": { request: null, response: "ProxyStatus" },
+	"post /servers/{id}/proxy": { request: "SwitchProxyRequest", response: "ProxySwitch" },
+	"get /servers/{id}/proxy/acme/certificates": { request: null, response: "ListAcmeCertificatesResponse" },
+	"post /servers/{id}/proxy/acme/certificates/delete": { request: "DeleteAcmeCertificatesRequest", response: "DeleteAcmeCertificatesResponse" },
+	"delete /servers/{id}/proxy/acme/certificates/{cert_id}": { request: "ConfirmAcmeActionRequest", response: "DeleteAcmeCertificatesResponse" },
+	"get /servers/{id}/proxy/acme/snapshots": { request: null, response: "ListAcmeSnapshotsResponse" },
+	"post /servers/{id}/proxy/acme/snapshots": { request: null, response: "CreateAcmeSnapshotResponse" },
+	"delete /servers/{id}/proxy/acme/snapshots/{name}": { request: "ConfirmAcmeActionRequest", response: "DeleteAcmeSnapshotResponse" },
+	"post /servers/{id}/proxy/acme/snapshots/{name}/restore": { request: "ConfirmAcmeActionRequest", response: "RestoreAcmeSnapshotResponse" },
 	"get /servers/{id}/proxy/discovery": { request: null, response: "DiscoveryResponse" },
-	"post /servers/{id}/proxy/discovery/import": { request: "ImportRoutersRequest", response: null },
-	"get /servers/{id}/proxy/overview": { request: null, response: null },
+	"post /servers/{id}/proxy/discovery/import": { request: "ImportRoutersRequest", response: "ImportRoutersResponse" },
+	"get /servers/{id}/proxy/overview": { request: null, response: "ProxyOverview" },
 	"post /servers/{id}/proxy/reconcile": { request: null, response: null },
 	"post /servers/{id}/proxy/upgrade": { request: "UpgradeProxyRequest", response: null },
-	"get /servers/{id}/proxy/version": { request: null, response: null },
+	"get /servers/{id}/proxy/version": { request: null, response: "ProxyVersionReport" },
 	"get /servers/{id}/registries": { request: null, response: "RegistryResponse[]" },
 	"put /servers/{id}/registries": { request: "AttachServerRegistriesRequest", response: "RegistryResponse[]" },
-	"get /servers/{id}/security": { request: null, response: null },
-	"get /servers/{id}/security/activity": { request: null, response: null },
-	"get /servers/{id}/security/exposed-ports": { request: null, response: null },
-	"get /servers/{id}/security/fail2ban": { request: null, response: null },
+	"get /servers/{id}/security": { request: null, response: "SecurityAuditReport" },
+	"get /servers/{id}/security/activity": { request: null, response: "ServerActivity" },
+	"get /servers/{id}/security/exposed-ports": { request: null, response: "ExposedPorts" },
+	"get /servers/{id}/security/fail2ban": { request: null, response: "Fail2banStatus" },
 	"put /servers/{id}/security/fail2ban": { request: "ConfigureFail2banRequest", response: null },
 	"post /servers/{id}/security/fail2ban/ban": { request: "BanIpRequest", response: null },
 	"post /servers/{id}/security/fail2ban/enabled": { request: "SetFail2banEnabledRequest", response: null },
 	"post /servers/{id}/security/fail2ban/unban": { request: "UnbanIpRequest", response: null },
-	"get /servers/{id}/security/jobs/{job_id}/logs": { request: null, response: null },
-	"post /servers/{id}/security/reboot": { request: "RebootServerRequest", response: null },
+	"get /servers/{id}/security/jobs/{job_id}/logs": { request: null, response: "JobLogResponse" },
+	"post /servers/{id}/security/reboot": { request: "RebootServerRequest", response: "ServerJobResponse" },
 	"post /servers/{id}/security/sessions/{terminal}/disconnect": { request: null, response: null },
-	"get /servers/{id}/security/ssh": { request: null, response: null },
+	"get /servers/{id}/security/ssh": { request: null, response: "SshSecurity" },
 	"delete /servers/{id}/security/ssh/authorized-keys/{fingerprint}": { request: null, response: null },
-	"put /servers/{id}/security/ssh/settings": { request: null, response: null },
+	"put /servers/{id}/security/ssh/settings": { request: "UpdateSshSettingsRequest", response: null },
 	"get /servers/{id}/security/terminal": { request: null, response: "TerminalControls" },
 	"put /servers/{id}/security/terminal": { request: "UpdateTerminalControlsRequest", response: "TerminalControls" },
-	"get /servers/{id}/security/updates": { request: null, response: null },
-	"post /servers/{id}/security/updates/all": { request: null, response: null },
-	"get /servers/{id}/security/updates/automatic": { request: null, response: null },
+	"get /servers/{id}/security/updates": { request: null, response: "PendingUpdates" },
+	"post /servers/{id}/security/updates/all": { request: null, response: "ServerJobResponse" },
+	"get /servers/{id}/security/updates/automatic": { request: null, response: "AutomaticSecurityUpdates" },
 	"put /servers/{id}/security/updates/automatic": { request: "ConfigureAutomaticUpdatesRequest", response: null },
-	"post /servers/{id}/security/updates/package": { request: "UpdatePackageRequest", response: null },
+	"post /servers/{id}/security/updates/package": { request: "UpdatePackageRequest", response: "ServerJobResponse" },
 	"post /servers/{id}/setup": { request: null, response: null },
 	"post /servers/{id}/setup-server": { request: null, response: null },
 	"post /servers/{id}/setup-with-logs": { request: null, response: null },
 	"get /servers/{id}/ssh-key": { request: null, response: null },
 	"post /servers/{id}/sysbox/install": { request: null, response: null },
 	"get /servers/{id}/sysbox/status": { request: null, response: null },
-	"delete /servers/{id}/telemetry": { request: null, response: null },
-	"put /servers/{id}/telemetry": { request: "DeployRequest", response: null },
+	"delete /servers/{id}/telemetry": { request: null, response: "ServerStatus" },
+	"put /servers/{id}/telemetry": { request: "TelemetryDeployRequest", response: "ServerStatus" },
 	"post /servers/{id}/test": { request: null, response: null },
 	"get /servers/{id}/time": { request: null, response: null },
-	"get /servers/{id}/traffic": { request: null, response: null },
-	"put /servers/{id}/traffic": { request: "UpdateTrafficRequest", response: null },
+	"get /servers/{id}/traffic": { request: null, response: "ServerTrafficResponse" },
+	"put /servers/{id}/traffic": { request: "UpdateTrafficRequest", response: "ServerTrafficResponse" },
 	"get /servers/{id}/transfer": { request: null, response: null },
 	"post /servers/{id}/transfer": { request: "StartTransferRequest", response: null },
 	"get /servers/{id}/transfer/jobs/{job_id}/logs": { request: null, response: null },
 	"get /servers/{id}/transport": { request: null, response: null },
 	"post /servers/{id}/transport": { request: "SetTransportRequest", response: null },
-	"post /servers/{id}/validate": { request: null, response: null },
+	"post /servers/{id}/validate": { request: null, response: "ServerValidationResponse" },
 	"get /servers/{id}/wildcard-domain": { request: null, response: "WildcardDomain" },
 	"put /servers/{id}/wildcard-domain": { request: "UpdateWildcardDomainRequest", response: "WildcardDomain" },
-	"get /settings": { request: null, response: null },
-	"patch /settings": { request: null, response: null },
+	"get /settings": { request: null, response: "PlatformSettingsResponse" },
+	"patch /settings": { request: "PlatformSettingsRequest", response: "PlatformSettingsResponse" },
 	"get /settings/api-ip-allowlist": { request: null, response: null },
 	"put /settings/api-ip-allowlist": { request: "ApiIpAllowlistRequest", response: null },
 	"post /settings/assign-domain": { request: "AssignDomainRequest", response: null },
@@ -7225,10 +11219,10 @@ export const operations: Record<string, Operation> = {
 	"get /settings/build-types": { request: null, response: "BuildTypesResponse" },
 	"get /settings/builds-concurrency": { request: null, response: null },
 	"post /settings/builds-concurrency": { request: "UpdateGlobalBuildsConcurrencyRequest", response: null },
-	"post /settings/certificates/check-expiry": { request: null, response: null },
+	"post /settings/certificates/check-expiry": { request: null, response: "CertificateExpiryReport" },
 	"get /settings/changelog": { request: null, response: "Changelog" },
 	"post /settings/clean-all": { request: null, response: null },
-	"post /settings/clean-deployment-queue": { request: null, response: null },
+	"post /settings/clean-deployment-queue": { request: null, response: "CleanDeploymentQueueResponse" },
 	"post /settings/clean-docker-builder": { request: null, response: null },
 	"post /settings/clean-docker-prune": { request: null, response: null },
 	"post /settings/clean-monitoring": { request: null, response: null },
@@ -7263,9 +11257,9 @@ export const operations: Record<string, Operation> = {
 	"get /settings/oauth/{provider}": { request: null, response: "OAuthProviderSettingResponse" },
 	"put /settings/oauth/{provider}": { request: "UpsertOAuthProviderRequest", response: "OAuthProviderSettingResponse" },
 	"get /settings/openapi": { request: null, response: null },
-	"get /settings/panel-domain": { request: null, response: null },
-	"post /settings/panel-domain": { request: "MovePanelDomainRequest", response: null },
-	"delete /settings/panel-domain/{host}": { request: null, response: null },
+	"get /settings/panel-domain": { request: null, response: "PanelDomain" },
+	"post /settings/panel-domain": { request: "MovePanelDomainRequest", response: "PanelDomain" },
+	"delete /settings/panel-domain/{host}": { request: null, response: "PanelDomain" },
 	"get /settings/panel-port": { request: null, response: "PanelPortStatus" },
 	"post /settings/panel-port": { request: "PanelPortRequest", response: "PanelPortChange" },
 	"get /settings/passkeys": { request: null, response: null },
@@ -7276,8 +11270,8 @@ export const operations: Record<string, Operation> = {
 	"get /settings/release-tag": { request: null, response: null },
 	"post /settings/reload-server": { request: null, response: null },
 	"post /settings/reload-traefik": { request: null, response: null },
-	"get /settings/requests/active": { request: null, response: null },
-	"post /settings/requests/toggle": { request: "ToggleRequestsRequest", response: null },
+	"get /settings/requests/active": { request: null, response: "AccessLogSwitchResponse" },
+	"post /settings/requests/toggle": { request: "ToggleRequestsRequest", response: "AccessLogSwitchResponse" },
 	"post /settings/save-ssh-key": { request: "SaveSshKeyRequest", response: null },
 	"get /settings/server-ip": { request: null, response: null },
 	"post /settings/server-ip": { request: "UpdateServerIpRequest", response: null },
@@ -7306,7 +11300,7 @@ export const operations: Record<string, Operation> = {
 	"post /settings/webserver-traefik-config": { request: null, response: null },
 	"post /soft-serve/webhook": { request: null, response: null },
 	"get /sqlite": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /sqlite": { request: null, response: "DatabaseResponse" },
+	"post /sqlite": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /sqlite/search": { request: null, response: null },
 	"delete /sqlite/{id}": { request: null, response: null },
 	"get /sqlite/{id}": { request: null, response: "DatabaseResponse" },
@@ -7321,21 +11315,21 @@ export const operations: Record<string, Operation> = {
 	"get /sqlite/{id}/ca": { request: null, response: null },
 	"post /sqlite/{id}/change-password": { request: null, response: null },
 	"post /sqlite/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /sqlite/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /sqlite/{id}/connection": { request: null, response: null },
+	"post /sqlite/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /sqlite/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /sqlite/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /sqlite/{id}/databases": { request: null, response: "LogicalDatabase" },
 	"post /sqlite/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /sqlite/{id}/deploy": { request: null, response: null },
 	"post /sqlite/{id}/deploy-with-logs": { request: null, response: null },
 	"post /sqlite/{id}/flush": { request: "FlushRequest", response: null },
-	"post /sqlite/{id}/import": { request: null, response: null },
+	"post /sqlite/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /sqlite/{id}/logs": { request: null, response: null },
 	"get /sqlite/{id}/mongo/collections": { request: null, response: null },
 	"get /sqlite/{id}/mongo/documents": { request: null, response: null },
 	"post /sqlite/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /sqlite/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /sqlite/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /sqlite/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /sqlite/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /sqlite/{id}/rebuild": { request: null, response: null },
 	"get /sqlite/{id}/redis/keys": { request: null, response: null },
@@ -7348,7 +11342,7 @@ export const operations: Record<string, Operation> = {
 	"post /sqlite/{id}/start": { request: null, response: null },
 	"get /sqlite/{id}/stats": { request: null, response: null },
 	"post /sqlite/{id}/stop": { request: null, response: null },
-	"post /sqlite/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /sqlite/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /sqlite/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /sqlite/{id}/users": { request: null, response: "LogicalUser" },
 	"post /sqlite/{id}/users/{name}/drop": { request: "DropRequest", response: null },
@@ -7361,12 +11355,12 @@ export const operations: Record<string, Operation> = {
 	"patch /ssh-keys/{id}": { request: "UpdateSshKeyRequest", response: "SshKeyResponse" },
 	"get /sso/enforce": { request: null, response: null },
 	"put /sso/enforce": { request: "EnforceSsoRequest", response: null },
-	"get /sso/forward-auth": { request: null, response: null },
-	"get /sso/providers": { request: null, response: null },
-	"post /sso/providers": { request: null, response: null },
+	"get /sso/forward-auth": { request: null, response: "ForwardAuthStatus" },
+	"get /sso/providers": { request: null, response: "SsoProviderResponse[]" },
+	"post /sso/providers": { request: "CreateSsoProviderRequest", response: "SsoProviderResponse" },
 	"delete /sso/providers/{provider_id}": { request: null, response: null },
-	"get /sso/providers/{provider_id}": { request: null, response: null },
-	"patch /sso/providers/{provider_id}": { request: null, response: null },
+	"get /sso/providers/{provider_id}": { request: null, response: "SsoProviderResponse" },
+	"patch /sso/providers/{provider_id}": { request: "UpdateSsoProviderRequest", response: "SsoProviderResponse" },
 	"get /sso/trusted-origins": { request: null, response: null },
 	"put /sso/trusted-origins": { request: "TrustedOriginsRequest", response: null },
 	"post /sso/{provider_id}/acs": { request: null, response: null },
@@ -7417,26 +11411,26 @@ export const operations: Record<string, Operation> = {
 	"get /tasks": { request: null, response: null },
 	"get /tasks/{id}": { request: null, response: null },
 	"post /tasks/{id}/cancel": { request: null, response: null },
-	"get /telemetry/providers": { request: null, response: null },
-	"post /telemetry/providers": { request: null, response: null },
-	"get /telemetry/providers/servers": { request: null, response: null },
-	"post /telemetry/providers/test": { request: null, response: "TestResponse" },
-	"get /telemetry/providers/types": { request: null, response: null },
-	"delete /telemetry/providers/{id}": { request: null, response: null },
-	"get /telemetry/providers/{id}": { request: null, response: null },
-	"patch /telemetry/providers/{id}": { request: null, response: null },
-	"post /telemetry/providers/{id}/test": { request: null, response: "TestResponse" },
+	"get /telemetry/providers": { request: null, response: "TelemetryProviderResponse[]" },
+	"post /telemetry/providers": { request: "TelemetryCreateProviderRequest", response: "TelemetryProviderResponse" },
+	"get /telemetry/providers/servers": { request: null, response: "ServerStatus[]" },
+	"post /telemetry/providers/test": { request: "TestProviderRequest", response: "TestResponse" },
+	"get /telemetry/providers/types": { request: null, response: "TypeResponse[]" },
+	"delete /telemetry/providers/{id}": { request: null, response: "ChangeResponse" },
+	"get /telemetry/providers/{id}": { request: null, response: "TelemetryProviderResponse" },
+	"patch /telemetry/providers/{id}": { request: "UpdateProviderRequest", response: "ChangeResponse" },
+	"post /telemetry/providers/{id}/test": { request: "TestSavedRequest", response: "TestResponse" },
 	"get /templates": { request: null, response: "TemplateSummary[]" },
 	"get /templates/{name}": { request: null, response: "TemplateDetail" },
 	"post /templates/{name}/deploy": { request: "DeployTemplateBody", response: "DeployTemplateResponse" },
 	"post /templates/{name}/preview": { request: "PreviewTemplateBody", response: null },
-	"get /terminals": { request: null, response: null },
-	"post /terminals": { request: null, response: null },
+	"get /terminals": { request: null, response: "TerminalView[]" },
+	"post /terminals": { request: "CreateTerminalRequest", response: "TerminalView" },
 	"post /terminals/execute": { request: "ExecuteRequest", response: "ExecuteResponse" },
 	"delete /terminals/{id}": { request: "DeleteTerminalRequest", response: null },
-	"get /terminals/{id}": { request: null, response: null },
+	"get /terminals/{id}": { request: null, response: "TerminalView" },
 	"get /timescaledb": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /timescaledb": { request: null, response: "DatabaseResponse" },
+	"post /timescaledb": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /timescaledb/search": { request: null, response: null },
 	"delete /timescaledb/{id}": { request: null, response: null },
 	"get /timescaledb/{id}": { request: null, response: "DatabaseResponse" },
@@ -7451,22 +11445,22 @@ export const operations: Record<string, Operation> = {
 	"get /timescaledb/{id}/ca": { request: null, response: null },
 	"post /timescaledb/{id}/change-password": { request: null, response: null },
 	"post /timescaledb/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /timescaledb/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /timescaledb/{id}/connection": { request: null, response: null },
+	"post /timescaledb/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /timescaledb/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /timescaledb/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /timescaledb/{id}/databases": { request: null, response: "LogicalDatabase" },
-	"post /timescaledb/{id}/databases/{database}/import": { request: null, response: null },
+	"post /timescaledb/{id}/databases/{database}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"post /timescaledb/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /timescaledb/{id}/deploy": { request: null, response: null },
 	"post /timescaledb/{id}/deploy-with-logs": { request: null, response: null },
 	"post /timescaledb/{id}/flush": { request: "FlushRequest", response: null },
-	"post /timescaledb/{id}/import": { request: null, response: null },
+	"post /timescaledb/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /timescaledb/{id}/logs": { request: null, response: null },
 	"get /timescaledb/{id}/mongo/collections": { request: null, response: null },
 	"get /timescaledb/{id}/mongo/documents": { request: null, response: null },
 	"post /timescaledb/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /timescaledb/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /timescaledb/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /timescaledb/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /timescaledb/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /timescaledb/{id}/rebuild": { request: null, response: null },
 	"get /timescaledb/{id}/redis/keys": { request: null, response: null },
@@ -7479,19 +11473,19 @@ export const operations: Record<string, Operation> = {
 	"post /timescaledb/{id}/start": { request: null, response: null },
 	"get /timescaledb/{id}/stats": { request: null, response: null },
 	"post /timescaledb/{id}/stop": { request: null, response: null },
-	"post /timescaledb/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /timescaledb/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /timescaledb/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /timescaledb/{id}/users": { request: null, response: "LogicalUser" },
 	"post /timescaledb/{id}/users/{name}/drop": { request: "DropRequest", response: null },
 	"post /timescaledb/{id}/users/{name}/privileges": { request: null, response: null },
 	"get /tls/ask": { request: null, response: null },
-	"get /transfers": { request: null, response: null },
+	"get /transfers": { request: null, response: "PaginatedResponse_TransferResponse" },
 	"post /transfers/clone": { request: "GenericCloneRequest", response: "CloneResourceResponse" },
-	"post /transfers/move": { request: "GenericMoveRequest", response: null },
-	"get /transfers/{id}": { request: null, response: null },
-	"post /transfers/{id}/cancel": { request: null, response: null },
+	"post /transfers/move": { request: "GenericMoveRequest", response: "TransferResponse" },
+	"get /transfers/{id}": { request: null, response: "TransferResponse" },
+	"post /transfers/{id}/cancel": { request: null, response: "TransferResponse" },
 	"get /transfers/{id}/logs": { request: null, response: "TransferLogsResponse" },
-	"post /transfers/{id}/resume": { request: null, response: null },
+	"post /transfers/{id}/resume": { request: null, response: "TransferResponse" },
 	"get /users": { request: null, response: "PaginatedResponse_UserResponse" },
 	"post /users": { request: null, response: "UserResponse" },
 	"post /users/change-password": { request: null, response: null },
@@ -7513,7 +11507,7 @@ export const operations: Record<string, Operation> = {
 	"get /users/{id}": { request: null, response: "UserResponse" },
 	"patch /users/{id}": { request: "UpdateUserRequest", response: "UserResponse" },
 	"get /valkey": { request: null, response: "PaginatedResponse_DatabaseResponse" },
-	"post /valkey": { request: null, response: "DatabaseResponse" },
+	"post /valkey": { request: "DatabaseCreateRequest", response: "DatabaseResponse" },
 	"get /valkey/search": { request: null, response: null },
 	"delete /valkey/{id}": { request: null, response: null },
 	"get /valkey/{id}": { request: null, response: "DatabaseResponse" },
@@ -7528,21 +11522,21 @@ export const operations: Record<string, Operation> = {
 	"get /valkey/{id}/ca": { request: null, response: null },
 	"post /valkey/{id}/change-password": { request: null, response: null },
 	"post /valkey/{id}/change-status": { request: "ChangeStatusRequest", response: null },
-	"post /valkey/{id}/clone": { request: null, response: "CloneResourceResponse" },
-	"get /valkey/{id}/connection": { request: null, response: null },
+	"post /valkey/{id}/clone": { request: "CloneResourceRequest", response: "CloneResourceResponse" },
+	"get /valkey/{id}/connection": { request: null, response: "DatabaseConnectionResponse" },
 	"get /valkey/{id}/databases": { request: null, response: "LogicalDatabase[]" },
 	"post /valkey/{id}/databases": { request: null, response: "LogicalDatabase" },
 	"post /valkey/{id}/databases/{name}/drop": { request: "DropRequest", response: null },
 	"post /valkey/{id}/deploy": { request: null, response: null },
 	"post /valkey/{id}/deploy-with-logs": { request: null, response: null },
 	"post /valkey/{id}/flush": { request: "FlushRequest", response: null },
-	"post /valkey/{id}/import": { request: null, response: null },
+	"post /valkey/{id}/import": { request: "DatabaseImportRequest", response: "QueuedImportResponse" },
 	"get /valkey/{id}/logs": { request: null, response: null },
 	"get /valkey/{id}/mongo/collections": { request: null, response: null },
 	"get /valkey/{id}/mongo/documents": { request: null, response: null },
 	"post /valkey/{id}/mongo/run": { request: null, response: "MongoRunResponse" },
 	"post /valkey/{id}/move": { request: "MoveDatabaseRequest", response: null },
-	"post /valkey/{id}/move-server": { request: "MoveServerRequest", response: null },
+	"post /valkey/{id}/move-server": { request: "MoveServerRequest", response: "TransferResponse" },
 	"get /valkey/{id}/query-stats": { request: null, response: "QueryStats" },
 	"post /valkey/{id}/rebuild": { request: null, response: null },
 	"get /valkey/{id}/redis/keys": { request: null, response: null },
@@ -7555,7 +11549,7 @@ export const operations: Record<string, Operation> = {
 	"post /valkey/{id}/start": { request: null, response: null },
 	"get /valkey/{id}/stats": { request: null, response: null },
 	"post /valkey/{id}/stop": { request: null, response: null },
-	"post /valkey/{id}/update": { request: null, response: "DatabaseResponse" },
+	"post /valkey/{id}/update": { request: "DatabaseUpdateRequest", response: "DatabaseResponse" },
 	"get /valkey/{id}/users": { request: null, response: "LogicalUser[]" },
 	"post /valkey/{id}/users": { request: null, response: "LogicalUser" },
 	"post /valkey/{id}/users/{name}/drop": { request: "DropRequest", response: null },

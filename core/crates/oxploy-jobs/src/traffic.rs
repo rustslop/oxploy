@@ -109,6 +109,7 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tracing::{debug, instrument, warn};
+use utoipa::ToSchema;
 
 use crate::{JobError, JobResult};
 
@@ -650,8 +651,9 @@ pub async fn set_site_logs(
 }
 
 /// What became of the access log in the configuration of the proxy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(rename_all = "snake_case")]
 pub enum AccessLogChange {
     /// Oxploy turned it on.
     Added,

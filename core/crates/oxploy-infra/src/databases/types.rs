@@ -2,6 +2,7 @@
 
 use oxploy_domain::transfer::TransferResourceKind;
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 /// Database types supported by Oxploy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1811,7 +1812,7 @@ pub fn extra_env_pairs(extra_env: &str) -> impl Iterator<Item = (String, String)
 }
 
 /// One init script of a database, as a request and its row hold it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InitScript {
     /// The name of the file in the engine's init directory: a plain name with an end the image

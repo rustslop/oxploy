@@ -62,7 +62,7 @@ fn open_credential_option(
 }
 
 /// Response for notification resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct NotificationResponse {
     pub id: String,
     pub name: String,
@@ -171,7 +171,7 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
     operation_id = "notification_list_notifications",
     tag = "notification",
     params(PaginationParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = PaginatedResponse<NotificationResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_notifications(
@@ -190,7 +190,7 @@ pub async fn list_notifications(
 }
 
 /// Request body for creating a notification.
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateNotificationRequest {
     #[garde(length(min = 1, max = 100))]
@@ -515,8 +515,8 @@ fn parse_notification_type(raw: &str) -> Result<NotificationType, ApiError> {
     path = "/notifications",
     operation_id = "notification_create_notification",
     tag = "notification",
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = CreateNotificationRequest,
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_notification(
@@ -598,7 +598,7 @@ pub async fn create_notification(
     operation_id = "notification_get_notification",
     tag = "notification",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_notification(
@@ -675,7 +675,7 @@ pub struct UpdateNotificationRequest {
     tag = "notification",
     params(("id" = String, Path)),
     request_body = UpdateNotificationRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_notification(
@@ -2176,7 +2176,7 @@ pub async fn create_pushover(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = SlackChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_slack(
@@ -2210,7 +2210,7 @@ pub async fn update_slack(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = DiscordChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_discord(
@@ -2249,7 +2249,7 @@ pub async fn update_discord(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = TelegramChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_telegram(
@@ -2303,7 +2303,7 @@ pub async fn update_telegram(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = EmailChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_email(
@@ -2349,7 +2349,7 @@ pub async fn update_email(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = ResendChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_resend(
@@ -2392,7 +2392,7 @@ pub async fn update_resend(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = GotifyChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_gotify(
@@ -2433,7 +2433,7 @@ pub async fn update_gotify(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = NtfyChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_ntfy(
@@ -2474,7 +2474,7 @@ pub async fn update_ntfy(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = MattermostChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_mattermost(
@@ -2514,7 +2514,7 @@ pub async fn update_mattermost(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = CustomChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_custom(
@@ -2553,7 +2553,7 @@ pub async fn update_custom(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = LarkChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_lark(
@@ -2586,7 +2586,7 @@ pub async fn update_lark(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = TeamsChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_teams(
@@ -2619,7 +2619,7 @@ pub async fn update_teams(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = PushoverChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_pushover(

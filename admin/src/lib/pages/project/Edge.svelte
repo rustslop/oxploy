@@ -55,10 +55,16 @@
 	let ruleAction = $state(JSON.stringify({ type: "block", status: 403, body: "" }, null, 2));
 	let formError = $state("");
 
-	function parseJson(text: string, what: string): unknown {
+	function isRecord(value: unknown): value is Record<string, unknown> {
+		return typeof value === "object" && value !== null && !Array.isArray(value);
+	}
+	function parseJson(text: string, what: string): Record<string, unknown> {
 		try {
-			return JSON.parse(text);
-		} catch {
+			const value: unknown = JSON.parse(text);
+			if (!isRecord(value)) throw new Error(`${what} must be a JSON object`);
+			return value;
+		} catch (error) {
+			if (error instanceof Error && error.message.endsWith("must be a JSON object")) throw error;
 			throw new Error(`${what} is not valid JSON`);
 		}
 	}

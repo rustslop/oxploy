@@ -113,7 +113,7 @@
 
 	function expiry(certificate: AcmeCertificate): string | null {
 		const days = certificate.expires_in_days;
-		if (days === null || days === undefined) return certificate.expires_at;
+		if (days === null || days === undefined) return certificate.expires_at ?? null;
 		if (days < 0) return `expired ${-days} days ago`;
 		return days === 0 ? "today" : `in ${days} days`;
 	}
@@ -332,8 +332,9 @@
 
 	// What the last request to the tunnel did, and what did not go as asked.
 	let tunnelNote = $state<{ ok: boolean; text: string } | null>(null);
-	function said(answer: { message: string | null; warning: string | null }) {
-		tunnelNote = { ok: answer.warning === null, text: [answer.message, answer.warning].filter(Boolean).join(" ") };
+	function said(answer: { message?: string | null; warning?: string | null }) {
+		const warning = answer.warning ?? null;
+		tunnelNote = { ok: warning === null, text: [answer.message, warning].filter(Boolean).join(" ") };
 	}
 
 	const enableTunnelMut = useMutation(

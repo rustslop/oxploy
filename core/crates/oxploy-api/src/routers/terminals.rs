@@ -51,7 +51,7 @@ const DEFAULT_TIMEOUT_SECS: u64 = 30;
 const MAX_TIMEOUT_SECS: u64 = 300;
 
 /// Request body for `POST /terminals`: start a named terminal session.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateTerminalRequest {
     /// The name of the session, unique on its target: at most 64 letters,
@@ -218,7 +218,7 @@ impl From<StartError> for ApiError {
     operation_id = "terminals_list_terminals",
     tag = "terminals",
     params(ListTerminalsQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<TerminalView>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_terminals(
@@ -277,8 +277,8 @@ pub async fn list_terminals(
     path = "/terminals",
     operation_id = "terminals_create_terminal",
     tag = "terminals",
-    request_body = Object,
-    responses((status = CREATED, body = Object)),
+    request_body = CreateTerminalRequest,
+    responses((status = CREATED, body = TerminalView)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_terminal(
@@ -384,7 +384,7 @@ pub async fn create_terminal(
     operation_id = "terminals_get_terminal",
     tag = "terminals",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TerminalView)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_terminal(

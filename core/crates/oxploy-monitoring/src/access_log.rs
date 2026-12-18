@@ -12,7 +12,8 @@
 use serde::Serialize;
 
 /// A parsed Traefik access log entry.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[schema(as = monitoring::AccessLogEntry)]
 pub struct AccessLogEntry {
     /// Client IP address.
     pub client_ip: String,
@@ -51,7 +52,8 @@ pub struct AccessLogEntry {
 }
 
 /// Summary statistics over a set of access log entries.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[schema(as = monitoring::AccessLogSummary)]
 pub struct AccessLogSummary {
     /// Total number of requests.
     pub total_requests: u64,
@@ -82,7 +84,8 @@ pub struct AccessLogSummary {
 }
 
 /// Status code counts bucketed by range.
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Default, utoipa::ToSchema)]
+#[schema(as = monitoring::StatusCounts)]
 pub struct StatusCounts {
     /// 1xx informational responses.
     pub info: u64,
@@ -97,7 +100,8 @@ pub struct StatusCounts {
 }
 
 /// A path with its request count.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[schema(as = monitoring::PathCount)]
 pub struct PathCount {
     /// The request path.
     pub path: String,
@@ -106,7 +110,8 @@ pub struct PathCount {
 }
 
 /// A host with its request count.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[schema(as = monitoring::HostCount)]
 pub struct HostCount {
     /// The request host.
     pub host: String,

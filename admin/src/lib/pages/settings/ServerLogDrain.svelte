@@ -6,7 +6,6 @@
 		LOG_DRAIN_KINDS,
 		logDrainApi,
 		type LogDrainKind,
-		type LogDrainSettings,
 		type LogDrainStatus,
 	} from "$lib/api/client";
 	import NumberTile from "$lib/components/shared/NumberTile.svelte";
@@ -36,8 +35,8 @@
 		| "axiom.api_key"
 		| "axiom.dataset"
 		| "axiom.domain"
-		| "newrelic.license_key"
-		| "newrelic.base_uri"
+		| "new_relic.license_key"
+		| "new_relic.base_uri"
 		| "cloudwatch.access_key_id"
 		| "cloudwatch.secret_access_key"
 		| "cloudwatch.region"
@@ -70,9 +69,9 @@
 			label: "Domain",
 			help: "api.axiom.co when left empty; another for a self-hosted Axiom.",
 		},
-		"newrelic.license_key": { drain: "newrelic", label: "License key", key: true, needed: true },
-		"newrelic.base_uri": {
-			drain: "newrelic",
+		"new_relic.license_key": { drain: "new_relic", label: "License key", key: true, needed: true },
+		"new_relic.base_uri": {
+			drain: "new_relic",
 			label: "Logs API",
 			help: "https://log-api.newrelic.com/log/v1 when left empty, and https://log-api.eu.newrelic.com/log/v1 for an account in the EU.",
 		},
@@ -131,9 +130,21 @@
 	};
 	let values = $state<DrainValues>({ ...empty });
 
+	/** The settings of the saved drain, under the key of its kind. */
+	function partOf(status: LogDrainStatus): Record<string, string | boolean | null | undefined> {
+		const settings = status.settings;
+		const part =
+			status.kind === "axiom" ? settings?.axiom :
+			status.kind === "new_relic" ? settings?.newrelic :
+			status.kind === "cloudwatch" ? settings?.cloudwatch :
+			status.kind === "custom" ? settings?.custom :
+			undefined;
+		return part ? Object.fromEntries(Object.entries(part)) : {};
+	}
+
 	/** The form shows what is saved: a key as an empty field, since an answer never sends one back. */
 	function read(status: LogDrainStatus): DrainValues {
-		const part = status.settings?.[status.kind] ?? {};
+		const part = partOf(status);
 		return {
 			...empty,
 			kind: status.kind,
@@ -153,7 +164,8 @@
 	/** The keys that are saved, so that their fields need nothing typed. */
 	const savedKeys = $derived.by(() => {
 		const status = drain.data;
-		const part = status?.settings?.[status.kind] ?? {};
+		if (!status) return new Set<DrainSetting>();
+		const part = partOf(status);
 		return new Set(
 			(Object.keys(DRAIN_FIELDS) as DrainSetting[]).filter(
 				(setting) => DRAIN_FIELDS[setting].key && part[fieldOf(setting)] === true,
@@ -183,18 +195,70 @@
 	});
 
 	/** The settings of the kind picked, as the request spells them: a field left empty is left out, and a key left out keeps the one saved. */
-	function settingsOf(typed: DrainValues): LogDrainSettings {
-		const settings: LogDrainSettings = {};
-		for (const [setting, field] of Object.entries(DRAIN_FIELDS) as [DrainSetting, (typeof DRAIN_FIELDS)[DrainSetting]][]) {
-			if (field.drain !== typed.kind) continue;
-			const text = typed[setting].trim();
-			if (text !== "") settings[fieldOf(setting)] = text;
+	function bodyOf(typed: DrainValues): Parameters<typeof logDrainApi.save>[1] {
+		const value = (setting: DrainSetting) => typed[setting].trim();
+		const maybe = (setting: DrainSetting) => {
+			const text = value(setting);
+			return text === "" ? undefined : text;
+		};
+		switch (typed.kind) {
+			case "none":
+				return { kind: "none" };
+			case "axiom": {
+				const api_key = maybe("axiom.api_key");
+				const domain = maybe("axiom.domain");
+				return {
+					kind: "axiom",
+					axiom: {
+						dataset: value("axiom.dataset"),
+						...(api_key !== undefined ? { api_key } : {}),
+						...(domain !== undefined ? { domain } : {}),
+					},
+				};
+			}
+			case "new_relic": {
+				const license_key = maybe("new_relic.license_key");
+				const base_uri = maybe("new_relic.base_uri");
+				return {
+					kind: "new_relic",
+					newrelic: {
+						...(license_key !== undefined ? { license_key } : {}),
+						...(base_uri !== undefined ? { base_uri } : {}),
+					},
+				};
+			}
+			case "cloudwatch": {
+				const access_key_id = maybe("cloudwatch.access_key_id");
+				const secret_access_key = maybe("cloudwatch.secret_access_key");
+				const endpoint = maybe("cloudwatch.endpoint");
+				const stream_prefix = maybe("cloudwatch.stream_prefix");
+				return {
+					kind: "cloudwatch",
+					cloudwatch: {
+						region: value("cloudwatch.region"),
+						group: value("cloudwatch.group"),
+						...(access_key_id !== undefined ? { access_key_id } : {}),
+						...(secret_access_key !== undefined ? { secret_access_key } : {}),
+						...(stream_prefix !== undefined ? { stream_prefix } : {}),
+						...(endpoint !== undefined ? { endpoint } : {}),
+					},
+				};
+			}
+			case "custom": {
+				const parsers = maybe("custom.parsers");
+				return {
+					kind: "custom",
+					custom: {
+						config: value("custom.config"),
+						...(parsers !== undefined ? { parsers } : {}),
+					},
+				};
+			}
 		}
-		return settings;
 	}
 
 	let answer = $state<LogDrainStatus | null>(null);
-	const save = useMutation((typed: DrainValues) => logDrainApi.save(serverId, typed.kind, settingsOf(typed)), {
+	const save = useMutation((typed: DrainValues) => logDrainApi.save(serverId, bodyOf(typed)), {
 		onSuccess: (stored) => {
 			answer = stored;
 			void drain.refetch();
@@ -213,7 +277,7 @@
 	const savedRows = $derived.by(() => {
 		const status = drain.data;
 		if (!status?.settings) return [];
-		return Object.entries(status.settings[status.kind] ?? {}).map(([field, value]) => {
+		return Object.entries(partOf(status)).map(([field, value]) => {
 			const setting = `${status.kind}.${field}` as DrainSetting;
 			return {
 				id: field,

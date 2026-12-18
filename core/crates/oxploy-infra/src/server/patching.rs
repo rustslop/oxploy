@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
+use utoipa::ToSchema;
 
 use crate::error::InfraError;
 use crate::process::{ProcessExecutor as _, ProcessOutput};
@@ -110,7 +111,7 @@ esac
 "#;
 
 /// One package with an update waiting.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PendingUpdate {
     /// The name of the package, as it is given to update it.
     pub name: String,
@@ -124,7 +125,7 @@ pub struct PendingUpdate {
 }
 
 /// The updates a package manager of a server has waiting.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PendingUpdates {
     /// Whether the server has a package manager this reads.
     pub supported: bool,
@@ -153,7 +154,7 @@ pub struct PendingUpdates {
 }
 
 /// What a server does about security updates on its own.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct AutomaticSecurityUpdates {
     /// Whether it can be configured on this server.
     pub supported: bool,

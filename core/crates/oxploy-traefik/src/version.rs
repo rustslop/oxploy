@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use utoipa::{PartialSchema, ToSchema};
 
 /// The repositories Docker Hub serves the official Traefik image under.
 pub const OFFICIAL_REPOSITORIES: [&str; 4] =
@@ -89,6 +90,16 @@ impl<'de> Deserialize<'de> for ProxyVersion {
     }
 }
 
+impl PartialSchema for ProxyVersion {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        utoipa::openapi::ObjectBuilder::new()
+            .schema_type(utoipa::openapi::schema::Type::String)
+            .into()
+    }
+}
+
+impl ToSchema for ProxyVersion {}
+
 /// The file, under the Traefik config dir of a server, that records the
 /// image an upgrade installed there (PRX-011).
 pub const IMAGE_FILE: &str = "image.env";
@@ -166,7 +177,7 @@ pub fn version_from_cli_output(output: &str) -> Option<ProxyVersion> {
 }
 
 /// Where the running version stands against the recommended one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum VersionStatus {
     /// No proxy container of ours runs on the server.

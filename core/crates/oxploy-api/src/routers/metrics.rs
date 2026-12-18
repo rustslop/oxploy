@@ -48,7 +48,7 @@ pub struct HistoryQuery {
 }
 
 /// What `GET /servers/{id}/containers/metrics` answers.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ContainerHistoryResponse {
     /// The server.
     pub server_id: String,
@@ -61,7 +61,7 @@ pub struct ContainerHistoryResponse {
 }
 
 /// What `GET /servers/{id}/containers/{container}/metrics` answers.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ContainerHistoryOfResponse {
     /// The server.
     pub server_id: String,
@@ -184,7 +184,7 @@ fn no_history_message(server_id: &str) -> String {
     operation_id = "metrics_container_histories",
     tag = "metrics",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ContainerHistoryResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn container_histories(
@@ -214,7 +214,7 @@ pub async fn container_histories(
     operation_id = "metrics_container_history",
     tag = "metrics",
     params(("id" = String, Path), ("container" = String, Path), HistoryQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ContainerHistoryOfResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn container_history(

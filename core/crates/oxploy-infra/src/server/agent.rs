@@ -25,6 +25,7 @@ use bollard::models::ContainerInspectResponse;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use serde::Serialize;
 use tracing::{instrument, warn};
+use utoipa::ToSchema;
 
 use crate::db::entities::server;
 use crate::docker::{ContainerResourceLimits, ContainerRunConfig};
@@ -100,7 +101,8 @@ impl std::fmt::Debug for AgentConfig {
 }
 
 /// What starting an agent came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = AgentInstalled)]
 pub enum Installed {
     /// No agent was there: this one was created.
     Created,
@@ -109,7 +111,8 @@ pub enum Installed {
 }
 
 /// What removing an agent came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = AgentRemoved)]
 pub enum Removed {
     /// The container and its volume are gone.
     Removed,
@@ -118,7 +121,7 @@ pub enum Removed {
 }
 
 /// The agent container of a server, as its Docker daemon describes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct AgentContainer {
     /// Name of the container.
     pub name: String,

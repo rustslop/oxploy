@@ -25,6 +25,7 @@ use oxploy_traefik::version::{
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument, warn};
+use utoipa::ToSchema;
 
 use crate::queue::{Actor, NewJob, QueueError};
 use crate::{JobError, JobResult};
@@ -44,7 +45,7 @@ const UPGRADE_SETTLE: Duration = Duration::from_secs(10);
 const UPGRADE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The proxy container as the daemon sees it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct ProxyContainerState {
     /// Its name.
     pub name: String,
@@ -57,7 +58,7 @@ pub struct ProxyContainerState {
 }
 
 /// What version the proxy runs, against the recommended one.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct ProxyVersionReport {
     /// The container, when there is one.
     pub container: Option<ProxyContainerState>,
@@ -74,7 +75,7 @@ pub struct ProxyVersionReport {
 }
 
 /// One HTTP router of the Traefik API.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct TraefikRouter {
     /// Its name in the dynamic configuration.
     pub name: String,
@@ -96,7 +97,7 @@ pub struct TraefikRouter {
 }
 
 /// One HTTP service of the Traefik API.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct TraefikService {
     /// Its name in the dynamic configuration.
     pub name: String,
@@ -111,7 +112,7 @@ pub struct TraefikService {
 }
 
 /// The routers and services the proxy holds, read from the Traefik API.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct ProxyOverview {
     /// The proxy container.
     pub container: ProxyContainerState,
@@ -121,6 +122,7 @@ pub struct ProxyOverview {
     pub version: Option<ProxyVersion>,
     /// What `/api/overview` reports: the number of routers, services and
     /// middlewares of every protocol.
+    #[schema(value_type = Object)]
     pub summary: serde_json::Value,
     /// Every HTTP router.
     pub routers: Vec<TraefikRouter>,

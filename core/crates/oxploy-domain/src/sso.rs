@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt::{self, Write as _};
+use utoipa::ToSchema;
 
 /// SSO protocol discriminator for an `sso_provider` row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,7 +19,7 @@ pub enum SsoProtocol {
 }
 
 /// Outbound SAML 2.0 `AuthnRequest` binding between SP and IdP.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SamlBinding {
     /// HTTP-Redirect binding (OASIS SAML 2.0 Bindings §3.4).
@@ -29,7 +30,7 @@ pub enum SamlBinding {
 }
 
 /// Optional SAML attribute name overrides for mapping IdP assertions to user fields.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SamlAttributeMapping {
     /// Custom SAML attribute name carrying the user's email address.
@@ -48,7 +49,7 @@ fn default_true() -> bool {
 ///
 /// Private key fields (`sp_signing_key`, `sp_decryption_key`) are encrypted at rest
 /// with the `enc:` AES-256-GCM envelope by the API layer and redacted from `Debug`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SsoSamlConfig {
     /// Full IdP SAML 2.0 metadata XML (`<EntityDescriptor>`).
@@ -336,7 +337,7 @@ pub fn email_matches_domain(email: &str, domain: &str) -> bool {
 }
 
 /// OIDC provider configuration, persisted as JSON on `sso_provider.oidc_config`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct SsoOidcConfig {
     /// OAuth client id issued by the identity provider.
     pub client_id: String,

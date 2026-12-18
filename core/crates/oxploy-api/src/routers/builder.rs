@@ -39,17 +39,19 @@ use crate::state::AppState;
 use oxploy_jobs::cloud_builder::{aws_settings_of, server_of};
 
 /// A builder as the API shows it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BuilderResponse {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
     /// What it is: a server, or AWS.
+    #[schema(value_type = String)]
     pub builder_type: BuilderType,
     /// The server of a server builder.
     pub server_id: Option<String>,
     /// The EC2 settings of an AWS builder.
+    #[schema(value_type = Option<Object>)]
     pub aws: Option<AwsBuilder>,
     /// Whether the keys of an AWS builder are stored. They are never sent back.
     pub has_credentials: bool,
@@ -90,17 +92,19 @@ fn rfc3339(at: OffsetDateTime) -> String {
 }
 
 /// The body of `POST /builders`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateBuilderRequest {
     pub name: String,
     pub description: Option<String>,
     /// What the builder is: `server` or `aws`.
+    #[schema(value_type = String)]
     pub builder_type: BuilderType,
     /// The server a server builder builds on.
     pub server_id: Option<String>,
     /// The EC2 settings of an AWS builder.
     #[serde(default)]
+    #[schema(value_type = Option<Object>)]
     pub aws: Option<AwsBuilder>,
     /// The keys of an AWS builder.
     pub access_key_id: Option<String>,
@@ -110,13 +114,14 @@ pub struct CreateBuilderRequest {
 
 /// The body of `PATCH /builders/{id}`. A field left out is unchanged. The
 /// name and the type stay: builds name the builder by them.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateBuilderRequest {
     pub description: Option<String>,
     #[serde(default, deserialize_with = "deserialize_nullable_string")]
     pub server_id: Option<Option<String>>,
     /// The EC2 settings, as a whole.
+    #[schema(value_type = Option<Object>)]
     pub aws: Option<AwsBuilder>,
     /// New keys, both at once.
     pub access_key_id: Option<String>,
@@ -265,7 +270,7 @@ async fn no_live_instance(state: &AppState, id: &str) -> Result<(), ApiError> {
     path = "/builders",
     operation_id = "builder_list_builders",
     tag = "builder",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<BuilderResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_builders(
@@ -284,8 +289,8 @@ pub async fn list_builders(
     path = "/builders",
     operation_id = "builder_create_builder",
     tag = "builder",
-    request_body = Object,
-    responses((status = CREATED, body = Object)),
+    request_body = CreateBuilderRequest,
+    responses((status = CREATED, body = BuilderResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_builder(
@@ -361,7 +366,7 @@ fn stored_credentials(
     operation_id = "builder_get_builder",
     tag = "builder",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = BuilderResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_builder(
@@ -385,8 +390,8 @@ pub async fn get_builder(
     operation_id = "builder_update_builder",
     tag = "builder",
     params(("id" = String, Path)),
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = UpdateBuilderRequest,
+    responses((status = OK, body = BuilderResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_builder(
@@ -441,6 +446,12 @@ pub async fn update_builder(
     Ok(Json(saved.into()))
 }
 
+/// What forgetting a builder answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct BuilderDeleteResponse {
+    pub ok: bool,
+}
+
 /// `DELETE /builders/{id}`: forget a builder.
 ///
 /// A builder with a live cloud instance, or one that builds name, is a
@@ -452,14 +463,14 @@ pub async fn update_builder(
     operation_id = "builder_delete_builder",
     tag = "builder",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = BuilderDeleteResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_builder(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BuilderDeleteResponse>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Server)?;
     let row = find(&state, &id).await?;
     no_live_instance(&state, &row.builder_id).await?;
@@ -474,5 +485,5 @@ pub async fn delete_builder(
         )));
     }
     row.delete(&state.db).await?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    Ok(Json(BuilderDeleteResponse { ok: true }))
 }

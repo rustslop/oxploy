@@ -59,7 +59,7 @@ const DEFAULT_DAILY_RANGE: TimeDelta = TimeDelta::days(30);
 const MAX_TRUSTED_PROXIES: usize = 512;
 
 /// How long rows are kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Retention {
     /// Days an hourly row is kept.
     pub hourly_days: i64,
@@ -68,7 +68,7 @@ pub struct Retention {
 }
 
 /// Whether the country of an address can be looked up.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct GeoIpStatus {
     /// Whether a database that reads is under the directory.
     pub available: bool,
@@ -80,7 +80,7 @@ pub struct GeoIpStatus {
 }
 
 /// The traffic analytics of a server.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ServerTrafficResponse {
     /// The server; `None` for the host the panel runs on.
     pub server_id: Option<String>,
@@ -108,6 +108,7 @@ pub struct ServerTrafficResponse {
     /// How many bytes of the access log the panel has read and kept.
     pub log_offset: i64,
     /// When rows of the server were last written.
+    #[schema(value_type = Option<String>)]
     pub collected_at: Option<DateTime<Utc>>,
     /// Whether countries are looked up.
     pub geoip: GeoIpStatus,
@@ -161,7 +162,7 @@ pub struct TrafficQuery {
 }
 
 /// What was counted of a resource.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ResourceTrafficResponse {
     /// `application` or `compose`.
     pub resource_type: &'static str,
@@ -178,8 +179,10 @@ pub struct ResourceTrafficResponse {
     /// The width of a bucket.
     pub grain: Grain,
     /// Where the range starts.
+    #[schema(value_type = String)]
     pub from: DateTime<Utc>,
     /// Where the range ends, not in it.
+    #[schema(value_type = String)]
     pub to: DateTime<Utc>,
     /// How long rows are kept.
     pub retention: Retention,
@@ -313,7 +316,7 @@ fn named_proxies(names: &[String]) -> Result<Vec<TrustedProxy>, ApiError> {
     operation_id = "traffic_server_status",
     tag = "traffic",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ServerTrafficResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn server_status(
@@ -385,7 +388,7 @@ pub async fn server_status(
     tag = "traffic",
     params(("id" = String, Path)),
     request_body = UpdateTrafficRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ServerTrafficResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_server(
@@ -806,7 +809,7 @@ async fn resource_traffic(
     operation_id = "traffic_application_traffic",
     tag = "traffic",
     params(("id" = String, Path), TrafficQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ResourceTrafficResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn application_traffic(
@@ -836,7 +839,7 @@ pub async fn application_traffic(
     operation_id = "traffic_compose_traffic",
     tag = "traffic",
     params(("id" = String, Path), TrafficQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ResourceTrafficResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn compose_traffic(

@@ -15,6 +15,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::error::DomainError;
 use crate::permissions::{Permission, PermissionSet};
@@ -24,7 +25,9 @@ use crate::permissions::{Permission, PermissionSet};
 pub const EVERYONE_GROUP_NAME: &str = "everyone";
 
 /// The kinds a capability is granted on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum CapabilityResource {
     /// A server: its journal, its processes, its shell, and any container on it.
@@ -93,7 +96,9 @@ impl FromStr for CapabilityResource {
 }
 
 /// What a capability lets its holder do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
     /// Read the logs of the resource.

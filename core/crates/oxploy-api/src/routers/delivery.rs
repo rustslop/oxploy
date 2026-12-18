@@ -31,7 +31,7 @@ use crate::extractors::AuthUser;
 use crate::state::AppState;
 
 /// A domain's delivery profile, its check, and what the check found.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct DeliveryResponse {
     /// The domain id.
     pub domain_id: String,
@@ -444,7 +444,7 @@ async fn delivery_response(
     operation_id = "delivery_get_delivery",
     tag = "delivery",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DeliveryResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_delivery(
@@ -491,7 +491,7 @@ fn validation_error(field: &str, message: impl Into<String>) -> ApiError {
     tag = "delivery",
     params(("id" = String, Path)),
     request_body = UpdateDeliveryRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DeliveryResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_delivery(

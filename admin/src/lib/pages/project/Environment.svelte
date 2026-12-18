@@ -212,12 +212,12 @@
 					id: d.id,
 					name: d.name,
 					appName: d.app_name,
-					description: d.description,
+					description: d.description ?? null,
 					type: dbType,
 					status: d.application_status,
-					serverId: d.server_id,
-					serverName: serverName(d.server_id),
-					createdAt: d.created_at,
+					serverId: d.server_id ?? null,
+					serverName: serverName(d.server_id ?? null),
+					createdAt: d.created_at ?? null,
 				});
 			}
 		}
@@ -366,7 +366,7 @@
 				description: newDbDesc || undefined,
 				database_name: selectedEngine?.has_database_name ? newDbDbName : undefined,
 				database_user: selectedEngine?.has_database_user ? newDbUser : undefined,
-				database_password: newDbPassword || undefined,
+				database_password: newDbPassword,
 				database_root_password: selectedEngine?.has_root_password ? newDbRootPassword : undefined,
 			}),
 		{

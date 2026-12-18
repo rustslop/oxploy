@@ -4684,6 +4684,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "utoipa",
 ]
 
 [[package]]
@@ -4702,6 +4703,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "ulid",
+ "utoipa",
 ]
 
 [[package]]
@@ -4776,6 +4778,7 @@ dependencies = [
  "tokio",
  "tracing",
  "ulid",
+ "utoipa",
  "uuid",
  "zip",
 ]
@@ -4818,6 +4821,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ulid",
+ "utoipa",
  "uuid",
  "wiremock",
 ]
@@ -4843,6 +4847,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "utoipa",
 ]
 
 [[package]]
@@ -4866,6 +4871,7 @@ dependencies = [
  "tokio",
  "tracing",
  "ulid",
+ "utoipa",
  "wiremock",
 ]
 
@@ -4898,6 +4904,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "utoipa",
 ]
 
 [[package]]
@@ -4920,6 +4927,7 @@ dependencies = [
  "tokio",
  "toml",
  "tracing",
+ "utoipa",
  "uuid",
 ]
 
@@ -4958,6 +4966,7 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+ "utoipa",
  "x509-parser 0.18.1",
 ]
 

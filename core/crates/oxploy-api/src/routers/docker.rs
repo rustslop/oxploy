@@ -51,6 +51,126 @@ impl ListDockerQuery {
     }
 }
 
+/// A published port of a Docker container.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct DockerPortSummary {
+    #[serde(rename = "IP")]
+    pub ip: String,
+    #[serde(rename = "PrivatePort")]
+    pub private_port: u16,
+    #[serde(rename = "PublicPort")]
+    pub public_port: u16,
+    #[serde(rename = "Type")]
+    pub typ: String,
+}
+
+/// A Docker container as the Docker list answers it.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct DockerContainerSummary {
+    #[serde(rename = "Id")]
+    pub id: String,
+    #[serde(rename = "Names")]
+    pub names: Vec<String>,
+    #[serde(rename = "Image")]
+    pub image: String,
+    #[serde(rename = "State")]
+    pub state: String,
+    #[serde(rename = "Status")]
+    pub status: String,
+    #[serde(rename = "Created")]
+    pub created: i64,
+    #[serde(rename = "Ports")]
+    pub ports: Vec<DockerPortSummary>,
+}
+
+/// A Docker image as the Docker list answers it.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct DockerImageSummary {
+    #[serde(rename = "Id")]
+    pub id: String,
+    #[serde(rename = "RepoTags")]
+    pub repo_tags: Vec<String>,
+    #[serde(rename = "Created")]
+    pub created: i64,
+    #[serde(rename = "Size")]
+    pub size: i64,
+}
+
+/// A Docker network as the Docker list answers it.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct DockerNetworkSummary {
+    #[serde(rename = "Id")]
+    pub id: String,
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "Driver")]
+    pub driver: String,
+    #[serde(rename = "Scope")]
+    pub scope: String,
+    #[serde(rename = "Attachable")]
+    pub attachable: bool,
+}
+
+/// A Docker volume as the Docker list answers it.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct DockerVolumeSummary {
+    #[serde(rename = "Name")]
+    pub name: String,
+    #[serde(rename = "Driver")]
+    pub driver: String,
+    #[serde(rename = "Mountpoint")]
+    pub mountpoint: String,
+}
+
+impl From<bollard::models::ContainerSummary> for DockerContainerSummary {
+    fn from(container: bollard::models::ContainerSummary) -> Self {
+        let ports = container
+            .ports
+            .unwrap_or_default()
+            .into_iter()
+            .map(|port| DockerPortSummary {
+                ip: port.ip.unwrap_or_default(),
+                private_port: port.private_port,
+                public_port: port.public_port.unwrap_or_default(),
+                typ: port.typ.map(|kind| kind.to_string()).unwrap_or_default(),
+            })
+            .collect();
+        Self {
+            id: container.id.unwrap_or_default(),
+            names: container.names.unwrap_or_default(),
+            image: container.image.unwrap_or_default(),
+            state: container.state.map(|state| state.to_string()).unwrap_or_default(),
+            status: container.status.unwrap_or_default(),
+            created: container.created.unwrap_or_default(),
+            ports,
+        }
+    }
+}
+
+impl From<bollard::models::ImageSummary> for DockerImageSummary {
+    fn from(image: bollard::models::ImageSummary) -> Self {
+        Self { id: image.id, repo_tags: image.repo_tags, created: image.created, size: image.size }
+    }
+}
+
+impl From<bollard::models::Network> for DockerNetworkSummary {
+    fn from(network: bollard::models::Network) -> Self {
+        Self {
+            id: network.id.unwrap_or_default(),
+            name: network.name.unwrap_or_default(),
+            driver: network.driver.unwrap_or_default(),
+            scope: network.scope.unwrap_or_default(),
+            attachable: network.attachable.unwrap_or_default(),
+        }
+    }
+}
+
+impl From<bollard::models::Volume> for DockerVolumeSummary {
+    fn from(volume: bollard::models::Volume) -> Self {
+        Self { name: volume.name, driver: volume.driver, mountpoint: volume.mountpoint }
+    }
+}
+
 /// List all Docker containers (including stopped).
 #[instrument(skip_all)]
 #[utoipa::path(
@@ -59,14 +179,14 @@ impl ListDockerQuery {
     operation_id = "docker_list_containers",
     tag = "docker",
     params(ListDockerQuery),
-    responses((status = OK, body = PaginatedResponse<serde_json::Value>)),
+    responses((status = OK, body = PaginatedResponse<DockerContainerSummary>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_containers(
     auth: AuthUser,
     Query(query): Query<ListDockerQuery>,
     State(state): State<AppState>,
-) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
+) -> Result<Json<PaginatedResponse<DockerContainerSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
     let ctx = ServerContext::resolve(&state.db, query.server_id.as_deref()).await?;
@@ -76,8 +196,8 @@ pub async fn list_containers(
         result.map_err(|e| ApiError::Internal(format!("Failed to list containers: {e}")))?;
 
     let params = query.pagination();
-    let items: Vec<serde_json::Value> =
-        containers.into_iter().filter_map(|c| serde_json::to_value(c).ok()).collect();
+    let items: Vec<DockerContainerSummary> =
+        containers.into_iter().map(DockerContainerSummary::from).collect();
     let total = items.len();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -308,14 +428,14 @@ async fn switch_container(
     operation_id = "docker_list_images",
     tag = "docker",
     params(ListDockerQuery),
-    responses((status = OK, body = PaginatedResponse<serde_json::Value>)),
+    responses((status = OK, body = PaginatedResponse<DockerImageSummary>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_images(
     auth: AuthUser,
     Query(query): Query<ListDockerQuery>,
     State(state): State<AppState>,
-) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
+) -> Result<Json<PaginatedResponse<DockerImageSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
     let ctx = ServerContext::resolve(&state.db, query.server_id.as_deref()).await?;
@@ -324,8 +444,7 @@ pub async fn list_images(
     let images = result.map_err(|e| ApiError::Internal(format!("Failed to list images: {e}")))?;
 
     let params = query.pagination();
-    let items: Vec<serde_json::Value> =
-        images.into_iter().filter_map(|i| serde_json::to_value(i).ok()).collect();
+    let items: Vec<DockerImageSummary> = images.into_iter().map(DockerImageSummary::from).collect();
     let total = items.len();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -338,14 +457,14 @@ pub async fn list_images(
     operation_id = "docker_list_networks",
     tag = "docker",
     params(ListDockerQuery),
-    responses((status = OK, body = PaginatedResponse<serde_json::Value>)),
+    responses((status = OK, body = PaginatedResponse<DockerNetworkSummary>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_networks(
     auth: AuthUser,
     Query(query): Query<ListDockerQuery>,
     State(state): State<AppState>,
-) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
+) -> Result<Json<PaginatedResponse<DockerNetworkSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
     let ctx = ServerContext::resolve(&state.db, query.server_id.as_deref()).await?;
@@ -355,8 +474,8 @@ pub async fn list_networks(
         result.map_err(|e| ApiError::Internal(format!("Failed to list networks: {e}")))?;
 
     let params = query.pagination();
-    let items: Vec<serde_json::Value> =
-        networks.into_iter().filter_map(|n| serde_json::to_value(n).ok()).collect();
+    let items: Vec<DockerNetworkSummary> =
+        networks.into_iter().map(DockerNetworkSummary::from).collect();
     let total = items.len();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
@@ -369,14 +488,14 @@ pub async fn list_networks(
     operation_id = "docker_list_volumes",
     tag = "docker",
     params(ListDockerQuery),
-    responses((status = OK, body = PaginatedResponse<serde_json::Value>)),
+    responses((status = OK, body = PaginatedResponse<DockerVolumeSummary>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_volumes(
     auth: AuthUser,
     Query(query): Query<ListDockerQuery>,
     State(state): State<AppState>,
-) -> Result<Json<PaginatedResponse<serde_json::Value>>, ApiError> {
+) -> Result<Json<PaginatedResponse<DockerVolumeSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
 
     let ctx = ServerContext::resolve(&state.db, query.server_id.as_deref()).await?;
@@ -387,8 +506,8 @@ pub async fn list_volumes(
 
     let params = query.pagination();
     let volumes = volume_list.volumes.unwrap_or_default();
-    let items: Vec<serde_json::Value> =
-        volumes.into_iter().filter_map(|v| serde_json::to_value(v).ok()).collect();
+    let items: Vec<DockerVolumeSummary> =
+        volumes.into_iter().map(DockerVolumeSummary::from).collect();
     let total = items.len();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }

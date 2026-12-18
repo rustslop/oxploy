@@ -16,6 +16,7 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use tracing::instrument;
+use utoipa::ToSchema;
 
 use crate::error::NotificationError;
 use crate::fanout::event_enabled;
@@ -87,7 +88,7 @@ pub struct UpdateRouteInput {
 }
 
 /// Routing coverage status for one catalog event.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct EventRoutingCoverage {
     /// Canonical event name (`NotificationEvent::as_str()`).
     pub event: String,
@@ -104,7 +105,7 @@ pub struct EventRoutingCoverage {
 }
 
 /// Summary report of routing coverage across the entire event catalog.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RoutingCoverageReport {
     /// Total number of events in the catalog (`NotificationEvent::ALL.len()`).
     pub total_events: usize,

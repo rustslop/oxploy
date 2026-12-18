@@ -81,14 +81,14 @@ pub async fn host_stats(
 // ---------------------------------------------------------------------------
 
 /// Response body for `GET /monitoring/alert-thresholds`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AlertThresholdsResponse {
     /// Current alert thresholds.
     pub thresholds: AlertThreshold,
 }
 
 /// Request body for `PUT /monitoring/alert-thresholds`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateAlertThresholdsRequest {
     /// New alert thresholds (partial update supported — `None` fields are left unchanged).
@@ -96,7 +96,7 @@ pub struct UpdateAlertThresholdsRequest {
 }
 
 /// Response body for `POST /monitoring/test-alert`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TestAlertResponse {
     /// Whether the test alert was dispatched successfully.
     pub success: bool,
@@ -113,7 +113,7 @@ pub struct TestAlertResponse {
     path = "/monitoring/alert-thresholds",
     operation_id = "monitoring_get_alert_thresholds",
     tag = "monitoring",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = AlertThresholdsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_alert_thresholds(
@@ -137,8 +137,8 @@ pub async fn get_alert_thresholds(
     path = "/monitoring/alert-thresholds",
     operation_id = "monitoring_update_alert_thresholds",
     tag = "monitoring",
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = UpdateAlertThresholdsRequest,
+    responses((status = OK, body = AlertThresholdsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_alert_thresholds(
@@ -173,7 +173,7 @@ pub async fn update_alert_thresholds(
     path = "/monitoring/test-alert",
     operation_id = "monitoring_test_alert",
     tag = "monitoring",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TestAlertResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn test_alert(
@@ -256,7 +256,7 @@ pub struct AccessLogsQuery {
 }
 
 /// Response body for `GET /monitoring/access-logs`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AccessLogsResponse {
     /// Parsed access log entries for this page.
     pub data: Vec<oxploy_monitoring::access_log::AccessLogEntry>,
@@ -265,7 +265,7 @@ pub struct AccessLogsResponse {
 }
 
 /// Response body for `GET /monitoring/access-logs/summary`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AccessLogsSummaryResponse {
     /// Summary statistics.
     pub summary: oxploy_monitoring::access_log::AccessLogSummary,
@@ -283,7 +283,7 @@ pub struct AccessLogsSummaryResponse {
     operation_id = "monitoring_get_access_logs",
     tag = "monitoring",
     params(AccessLogsQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = AccessLogsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_access_logs(
@@ -343,7 +343,7 @@ pub async fn get_access_logs(
     operation_id = "monitoring_get_access_logs_summary",
     tag = "monitoring",
     params(AccessLogsQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = AccessLogsSummaryResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_access_logs_summary(

@@ -39,7 +39,7 @@ use crate::state::AppState;
 const MAX_TOKEN_CHARS: usize = 8192;
 
 /// The Cloudflare Tunnel of a server, and what a request did to it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TunnelResponse {
     /// The server.
     pub server_id: String,
@@ -63,7 +63,7 @@ pub struct TunnelResponse {
 }
 
 /// A tunnel Oxploy made at Cloudflare through a DNS provider (DNS-015).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct MadeTunnel {
     /// The id of the tunnel at Cloudflare.
     pub id: String,
@@ -79,7 +79,7 @@ pub struct MadeTunnel {
 }
 
 /// The hostname of a tunnel Oxploy made.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct MadeHostname {
     /// The hostname.
     pub hostname: String,
@@ -460,7 +460,7 @@ async fn abandon(
     operation_id = "cloudflare_tunnel_status",
     tag = "cloudflare_tunnel",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TunnelResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn status(
@@ -497,7 +497,7 @@ pub async fn status(
     tag = "cloudflare_tunnel",
     params(("id" = String, Path)),
     request_body = EnableTunnelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TunnelResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn enable(
@@ -646,7 +646,7 @@ async fn enable_made(
     operation_id = "cloudflare_tunnel_disable",
     tag = "cloudflare_tunnel",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TunnelResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn disable(
@@ -761,7 +761,7 @@ pub async fn disable(
     operation_id = "cloudflare_tunnel_update",
     tag = "cloudflare_tunnel",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TunnelResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update(

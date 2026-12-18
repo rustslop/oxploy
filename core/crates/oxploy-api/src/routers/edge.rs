@@ -2075,7 +2075,7 @@ pub async fn cache(
 // ---------------------------------------------------------------------------
 
 /// A rule as the API returns it, with its plain-English description.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct RuleResponse {
     /// The id.
     pub id: String,
@@ -2090,8 +2090,10 @@ pub struct RuleResponse {
     /// The mode.
     pub mode: String,
     /// The expression.
+    #[schema(value_type = Object)]
     pub expression: serde_json::Value,
     /// The action.
+    #[schema(value_type = Object)]
     pub action: serde_json::Value,
     /// The description.
     pub description: String,
@@ -2219,7 +2221,7 @@ fn parse_mode(mode: Option<&str>) -> Result<Mode, ApiError> {
     operation_id = "edge_list_edge_rules",
     tag = "edge",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<RuleResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_rules(
@@ -2248,7 +2250,7 @@ pub async fn list_rules(
     tag = "edge",
     params(("id" = String, Path)),
     request_body = RuleRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = RuleResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_rule(
@@ -2319,7 +2321,7 @@ async fn find_rule(
     operation_id = "edge_get_edge_rule",
     tag = "edge",
     params(("id" = String, Path), ("rule_id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = RuleResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_rule(
@@ -2342,7 +2344,7 @@ pub async fn get_rule(
     tag = "edge",
     params(("id" = String, Path), ("rule_id" = String, Path)),
     request_body = RuleRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = RuleResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_rule(
@@ -2503,6 +2505,16 @@ fn sample_view(sample: &SampleRequest) -> RequestView {
     view
 }
 
+/// The dry-run answer: the evaluation and the plain-English rule that matched.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct EvaluateResponse {
+    /// The evaluation outcome.
+    #[schema(value_type = Object)]
+    pub evaluation: serde_json::Value,
+    /// The plain-English description of the matched rule, when one matched.
+    pub matched_description: Option<String>,
+}
+
 /// `POST /projects/{id}/edge-rules/evaluate`: the dry run. It calls the
 /// same evaluator the forward-auth hook calls, over the stored rules,
 /// so the answer it gives is the answer the proxy will act on.
@@ -2514,7 +2526,7 @@ fn sample_view(sample: &SampleRequest) -> RequestView {
     tag = "edge",
     params(("id" = String, Path)),
     request_body = EvaluateRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = EvaluateResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn evaluate_rules_endpoint(
@@ -2522,7 +2534,7 @@ pub async fn evaluate_rules_endpoint(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<EvaluateRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<EvaluateResponse>, ApiError> {
     auth.require_permission(PermAction::Read, ResourceType::Project)?;
     require_project(&state.db, &id).await?;
     let rules = load_rules(&state.db, &id, body.environment_id.as_deref()).await?;
@@ -2532,10 +2544,10 @@ pub async fn evaluate_rules_endpoint(
         .as_ref()
         .and_then(|matched| rules.iter().find(|rule| &rule.id == matched))
         .map(describe_rule);
-    Ok(Json(serde_json::json!({
-        "evaluation": evaluation,
-        "matched_description": description,
-    })))
+    Ok(Json(EvaluateResponse {
+        evaluation: serde_json::to_value(&evaluation).unwrap_or_default(),
+        matched_description: description,
+    }))
 }
 
 /// Request body of the validate preview.
@@ -2553,6 +2565,16 @@ pub struct ValidateRuleRequest {
     pub action: serde_json::Value,
 }
 
+/// The validate preview answer.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ValidateRuleResponse {
+    /// Whether the rule passed validation.
+    pub valid: bool,
+    /// The issues found, each naming its node and message.
+    #[schema(value_type = Vec<Object>)]
+    pub issues: Vec<serde_json::Value>,
+}
+
 /// `POST /projects/{id}/edge-rules/validate`: the issues a rule would
 /// get, without storing it (the form's live feedback).
 #[instrument(skip_all, fields(project_id = %id))]
@@ -2563,7 +2585,7 @@ pub struct ValidateRuleRequest {
     tag = "edge",
     params(("id" = String, Path)),
     request_body = ValidateRuleRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ValidateRuleResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn validate_rule_endpoint(
@@ -2571,18 +2593,26 @@ pub async fn validate_rule_endpoint(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<ValidateRuleRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ValidateRuleResponse>, ApiError> {
     auth.require_permission(PermAction::Read, ResourceType::Project)?;
     require_project(&state.db, &id).await?;
     let mut expression = parse_group(&body.expression)?;
     assign_ids(&mut expression);
     let action = parse_action(&body.action)?;
     let issues = validate_rule(&body.name, &expression, &action);
-    Ok(Json(serde_json::json!({"valid": issues.is_empty(), "issues": issues})))
+    let valid = issues.is_empty();
+    Ok(Json(ValidateRuleResponse {
+        valid,
+        issues: serde_json::to_value(&issues)
+            .ok()
+            .and_then(|value| value.as_array().cloned())
+            .unwrap_or_default(),
+    }))
 }
 
 /// Edge settings as the API returns them.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = EdgeSettingsResponse)]
 pub struct SettingsResponse {
     /// The fail open.
     pub fail_open: bool,
@@ -2626,7 +2656,7 @@ fn settings_response(view: &SettingsView) -> SettingsResponse {
     operation_id = "edge_get_edge_settings",
     tag = "edge",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = SettingsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_settings(
@@ -2684,7 +2714,7 @@ pub struct UpdateSettingsRequest {
     tag = "edge",
     params(("id" = String, Path)),
     request_body = UpdateSettingsRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = SettingsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_settings(
@@ -2761,14 +2791,15 @@ pub async fn update_settings(
 }
 
 /// Query of `GET /projects/{id}/edge-hits`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
+#[into_params(parameter_in = Query)]
 pub struct HitsQuery {
     /// The limit.
     pub limit: Option<u64>,
 }
 
 /// One recorded edge hit.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct HitResponse {
     /// The id.
     pub id: String,
@@ -2797,8 +2828,8 @@ pub struct HitResponse {
     path = "/projects/{id}/edge-hits",
     operation_id = "edge_list_edge_hits",
     tag = "edge",
-    params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    params(("id" = String, Path), HitsQuery),
+    responses((status = OK, body = Vec<HitResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_hits(
@@ -2833,6 +2864,15 @@ pub async fn list_hits(
     ))
 }
 
+/// The cache purge answer.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct PurgeCacheResponse {
+    /// The new cache version.
+    pub cache_version: i64,
+    /// When the purge happened, in RFC 3339.
+    pub purged_at: String,
+}
+
 /// `POST /projects/{id}/edge-cache/purge`: bump the project's cache
 /// version (new cache answers carry it, so caches keying on it drop
 /// the old assets) and record the purge.
@@ -2843,14 +2883,14 @@ pub async fn list_hits(
     operation_id = "edge_purge_edge_cache",
     tag = "edge",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = PurgeCacheResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn purge_cache(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<PurgeCacheResponse>, ApiError> {
     auth.require_permission(PermAction::Update, ResourceType::Project)?;
     require_project(&state.db, &id).await?;
     let existing = ensure_settings_row(&state.db, &id).await?;
@@ -2874,10 +2914,27 @@ pub async fn purge_cache(
     if let Err(error) = hit.insert(&state.db).await {
         warn!(error = %error, "a cache purge could not be recorded");
     }
-    Ok(Json(serde_json::json!({
-        "cache_version": version,
-        "purged_at": now_rfc3339(),
-    })))
+    Ok(Json(PurgeCacheResponse { cache_version: version, purged_at: now_rfc3339() }))
+}
+
+/// One signature of the known-exploit catalogue.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SignatureResponse {
+    /// Short name, for logs and the UI.
+    pub name: &'static str,
+    /// The family it belongs to.
+    pub category: &'static str,
+    /// Lowercase substrings matched against the normalized path.
+    pub path_contains: &'static [&'static str],
+    /// Lowercase substrings matched against the user agent.
+    pub user_agent_contains: &'static [&'static str],
+}
+
+/// The known-exploit catalogue.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SignaturesResponse {
+    /// Every known signature.
+    pub signatures: Vec<SignatureResponse>,
 }
 
 /// `GET /edge/signatures`: the known-exploit catalogue (EDG-004).
@@ -2887,14 +2944,21 @@ pub async fn purge_cache(
     path = "/edge/signatures",
     operation_id = "edge_list_signatures",
     tag = "edge",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = SignaturesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
-pub async fn list_signatures(auth: AuthUser) -> Result<Json<serde_json::Value>, ApiError> {
+pub async fn list_signatures(auth: AuthUser) -> Result<Json<SignaturesResponse>, ApiError> {
     auth.require_permission(PermAction::Read, ResourceType::Project)?;
-    Ok(Json(serde_json::json!({
-        "signatures": oxploy_domain::signatures::SIGNATURES,
-    })))
+    let signatures = oxploy_domain::signatures::SIGNATURES
+        .iter()
+        .map(|signature| SignatureResponse {
+            name: signature.name,
+            category: signature.category,
+            path_contains: signature.path_contains,
+            user_agent_contains: signature.user_agent_contains,
+        })
+        .collect();
+    Ok(Json(SignaturesResponse { signatures }))
 }
 
 #[cfg(test)]

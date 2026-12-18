@@ -25,6 +25,7 @@ use bollard::errors::Error as DockerError;
 use bollard::models::ContainerInspectResponse;
 use serde::{Deserialize, Serialize};
 use tracing::{instrument, warn};
+use utoipa::ToSchema;
 
 use crate::docker::{ContainerResourceLimits, ContainerRunConfig};
 use crate::error::InfraError;
@@ -94,8 +95,9 @@ const PARSER_SECTIONS: [&str; 2] = ["PARSER", "MULTILINE_PARSER"];
 const DENIED_PLUGINS: [&str; 5] = ["lua", "wasm", "exec", "exec_wasi", "file"];
 
 /// Which drain a server sends to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = LogDrainKind, rename_all = "snake_case")]
 pub enum Kind {
     /// None: nothing is sent, and no container runs.
     None,
@@ -118,7 +120,7 @@ impl Kind {
 }
 
 /// The Axiom dataset the logs go to.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Axiom {
     /// The API token, with write access to the dataset.
@@ -134,8 +136,9 @@ pub struct Axiom {
 }
 
 /// The New Relic account the logs go to.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = LogDrainNewRelic)]
 pub struct NewRelic {
     /// The license key of the account.
     pub license_key: String,
@@ -146,7 +149,7 @@ pub struct NewRelic {
 }
 
 /// The CloudWatch Logs group the logs go to.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Cloudwatch {
     /// Access key id of an IAM user allowed to write the group.
@@ -168,7 +171,7 @@ pub struct Cloudwatch {
 }
 
 /// A Fluent Bit config of the user's own.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Custom {
     /// The classic config: its `[INPUT]`, `[FILTER]`, `[OUTPUT]` and parser
@@ -223,7 +226,7 @@ impl std::fmt::Debug for Custom {
 
 /// The settings of the drain of a server, as they are saved on its row and
 /// as they are started from.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LogDrain {
     /// Which drain it is.
@@ -291,7 +294,7 @@ impl std::fmt::Debug for Generated {
 }
 
 /// The drain container of a server, as its Docker daemon describes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct DrainContainer {
     /// Name of the container.
     pub name: String,

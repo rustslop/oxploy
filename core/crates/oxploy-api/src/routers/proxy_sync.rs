@@ -311,7 +311,7 @@ pub async fn server_proxy_type(
 }
 
 /// What the UI shows for the proxy of a server.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct ProxyStatus {
     /// `traefik`, `caddy` or `none`.
     pub proxy_type: ProxyType,
@@ -342,7 +342,7 @@ impl ProxyStatus {
 
 /// One application of the server, and why its routes were not rewritten
 /// when they were not.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct SwitchedApplication {
     /// The application.
     pub application_id: String,
@@ -354,7 +354,7 @@ pub struct SwitchedApplication {
 
 /// One running preview of the server, and why its routes were not rewritten
 /// when they were not (PRX-034).
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct SwitchedPreview {
     /// The preview deployment.
     pub preview_deployment_id: String,
@@ -368,7 +368,7 @@ pub struct SwitchedPreview {
 
 /// The routes of the auth service of forward auth after a switch of proxy
 /// (PRX-034).
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct SwitchedForwardAuth {
     /// The host the auth service answers at.
     pub auth_domain: String,
@@ -378,14 +378,14 @@ pub struct SwitchedForwardAuth {
 
 /// The routes of the panel itself after a switch of the proxy of the local
 /// host (DOM-019).
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct SwitchedPanel {
     /// Set when the new proxy could not write the panel's routes.
     pub error: Option<String>,
 }
 
 /// What a switch of proxy did on a server.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 pub struct ProxySwitch {
     /// The proxy the server routed through before.
     pub previous: ProxyType,

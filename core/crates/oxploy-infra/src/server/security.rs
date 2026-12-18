@@ -21,6 +21,7 @@ use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::instrument;
+use utoipa::ToSchema;
 
 use crate::error::InfraError;
 use crate::process::{ProcessExecutor, ProcessOutput};
@@ -251,7 +252,7 @@ async fn oxploy_key_fingerprint(
 
 /// What fail2ban does with an address that fails too often, and the
 /// addresses it leaves alone.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Fail2banConfig {
     /// Seconds a ban lasts; -1 until it is lifted by hand.
     pub bantime: i64,
@@ -268,7 +269,7 @@ pub const DEFAULT_FAIL2BAN_CONFIG: Fail2banConfig =
     Fail2banConfig { bantime: 3600, findtime: 600, maxretry: 5, ignoreip: Vec::new() };
 
 /// One jail of fail2ban and its counters.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Fail2banJail {
     /// Name of the jail.
     pub name: String,
@@ -281,7 +282,7 @@ pub struct Fail2banJail {
 }
 
 /// One address banned in one jail.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Fail2banBan {
     /// The banned address.
     pub ip: String,
@@ -296,7 +297,7 @@ pub struct Fail2banBan {
 }
 
 /// What fail2ban looks like on a server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Fail2banStatus {
     /// Whether `fail2ban-client` is on the server.
     pub installed: bool,
@@ -793,8 +794,9 @@ pub async fn unban_ip(ctx: &ServerContext, jail: &str, ip: &str) -> Result<(), S
 }
 
 /// How much a port that listens on a server should worry about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
+#[schema(rename_all = "lowercase")]
 pub enum PortRisk {
     /// An administration interface without a password, open to all.
     Critical,
@@ -839,7 +841,7 @@ fn known_port(key: &str) -> Option<KnownPort> {
 }
 
 /// One port a server listens on for the network.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ExposedPort {
     /// `tcp` or `udp`.
     pub protocol: String,
@@ -858,7 +860,7 @@ pub struct ExposedPort {
 }
 
 /// Whether a firewall is in front of the ports of a server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UfwStatus {
     /// Whether `ufw` is on the server.
     pub installed: bool,
@@ -869,7 +871,7 @@ pub struct UfwStatus {
 }
 
 /// The ports a server listens on for the network, the riskiest first.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ExposedPorts {
     /// The ports, each with the addresses it listens on.
     pub ports: Vec<ExposedPort>,
@@ -1010,8 +1012,9 @@ pub async fn exposed_ports(ctx: &ServerContext) -> Result<ExposedPorts, Security
 }
 
 /// Whether `root` may log in over SSH.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "kebab-case")]
+#[schema(rename_all = "kebab-case")]
 pub enum PermitRootLogin {
     /// With a password or a key.
     Yes,
@@ -1044,7 +1047,7 @@ impl PermitRootLogin {
 }
 
 /// The settings of `sshd` a change from Oxploy can make.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SshSettings {
     /// Whether a password may log in.
     pub password_authentication: bool,
@@ -1055,7 +1058,7 @@ pub struct SshSettings {
 }
 
 /// One key allowed to log in as the user Oxploy reaches the server with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct AuthorizedKey {
     /// The line of `authorized_keys` the key is on.
     pub line: u32,
@@ -1072,7 +1075,7 @@ pub struct AuthorizedKey {
 }
 
 /// The settings of `sshd` on a server and the keys allowed to log in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SshSecurity {
     /// The user Oxploy reaches the server with.
     pub username: String,
@@ -1443,7 +1446,7 @@ rm -f "$tmp"
 }
 
 /// A session logged in on a server now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ActiveSession {
     /// The user of the session.
     pub user: String,
@@ -1456,7 +1459,7 @@ pub struct ActiveSession {
 }
 
 /// A login that ended.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RecentLogin {
     /// The user that logged in.
     pub user: String,
@@ -1469,7 +1472,7 @@ pub struct RecentLogin {
 }
 
 /// An address that failed to log in, and how often.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct FailedLoginSource {
     /// The address.
     pub ip: String,
@@ -1478,7 +1481,7 @@ pub struct FailedLoginSource {
 }
 
 /// The sessions and the logins of a server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ServerActivity {
     /// The sessions logged in now.
     pub active_sessions: Vec<ActiveSession>,

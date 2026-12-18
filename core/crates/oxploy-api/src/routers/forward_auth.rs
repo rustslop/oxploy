@@ -87,7 +87,7 @@ pub struct RemoveForwardAuthRequest {
 }
 
 /// How the auth service of a server stands.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ForwardAuthStatus {
     /// False when no auth service is deployed on the server.
     pub configured: bool,
@@ -126,7 +126,7 @@ pub struct ForwardAuthStatus {
 }
 
 /// A domain on a server with forward auth enabled.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ProtectedDomain {
     /// The domain.
     pub domain_id: String,
@@ -251,7 +251,7 @@ fn certificate_name(certificate_type: CertificateType) -> String {
     operation_id = "forward_auth_get_forward_auth",
     tag = "forward_auth",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ForwardAuthStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_forward_auth(
@@ -279,7 +279,7 @@ pub async fn get_forward_auth(
     tag = "forward_auth",
     params(("id" = String, Path)),
     request_body = DeployForwardAuthRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ForwardAuthStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn deploy_forward_auth(
@@ -590,7 +590,7 @@ async fn rewrite_protected(state: &AppState, server_id: Option<&str>) {
     tag = "forward_auth",
     params(("id" = String, Path)),
     request_body = RemoveForwardAuthRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ForwardAuthStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn remove_forward_auth(

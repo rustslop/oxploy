@@ -243,7 +243,7 @@ pub struct BulkRequest {
 }
 
 /// The body of `POST /{resource}/{id}/env-vars/import`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportRequest {
     /// The `.env` text, which stands for the whole set of variables.
@@ -267,7 +267,7 @@ pub struct DeleteQuery {
 }
 
 /// One variable of an answer.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct VariableResponse {
     /// `null` for a line of the older blob that has no record yet.
     pub id: Option<String>,
@@ -287,6 +287,64 @@ pub struct VariableResponse {
     pub preview: bool,
     /// Where the variable stands in the list.
     pub sort_order: i32,
+}
+
+/// The variables of a resource as a list answers them.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct VariableListResponse {
+    /// The variables in the list.
+    pub variables: Vec<VariableResponse>,
+    /// Whether the list was read in preview mode.
+    pub preview: bool,
+    /// Whether secret values are masked.
+    pub masked: bool,
+    /// The applications a change to a shared variable reaches.
+    pub affected: Vec<AffectedApplication>,
+}
+
+/// A written variable, with the applications a change of a shared variable
+/// reaches.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct WrittenVariableResponse {
+    /// The saved variable.
+    #[serde(flatten)]
+    pub variable: VariableResponse,
+    /// The applications a change reaches, where it reaches any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub affected: Option<Vec<AffectedApplication>>,
+}
+
+/// The variables of a resource after a bulk or import write.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct BulkVariablesResponse {
+    /// The variables as they stand after the write.
+    pub variables: Vec<VariableResponse>,
+    /// Whether the write was a preview.
+    pub preview: bool,
+    /// The applications the change reaches.
+    pub affected: Vec<AffectedApplication>,
+}
+
+/// What forgetting one variable answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DeletedVariableResponse {
+    /// Whether the variable was removed.
+    pub ok: bool,
+    /// The key that was removed.
+    pub removed: String,
+    /// The applications the removal reaches.
+    pub affected: Vec<AffectedApplication>,
+}
+
+/// The variables of a resource as `.env` text.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ExportVariablesResponse {
+    /// The variables as `.env` text.
+    pub env: String,
+    /// Whether the export is in preview mode.
+    pub preview: bool,
+    /// Whether secret values are masked.
+    pub masked: bool,
 }
 
 fn default_true() -> bool {
@@ -495,15 +553,11 @@ fn written(
     resource: Resource,
     preview: bool,
     affected: &[AffectedApplication],
-) -> serde_json::Value {
-    let mut value =
-        serde_json::to_value(response(record, true, preview)).unwrap_or(serde_json::Value::Null);
-    if resource.shared().is_some()
-        && let Some(object) = value.as_object_mut()
-    {
-        object.insert("affected".to_owned(), serde_json::json!(affected));
+) -> WrittenVariableResponse {
+    WrittenVariableResponse {
+        variable: response(record, true, preview),
+        affected: resource.shared().map(|_| affected.to_vec()),
     }
-    value
 }
 
 /// Check that the caller may change the variables of a team or of a server:
@@ -664,7 +718,7 @@ pub async fn list(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<ListQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<VariableListResponse>, ApiError> {
     resource.allows_preview(query.preview)?;
     let (unmasked, blob) = read_access(&auth, &state, resource, &id).await?;
     let mut records = current(&state, resource, &id, query.preview, blob.as_deref()).await?;
@@ -674,12 +728,12 @@ pub async fn list(
     let variables =
         records.iter().map(|record| response(record, unmasked, query.preview)).collect::<Vec<_>>();
     let affected = affected_of_all(&state, resource, &id, &records).await?;
-    Ok(Json(serde_json::json!({
-        "variables": variables,
-        "preview": query.preview,
-        "masked": !unmasked,
-        "affected": affected,
-    })))
+    Ok(Json(VariableListResponse {
+        variables,
+        preview: query.preview,
+        masked: !unmasked,
+        affected,
+    }))
 }
 
 /// `POST /{resource}/{id}/env-vars`.
@@ -690,7 +744,7 @@ pub async fn create(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<CreateVariableRequest>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<WrittenVariableResponse>), ApiError> {
     let (_, blob) = write_access(&auth, &state, resource, &id).await?;
     resource.allows_preview(body.preview)?;
     let name = body.key.trim();
@@ -728,7 +782,7 @@ pub async fn update(
     Path((id, var_id)): Path<(String, String)>,
     Query(query): Query<ScopeQuery>,
     Json(body): Json<UpdateVariableRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<WrittenVariableResponse>, ApiError> {
     let (_, blob) = write_access(&auth, &state, resource, &id).await?;
     resource.allows_preview(query.preview)?;
     let preview = query.preview;
@@ -781,7 +835,7 @@ pub async fn delete(
     State(state): State<AppState>,
     Path((id, var_id)): Path<(String, String)>,
     Query(query): Query<DeleteQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DeletedVariableResponse>, ApiError> {
     if query.confirm != Some(true) {
         return Err(super::field_validation_error(
             "confirm",
@@ -799,7 +853,7 @@ pub async fn delete(
     let mut list = inputs(&records);
     list.remove(at);
     let (_, affected) = save(&state, resource, &id, query.preview, &records, &list).await?;
-    Ok(Json(serde_json::json!({ "ok": true, "removed": var_id, "affected": affected })))
+    Ok(Json(DeletedVariableResponse { ok: true, removed: var_id, affected }))
 }
 
 /// `POST /{resource}/{id}/env-vars/bulk`: every variable is changed where the
@@ -814,7 +868,7 @@ pub async fn bulk(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<BulkRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BulkVariablesResponse>, ApiError> {
     let (_, blob) = write_access(&auth, &state, resource, &id).await?;
     resource.allows_preview(body.preview)?;
     let records = current(&state, resource, &id, body.preview, blob.as_deref()).await?;
@@ -892,11 +946,7 @@ pub async fn bulk(
     let (stored, affected) = save(&state, resource, &id, body.preview, &records, &list).await?;
     let variables =
         stored.iter().map(|record| response(record, true, body.preview)).collect::<Vec<_>>();
-    Ok(Json(serde_json::json!({
-        "variables": variables,
-        "preview": body.preview,
-        "affected": affected,
-    })))
+    Ok(Json(BulkVariablesResponse { variables, preview: body.preview, affected }))
 }
 
 /// `POST /{resource}/{id}/env-vars/import`.
@@ -907,7 +957,7 @@ pub async fn import_env(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<ImportRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BulkVariablesResponse>, ApiError> {
     let (_, blob) = write_access(&auth, &state, resource, &id).await?;
     resource.allows_preview(body.preview)?;
     let records = current(&state, resource, &id, body.preview, blob.as_deref()).await?;
@@ -915,11 +965,7 @@ pub async fn import_env(
     let (stored, affected) = save(&state, resource, &id, body.preview, &records, &inputs).await?;
     let variables =
         stored.iter().map(|record| response(record, true, body.preview)).collect::<Vec<_>>();
-    Ok(Json(serde_json::json!({
-        "variables": variables,
-        "preview": body.preview,
-        "affected": affected,
-    })))
+    Ok(Json(BulkVariablesResponse { variables, preview: body.preview, affected }))
 }
 
 /// `GET /{resource}/{id}/env-vars/export`.
@@ -930,12 +976,12 @@ pub async fn export_env(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<ListQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ExportVariablesResponse>, ApiError> {
     resource.allows_preview(query.preview)?;
     let (unmasked, blob) = read_access(&auth, &state, resource, &id).await?;
     let records = current(&state, resource, &id, query.preview, blob.as_deref()).await?;
     let text = if unmasked { env_var::export_text(&records) } else { masked_lines(&records) };
-    Ok(Json(serde_json::json!({ "env": text, "preview": query.preview, "masked": !unmasked })))
+    Ok(Json(ExportVariablesResponse { env: text, preview: query.preview, masked: !unmasked }))
 }
 
 /// `GET /applications/{id}/env-vars`.
@@ -945,7 +991,7 @@ pub async fn export_env(
     operation_id = "env_vars_list_application",
     tag = "env_vars",
     params(("id" = String, Path), ListQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = VariableListResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_application(
@@ -953,7 +999,7 @@ pub async fn list_application(
     state: State<AppState>,
     path: Path<String>,
     query: Query<ListQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<VariableListResponse>, ApiError> {
     list(Resource::Application, auth, state, path, query).await
 }
 
@@ -965,7 +1011,7 @@ pub async fn list_application(
     tag = "env_vars",
     params(("id" = String, Path)),
     request_body = CreateVariableRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = WrittenVariableResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_application(
@@ -973,7 +1019,7 @@ pub async fn create_application(
     state: State<AppState>,
     path: Path<String>,
     body: Json<CreateVariableRequest>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<WrittenVariableResponse>), ApiError> {
     create(Resource::Application, auth, state, path, body).await
 }
 
@@ -985,7 +1031,7 @@ pub async fn create_application(
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path), ScopeQuery),
     request_body = UpdateVariableRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = WrittenVariableResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_application_variable(
@@ -994,7 +1040,7 @@ pub async fn update_application_variable(
     path: Path<(String, String)>,
     query: Query<ScopeQuery>,
     body: Json<UpdateVariableRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<WrittenVariableResponse>, ApiError> {
     update(Resource::Application, auth, state, path, query, body).await
 }
 
@@ -1005,7 +1051,7 @@ pub async fn update_application_variable(
     operation_id = "env_vars_delete_application_variable",
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path), DeleteQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DeletedVariableResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_application_variable(
@@ -1013,7 +1059,7 @@ pub async fn delete_application_variable(
     state: State<AppState>,
     path: Path<(String, String)>,
     query: Query<DeleteQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DeletedVariableResponse>, ApiError> {
     delete(Resource::Application, auth, state, path, query).await
 }
 
@@ -1025,7 +1071,7 @@ pub async fn delete_application_variable(
     tag = "env_vars",
     params(("id" = String, Path)),
     request_body = BulkRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = BulkVariablesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn bulk_application(
@@ -1033,7 +1079,7 @@ pub async fn bulk_application(
     state: State<AppState>,
     path: Path<String>,
     body: Json<BulkRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BulkVariablesResponse>, ApiError> {
     bulk(Resource::Application, auth, state, path, body).await
 }
 
@@ -1044,8 +1090,8 @@ pub async fn bulk_application(
     operation_id = "env_vars_import_application",
     tag = "env_vars",
     params(("id" = String, Path)),
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = ImportRequest,
+    responses((status = OK, body = BulkVariablesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn import_application(
@@ -1053,7 +1099,7 @@ pub async fn import_application(
     state: State<AppState>,
     path: Path<String>,
     body: Json<ImportRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BulkVariablesResponse>, ApiError> {
     import_env(Resource::Application, auth, state, path, body).await
 }
 
@@ -1064,7 +1110,7 @@ pub async fn import_application(
     operation_id = "env_vars_export_application",
     tag = "env_vars",
     params(("id" = String, Path), ListQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ExportVariablesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn export_application(
@@ -1072,7 +1118,7 @@ pub async fn export_application(
     state: State<AppState>,
     path: Path<String>,
     query: Query<ListQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ExportVariablesResponse>, ApiError> {
     export_env(Resource::Application, auth, state, path, query).await
 }
 
@@ -1083,7 +1129,7 @@ pub async fn export_application(
     operation_id = "env_vars_list_compose",
     tag = "env_vars",
     params(("id" = String, Path), ListQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = VariableListResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_compose(
@@ -1091,7 +1137,7 @@ pub async fn list_compose(
     state: State<AppState>,
     path: Path<String>,
     query: Query<ListQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<VariableListResponse>, ApiError> {
     list(Resource::Compose, auth, state, path, query).await
 }
 
@@ -1103,7 +1149,7 @@ pub async fn list_compose(
     tag = "env_vars",
     params(("id" = String, Path)),
     request_body = CreateVariableRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = WrittenVariableResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_compose(
@@ -1111,7 +1157,7 @@ pub async fn create_compose(
     state: State<AppState>,
     path: Path<String>,
     body: Json<CreateVariableRequest>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<WrittenVariableResponse>), ApiError> {
     create(Resource::Compose, auth, state, path, body).await
 }
 
@@ -1123,7 +1169,7 @@ pub async fn create_compose(
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path), ScopeQuery),
     request_body = UpdateVariableRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = WrittenVariableResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_compose_variable(
@@ -1132,7 +1178,7 @@ pub async fn update_compose_variable(
     path: Path<(String, String)>,
     query: Query<ScopeQuery>,
     body: Json<UpdateVariableRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<WrittenVariableResponse>, ApiError> {
     update(Resource::Compose, auth, state, path, query, body).await
 }
 
@@ -1143,7 +1189,7 @@ pub async fn update_compose_variable(
     operation_id = "env_vars_delete_compose_variable",
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path), DeleteQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DeletedVariableResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_compose_variable(
@@ -1151,7 +1197,7 @@ pub async fn delete_compose_variable(
     state: State<AppState>,
     path: Path<(String, String)>,
     query: Query<DeleteQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DeletedVariableResponse>, ApiError> {
     delete(Resource::Compose, auth, state, path, query).await
 }
 
@@ -1163,7 +1209,7 @@ pub async fn delete_compose_variable(
     tag = "env_vars",
     params(("id" = String, Path)),
     request_body = BulkRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = BulkVariablesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn bulk_compose(
@@ -1171,7 +1217,7 @@ pub async fn bulk_compose(
     state: State<AppState>,
     path: Path<String>,
     body: Json<BulkRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BulkVariablesResponse>, ApiError> {
     bulk(Resource::Compose, auth, state, path, body).await
 }
 
@@ -1182,8 +1228,8 @@ pub async fn bulk_compose(
     operation_id = "env_vars_import_compose",
     tag = "env_vars",
     params(("id" = String, Path)),
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = ImportRequest,
+    responses((status = OK, body = BulkVariablesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn import_compose(
@@ -1191,7 +1237,7 @@ pub async fn import_compose(
     state: State<AppState>,
     path: Path<String>,
     body: Json<ImportRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BulkVariablesResponse>, ApiError> {
     import_env(Resource::Compose, auth, state, path, body).await
 }
 
@@ -1202,7 +1248,7 @@ pub async fn import_compose(
     operation_id = "env_vars_export_compose",
     tag = "env_vars",
     params(("id" = String, Path), ListQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ExportVariablesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn export_compose(
@@ -1210,7 +1256,7 @@ pub async fn export_compose(
     state: State<AppState>,
     path: Path<String>,
     query: Query<ListQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ExportVariablesResponse>, ApiError> {
     export_env(Resource::Compose, auth, state, path, query).await
 }
 
@@ -1221,7 +1267,7 @@ pub async fn export_compose(
     operation_id = "env_vars_list_organization",
     tag = "env_vars",
     params(("id" = String, Path), ListQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = VariableListResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_organization(
@@ -1229,7 +1275,7 @@ pub async fn list_organization(
     state: State<AppState>,
     path: Path<String>,
     query: Query<ListQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<VariableListResponse>, ApiError> {
     list(Resource::Organization, auth, state, path, query).await
 }
 
@@ -1241,7 +1287,7 @@ pub async fn list_organization(
     tag = "env_vars",
     params(("id" = String, Path)),
     request_body = CreateVariableRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = WrittenVariableResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_organization(
@@ -1249,7 +1295,7 @@ pub async fn create_organization(
     state: State<AppState>,
     path: Path<String>,
     body: Json<CreateVariableRequest>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<WrittenVariableResponse>), ApiError> {
     create(Resource::Organization, auth, state, path, body).await
 }
 
@@ -1261,7 +1307,7 @@ pub async fn create_organization(
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path), ScopeQuery),
     request_body = UpdateVariableRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = WrittenVariableResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_organization_variable(
@@ -1270,7 +1316,7 @@ pub async fn update_organization_variable(
     path: Path<(String, String)>,
     query: Query<ScopeQuery>,
     body: Json<UpdateVariableRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<WrittenVariableResponse>, ApiError> {
     update(Resource::Organization, auth, state, path, query, body).await
 }
 
@@ -1281,7 +1327,7 @@ pub async fn update_organization_variable(
     operation_id = "env_vars_delete_organization_variable",
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path), DeleteQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DeletedVariableResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_organization_variable(
@@ -1289,7 +1335,7 @@ pub async fn delete_organization_variable(
     state: State<AppState>,
     path: Path<(String, String)>,
     query: Query<DeleteQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DeletedVariableResponse>, ApiError> {
     delete(Resource::Organization, auth, state, path, query).await
 }
 
@@ -1301,7 +1347,7 @@ pub async fn delete_organization_variable(
     tag = "env_vars",
     params(("id" = String, Path)),
     request_body = BulkRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = BulkVariablesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn bulk_organization(
@@ -1309,7 +1355,7 @@ pub async fn bulk_organization(
     state: State<AppState>,
     path: Path<String>,
     body: Json<BulkRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BulkVariablesResponse>, ApiError> {
     bulk(Resource::Organization, auth, state, path, body).await
 }
 
@@ -1320,8 +1366,8 @@ pub async fn bulk_organization(
     operation_id = "env_vars_import_organization",
     tag = "env_vars",
     params(("id" = String, Path)),
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = ImportRequest,
+    responses((status = OK, body = BulkVariablesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn import_organization(
@@ -1329,7 +1375,7 @@ pub async fn import_organization(
     state: State<AppState>,
     path: Path<String>,
     body: Json<ImportRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BulkVariablesResponse>, ApiError> {
     import_env(Resource::Organization, auth, state, path, body).await
 }
 
@@ -1340,7 +1386,7 @@ pub async fn import_organization(
     operation_id = "env_vars_export_organization",
     tag = "env_vars",
     params(("id" = String, Path), ListQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ExportVariablesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn export_organization(
@@ -1348,7 +1394,7 @@ pub async fn export_organization(
     state: State<AppState>,
     path: Path<String>,
     query: Query<ListQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ExportVariablesResponse>, ApiError> {
     export_env(Resource::Organization, auth, state, path, query).await
 }
 
@@ -1359,7 +1405,7 @@ pub async fn export_organization(
     operation_id = "env_vars_list_server",
     tag = "env_vars",
     params(("id" = String, Path), ListQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = VariableListResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_server(
@@ -1367,7 +1413,7 @@ pub async fn list_server(
     state: State<AppState>,
     path: Path<String>,
     query: Query<ListQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<VariableListResponse>, ApiError> {
     list(Resource::Server, auth, state, path, query).await
 }
 
@@ -1379,7 +1425,7 @@ pub async fn list_server(
     tag = "env_vars",
     params(("id" = String, Path)),
     request_body = CreateVariableRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = WrittenVariableResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_server(
@@ -1387,7 +1433,7 @@ pub async fn create_server(
     state: State<AppState>,
     path: Path<String>,
     body: Json<CreateVariableRequest>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<WrittenVariableResponse>), ApiError> {
     create(Resource::Server, auth, state, path, body).await
 }
 
@@ -1399,7 +1445,7 @@ pub async fn create_server(
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path), ScopeQuery),
     request_body = UpdateVariableRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = WrittenVariableResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_server_variable(
@@ -1408,7 +1454,7 @@ pub async fn update_server_variable(
     path: Path<(String, String)>,
     query: Query<ScopeQuery>,
     body: Json<UpdateVariableRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<WrittenVariableResponse>, ApiError> {
     update(Resource::Server, auth, state, path, query, body).await
 }
 
@@ -1419,7 +1465,7 @@ pub async fn update_server_variable(
     operation_id = "env_vars_delete_server_variable",
     tag = "env_vars",
     params(("id" = String, Path), ("var_id" = String, Path), DeleteQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DeletedVariableResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_server_variable(
@@ -1427,7 +1473,7 @@ pub async fn delete_server_variable(
     state: State<AppState>,
     path: Path<(String, String)>,
     query: Query<DeleteQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DeletedVariableResponse>, ApiError> {
     delete(Resource::Server, auth, state, path, query).await
 }
 
@@ -1439,7 +1485,7 @@ pub async fn delete_server_variable(
     tag = "env_vars",
     params(("id" = String, Path)),
     request_body = BulkRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = BulkVariablesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn bulk_server(
@@ -1447,7 +1493,7 @@ pub async fn bulk_server(
     state: State<AppState>,
     path: Path<String>,
     body: Json<BulkRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BulkVariablesResponse>, ApiError> {
     bulk(Resource::Server, auth, state, path, body).await
 }
 
@@ -1458,8 +1504,8 @@ pub async fn bulk_server(
     operation_id = "env_vars_import_server",
     tag = "env_vars",
     params(("id" = String, Path)),
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = ImportRequest,
+    responses((status = OK, body = BulkVariablesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn import_server(
@@ -1467,7 +1513,7 @@ pub async fn import_server(
     state: State<AppState>,
     path: Path<String>,
     body: Json<ImportRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<BulkVariablesResponse>, ApiError> {
     import_env(Resource::Server, auth, state, path, body).await
 }
 
@@ -1478,7 +1524,7 @@ pub async fn import_server(
     operation_id = "env_vars_export_server",
     tag = "env_vars",
     params(("id" = String, Path), ListQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ExportVariablesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn export_server(
@@ -1486,6 +1532,6 @@ pub async fn export_server(
     state: State<AppState>,
     path: Path<String>,
     query: Query<ListQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ExportVariablesResponse>, ApiError> {
     export_env(Resource::Server, auth, state, path, query).await
 }

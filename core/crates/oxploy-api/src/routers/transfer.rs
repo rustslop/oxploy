@@ -116,7 +116,7 @@ const fn to_service_type(kind: TransferResourceKind) -> ServiceType {
 // ---------------------------------------------------------------------------
 
 /// Request body for per-resource `POST /{resource}/{id}/clone`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CloneResourceRequest {
     /// Display name for the cloned resource (defaults to `"{source} (copy)"`).
@@ -207,7 +207,7 @@ pub struct CloneResourceResponse {
 }
 
 /// API representation of a `resource_transfer` row.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TransferResponse {
     pub id: String,
     pub operation: String,
@@ -297,6 +297,7 @@ pub struct TransferLogsResponse {
     operation_id = "transfer_clone_application",
     tag = "transfer",
     params(("id" = String, Path)),
+    request_body = CloneResourceRequest,
     responses((status = OK, body = CloneResourceResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -323,6 +324,7 @@ pub async fn clone_application(
     operation_id = "transfer_clone_compose",
     tag = "transfer",
     params(("id" = String, Path)),
+    request_body = CloneResourceRequest,
     responses((status = OK, body = CloneResourceResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -349,6 +351,7 @@ pub async fn clone_compose(
     operation_id = "transfer_clone_postgres",
     tag = "transfer",
     params(("id" = String, Path)),
+    request_body = CloneResourceRequest,
     responses((status = OK, body = CloneResourceResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -375,6 +378,7 @@ pub async fn clone_postgres(
     operation_id = "transfer_clone_mysql",
     tag = "transfer",
     params(("id" = String, Path)),
+    request_body = CloneResourceRequest,
     responses((status = OK, body = CloneResourceResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -401,6 +405,7 @@ pub async fn clone_mysql(
     operation_id = "transfer_clone_mariadb",
     tag = "transfer",
     params(("id" = String, Path)),
+    request_body = CloneResourceRequest,
     responses((status = OK, body = CloneResourceResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -427,6 +432,7 @@ pub async fn clone_mariadb(
     operation_id = "transfer_clone_mongo",
     tag = "transfer",
     params(("id" = String, Path)),
+    request_body = CloneResourceRequest,
     responses((status = OK, body = CloneResourceResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -453,6 +459,7 @@ pub async fn clone_mongo(
     operation_id = "transfer_clone_redis",
     tag = "transfer",
     params(("id" = String, Path)),
+    request_body = CloneResourceRequest,
     responses((status = OK, body = CloneResourceResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -479,6 +486,7 @@ pub async fn clone_redis(
     operation_id = "transfer_clone_libsql",
     tag = "transfer",
     params(("id" = String, Path)),
+    request_body = CloneResourceRequest,
     responses((status = OK, body = CloneResourceResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -507,6 +515,7 @@ pub async fn clone_libsql(
     operation_id = "transfer_clone_engine_database",
     tag = "transfer",
     params(("id" = String, Path)),
+    request_body = CloneResourceRequest,
     responses((status = OK, body = CloneResourceResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -529,7 +538,7 @@ pub async fn clone_engine_database<S: TransferableStore>(
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn move_engine_database_server<S: TransferableStore>(
@@ -586,7 +595,7 @@ pub async fn clone_resource(
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn move_application_server(
@@ -606,7 +615,7 @@ pub async fn move_application_server(
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn move_compose_server(
@@ -626,7 +635,7 @@ pub async fn move_compose_server(
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn move_postgres_server(
@@ -646,7 +655,7 @@ pub async fn move_postgres_server(
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn move_mysql_server(
@@ -666,7 +675,7 @@ pub async fn move_mysql_server(
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn move_mariadb_server(
@@ -686,7 +695,7 @@ pub async fn move_mariadb_server(
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn move_mongo_server(
@@ -706,7 +715,7 @@ pub async fn move_mongo_server(
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn move_redis_server(
@@ -726,7 +735,7 @@ pub async fn move_redis_server(
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveServerRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn move_libsql_server(
@@ -745,7 +754,7 @@ pub async fn move_libsql_server(
     operation_id = "transfer_move_resource",
     tag = "transfer",
     request_body = GenericMoveRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn move_resource(
@@ -780,7 +789,7 @@ pub async fn move_resource(
     operation_id = "transfer_list_transfers",
     tag = "transfer",
     params(ListTransfersQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = PaginatedResponse<TransferResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_transfers(
@@ -836,7 +845,7 @@ pub async fn list_transfers(
     operation_id = "transfer_get_transfer",
     tag = "transfer",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_transfer(
@@ -893,7 +902,7 @@ pub async fn read_transfer_logs(
     operation_id = "transfer_resume_transfer",
     tag = "transfer",
     params(("id" = String, Path)),
-    responses((status = ACCEPTED, body = Object)),
+    responses((status = ACCEPTED, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn resume_transfer(
@@ -963,7 +972,7 @@ pub async fn resume_transfer(
     operation_id = "transfer_cancel_transfer",
     tag = "transfer",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn cancel_transfer(
@@ -1425,7 +1434,7 @@ async fn named_volumes(
     tag = "transfer",
     params(("id" = String, Path)),
     request_body = MoveStatelessRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TransferResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn move_compose_stateless(

@@ -24,6 +24,7 @@ use oxploy_domain::env::{
     EnvFormatError, EnvTextVar, format_env_text, parse_env_text, parse_stored_env,
 };
 use sea_orm::{ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QueryOrder, Set};
+use utoipa::ToSchema;
 
 /// `resource_type` of an application.
 pub const APPLICATION: &str = "application";
@@ -451,7 +452,7 @@ impl SharedScope {
 }
 
 /// An application that takes a variable of a shared scope.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ToSchema)]
 pub struct AffectedApplication {
     /// The application.
     pub application_id: String,

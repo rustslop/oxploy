@@ -115,8 +115,21 @@ pub struct UnbanIpRequest {
     pub ip: String,
 }
 
+/// Schema mirror of `PermitRootLogin` (`oxploy-infra`).
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "kebab-case")]
+#[schema(as = PermitRootLogin)]
+pub enum PermitRootLoginSchema {
+    /// With a password or a key.
+    Yes,
+    /// With a key only.
+    ProhibitPassword,
+    /// Never.
+    No,
+}
+
 /// Request body for changing the settings of `sshd`.
-#[derive(Debug, Deserialize, garde::Validate)]
+#[derive(Debug, Deserialize, garde::Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateSshSettingsRequest {
     /// Whether a password may log in.
@@ -124,6 +137,7 @@ pub struct UpdateSshSettingsRequest {
     pub password_authentication: bool,
     /// Whether `root` may log in: `yes`, `prohibit-password` or `no`.
     #[garde(skip)]
+    #[schema(value_type = PermitRootLoginSchema)]
     pub permit_root_login: PermitRootLogin,
     /// How many attempts to log in one connection allows.
     #[garde(range(min = 1, max = 10))]
@@ -174,15 +188,31 @@ fn done() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "ok": true }))
 }
 
+/// What a request that put a job on the queue answers.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct ServerJobResponse {
+    /// The id of the job on the queue.
+    pub job_id: String,
+    /// The status of the job.
+    pub status: String,
+    /// The server the job runs on; `None` for the local host.
+    pub server_id: Option<String>,
+}
+
+/// The log of a job of a server and its status.
+#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+pub struct JobLogResponse {
+    /// What the job has written to its log.
+    pub logs: String,
+    /// The status of the job.
+    pub status: String,
+}
+
 /// The answer of a request that put a job on the queue.
-fn accepted(job_id: String, server_id: Option<String>) -> (StatusCode, Json<serde_json::Value>) {
+fn accepted(job_id: String, server_id: Option<String>) -> (StatusCode, Json<ServerJobResponse>) {
     (
         StatusCode::ACCEPTED,
-        Json(serde_json::json!({
-            "job_id": job_id,
-            "status": "queued",
-            "server_id": server_id,
-        })),
+        Json(ServerJobResponse { job_id, status: "queued".to_owned(), server_id }),
     )
 }
 
@@ -196,7 +226,7 @@ fn accepted(job_id: String, server_id: Option<String>) -> (StatusCode, Json<serd
     operation_id = "server_security_fail2ban_status",
     tag = "server_security",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = tools::Fail2banStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn fail2ban_status(
@@ -347,7 +377,7 @@ pub async fn unban_ip(
     operation_id = "server_security_exposed_ports",
     tag = "server_security",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = tools::ExposedPorts)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn exposed_ports(
@@ -371,7 +401,7 @@ pub async fn exposed_ports(
     operation_id = "server_security_ssh_security",
     tag = "server_security",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = tools::SshSecurity)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn ssh_security(
@@ -397,7 +427,7 @@ pub async fn ssh_security(
     operation_id = "server_security_update_ssh_settings",
     tag = "server_security",
     params(("id" = String, Path)),
-    request_body = Object,
+    request_body = UpdateSshSettingsRequest,
     responses((status = OK, body = Object)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -464,7 +494,7 @@ pub async fn remove_authorized_key(
     operation_id = "server_security_pending_updates",
     tag = "server_security",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = patching::PendingUpdates)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn pending_updates(
@@ -502,7 +532,7 @@ pub async fn pending_updates(
     tag = "server_security",
     params(("id" = String, Path)),
     request_body = UpdatePackageRequest,
-    responses((status = OK, body = Object)),
+    responses((status = ACCEPTED, body = ServerJobResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_package(
@@ -510,7 +540,7 @@ pub async fn update_package(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdatePackageRequest>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<ServerJobResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
     let package = body.package.trim();
     if !is_package_name(package) {
@@ -540,14 +570,14 @@ pub async fn update_package(
     operation_id = "server_security_update_all_packages",
     tag = "server_security",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = ACCEPTED, body = ServerJobResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_all_packages(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<ServerJobResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
     let server_id = server_ref(&state, &id).await?;
     if job_in_flight(&state.db, server_id.as_deref()).await? {
@@ -578,7 +608,7 @@ pub async fn update_all_packages(
     tag = "server_security",
     params(("id" = String, Path)),
     request_body = RebootServerRequest,
-    responses((status = OK, body = Object)),
+    responses((status = ACCEPTED, body = ServerJobResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn reboot_server(
@@ -586,7 +616,7 @@ pub async fn reboot_server(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<RebootServerRequest>,
-) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(StatusCode, Json<ServerJobResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
     if !body.confirm {
         return Err(refused(
@@ -625,14 +655,14 @@ pub async fn reboot_server(
     operation_id = "server_security_read_job_logs",
     tag = "server_security",
     params(("id" = String, Path), ("job_id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = JobLogResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn read_job_logs(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, job_id)): Path<(String, String)>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<JobLogResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
     let server_id = server_ref(&state, &id).await?;
     let job = oxploy_jobs::queue::find_job(&state.db, &job_id)
@@ -647,7 +677,7 @@ pub async fn read_job_logs(
     let log = JobLog::new(&state.config.data_dir, server_id.as_deref(), &job.id)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let logs = tokio::fs::read_to_string(log.path()).await.unwrap_or_default();
-    Ok(Json(serde_json::json!({ "logs": logs, "status": job.status.to_string() })))
+    Ok(Json(JobLogResponse { logs, status: job.status.to_string() }))
 }
 
 /// Read what a server does about security updates on its own.
@@ -658,7 +688,7 @@ pub async fn read_job_logs(
     operation_id = "server_security_automatic_security_updates",
     tag = "server_security",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = patching::AutomaticSecurityUpdates)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn automatic_security_updates(
@@ -767,7 +797,7 @@ pub async fn disconnect_session(
     operation_id = "server_security_server_activity",
     tag = "server_security",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = tools::ServerActivity)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn server_activity(

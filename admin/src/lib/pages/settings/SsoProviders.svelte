@@ -239,11 +239,23 @@
 		};
 	}
 
+	function createBodyOf(typed: ProviderValues): Parameters<typeof ssoApi.createProvider>[0] {
+		const body = bodyOf(typed);
+		return {
+			provider_id: typed.provider_id.trim(),
+			issuer: body.issuer ?? typed.issuer.trim(),
+			domain: body.domain ?? typed.domain.trim(),
+			...(body.organization_id != null ? { organization_id: body.organization_id } : {}),
+			...(body.oidc ? { oidc: body.oidc } : {}),
+			...(body.saml ? { saml: body.saml } : {}),
+		};
+	}
+
 	const saveMut = useMutation(
 		(typed: ProviderValues) =>
 			editing
 				? ssoApi.updateProvider(editing.provider_id, bodyOf(typed))
-				: ssoApi.createProvider({ provider_id: typed.provider_id.trim(), ...bodyOf(typed) }),
+				: ssoApi.createProvider(createBodyOf(typed)),
 		{
 			onSuccess: () => {
 				values = { ...empty };

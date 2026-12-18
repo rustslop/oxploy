@@ -207,7 +207,7 @@ async fn write_backup_log_line(log_path: &str, line: &str) {
 }
 
 /// Request body for creating a backup.
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateBackupRequest {
     #[garde(length(min = 1, max = 255))]
@@ -267,7 +267,7 @@ pub struct CreateBackupRequest {
     path = "/backups",
     operation_id = "backup_create_backup",
     tag = "backup",
-    request_body = Object,
+    request_body = CreateBackupRequest,
     responses((status = OK, body = BackupResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -608,7 +608,7 @@ pub async fn create_backup(
 
 /// Request body for updating a backup configuration
 /// (databases-backups task 4).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateBackupRequest {
     pub schedule: Option<String>,
@@ -639,7 +639,7 @@ pub struct UpdateBackupRequest {
     operation_id = "backup_update_backup",
     tag = "backup",
     params(("id" = String, Path)),
-    request_body = Object,
+    request_body = UpdateBackupRequest,
     responses((status = OK, body = BackupResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]

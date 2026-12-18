@@ -67,6 +67,73 @@ impl From<entity::Model> for DnsProviderResponse {
     }
 }
 
+/// One Cloudflare zone as `GET /dns-providers/{id}/zones` lists it.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct DnsZone {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+}
+
+impl DnsZone {
+    fn from_cloudflare(value: &serde_json::Value) -> Option<Self> {
+        Some(Self {
+            id: value.get("id")?.as_str()?.to_owned(),
+            name: value.get("name")?.as_str()?.to_owned(),
+            status: value
+                .get("status")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        })
+    }
+}
+
+/// The zones a provider lists.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DnsZonesResponse {
+    pub zones: Vec<DnsZone>,
+}
+
+/// One DNS record as Cloudflare answers it.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct DnsRecord {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub record_type: String,
+    pub name: String,
+    pub content: String,
+    pub ttl: Option<i64>,
+    pub proxied: Option<bool>,
+    pub comment: Option<String>,
+}
+
+impl DnsRecord {
+    pub(crate) fn from_cloudflare(value: &serde_json::Value) -> Option<Self> {
+        Some(Self {
+            id: value.get("id")?.as_str()?.to_owned(),
+            record_type: value.get("type")?.as_str()?.to_owned(),
+            name: value.get("name")?.as_str()?.to_owned(),
+            content: value.get("content")?.as_str()?.to_owned(),
+            ttl: value.get("ttl").and_then(serde_json::Value::as_i64),
+            proxied: value.get("proxied").and_then(serde_json::Value::as_bool),
+            comment: value.get("comment").and_then(serde_json::Value::as_str).map(str::to_owned),
+        })
+    }
+}
+
+/// The records of a zone.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DnsRecordsResponse {
+    pub records: Vec<DnsRecord>,
+}
+
+/// One DNS record as the create and update routes answer it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DnsRecordResponse {
+    pub record: DnsRecord,
+}
+
 /// The wire name of a provider type.
 pub(crate) fn provider_type_name(provider_type: DnsProviderType) -> String {
     format!("{provider_type:?}").to_lowercase()
@@ -452,14 +519,14 @@ pub async fn test_dns_provider_connection(
     operation_id = "dns_provider_list_dns_zones",
     tag = "dns_provider",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DnsZonesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_dns_zones(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DnsZonesResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     let provider = entity::Entity::find_by_id(&id)
         .one(&state.db)
@@ -467,13 +534,12 @@ pub async fn list_dns_zones(
         .ok_or_else(|| ApiError::NotFound(format!("dns provider {id} not found")))?;
     let token = require_cloudflare(&provider, state.encryption_key.as_deref())?;
     let body = cloudflare_get(&state.dns_api_base(), "/zones?per_page=50", &token).await?;
-    let zones: Vec<serde_json::Value> =
-        body.pointer("/result").and_then(|r| r.as_array()).cloned().unwrap_or_default();
-    let trimmed: Vec<serde_json::Value> = zones
-        .into_iter()
-        .map(|z| serde_json::json!({ "id": z["id"], "name": z["name"], "status": z["status"] }))
-        .collect();
-    Ok(Json(serde_json::json!({ "zones": trimmed })))
+    let zones = body
+        .pointer("/result")
+        .and_then(|r| r.as_array())
+        .map(|zones| zones.iter().filter_map(DnsZone::from_cloudflare).collect())
+        .unwrap_or_default();
+    Ok(Json(DnsZonesResponse { zones }))
 }
 
 /// Query for DNS record listing.
@@ -490,7 +556,7 @@ pub struct ListRecordsQuery {
     operation_id = "dns_provider_list_dns_records",
     tag = "dns_provider",
     params(("id" = String, Path), ListRecordsQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DnsRecordsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_dns_records(
@@ -498,7 +564,7 @@ pub async fn list_dns_records(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<ListRecordsQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DnsRecordsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
     let provider = entity::Entity::find_by_id(&id)
         .one(&state.db)
@@ -511,9 +577,12 @@ pub async fn list_dns_records(
         &token,
     )
     .await?;
-    Ok(Json(
-        serde_json::json!({ "records": body.pointer("/result").cloned().unwrap_or(serde_json::Value::Null) }),
-    ))
+    let records = body
+        .pointer("/result")
+        .and_then(|r| r.as_array())
+        .map(|records| records.iter().filter_map(DnsRecord::from_cloudflare).collect())
+        .unwrap_or_default();
+    Ok(Json(DnsRecordsResponse { records }))
 }
 
 /// Request body for creating a DNS record.
@@ -538,7 +607,7 @@ pub struct CreateRecordRequest {
     tag = "dns_provider",
     params(("id" = String, Path)),
     request_body = CreateRecordRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DnsRecordResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_dns_record(
@@ -546,7 +615,7 @@ pub async fn create_dns_record(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<CreateRecordRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DnsRecordResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Settings)?;
     let provider = entity::Entity::find_by_id(&id)
         .one(&state.db)
@@ -584,9 +653,10 @@ pub async fn create_dns_record(
             .unwrap_or("cloudflare record create failed");
         return Err(ApiError::Upstream(msg.to_owned()));
     }
-    Ok(Json(
-        serde_json::json!({ "record": result.pointer("/result").cloned().unwrap_or(serde_json::Value::Null) }),
-    ))
+    let created = result.pointer("/result").cloned().unwrap_or(serde_json::Value::Null);
+    let record = DnsRecord::from_cloudflare(&created)
+        .ok_or_else(|| ApiError::Upstream("cloudflare record create returned no record".into()))?;
+    Ok(Json(DnsRecordResponse { record }))
 }
 
 /// Query for DNS record deletion.

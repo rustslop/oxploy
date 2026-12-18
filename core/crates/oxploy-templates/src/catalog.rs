@@ -23,6 +23,7 @@ use std::sync::OnceLock;
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::registry::TemplateMetadata;
 
@@ -30,7 +31,7 @@ use crate::registry::TemplateMetadata;
 pub const BUNDLED_TEMPLATES_JSON: &str = include_str!("../catalog/coolify-service-templates.json");
 
 /// Which of the two template formats an entry is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum TemplateFormat {
     /// A `template.toml` and a `docker-compose.yml` served by the remote registry.
@@ -51,7 +52,7 @@ impl TemplateFormat {
 }
 
 /// Outbound links of a catalog entry.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CatalogLinks {
     /// Source repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -65,7 +66,7 @@ pub struct CatalogLinks {
 }
 
 /// One template as the listing shows it, whatever format it is.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CatalogEntry {
     /// Which of the two template formats this entry is.
     pub format: TemplateFormat,

@@ -497,6 +497,147 @@ fn attach_servers(
     }
 }
 
+/// One sample of an application's monitoring history.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct MonitoringSample {
+    /// When the sample was collected.
+    #[schema(value_type = String)]
+    pub timestamp: chrono::DateTime<chrono::Utc>,
+    /// CPU usage percentage.
+    pub cpu_percent: f64,
+    /// Memory usage in bytes.
+    pub memory_bytes: u64,
+    /// Memory limit in bytes.
+    pub memory_limit_bytes: u64,
+    /// Network bytes received since container start.
+    pub network_rx_bytes: u64,
+    /// Network bytes sent since container start.
+    pub network_tx_bytes: u64,
+}
+
+/// What cleaning the deployments still queued of an application answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CleanQueuesResponse {
+    pub ok: bool,
+    pub cleaned: usize,
+}
+
+/// What clearing old deployments of an application answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ClearDeploymentsResponse {
+    pub ok: bool,
+    pub cancelled: usize,
+    pub deleted: u64,
+}
+
+/// What a simple successful write answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct OperationOkResponse {
+    pub ok: bool,
+}
+
+/// What deleting an application answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ApplicationDeleteResponse {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed_server_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub servers: Option<Vec<ServerOutcome>>,
+}
+
+/// What deploying an application answers: the queued jobs and deployment.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ApplicationDeployResponse {
+    pub job_id: String,
+    pub job_ids: Vec<String>,
+    #[serde(rename = "deploymentId")]
+    pub deployment_id: String,
+    pub status: String,
+}
+
+/// What a public deploy-by-token route answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployByTokenResponse {
+    pub deployed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deployment_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+/// What a lifecycle request on every server an application deploys to
+/// answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ApplicationServersResponse {
+    pub ok: bool,
+    pub servers: Vec<ServerOutcome>,
+}
+
+/// The environment of an application or compose as `KEY=VALUE` lines.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct EnvTextResponse {
+    pub env: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub masked: Option<bool>,
+}
+
+/// What cancelling queued deployments answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CancelDeploymentResponse {
+    pub ok: bool,
+    pub cancelled: usize,
+    pub stopping: usize,
+}
+
+/// What asking a running build to stop answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct KillBuildResponse {
+    pub ok: bool,
+    pub stopping: usize,
+}
+
+/// What rotating a webhook deploy token answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshTokenResponse {
+    pub id: String,
+    pub refresh_token: String,
+}
+
+/// What uploading an archive to deploy answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct UploadResponse {
+    pub job_id: String,
+    pub job_ids: Vec<String>,
+    #[serde(rename = "deploymentId")]
+    pub deployment_id: String,
+    pub status: String,
+    pub size_bytes: u64,
+    pub files: u64,
+    pub directories: u64,
+}
+
+/// What the onboarding nginx quickstart answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NginxQuickstartResponse {
+    pub application_id: String,
+    pub deployment_id: String,
+    pub domain_url: String,
+}
+
+/// The logs of an application's container and its id.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationLogsResponse {
+    pub logs: String,
+    pub container_id: Option<String>,
+}
+
 /// Scoping query for the applications list (J-17, run 6).
 ///
 /// The handler previously read only `{page, per_page}` and always returned
@@ -590,7 +731,7 @@ pub async fn list_applications(
 }
 
 /// Request body for creating an application.
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateApplicationRequest {
     #[garde(length(min = 1, max = 100))]
@@ -1906,7 +2047,7 @@ fn sealed_build_secrets(state: &AppState, value: String) -> Result<String, ApiEr
     path = "/applications",
     operation_id = "application_create_application",
     tag = "application",
-    request_body = Object,
+    request_body = CreateApplicationRequest,
     responses((status = OK, body = ApplicationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -2249,7 +2390,7 @@ pub async fn get_application(
 }
 
 /// Request body for updating an application.
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateApplicationRequest {
     #[garde(length(min = 1, max = 100))]
@@ -2796,7 +2937,7 @@ impl SourceColumns {
     operation_id = "application_update_application",
     tag = "application",
     params(("id" = String, Path)),
-    request_body = Object,
+    request_body = UpdateApplicationRequest,
     responses((status = OK, body = ApplicationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -3321,7 +3462,7 @@ async fn scoped_targets(
 }
 
 /// What a request did on one server of an application (RUN-025).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ServerOutcome {
     /// The server, or `None` for the one Oxploy itself runs on.
     pub server_id: Option<String>,
@@ -3329,6 +3470,7 @@ pub struct ServerOutcome {
     /// server`.
     pub server_name: String,
     /// `done` or `error`.
+    #[schema(value_type = String)]
     pub status: &'static str,
     /// Why it failed, when it did.
     pub error: Option<String>,
@@ -3828,7 +3970,7 @@ async fn remove_proxy_configs(state: &AppState, app_name: &str, targets: &[Deplo
     operation_id = "application_delete_application",
     tag = "application",
     params(("id" = String, Path), ServerScope),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ApplicationDeleteResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_application(
@@ -3836,7 +3978,7 @@ pub async fn delete_application(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(scope): Query<ServerScope>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ApplicationDeleteResponse>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -3869,10 +4011,11 @@ pub async fn delete_application(
         };
         oxploy_infra::db::services::core::remove_application_server(&state.db, &id, &server_id)
             .await?;
-        return Ok(Json(serde_json::json!({
-            "ok": true,
-            "removed_server_id": server_id,
-        })));
+        return Ok(Json(ApplicationDeleteResponse {
+            ok: true,
+            removed_server_id: Some(server_id),
+            servers: None,
+        }));
     }
 
     // Tear down the workload on every server (best-effort: 404/503 mean there
@@ -3900,10 +4043,11 @@ pub async fn delete_application(
             "failed to remove the uploaded archive of a deleted application"
         );
     }
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "servers": outcomes
-    })))
+    Ok(Json(ApplicationDeleteResponse {
+        ok: true,
+        removed_server_id: None,
+        servers: Some(outcomes),
+    }))
 }
 
 /// Deploy an application (spawn a background deploy job per server).
@@ -3917,14 +4061,14 @@ pub async fn delete_application(
     operation_id = "application_deploy",
     tag = "application",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ApplicationDeployResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn deploy(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(axum::http::StatusCode, Json<ApplicationDeployResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -3943,12 +4087,12 @@ pub async fn deploy(
 
     Ok((
         axum::http::StatusCode::ACCEPTED,
-        Json(serde_json::json!({
-            "job_id": enqueued.first_job_id(),
-            "job_ids": enqueued.job_ids,
-            "deploymentId": enqueued.deployment_id,
-            "status": "queued"
-        })),
+        Json(ApplicationDeployResponse {
+            job_id: enqueued.first_job_id(),
+            job_ids: enqueued.job_ids,
+            deployment_id: enqueued.deployment_id,
+            status: "queued".to_owned(),
+        }),
     ))
 }
 
@@ -4348,13 +4492,13 @@ fn registry_push_refusal(
     operation_id = "application_deploy_by_token",
     tag = "application",
     params(("refresh_token" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DeployByTokenResponse)),
 )]
 pub async fn deploy_by_token(
     State(state): State<AppState>,
     Path(refresh_token): Path<String>,
     body: Option<Json<serde_json::Value>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DeployByTokenResponse>, ApiError> {
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
     if refresh_token.is_empty() {
@@ -4389,10 +4533,12 @@ pub async fn deploy_by_token(
             %reason,
             "deploy-by-token skipped: the registry push is not for this application"
         );
-        return Ok(Json(serde_json::json!({
-            "deployed": false,
-            "reason": reason
-        })));
+        return Ok(Json(DeployByTokenResponse {
+            deployed: false,
+            reason: Some(reason),
+            deployment_id: None,
+            status: None,
+        }));
     }
 
     // Watch-path filtering (apps-builds task 3): a push that touches no
@@ -4407,10 +4553,12 @@ pub async fn deploy_by_token(
                 application_id = %app.application_id,
                 "deploy-by-token skipped: no changed file matches watch paths"
             );
-            return Ok(Json(serde_json::json!({
-                "deployed": false,
-                "reason": "no changed file matches the configured watch paths"
-            })));
+            return Ok(Json(DeployByTokenResponse {
+                deployed: false,
+                reason: Some("no changed file matches the configured watch paths".to_owned()),
+                deployment_id: None,
+                status: None,
+            }));
         }
     }
 
@@ -4421,11 +4569,12 @@ pub async fn deploy_by_token(
     )
     .await?;
 
-    Ok(Json(serde_json::json!({
-        "deployed": true,
-        "deploymentId": deployment_id,
-        "status": "running"
-    })))
+    Ok(Json(DeployByTokenResponse {
+        deployed: true,
+        reason: None,
+        deployment_id: Some(deployment_id),
+        status: Some("running".to_owned()),
+    }))
 }
 
 /// How many times stop and start each try to scale a service.
@@ -4589,7 +4738,7 @@ pub(crate) async fn list_standalone_app_containers(
     operation_id = "application_stop",
     tag = "application",
     params(("id" = String, Path), ServerScope),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ApplicationServersResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn stop(
@@ -4597,7 +4746,7 @@ pub async fn stop(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(scope): Query<ServerScope>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ApplicationServersResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -4622,7 +4771,7 @@ pub async fn stop(
         oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     }
 
-    Ok(Json(serde_json::json!({"ok": true, "servers": outcomes})))
+    Ok(Json(ApplicationServersResponse { ok: true, servers: outcomes }))
 }
 
 /// Start an application: scale its Swarm service back to its replicas, or
@@ -4638,7 +4787,7 @@ pub async fn stop(
     operation_id = "application_start",
     tag = "application",
     params(("id" = String, Path), ServerScope),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ApplicationServersResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn start(
@@ -4646,7 +4795,7 @@ pub async fn start(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(scope): Query<ServerScope>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ApplicationServersResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -4671,7 +4820,7 @@ pub async fn start(
         oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     }
 
-    Ok(Json(serde_json::json!({"ok": true, "servers": outcomes})))
+    Ok(Json(ApplicationServersResponse { ok: true, servers: outcomes }))
 }
 
 /// Pause an application: freeze its standalone containers where they are, on
@@ -4688,7 +4837,7 @@ pub async fn start(
     operation_id = "application_pause",
     tag = "application",
     params(("id" = String, Path), ServerScope),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ApplicationServersResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn pause(
@@ -4696,7 +4845,7 @@ pub async fn pause(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(scope): Query<ServerScope>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ApplicationServersResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -4721,7 +4870,7 @@ pub async fn pause(
         oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     }
 
-    Ok(Json(serde_json::json!({"ok": true, "servers": outcomes})))
+    Ok(Json(ApplicationServersResponse { ok: true, servers: outcomes }))
 }
 
 /// Unpause an application: let its paused standalone containers go on, on
@@ -4736,7 +4885,7 @@ pub async fn pause(
     operation_id = "application_unpause",
     tag = "application",
     params(("id" = String, Path), ServerScope),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ApplicationServersResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn unpause(
@@ -4744,7 +4893,7 @@ pub async fn unpause(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(scope): Query<ServerScope>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ApplicationServersResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -4770,7 +4919,7 @@ pub async fn unpause(
         oxploy_infra::db::services::core::update_application(&state.db, active).await?;
     }
 
-    Ok(Json(serde_json::json!({"ok": true, "servers": outcomes})))
+    Ok(Json(ApplicationServersResponse { ok: true, servers: outcomes }))
 }
 
 /// Redeploy an application (trigger a new deploy).
@@ -4781,14 +4930,14 @@ pub async fn unpause(
     operation_id = "application_redeploy",
     tag = "application",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ApplicationDeployResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn redeploy(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(axum::http::StatusCode, Json<ApplicationDeployResponse>), ApiError> {
     // Redeploy is the same as deploy — creates a new deployment and runs the pipeline.
     deploy(auth, State(state), Path(id)).await
 }
@@ -4806,7 +4955,7 @@ pub async fn redeploy(
     operation_id = "application_reload",
     tag = "application",
     params(("id" = String, Path), ServerScope),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ApplicationServersResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn reload(
@@ -4814,7 +4963,7 @@ pub async fn reload(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(scope): Query<ServerScope>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ApplicationServersResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -4832,7 +4981,7 @@ pub async fn reload(
     let results = lifecycle_on_targets(&state, &app, &scoped.targets, Lifecycle::Reload).await;
     let outcomes = outcomes_or_failure(&state.db, Lifecycle::Reload, results).await?;
 
-    Ok(Json(serde_json::json!({"ok": true, "servers": outcomes})))
+    Ok(Json(ApplicationServersResponse { ok: true, servers: outcomes }))
 }
 
 /// Request body for saving environment variables and builder inputs.
@@ -4841,7 +4990,7 @@ pub async fn reload(
 /// (apps-builds task 4, upstream routers/application.ts:490
 /// `saveEnvironment`): buildArgs, buildSecrets, createEnvFile, and the
 /// Dockerfile/stage/publish-directory options.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct SaveEnvironmentRequest {
     pub env_vars: serde_json::Value,
     pub build_args: Option<String>,
@@ -4868,14 +5017,14 @@ pub struct SaveEnvironmentRequest {
     operation_id = "application_get_environment",
     tag = "application",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = EnvTextResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_environment(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<EnvTextResponse>, ApiError> {
     let unmasked = auth.require_env_read_access(ResourceType::Application)?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -4893,7 +5042,7 @@ pub async fn get_environment(
         // The stored blob holds every value sealed (P15.S03); a caller who
         // may read sensitive values receives them in the clear.
         let env = super::compose::reveal_env(&state, existing.env.as_deref())?;
-        Ok(Json(serde_json::json!({"env": env.unwrap_or_default()})))
+        Ok(Json(EnvTextResponse { env: env.unwrap_or_default(), masked: None }))
     } else {
         // Masked variable by variable (P15.S02): a value with line breaks is
         // one variable, where masking the text line by line would show every
@@ -4905,7 +5054,7 @@ pub async fn get_environment(
             existing.env.as_deref(),
         )
         .await?;
-        Ok(Json(serde_json::json!({ "env": masked, "masked": true })))
+        Ok(Json(EnvTextResponse { env: masked, masked: Some(true) }))
     }
 }
 
@@ -4916,8 +5065,8 @@ pub async fn get_environment(
     operation_id = "application_save_environment",
     tag = "application",
     params(("id" = String, Path)),
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = SaveEnvironmentRequest,
+    responses((status = OK, body = OperationOkResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn save_environment(
@@ -4925,7 +5074,7 @@ pub async fn save_environment(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveEnvironmentRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OperationOkResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -4967,7 +5116,7 @@ pub async fn save_environment(
     }
     oxploy_infra::db::services::core::update_application(&state.db, active).await?;
 
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(OperationOkResponse { ok: true }))
 }
 
 // ---------------------------------------------------------------------------
@@ -4975,7 +5124,7 @@ pub async fn save_environment(
 // ---------------------------------------------------------------------------
 
 /// Request body for saving build type configuration.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveBuildTypeRequest {
     pub build_type: String,
@@ -5011,7 +5160,7 @@ pub struct SaveBuildTypeRequest {
     operation_id = "application_save_build_type",
     tag = "application",
     params(("id" = String, Path)),
-    request_body = Object,
+    request_body = SaveBuildTypeRequest,
     responses((status = OK, body = ApplicationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -5601,14 +5750,14 @@ pub async fn disconnect_git_provider(
     operation_id = "application_mark_running",
     tag = "application",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = OperationOkResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn mark_running(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OperationOkResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     oxploy_infra::db::services::core::update_application_status(
         &state.db,
@@ -5616,7 +5765,7 @@ pub async fn mark_running(
         ApplicationStatus::Running,
     )
     .await?;
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(OperationOkResponse { ok: true }))
 }
 
 /// Cancel the deployments of an application that are still in the queue
@@ -5633,14 +5782,14 @@ pub async fn mark_running(
     operation_id = "application_cancel_deployment",
     tag = "application",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CancelDeploymentResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn cancel_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CancelDeploymentResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -5651,11 +5800,11 @@ pub async fn cancel_deployment(
         ..Default::default()
     });
     let outcome = oxploy_jobs::queue::request_cancel(&state.db, scope).await?;
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "cancelled": outcome.cancelled.len(),
-        "stopping": outcome.stopping.len()
-    })))
+    Ok(Json(CancelDeploymentResponse {
+        ok: true,
+        cancelled: outcome.cancelled.len(),
+        stopping: outcome.stopping.len(),
+    }))
 }
 
 /// Cancel every deployment of an application that is still queued. One a
@@ -5667,21 +5816,21 @@ pub async fn cancel_deployment(
     operation_id = "application_clean_queues",
     tag = "application",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CleanQueuesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn clean_queues(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CleanQueuesResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     let queue = super::deployment::deployment_queue(oxploy_jobs::queue::JobFilter {
         application_id: Some(&id),
         ..Default::default()
     });
     let cleaned = oxploy_jobs::queue::cancel_queued(&state.db, queue).await?.len();
-    Ok(Json(serde_json::json!({"ok": true, "cleaned": cleaned})))
+    Ok(Json(CleanQueuesResponse { ok: true, cleaned }))
 }
 
 /// Clear old deployments for an application, keeping only the most recent.
@@ -5694,23 +5843,23 @@ pub async fn clean_queues(
     operation_id = "application_clear_deployments",
     tag = "application",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ClearDeploymentsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn clear_deployments(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ClearDeploymentsResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     let deployments =
         oxploy_infra::db::services::core::find_deployments_by_application(&state.db, &id).await?;
     let cleared = super::deployment::clear_all_but_latest(&state.db, deployments).await?;
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "cancelled": cleared.cancelled,
-        "deleted": cleared.deleted
-    })))
+    Ok(Json(ClearDeploymentsResponse {
+        ok: true,
+        cancelled: cleared.cancelled,
+        deleted: cleared.deleted,
+    }))
 }
 
 /// Kill the build of an application's running deployment (JOB-007).
@@ -5726,14 +5875,14 @@ pub async fn clear_deployments(
     operation_id = "application_kill_build",
     tag = "application",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = KillBuildResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn kill_build(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<KillBuildResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
     oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -5745,10 +5894,7 @@ pub async fn kill_build(
         ..Default::default()
     });
     let outcome = oxploy_jobs::queue::request_cancel(&state.db, scope).await?;
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "stopping": outcome.stopping.len()
-    })))
+    Ok(Json(KillBuildResponse { ok: true, stopping: outcome.stopping.len() }))
 }
 
 /// The states of a job a worker holds.
@@ -5802,14 +5948,14 @@ async fn legacy_token_match(
     operation_id = "application_refresh_token",
     tag = "application",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = RefreshTokenResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<RefreshTokenResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -5820,10 +5966,7 @@ pub async fn refresh_token(
     active.refresh_token = Set(Some(oxploy_auth::hash_session_token(&raw_token)));
 
     let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
-    Ok(Json(serde_json::json!({
-        "id": updated.application_id,
-        "refreshToken": raw_token,
-    })))
+    Ok(Json(RefreshTokenResponse { id: updated.application_id, refresh_token: raw_token }))
 }
 
 /// Read the Traefik dynamic config for an application.
@@ -5834,7 +5977,7 @@ pub async fn refresh_token(
     operation_id = "application_read_traefik_config",
     tag = "application",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = serde_json::Value)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn read_traefik_config(
@@ -5862,7 +6005,7 @@ pub async fn read_traefik_config(
 }
 
 /// Request body for updating Traefik config.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UpdateTraefikConfigRequest {
     pub traefik_config: String,
 }
@@ -5875,8 +6018,8 @@ pub struct UpdateTraefikConfigRequest {
     operation_id = "application_update_traefik_config",
     tag = "application",
     params(("id" = String, Path)),
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = UpdateTraefikConfigRequest,
+    responses((status = OK, body = OperationOkResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_traefik_config(
@@ -5884,7 +6027,7 @@ pub async fn update_traefik_config(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<UpdateTraefikConfigRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OperationOkResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -5900,7 +6043,7 @@ pub async fn update_traefik_config(
         .write_app_config_raw(&app.app_name, &body.traefik_config)
         .map_err(|e| ApiError::Internal(format!("failed to write traefik config: {e}")))?;
 
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(OperationOkResponse { ok: true }))
 }
 
 /// Read monitoring stats for an application.
@@ -5911,14 +6054,14 @@ pub async fn update_traefik_config(
     operation_id = "application_read_app_monitoring",
     tag = "application",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<MonitoringSample>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn read_app_monitoring(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<Vec<MonitoringSample>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -5927,9 +6070,20 @@ pub async fn read_app_monitoring(
     let store = oxploy_monitoring::storage::SampleStore::new(
         std::path::PathBuf::from(&state.config.data_dir).join("monitoring"),
     );
-    let samples = store.load(&app.app_name);
+    let samples = store
+        .load(&app.app_name)
+        .into_iter()
+        .map(|sample| MonitoringSample {
+            timestamp: sample.timestamp,
+            cpu_percent: sample.cpu_percent,
+            memory_bytes: sample.memory_bytes,
+            memory_limit_bytes: sample.memory_limit_bytes,
+            network_rx_bytes: sample.network_rx_bytes,
+            network_tx_bytes: sample.network_tx_bytes,
+        })
+        .collect();
 
-    Ok(Json(serde_json::to_value(&samples).unwrap_or(serde_json::json!([]))))
+    Ok(Json(samples))
 }
 
 /// `POST /applications/{id}/upload` — deploy an application from an uploaded
@@ -5949,7 +6103,7 @@ pub async fn read_app_monitoring(
     operation_id = "application_upload",
     tag = "application",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = UploadResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn upload(
@@ -5957,7 +6111,7 @@ pub async fn upload(
     State(state): State<AppState>,
     Path(id): Path<String>,
     multipart: Option<Multipart>,
-) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(axum::http::StatusCode, Json<UploadResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
 
     let Some(mut multipart) = multipart else {
@@ -6023,15 +6177,15 @@ pub async fn upload(
 
     Ok((
         axum::http::StatusCode::ACCEPTED,
-        Json(serde_json::json!({
-            "job_id": enqueued.first_job_id(),
-            "job_ids": enqueued.job_ids,
-            "deploymentId": enqueued.deployment_id,
-            "status": "queued",
-            "size_bytes": size_bytes,
-            "files": summary.files,
-            "directories": summary.directories,
-        })),
+        Json(UploadResponse {
+            job_id: enqueued.first_job_id(),
+            job_ids: enqueued.job_ids,
+            deployment_id: enqueued.deployment_id,
+            status: "queued".to_owned(),
+            size_bytes,
+            files: summary.files,
+            directories: summary.directories,
+        }),
     ))
 }
 
@@ -6163,14 +6317,14 @@ pub struct NginxQuickstartRequest {
     operation_id = "application_deploy_nginx_quickstart",
     tag = "application",
     request_body = NginxQuickstartRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NginxQuickstartResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn deploy_nginx_quickstart(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<NginxQuickstartRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<NginxQuickstartResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
 
@@ -6223,11 +6377,11 @@ pub async fn deploy_nginx_quickstart(
     let deployment_id =
         spawn_application_deploy(&state, &app, crate::routers::actor_of(&auth)).await?;
 
-    Ok(Json(serde_json::json!({
-        "applicationId": app.application_id,
-        "deploymentId": deployment_id,
-        "domainUrl": format!("http://{host}")
-    })))
+    Ok(Json(NginxQuickstartResponse {
+        application_id: app.application_id,
+        deployment_id,
+        domain_url: format!("http://{host}"),
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -6325,7 +6479,7 @@ fn default_tail() -> u64 {
     operation_id = "application_read_logs",
     tag = "application",
     params(("id" = String, Path), ReadLogsParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ApplicationLogsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn read_logs(
@@ -6333,7 +6487,7 @@ pub async fn read_logs(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(params): Query<ReadLogsParams>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ApplicationLogsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     auth.require_capability(CapabilityResource::Application, Capability::Logs)?;
     let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
@@ -6360,7 +6514,7 @@ pub async fn read_logs(
 
     if matching.is_empty() {
         ctx.close().await;
-        return Ok(Json(serde_json::json!({"logs": "", "containerId": null})));
+        return Ok(Json(ApplicationLogsResponse { logs: String::new(), container_id: None }));
     }
 
     let container_id = matching[0].id.clone().unwrap_or_default();
@@ -6397,10 +6551,7 @@ pub async fn read_logs(
     }
 
     let log_text = logs.join("");
-    Ok(Json(serde_json::json!({
-        "logs": log_text,
-        "containerId": container_id
-    })))
+    Ok(Json(ApplicationLogsResponse { logs: log_text, container_id: Some(container_id) }))
 }
 
 /// Request body for adding a server an application deploys to.

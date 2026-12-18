@@ -476,7 +476,7 @@ pub async fn update_server(
     operation_id = "server_get_server_proxy",
     tag = "server",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = proxy_sync::ProxyStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_server_proxy(
@@ -730,7 +730,7 @@ pub struct SwitchProxyRequest {
     tag = "server",
     params(("id" = String, Path)),
     request_body = SwitchProxyRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = proxy_sync::ProxySwitch)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn switch_server_proxy(
@@ -1163,6 +1163,27 @@ const NOT_REACHED: [&str; 11] = [
 /// What a check of a server that could not be reached says.
 const NOT_CHECKED: &str = "not checked";
 
+/// Schema mirror of `CheckStatus` (`oxploy-infra`).
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = CheckStatus)]
+pub struct CheckStatusSchema {
+    pub name: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+/// What `POST /servers/{id}/validate` answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ServerValidationResponse {
+    pub ssh: bool,
+    pub docker: Option<bool>,
+    pub valid: bool,
+    #[schema(value_type = Vec<CheckStatusSchema>)]
+    pub checks: Vec<CheckStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
 /// Validate a server: each check reported on its own (SRV-004).
 ///
 /// `checks` holds `ssh` and then every check of
@@ -1184,14 +1205,14 @@ const NOT_CHECKED: &str = "not checked";
     operation_id = "server_validate",
     tag = "server",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ServerValidationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn validate(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ServerValidationResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
     // The panel's own host is validated under the `local` sentinel the servers
     // page picks, whether or not a server row names it: no lookup may refuse it
@@ -1212,19 +1233,15 @@ pub async fn validate(
             .filter(|check| !check.detail.starts_with(NOT_CHECKED))
             .map(|check| check.passed);
         let valid = docker == Some(true);
-        let mut answer = serde_json::json!({
-            "ssh": true,
-            "docker": docker,
-            "valid": valid,
-            "checks": checks,
-        });
-        if !valid
-            && let Some(failed) =
-                checks.iter().find(|check| check.name == "docker_version" && !check.passed)
-        {
-            answer["message"] = serde_json::json!(failed.detail);
-        }
-        return Ok(Json(answer));
+        let message = if !valid {
+            checks
+                .iter()
+                .find(|check| check.name == "docker_version" && !check.passed)
+                .map(|failed| failed.detail.clone())
+        } else {
+            None
+        };
+        return Ok(Json(ServerValidationResponse { ssh: true, docker, valid, checks, message }));
     }
 
     let server = oxploy_infra::db::services::core::find_server_by_id(&state.db, &id)
@@ -1309,20 +1326,16 @@ pub async fn validate(
         .filter(|check| !check.detail.starts_with(NOT_CHECKED))
         .map(|check| check.passed);
     let valid = ssh && docker == Some(true);
-    let mut answer = serde_json::json!({
-        "ssh": ssh,
-        "docker": docker,
-        "valid": valid,
-        "checks": checks,
-    });
-    if !valid {
+    let message = if !valid {
         // The first of the two a deploy needs that failed says why.
-        let failed = of("ssh").filter(|check| !check.passed).or_else(|| of("docker_version"));
-        if let Some(failed) = failed {
-            answer["message"] = serde_json::json!(failed.detail);
-        }
-    }
-    Ok(Json(answer))
+        of("ssh")
+            .filter(|check| !check.passed)
+            .or_else(|| of("docker_version"))
+            .map(|failed| failed.detail.clone())
+    } else {
+        None
+    };
+    Ok(Json(ServerValidationResponse { ssh, docker, valid, checks, message }))
 }
 
 /// Read monitoring metrics for a server (OBS-006).
@@ -1557,7 +1570,7 @@ pub async fn setup_with_logs(
     operation_id = "server_security",
     tag = "server",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = oxploy_infra::server::provision::SecurityAuditReport)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn security(

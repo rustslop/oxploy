@@ -16,7 +16,8 @@ use crate::MonitorResult;
 ///
 /// Each field is optional; `None` means "no alert for this metric".
 /// Values are percentages (0.0–100.0).
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, utoipa::ToSchema)]
+#[schema(as = monitoring::AlertThreshold)]
 #[serde(default)]
 pub struct AlertThreshold {
     /// CPU usage percentage that triggers an alert (e.g. `90.0` for 90%).
@@ -60,7 +61,8 @@ impl AlertThreshold {
 }
 
 /// A single triggered alert describing which metric exceeded its threshold.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = monitoring::Alert)]
 pub struct Alert {
     /// The metric name that exceeded the threshold (e.g. `"cpu"`, `"memory"`, `"disk"`).
     pub metric: String,

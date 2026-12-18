@@ -76,6 +76,17 @@ fn service_kind(engine: Engine) -> Option<ServiceKind> {
     }
 }
 
+/// One init script of a database, as a request and its row hold it.
+#[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = InitScript)]
+pub struct InitScriptSchema {
+    /// The name of the file in the engine's init directory: a plain name with an end the image
+    /// runs, such as `01-schema.sql`.
+    pub filename: String,
+    /// What the file holds.
+    pub content: String,
+}
+
 /// A database as the API returns it. A field is left out when the engine's row has no room for
 /// it, and present, `null` or not, when it has.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -102,6 +113,7 @@ pub struct DatabaseResponse {
     pub config: Option<String>,
     /// The init scripts the image runs on the first start, where it runs any.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Vec<InitScriptSchema>>)]
     pub init_scripts: Option<serde_json::Value>,
     /// Whether the server speaks TLS (P07.S03).
     pub enable_ssl: bool,
@@ -208,8 +220,9 @@ pub async fn list<S: EngineStore>(
 
 /// The body of `POST /{engine}`. Each engine takes the fields its row has room for, and the
 /// request is refused when one is missing or one it has no room for is sent.
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = DatabaseCreateRequest)]
 pub struct CreateDatabaseRequest {
     #[garde(length(min = 1, max = 255))]
     pub name: String,
@@ -251,6 +264,7 @@ pub struct CreateDatabaseRequest {
     pub config: Option<String>,
     /// `[{ "filename": ..., "content": ... }]`, which the image runs on the first start alone.
     #[garde(skip)]
+    #[schema(value_type = Option<Vec<InitScriptSchema>>)]
     pub init_scripts: Option<serde_json::Value>,
     /// Whether the server speaks TLS, with a certificate the internal CA of its server issues
     /// (P07.S03). Off where absent.
@@ -505,7 +519,7 @@ fn check_create_fields(engine: Engine, body: &CreateDatabaseRequest) -> Result<(
     path = "/postgres",
     operation_id = "database_create",
     tag = "database",
-    request_body = Object,
+    request_body = CreateDatabaseRequest,
     responses((status = OK, body = DatabaseResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -1147,10 +1161,25 @@ pub async fn save_connection<S: EngineStore>(
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
 }
 
+/// What an import queues: the job and the deployment whose log it writes.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct QueuedImportResponse {
+    /// The id of the queued import job.
+    pub job_id: String,
+    /// The id of the deployment whose log the job writes.
+    #[serde(rename = "deploymentId")]
+    pub deployment_id: String,
+    /// The status of the job: `queued`.
+    pub status: String,
+    /// Whether the import may replace what the database holds.
+    pub overwrite: bool,
+}
+
 /// The JSON body of `POST /{engine}/{id}/import`, when the dump is an object of an S3
 /// destination. A `multipart/form-data` body carries the dump itself instead.
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = DatabaseImportRequest)]
 pub struct ImportRequest {
     /// The S3 destination whose bucket holds the dump.
     #[garde(length(min = 1, max = 255))]
@@ -1405,7 +1434,8 @@ async fn enqueue_import(
     operation_id = "database_import",
     tag = "database",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    request_body = ImportRequest,
+    responses((status = OK, body = QueuedImportResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn import<S: EngineStore>(
@@ -1413,7 +1443,7 @@ pub async fn import<S: EngineStore>(
     State(state): State<AppState>,
     Path(id): Path<String>,
     request: axum::extract::Request,
-) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(axum::http::StatusCode, Json<QueuedImportResponse>), ApiError> {
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
     let engine = S::ENGINE;
     refuse_without_dump_tool(engine)?;
@@ -1435,7 +1465,8 @@ pub async fn import<S: EngineStore>(
     operation_id = "database_import_logical",
     tag = "database",
     params(("id" = String, Path), ("database" = String, Path)),
-    responses((status = OK, body = Object)),
+    request_body = ImportRequest,
+    responses((status = OK, body = QueuedImportResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn import_logical<S: EngineStore>(
@@ -1443,7 +1474,7 @@ pub async fn import_logical<S: EngineStore>(
     State(state): State<AppState>,
     Path((id, database)): Path<(String, String)>,
     request: axum::extract::Request,
-) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(axum::http::StatusCode, Json<QueuedImportResponse>), ApiError> {
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
     let engine = S::ENGINE;
     refuse_without_dump_tool(engine)?;
@@ -1516,7 +1547,7 @@ async fn import_into(
     overwrite: bool,
     database: Option<String>,
     actor: oxploy_jobs::queue::Actor,
-) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(axum::http::StatusCode, Json<QueuedImportResponse>), ApiError> {
     let staged = match &source {
         ImportSource::Upload { path, .. } => Some(path.clone()),
         ImportSource::S3 { .. } => None,
@@ -1534,12 +1565,12 @@ async fn import_into(
     };
     Ok((
         axum::http::StatusCode::ACCEPTED,
-        Json(serde_json::json!({
-            "job_id": job_id,
-            "deploymentId": deployment_id,
-            "status": "queued",
-            "overwrite": overwrite
-        })),
+        Json(QueuedImportResponse {
+            job_id,
+            deployment_id,
+            status: "queued".to_owned(),
+            overwrite,
+        }),
     ))
 }
 
@@ -2201,8 +2232,9 @@ pub async fn move_database<S: EngineStore>(
 }
 
 /// The body of `POST /{engine}/{id}/update`. Each engine takes the fields its row has room for.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = DatabaseUpdateRequest)]
 pub struct UpdateDatabaseRequest {
     /// The service's own name, for the engines that have no database of their own.
     pub name: Option<String>,
@@ -2221,6 +2253,7 @@ pub struct UpdateDatabaseRequest {
     /// The engine's own configuration file; blank puts the engine's own back.
     pub config: Option<String>,
     /// The init scripts; `[]` removes them.
+    #[schema(value_type = Option<Vec<InitScriptSchema>>)]
     pub init_scripts: Option<serde_json::Value>,
     /// Whether the server speaks TLS (P07.S03). Takes effect on the next deploy.
     pub enable_ssl: Option<bool>,
@@ -2309,7 +2342,7 @@ fn check_update_fields(engine: Engine, body: &UpdateDatabaseRequest) -> Result<(
     operation_id = "database_update",
     tag = "database",
     params(("id" = String, Path)),
-    request_body = Object,
+    request_body = UpdateDatabaseRequest,
     responses((status = OK, body = DatabaseResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -2533,6 +2566,51 @@ pub async fn download_ca<S: EngineStore>(
         .into_response())
 }
 
+/// The CA of the database's server as the connection answer says where to find it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DatabaseConnectionCa {
+    /// Where the CA is downloaded from.
+    pub url: String,
+    /// The file name a client keeps it under.
+    pub file: String,
+    /// The certificate itself, in PEM.
+    pub certificate: String,
+}
+
+/// The certificate a database was issued, as the connection answer shows it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DatabaseConnectionCertificate {
+    /// The name the certificate answers to.
+    pub common_name: String,
+    /// The names it answers to, its common name first.
+    pub subject_alternative_names: Vec<String>,
+    /// When it stops being valid, as RFC 3339.
+    pub valid_until: String,
+    /// When it was issued, as RFC 3339.
+    pub issued_at: String,
+}
+
+/// `GET /{engine}/{id}/connection`: how to reach the database and where its CA is.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DatabaseConnectionResponse {
+    /// The engine, as its slug names it.
+    pub engine: String,
+    /// Whether the server speaks TLS.
+    pub enable_ssl: bool,
+    /// What a client is told to ask of the connection.
+    pub ssl_mode: String,
+    /// The URL that reaches the container by its name on the shared network.
+    pub internal_url: Option<String>,
+    /// The URL that reaches the address of its server through the published port.
+    pub external_url: Option<String>,
+    /// Whether the password in the URLs is masked.
+    pub masked: bool,
+    /// Where the CA of the server is downloaded from, and the certificate itself.
+    pub ca: Option<DatabaseConnectionCa>,
+    /// The certificate the database was issued.
+    pub certificate: Option<DatabaseConnectionCertificate>,
+}
+
 /// `GET /{engine}/{id}/connection`: how to reach the database (P07.S03).
 ///
 /// `internal_url` goes to the container by its name on the shared network, and `external_url` to
@@ -2547,14 +2625,14 @@ pub async fn download_ca<S: EngineStore>(
     operation_id = "database_connection",
     tag = "database",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DatabaseConnectionResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn connection<S: EngineStore>(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DatabaseConnectionResponse>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
     let engine = S::ENGINE;
     let item = load::<S>(&state.db, &id).await?;
@@ -2605,11 +2683,11 @@ pub async fn connection<S: EngineStore>(
     }
 
     let ca = match database_ca(&state, &item).await {
-        Ok(ca) => Some(serde_json::json!({
-            "url": ca_url,
-            "file": CA_FILE,
-            "certificate": ca.certificate,
-        })),
+        Ok(ca) => Some(DatabaseConnectionCa {
+            url: ca_url,
+            file: CA_FILE.to_owned(),
+            certificate: ca.certificate,
+        }),
         // No CA to offer: a database on the local host has none by
         // construction (`database_ca` answers BadRequest for it), and a
         // server whose CA was not made yet answers NotFound. Neither stops
@@ -2626,23 +2704,23 @@ pub async fn connection<S: EngineStore>(
     .await?;
     let certificate =
         certificate.map(super::server_ca::IssuedCertificate::of).transpose()?.map(|issued| {
-            serde_json::json!({
-                "common_name": issued.common_name,
-                "subject_alternative_names": issued.subject_alternative_names,
-                "valid_until": issued.valid_until,
-                "issued_at": issued.issued_at,
-            })
+            DatabaseConnectionCertificate {
+                common_name: issued.common_name,
+                subject_alternative_names: issued.subject_alternative_names,
+                valid_until: issued.valid_until,
+                issued_at: issued.issued_at,
+            }
         });
-    Ok(Json(serde_json::json!({
-        "engine": slug,
-        "enable_ssl": tls.is_some(),
-        "ssl_mode": mode.as_str(),
-        "internal_url": internal,
-        "external_url": external,
-        "masked": !sensitive,
-        "ca": ca,
-        "certificate": certificate,
-    })))
+    Ok(Json(DatabaseConnectionResponse {
+        engine: slug.to_owned(),
+        enable_ssl: tls.is_some(),
+        ssl_mode: mode.as_str().to_owned(),
+        internal_url: internal,
+        external_url: external,
+        masked: !sensitive,
+        ca,
+        certificate,
+    }))
 }
 
 /// What the one page of a database needs to know about its engine (P17.S05). Every engine has

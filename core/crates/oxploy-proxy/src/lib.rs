@@ -11,11 +11,12 @@ pub mod error;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use utoipa::ToSchema;
 
 pub use error::ProxyError;
 
 /// Which reverse proxy backend to use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ProxyType {
     /// Traefik reverse proxy (default).
@@ -72,7 +73,9 @@ impl std::fmt::Display for ProxyType {
 /// The feature-support table says for each proxy whether it can honour each
 /// one (D-08): an option a proxy cannot do is refused with `422`, never
 /// written and ignored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum ProxyFeature {
     /// Regex redirects (`redirectRegex` in Traefik, `redir` in Caddy).
@@ -191,7 +194,7 @@ impl ProxyFeature {
 }
 
 /// The feature-support table of one proxy: which options it can honour.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, ToSchema)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct ProxyCapabilities {
     /// Regex redirects.

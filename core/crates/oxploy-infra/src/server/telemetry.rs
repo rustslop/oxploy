@@ -30,6 +30,7 @@ use bollard::models::{ContainerCreateBody, ContainerInspectResponse};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{instrument, warn};
+use utoipa::ToSchema;
 
 use crate::error::InfraError;
 use crate::server::ServerContext;
@@ -73,8 +74,9 @@ const ENC_PREFIX: &str = "enc:";
 const CONTAINER_LOGS_DIR: &str = "/var/lib/docker/containers";
 
 /// The kinds of backend a provider is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = TelemetryKind, rename_all = "snake_case")]
 pub enum Kind {
     /// Any backend that takes OTLP over HTTP: its logs and its metrics go to
     /// `/v1/logs` and `/v1/metrics` under the endpoint.
@@ -114,8 +116,9 @@ pub const KINDS: [Kind; 10] = [
 ];
 
 /// Which signals go to a kind of backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = TelemetrySignal, rename_all = "snake_case")]
 pub enum Signal {
     /// What the containers write.
     Logs,
@@ -189,8 +192,9 @@ const BETTERSTACK_FIELDS: [Field; 2] = [
 ];
 
 /// Whether a field of a kind of backend is needed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = TelemetryNeeded, rename_all = "snake_case")]
 pub enum Needed {
     /// Always.
     Always,
@@ -203,7 +207,8 @@ pub enum Needed {
 }
 
 /// One field of the settings of a kind of backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = TelemetryField)]
 pub struct Field {
     /// The name of the field, as JSON spells it.
     pub name: &'static str,
@@ -299,7 +304,7 @@ impl Kind {
 }
 
 /// Any backend that takes OTLP over HTTP.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Otlp {
     /// Where OTLP/HTTP is taken, such as `https://backend.example.com:4318`.
@@ -310,7 +315,7 @@ pub struct Otlp {
 }
 
 /// Grafana Loki.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Loki {
     /// Base URL of Loki, such as `https://loki.example.com`.
@@ -327,7 +332,7 @@ pub struct Loki {
 }
 
 /// Prometheus remote write.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PrometheusRemoteWrite {
     /// The URL the backend takes remote write at.
@@ -344,8 +349,9 @@ pub struct PrometheusRemoteWrite {
 }
 
 /// New Relic.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = TelemetryNewRelic)]
 pub struct NewRelic {
     /// An INGEST license key.
     pub license_key: String,
@@ -355,7 +361,7 @@ pub struct NewRelic {
 }
 
 /// InfluxDB.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Influxdb {
     /// URL of InfluxDB, such as `https://eu-central-1.aws.cloud2.influxdata.com`.
@@ -369,7 +375,7 @@ pub struct Influxdb {
 }
 
 /// Datadog.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Datadog {
     /// The API key.
@@ -380,7 +386,7 @@ pub struct Datadog {
 }
 
 /// Amazon CloudWatch Logs.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AwsCloudwatch {
     /// Access key ID of an IAM user allowed to write the streams of the group.
@@ -400,7 +406,7 @@ pub struct AwsCloudwatch {
 }
 
 /// Splunk HTTP Event Collector.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SplunkHec {
     /// URL of the collector with its port, such as `https://splunk.example.com:8088`.
@@ -419,7 +425,7 @@ pub struct SplunkHec {
 }
 
 /// Elasticsearch and OpenSearch.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Elasticsearch {
     /// URL of the cluster, such as `https://elasticsearch.example.com:9200`.
@@ -439,7 +445,7 @@ pub struct Elasticsearch {
 }
 
 /// Better Stack.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Betterstack {
     /// Ingesting host; `telemetry.betterstack.com` when `None`.
@@ -478,7 +484,8 @@ hide_keys! {
 
 /// The settings of a provider, as they are saved on its row and as the
 /// collector sends from them.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[schema(as = TelemetrySettings)]
 pub enum Settings {
     /// OTLP/HTTP.
     Otlp(Otlp),
@@ -1311,7 +1318,7 @@ fn to_yaml(value: &Value) -> String {
 }
 
 /// The collector container of a server, as its Docker daemon describes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct CollectorContainer {
     /// Name of the container.
     pub name: String,
@@ -1330,7 +1337,8 @@ pub struct CollectorContainer {
 }
 
 /// What starting a collector came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = TelemetryStarted)]
 pub enum Started {
     /// No collector was there: this one was created.
     Created,
@@ -1339,7 +1347,8 @@ pub enum Started {
 }
 
 /// What stopping a collector came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = TelemetryStopped)]
 pub enum Stopped {
     /// The container is gone, with the file of its config.
     Removed,

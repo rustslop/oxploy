@@ -203,7 +203,7 @@
 	// ── SSH ──────────────────────────────────────────────────────────────
 
 	const ssh = useQuery(() => serverSecurityApi.ssh(serverId));
-	type SshValues = { passwordAuthentication: boolean; permitRootLogin: string; maxAuthTries: number };
+	type SshValues = { passwordAuthentication: boolean; permitRootLogin: SshSettings["permit_root_login"]; maxAuthTries: number };
 	type SshResource = { id: string; settings: SshSettings };
 	const sshFields: Field<SshValues>[] = [
 		{ kind: "toggle", name: "passwordAuthentication", label: "Allow logging in with a password" },
@@ -251,7 +251,7 @@
 	let leaving = $state<ActiveSession | null>(null);
 	let banLeaving = $state(false);
 	const disconnectMut = useMutation(
-		(session: ActiveSession) => serverSecurityApi.disconnectSession(serverId, session.terminal, banLeaving ? session.from : null),
+		(session: ActiveSession) => serverSecurityApi.disconnectSession(serverId, session.terminal, banLeaving ? session.from ?? null : null),
 		{
 			onSuccess: () => {
 				leaving = null;

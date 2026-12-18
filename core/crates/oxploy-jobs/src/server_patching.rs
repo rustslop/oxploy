@@ -425,9 +425,9 @@ pub async fn run_reboot(
         if let Ok(ctx) = ServerContext::resolve(db, Some(&job.server_id)).await
             && let Ok((total, running)) = docker_ready(&ctx).await
         {
+            let docker_back_after_secs = docker_started.elapsed().as_secs();
             log.write(&format!(
-                "Docker answered after {} seconds; {running} of {total} container(s) run",
-                docker_started.elapsed().as_secs()
+                "Docker answered after {docker_back_after_secs} seconds; {running} of {total} container(s) run"
             ))
             .await;
             // The server was asked to reboot by an update it has finished
@@ -438,7 +438,7 @@ pub async fn run_reboot(
                 warn!(error = %e, "the check after the reboot could not be kept");
             }
             ctx.close().await;
-            break (Some(docker_started.elapsed().as_secs()), (total, running));
+            break (Some(docker_back_after_secs), (total, running));
         }
         tokio::time::sleep(REBOOT_PROBE_INTERVAL).await;
     };

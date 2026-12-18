@@ -626,9 +626,9 @@ SSHD=$(command -v sshd || echo /usr/sbin/sshd)
 SSH_PORT=$($SUDO "$SSHD" -T 2>/dev/null | awk '/^port /{{print $2; exit}}')
 case "$SSH_PORT" in ''|*[!0-9]*) SSH_PORT=22 ;; esac
 # A default of the distribution may name a firewall tool that is not installed, which makes a ban fail silently
-if command -v nft >/dev/null 2>&1; then
+if command -v nft >/dev/null 2>&1 || [ -x /usr/sbin/nft ] || [ -x /sbin/nft ]; then
     BANACTION="nftables"; BANACTION_ALLPORTS="nftables[type=allports]"
-elif command -v iptables >/dev/null 2>&1; then
+elif command -v iptables >/dev/null 2>&1 || [ -x /usr/sbin/iptables ] || [ -x /sbin/iptables ]; then
     BANACTION="iptables-multiport"; BANACTION_ALLPORTS="iptables-allports"
 else
     echo "Neither nftables nor iptables is installed, so fail2ban cannot block an address" >&2
@@ -765,7 +765,16 @@ fi
 $SUDO fail2ban-client set {FAIL2BAN_MANUAL_JAIL} banip {ip}
 "#,
     );
-    fail2ban_answer(&exec(ctx, &script).await?)?;
+    let output = exec(ctx, &script).await?;
+    if output.exit_code != 0 {
+        let detail = reason(&output);
+        if detail.contains("Oxploy's own session")
+            || detail.contains("Save the fail2ban configuration")
+        {
+            return Err(SecurityError::Refused(detail));
+        }
+    }
+    fail2ban_answer(&output)?;
     Ok(())
 }
 
@@ -1343,7 +1352,10 @@ MaxAuthTries __TRIES__
         .replace("__PASSWORD__", password)
         .replace("__ROOT__", &root)
         .replace("__TRIES__", &settings.max_auth_tries.to_string());
-    run(ctx, &apply).await?;
+    let applied = exec(ctx, &apply).await?;
+    if applied.exit_code != 0 {
+        return Err(SecurityError::Refused(reason(&applied)));
+    }
 
     // A session opened now proves that the new configuration still lets
     // Oxploy in; the pooled one was open before the change and proves nothing.
@@ -1523,9 +1535,19 @@ pub async fn server_activity(ctx: &ServerContext) -> Result<ServerActivity, Secu
         .into_iter()
         .flatten()
         .filter_map(|line| {
-            let mut columns = line.split_whitespace();
-            let (user, terminal) = (columns.next()?.to_owned(), columns.next()?.to_owned());
-            let written = columns.collect::<Vec<_>>().join(" ");
+            let tokens: Vec<&str> = line.split_whitespace().collect();
+            let user = tokens.first()?.to_string();
+            // Some distributions' `who` (systemd-aware coreutils) print the
+            // service before the terminal, e.g. `axent sshd pts/0 ...`; the
+            // terminal is the first token that names a tty.
+            let terminal_at = tokens
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find(|(_, token)| token.starts_with("pts/") || token.starts_with("tty"))
+                .map_or(1, |(index, _)| index);
+            let terminal = tokens.get(terminal_at)?.to_string();
+            let written = tokens.get(terminal_at + 1..)?.join(" ");
             // `date time (address)`, where the server knows the address
             let (since, from) = match written.strip_suffix(')') {
                 Some(head) => head.rfind('(').map_or_else(

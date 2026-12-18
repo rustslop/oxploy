@@ -273,7 +273,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let user = local_username();
         let mut child = std::process::Command::new("ssh")
             .args([
-                "-t",
+                "-tt",
                 "-i",
                 &key_arg,
                 "-o",

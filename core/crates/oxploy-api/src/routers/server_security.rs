@@ -117,7 +117,7 @@ pub struct UnbanIpRequest {
 
 /// Request body for changing the settings of `sshd`.
 #[derive(Debug, Deserialize, garde::Validate)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
 pub struct UpdateSshSettingsRequest {
     /// Whether a password may log in.
     #[garde(skip)]

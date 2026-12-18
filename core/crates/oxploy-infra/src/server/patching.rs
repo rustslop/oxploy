@@ -56,6 +56,19 @@ impl PackageManager {
         }
     }
 
+    /// The manager from the name the check script prints.
+    #[must_use]
+    pub fn from_manager(name: &str) -> Option<Self> {
+        match name {
+            "apt" => Some(Self::Apt),
+            "dnf" => Some(Self::Dnf),
+            "zypper" => Some(Self::Zypper),
+            "pacman" => Some(Self::Pacman),
+            "apk" => Some(Self::Apk),
+            _ => None,
+        }
+    }
+
     /// The name the answer sends.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -214,7 +227,7 @@ apt)
         n = $1; repo = ""
         if (index(n, "/") > 0) { repo = substr(n, index(n, "/") + 1); n = substr(n, 1, index(n, "/") - 1) }
         old = "?"
-        if (match($0, /upgradable from: [^]]]+/)) { old = substr($0, RSTART + 17, RLENGTH - 17); gsub(/^ +| +$/, "", old) }
+        if (match($0, /upgradable from: [^]]+/)) { old = substr($0, RSTART + 17, RLENGTH - 17); gsub(/^ +| +$/, "", old) }
         printf "%s\t%s\t%s\t%s\n", n, old, $2, (index(repo, "-security") > 0 ? "true" : "false")
     }'
     HELD=$(apt-mark showhold 2>/dev/null)
@@ -320,7 +333,7 @@ pub async fn check_updates(ctx: &ServerContext) -> Result<PendingUpdates, Securi
     let lines = |section: &str| -> Vec<String> {
         sections.get(section).into_iter().flatten().map(|line| line.trim().to_owned()).collect()
     };
-    let package_manager = first("manager").and_then(PackageManager::from_distro);
+    let package_manager = first("manager").and_then(PackageManager::from_manager);
     let error = first("error").filter(|e| !e.is_empty()).map(str::to_owned);
 
     let mut updates = Vec::new();
@@ -511,7 +524,7 @@ pub async fn automatic_security_updates(
     let flag = |section: &str| first(section) == Some("true");
     let time =
         |section: &str| first(section).filter(|line| is_time_of_day(line)).map(str::to_owned);
-    let manager = first("manager").and_then(PackageManager::from_distro);
+    let manager = first("manager").and_then(PackageManager::from_manager);
     Ok(match manager {
         Some(apt @ (PackageManager::Apt | PackageManager::Dnf)) => AutomaticSecurityUpdates {
             supported: true,
@@ -673,6 +686,17 @@ mod tests {
         assert_eq!(PackageManager::from_distro("alpine"), Some(PackageManager::Apk));
         assert_eq!(PackageManager::from_distro("nixos"), None);
         assert_eq!(PackageManager::from_distro(""), None);
+        for (name, manager) in [
+            ("apt", PackageManager::Apt),
+            ("dnf", PackageManager::Dnf),
+            ("zypper", PackageManager::Zypper),
+            ("pacman", PackageManager::Pacman),
+            ("apk", PackageManager::Apk),
+        ] {
+            assert_eq!(PackageManager::from_manager(name), Some(manager), "{name}");
+        }
+        assert_eq!(PackageManager::from_manager("debian"), None);
+        assert_eq!(PackageManager::from_manager(""), None);
         assert_eq!(PackageManager::Apt.as_str(), "apt");
         assert_eq!(PackageManager::Dnf.as_str(), "dnf");
         assert_eq!(PackageManager::Zypper.as_str(), "zypper");

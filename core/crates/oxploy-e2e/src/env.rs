@@ -252,7 +252,18 @@ pub fn work_root(requested: Option<&Path>, home: &Path) -> PathBuf {
 }
 
 fn free_port() -> Result<u16, E2eError> {
-    Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+    // Docker gives unpublished container ports from the kernel's ephemeral
+    // range (32768-60999 on Linux). A port picked there and released before
+    // the panel binds it can be handed to a dind port mapping in between, so
+    // panel ports come from below that range and are checked one by one.
+    for port in 23_000..=32_000u16 {
+        if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            let chosen = listener.local_addr()?.port();
+            drop(listener);
+            return Ok(chosen);
+        }
+    }
+    Err(E2eError::Other("no free loopback port between 23000 and 32000".to_owned()))
 }
 
 fn random_hex(bytes: usize) -> String {

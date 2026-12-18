@@ -465,11 +465,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                         let alive = env
                             .wait_for(80, Duration::from_secs(3), || pg_ready(env, DB_NAME))
                             .await;
-                        if !alive {
-                            failures
-                                .push(format!("{label}: Postgres did not answer after restart"));
-                            healthy = false;
-                        } else {
+                        if alive {
                             match psql(env, DB_NAME, READ_ROW).await {
                                 Ok(result) if result.stdout.trim_end() == "42" => {}
                                 Ok(result) => {
@@ -486,6 +482,10 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                                     healthy = false;
                                 }
                             }
+                        } else {
+                            failures
+                                .push(format!("{label}: Postgres did not answer after restart"));
+                            healthy = false;
                         }
                     } else {
                         failures.push(format!("{label}: no Postgres container to kill"));

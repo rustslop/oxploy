@@ -3086,6 +3086,9 @@ impl Env {
         if let Some(ses) = self.ses_fake.take() {
             ses.stop().await;
         }
+        if let Some(ngrok) = self.ngrok.take() {
+            ngrok.stop().await;
+        }
         if let Some(hetzner) = self.hetzner.take() {
             hetzner.stop().await;
         }

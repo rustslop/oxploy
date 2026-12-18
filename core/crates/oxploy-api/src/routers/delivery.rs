@@ -17,9 +17,11 @@ use axum::{
 };
 use oxploy_domain::delivery::{ConnectorKind, DeliveryProfile, validate_delivery};
 use oxploy_domain::permissions::{Action, ResourceType};
-use oxploy_infra::db::entities::{application, domain};
+use oxploy_infra::db::entities::{application, compose, domain};
 use oxploy_infra::process::{ProcessExecutor as _, ProcessOutput};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set};
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::{instrument, warn};
@@ -58,15 +60,22 @@ async fn find_domain(
         .ok_or_else(|| ApiError::NotFound(format!("domain {domain_id} not found")))
 }
 
-/// The application (and thus server) a domain routes to, when it has one.
-async fn server_id_of(db: &sea_orm::DatabaseConnection, row: &domain::Model) -> Option<String> {
-    let application_id = row.application_id.as_ref()?;
-    application::Entity::find_by_id(application_id.clone())
-        .one(db)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|app| app.server_id)
+/// The server a domain routes to through its application or compose, when it has one.
+async fn server_id_of(
+    db: &sea_orm::DatabaseConnection,
+    row: &domain::Model,
+) -> Result<Option<String>, ApiError> {
+    if let Some(application_id) = row.application_id.as_ref()
+        && let Some(app) = application::Entity::find_by_id(application_id.clone()).one(db).await?
+    {
+        return Ok(app.server_id);
+    }
+    if let Some(compose_id) = row.compose_id.as_ref()
+        && let Some(stack) = compose::Entity::find_by_id(compose_id.clone()).one(db).await?
+    {
+        return Ok(stack.server_id);
+    }
+    Ok(None)
 }
 
 /// Whether the server's Cloudflare Tunnel connector is configured
@@ -131,36 +140,45 @@ fn reason_of(output: &ProcessOutput) -> String {
 }
 
 fn tailscale_status(output: &ProcessOutput) -> (String, String) {
-    let combined = format!(
-        "{}
-{}",
-        output.stderr, output.stdout
-    )
-    .to_ascii_lowercase();
+    let combined = format!("{}\n{}", output.stderr, output.stdout).to_ascii_lowercase();
+    let off = combined.contains("no serve config")
+        || combined.contains("serve config not found")
+        || combined.contains("not enabled")
+        || combined.contains("funnel is off")
+        || combined.contains("funnel off")
+        || combined.contains("tailnet only");
     if output.exit_code == 0 {
-        if combined.contains("no serve config")
-            || combined.contains("not enabled")
-            || combined.contains("funnel is off")
-        {
+        if off {
             return (
                 "not_configured".to_owned(),
                 "Tailscale Funnel is not configured on the server".to_owned(),
             );
         }
-        let line = output
+        let active =
+            output.stdout.lines().map(str::trim).find(|line| {
+                !line.starts_with('#') && line.to_ascii_lowercase().contains("funnel on")
+            });
+        if let Some(line) = active {
+            return ("ok".to_owned(), format!("Tailscale Funnel is active: {line}"));
+        }
+        let reason = output
             .stdout
             .lines()
             .map(str::trim)
-            .find(|line| !line.is_empty() && !line.starts_with('#'));
-        if let Some(line) = line {
-            return ("ok".to_owned(), format!("Tailscale Funnel is active: {line}"));
-        }
+            .rfind(|line| !line.is_empty())
+            .unwrap_or("no output");
         return (
-            "not_configured".to_owned(),
-            "Tailscale Funnel is not configured on the server".to_owned(),
+            "warning".to_owned(),
+            format!("Tailscale Funnel check did not report an active funnel: {reason}"),
         );
     }
     let reason = reason_of(output);
+    if off {
+        return (
+            "not_configured".to_owned(),
+            format!("Tailscale Funnel is not configured on the server: {reason}"),
+        );
+    }
     if output.exit_code == 127
         || combined.contains("not found")
         || combined.contains("no such file")
@@ -169,15 +187,6 @@ fn tailscale_status(output: &ProcessOutput) -> (String, String) {
         return (
             "warning".to_owned(),
             format!("the Tailscale CLI could not be run on the server: {reason}"),
-        );
-    }
-    if combined.contains("no serve config")
-        || combined.contains("not enabled")
-        || combined.contains("no funnel")
-    {
-        return (
-            "not_configured".to_owned(),
-            format!("Tailscale Funnel is not configured on the server: {reason}"),
         );
     }
     ("warning".to_owned(), format!("Tailscale Funnel check failed: {reason}"))
@@ -210,7 +219,12 @@ fn ngrok_status(base: &str, output: &ProcessOutput) -> (String, String) {
             );
         }
     };
-    let tunnels = parsed.get("tunnels").and_then(Value::as_array).cloned().unwrap_or_default();
+    let Some(tunnels) = parsed.get("tunnels").and_then(Value::as_array) else {
+        return (
+            "warning".to_owned(),
+            format!("the ngrok agent API at {base} answered without a tunnels list"),
+        );
+    };
     let Some(first) = tunnels.first() else {
         return (
             "not_configured".to_owned(),
@@ -233,35 +247,54 @@ fn ngrok_status(base: &str, output: &ProcessOutput) -> (String, String) {
 }
 
 async fn probe_tailscale(state: &AppState, row: &domain::Model) -> (String, String) {
-    let server_id = server_id_of(&state.db, row).await;
+    let server_id = match server_id_of(&state.db, row).await {
+        Ok(server_id) => server_id,
+        Err(error) => {
+            return (
+                "warning".to_owned(),
+                format!("the server of this domain could not be read: {error:?}"),
+            );
+        }
+    };
     let ctx = match state.resolve_server(server_id.as_deref()).await {
         Ok(ctx) => ctx,
         Err(error) => {
             return (
                 "warning".to_owned(),
-                format!("the server could not be reached to check Tailscale Funnel: {error}"),
+                format!("the server could not be reached to check Tailscale Funnel: {error:?}"),
             );
         }
     };
     let command = format!("{} funnel status", shell_quote(&tailscale_binary()));
-    let output = ctx.executor().exec(&command).await;
+    let output = tokio::time::timeout(Duration::from_secs(10), ctx.executor().exec(&command)).await;
     ctx.close().await;
     match output {
-        Ok(output) => tailscale_status(&output),
-        Err(error) => {
+        Ok(Ok(output)) => tailscale_status(&output),
+        Ok(Err(error)) => {
             ("warning".to_owned(), format!("Tailscale Funnel could not be checked: {error}"))
+        }
+        Err(_) => {
+            ("warning".to_owned(), "Tailscale Funnel check timed out on the server".to_owned())
         }
     }
 }
 
 async fn probe_ngrok(state: &AppState, row: &domain::Model) -> (String, String) {
-    let server_id = server_id_of(&state.db, row).await;
+    let server_id = match server_id_of(&state.db, row).await {
+        Ok(server_id) => server_id,
+        Err(error) => {
+            return (
+                "warning".to_owned(),
+                format!("the server of this domain could not be read: {error:?}"),
+            );
+        }
+    };
     let ctx = match state.resolve_server(server_id.as_deref()).await {
         Ok(ctx) => ctx,
         Err(error) => {
             return (
                 "warning".to_owned(),
-                format!("the server could not be reached to check the ngrok agent: {error}"),
+                format!("the server could not be reached to check the ngrok agent: {error:?}"),
             );
         }
     };
@@ -269,15 +302,19 @@ async fn probe_ngrok(state: &AppState, row: &domain::Model) -> (String, String) 
     let endpoint = format!("{base}/api/tunnels");
     let quoted = shell_quote(&endpoint);
     let command = format!(
-        "if command -v curl >/dev/null 2>&1; then curl -fsS --max-time 3 {quoted}; elif command -v wget >/dev/null 2>&1; then wget -qO- -T 3 {quoted}; else echo 'neither curl nor wget is installed' >&2; exit 127; fi"
+        "if command -v curl >/dev/null 2>&1; then curl -fsS --max-time 3 {quoted}; elif command -v wget >/dev/null 2>&1; then wget -qO- -T 3 -t 1 {quoted}; else echo 'neither curl nor wget is installed' >&2; exit 127; fi"
     );
-    let output = ctx.executor().exec(&command).await;
+    let output = tokio::time::timeout(Duration::from_secs(10), ctx.executor().exec(&command)).await;
     ctx.close().await;
     match output {
-        Ok(output) => ngrok_status(&base, &output),
-        Err(error) => (
+        Ok(Ok(output)) => ngrok_status(&base, &output),
+        Ok(Err(error)) => (
             "warning".to_owned(),
             format!("the ngrok agent API at {base} could not be checked: {error}"),
+        ),
+        Err(_) => (
+            "warning".to_owned(),
+            format!("the ngrok agent API at {base} check timed out on the server"),
         ),
     }
 }
@@ -364,8 +401,16 @@ async fn delivery_response(
                 || (profile == DeliveryProfile::Connector
                     && connector == Some(ConnectorKind::CloudflareTunnel))
             {
-                let configured =
-                    tunnel_configured(db, server_id_of(db, row).await.as_deref()).await;
+                let configured = match server_id_of(db, row).await {
+                    Ok(server_id) => tunnel_configured(db, server_id.as_deref()).await,
+                    Err(error) => {
+                        warn!(
+                            ?error,
+                            "the server of the domain could not be read for the tunnel check"
+                        );
+                        false
+                    }
+                };
                 if configured {
                     run_check(state, row, profile, connector, upstream.as_deref()).await
                 } else {
@@ -478,9 +523,8 @@ pub async fn update_delivery(
     let wants_tunnel = profile == DeliveryProfile::Tunnel
         || (profile == DeliveryProfile::Connector
             && connector == Some(ConnectorKind::CloudflareTunnel));
-    if wants_tunnel
-        && !tunnel_configured(&state.db, server_id_of(&state.db, &row).await.as_deref()).await
-    {
+    let server_id = server_id_of(&state.db, &row).await?;
+    if wants_tunnel && !tunnel_configured(&state.db, server_id.as_deref()).await {
         return Err(validation_error(
             "profile",
             "this server's Cloudflare Tunnel is not enabled; enable it on the server first",
@@ -538,6 +582,24 @@ https://box.tailnet.ts.net (Funnel on)
         assert_eq!(status, "not_configured");
         assert!(detail.contains("not configured"), "{detail}");
 
+        let serve_only = output(
+            0,
+            "https://box.tailnet.ts.net (Funnel off)
+",
+            "",
+        );
+        let (status, _) = tailscale_status(&serve_only);
+        assert_eq!(status, "not_configured");
+
+        let serve_config_not_found = output(
+            1,
+            "",
+            "serve config not found
+",
+        );
+        let (status, _) = tailscale_status(&serve_config_not_found);
+        assert_eq!(status, "not_configured");
+
         let missing = output(
             127,
             "",
@@ -574,6 +636,11 @@ https://box.tailnet.ts.net (Funnel on)
         let (status, detail) = ngrok_status("http://127.0.0.1:4040", &down);
         assert_eq!(status, "warning");
         assert!(detail.contains("did not answer"), "{detail}");
+
+        let wrong_shape = output(0, r#"{"error":"not ngrok"}"#, "");
+        let (status, detail) = ngrok_status("http://127.0.0.1:4040", &wrong_shape);
+        assert_eq!(status, "warning");
+        assert!(detail.contains("without a tunnels list"), "{detail}");
 
         let invalid = output(0, "not json", "");
         let (status, detail) = ngrok_status("http://127.0.0.1:4040", &invalid);

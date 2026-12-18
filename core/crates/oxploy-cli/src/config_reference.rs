@@ -212,6 +212,18 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                               a stand-in in tests (state.rs; managed_dns router)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_TAILSCALE_BIN",
+                default: "tailscale",
+                description: "Tailscale CLI command the server delivery check runs for a Tailscale \
+                              Funnel connector, or a stand-in in tests (delivery router)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_NGROK_API_BASE",
+                default: "http://127.0.0.1:4040",
+                description: "Base URL of the ngrok local agent API the server delivery check \
+                              reads for an ngrok connector, or a stand-in in tests (delivery router)",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_SES_API_BASE",
                 default: "unset (AWS regional SES endpoint)",
                 description: "Base URL of the SES v2 API for sending transactional email, or \

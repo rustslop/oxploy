@@ -52,7 +52,7 @@
 		return data.filter((d: Deployment) => d.status === statusFilter);
 	});
 
-	function formatDuration(startedAt: string | null, finishedAt: string | null): string {
+	function formatDuration(startedAt: string | null | undefined, finishedAt: string | null | undefined): string {
 		if (!startedAt) return "-";
 		const start = new Date(startedAt).getTime();
 		const end = finishedAt ? new Date(finishedAt).getTime() : Date.now();
@@ -69,7 +69,7 @@
 		return `${seconds}s`;
 	}
 
-	function formatTime(dateStr: string | null): string {
+	function formatTime(dateStr: string | null | undefined): string {
 		if (!dateStr) return "-";
 		const date = new Date(dateStr);
 		return date.toLocaleString(undefined, {

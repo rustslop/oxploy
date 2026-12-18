@@ -5,14 +5,46 @@
 //! carries the cache version, a manual purge bumps it and a deploy
 //! purges again.
 
+use std::os::unix::fs::PermissionsExt;
+
 use futures_util::future::BoxFuture;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::steps::{
     WHOAMI, create_domain_raw, deploy, domain_id_of, edge_proxy_request, image_app,
 };
 use crate::Failure;
 use crate::env::Env;
+
+/// Write the fake `tailscale` CLI the panel's delivery check runs.
+fn write_tailscale_fake(env: &Env, active: bool) -> Result<(), Failure> {
+    let path = env.tailscale_fake_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let script = if active {
+        r#"#!/bin/sh
+if [ "$1" = "funnel" ] && [ "$2" = "status" ]; then
+  cat <<'EOF'
+# Funnel on:
+#     - https://delivery.tailnet.ts.net
+
+https://delivery.tailnet.ts.net (Funnel on)
+|-- / proxy http://127.0.0.1:80
+EOF
+  exit 0
+fi
+exit 2
+"#
+    } else {
+        "#!/bin/sh\necho 'No serve config' >&2\nexit 1\n"
+    };
+    std::fs::write(&path, script)?;
+    let mut permissions = std::fs::metadata(&path)?.permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&path, permissions)?;
+    Ok(())
+}
 
 async fn cache_version(env: &Env, api: &crate::api::ApiClient, project_id: &str) -> u64 {
     let _ = env;
@@ -71,6 +103,77 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             (200..300).contains(&connector.code()) && connector.body.contains("\"connector\""),
             || connector.problem(),
         );
+        env.section("Tailscale and ngrok connectors probe their local agents");
+        write_tailscale_fake(env, true)?;
+        let tailscale = api
+            .put(
+                &format!("domains/{domain_id}/delivery"),
+                json!({"profile": "connector", "connector": "tailscale"}),
+            )
+            .await?;
+        let tailscale_json: Value = tailscale.decode().unwrap_or(Value::Null);
+        env.is(
+            "the Tailscale connector check reads an active funnel",
+            tailscale.code() == 200
+                && tailscale_json["check_status"] == "ok"
+                && tailscale_json["check_detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("delivery.tailnet.ts.net")),
+            || format!("{}: {}", tailscale.code(), tailscale.problem()),
+        );
+        write_tailscale_fake(env, false)?;
+        let tailscale_off = api
+            .put(
+                &format!("domains/{domain_id}/delivery"),
+                json!({"profile": "connector", "connector": "tailscale"}),
+            )
+            .await?;
+        let tailscale_off_json: Value = tailscale_off.decode().unwrap_or(Value::Null);
+        env.is(
+            "the Tailscale connector check reports no funnel instead of unchecked",
+            tailscale_off.code() == 200
+                && tailscale_off_json["check_status"] == "not_configured"
+                && tailscale_off_json["check_detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("not configured")),
+            || format!("{}: {}", tailscale_off.code(), tailscale_off.problem()),
+        );
+
+        env.set_ngrok_active(true);
+        let ngrok = api
+            .put(
+                &format!("domains/{domain_id}/delivery"),
+                json!({"profile": "connector", "connector": "ngrok"}),
+            )
+            .await?;
+        let ngrok_json: Value = ngrok.decode().unwrap_or(Value::Null);
+        env.is(
+            "the ngrok connector check reads an active local agent tunnel",
+            ngrok.code() == 200
+                && ngrok_json["check_status"] == "ok"
+                && ngrok_json["check_detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("delivery.ngrok-free.app")),
+            || format!("{}: {}", ngrok.code(), ngrok.problem()),
+        );
+        env.set_ngrok_active(false);
+        let ngrok_off = api
+            .put(
+                &format!("domains/{domain_id}/delivery"),
+                json!({"profile": "connector", "connector": "ngrok"}),
+            )
+            .await?;
+        let ngrok_off_json: Value = ngrok_off.decode().unwrap_or(Value::Null);
+        env.is(
+            "the ngrok connector check reports no tunnel instead of unchecked",
+            ngrok_off.code() == 200
+                && ngrok_off_json["check_status"] == "not_configured"
+                && ngrok_off_json["check_detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("no tunnel")),
+            || format!("{}: {}", ngrok_off.code(), ngrok_off.problem()),
+        );
+
         let back =
             api.put(&format!("domains/{domain_id}/delivery"), json!({"profile": "direct"})).await?;
         env.is("switching back to direct is stored", (200..300).contains(&back.code()), || {

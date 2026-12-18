@@ -1510,7 +1510,7 @@
 		return status.charAt(0).toUpperCase() + status.slice(1);
 	}
 
-	function deploymentStatusColor(status: string | null): string {
+	function deploymentStatusColor(status: string | null | undefined): string {
 		if (!status) return "bg-gray-400";
 		switch (status) {
 			case "running":

@@ -196,7 +196,7 @@
 				id: c.id,
 				name: c.name,
 				appName: c.name,
-				description: c.description,
+				description: c.description ?? null,
 				type: "compose",
 				status: c.compose_status,
 				serverId: null,

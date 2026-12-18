@@ -1156,29 +1156,7 @@ export const buildsApi = {
 
 // ── Compose ────────────────────────────────────────────────────────────
 
-export interface Compose {
-	id: string;
-	name: string;
-	app_name: string;
-	description: string | null;
-	compose_status: string;
-	compose_source_type: string;
-	compose_content: string | null;
-	environment_id: string;
-	server_id: string | null;
-	repo_url: string | null;
-	branch: string | null;
-	created_at: string;
-	updated_at: string;
-	/** The compose files applied after the compose file, in order (CMP-017). */
-	compose_files: string[];
-	/** A deploy starts nothing where no service changed since the last one (CMP-018). */
-	only_if_changed: boolean;
-	/** The compose file deploys exactly as given, with no labels or networks (CMP-013). */
-	raw_mode: boolean;
-	/** The compose command that builds the images before the stack starts (CMP-012); empty when the start command builds. */
-	build_command: string;
-}
+export type Compose = Schema<"ComposeResponse">;
 
 /** The fields of `PATCH /compose/{id}` that shape a deploy (CMP-012, CMP-013, CMP-017, CMP-018). */
 export interface ComposeOptions {
@@ -1369,21 +1347,7 @@ export const templatesApi = {
 
 // ── Deployments ───────────────────────────────────────────────────────
 
-export interface Deployment {
-	id: string;
-	title: string;
-	description: string | null;
-	status: string | null;
-	log_path: string | null;
-	application_id: string | null;
-	compose_id: string | null;
-	server_id: string | null;
-	is_preview: boolean | null;
-	created_at: string;
-	started_at: string | null;
-	finished_at: string | null;
-	error_message: string | null;
-}
+export type Deployment = Schema<"DeploymentResponse">;
 
 /** One job of the deployment queue (`QueueJobResponse`): a deployment waiting for a worker, or one a worker is running. Its payload is not sent. */
 export type QueueJob = Schema<"QueueJobResponse">;
@@ -2461,17 +2425,7 @@ export const accessLogsApi = {
 
 // ── Schedules ─────────────────────────────────────────────────────────
 
-export interface Schedule {
-	id: string;
-	name: string;
-	cron_expression: string;
-	schedule_type: string;
-	/** Linked application/compose id ("app_..." / "cmp_..."); empty for commands. */
-	service_id: string;
-	command: string | null;
-	enabled: boolean;
-	created_at: string;
-}
+export type Schedule = Schema<"ScheduleResponse">;
 
 export const schedulesApi = {
 	list: () => apiFetchList<Schedule>("/schedules"),
@@ -2511,20 +2465,7 @@ export const schedulesApi = {
 
 // ── Backups ──────────────────────────────────────────────────────────
 
-export interface Backup {
-	id: string;
-	app_name?: string;
-	service_type: string;
-	destination_id?: string;
-	schedule: string | null;
-	enabled: boolean;
-	database?: string;
-	prefix?: string;
-	keep_latest_count?: number | null;
-	/** Engine discriminator — web-server backups round-trip as
-	 * service_type "database" + database_type "WebServer" (backup.rs). */
-	database_type?: string;
-}
+export type Backup = Schema<"BackupResponse">;
 
 export interface CreateBackupBody {
 	service_type: string;
@@ -2835,20 +2776,7 @@ export const backupApi = {
 
 export type VolumeBackup = Schema<"VolumeBackupResponse">;
 
-// J-15: aligned to BE CreateVolumeBackupRequest (routers/volume_backups.rs:123)
-// — prefix/app_name/destination_id are REQUIRED (garde min 1) on the wire;
-// omitting them is a 422.
-export interface CreateVolumeBackupBody {
-	name: string;
-	volume_name: string;
-	prefix: string;
-	service_type: string;
-	app_name: string;
-	cron_expression: string;
-	turn_off?: boolean;
-	destination_id: string;
-	application_id?: string;
-}
+export type CreateVolumeBackupBody = Schema<"CreateVolumeBackupRequest">;
 
 export const volumeBackupApi = {
 	list: () => apiFetchList<VolumeBackup>("/volume-backups"),
@@ -3122,15 +3050,7 @@ export const digestApi = {
 
 // ── Registry ──────────────────────────────────────────────────────────
 
-export interface Registry {
-	id: string;
-	registry_name: string;
-	image_prefix: string | null;
-	username: string;
-	registry_url: string;
-	registry_type: string;
-	organization_id: string;
-}
+export type Registry = Schema<"RegistryResponse">;
 
 export const registryApi = {
 	list: () => apiFetchList<Registry>("/registry"),
@@ -3720,17 +3640,7 @@ export interface Network {
 
 // Backend wire format for network responses (routers/network.rs
 // NetworkResponse) — `network_id` instead of the UI-facing `id`.
-interface NetworkWire {
-	network_id: string;
-	name: string;
-	docker_id: string | null;
-	driver: string;
-	internal: boolean;
-	attachable: boolean;
-	server_id: string | null;
-	organization_id: string;
-	created_at: string;
-}
+type NetworkWire = Schema<"NetworkResponse">;
 
 const mapNetwork = (n: NetworkWire): Network => ({
 	id: n.network_id,
@@ -3739,7 +3649,7 @@ const mapNetwork = (n: NetworkWire): Network => ({
 	internal: n.internal,
 	attachable: n.attachable,
 	organization_id: n.organization_id,
-	server_id: n.server_id,
+	server_id: n.server_id ?? null,
 	created_at: n.created_at,
 });
 
@@ -4267,16 +4177,7 @@ export const clusterApi = {
 
 // ── AI ────────────────────────────────────────────────────────────────
 
-// J-13: aligned to BE AiResponse (routers/ai.rs:18) — the wire carries
-// api_url/model/is_enabled; there is no provider_type or api_key in
-// responses.
-export interface AiProvider {
-	id: string;
-	name: string;
-	api_url: string;
-	model: string;
-	is_enabled: boolean;
-}
+export type AiProvider = Schema<"AiResponse">;
 
 export const aiApi = {
 	list: () => apiFetchList<AiProvider>("/ai"),
@@ -4429,17 +4330,7 @@ export interface ProxyOverview {
 	}[];
 }
 
-/** Whether the panel's port is published (`GET /settings/panel-port`). */
-export interface PanelPort {
-	enabled: boolean;
-	port: number | null;
-	container_port: number;
-	panel_host: string | null;
-	accessed_via_panel_host: boolean;
-	reopen_port: number;
-	recovery_command: string | null;
-	error: string | null;
-}
+export type PanelPort = Schema<"PanelPortStatus">;
 
 /** Where the panel answers (`PanelDomain` of `routers/panel_domain.rs`, P17.S27), which the document types only as an object. */
 export interface PanelDomain {
@@ -4571,7 +4462,7 @@ export const serverSettingsApi = {
 	// Closing the port is refused unless the request came in through the
 	// panel's domain: the 422 says so, and the switch shows it.
 	setPanelPort: (enabled: boolean) =>
-		apiFetch<{ enabled: boolean; port: number | null; changed: boolean; message: string }>(
+		apiFetch<Schema<"PanelPortChange">>(
 			"/settings/panel-port",
 			{
 				method: "POST",
@@ -5038,14 +4929,7 @@ export const dependenciesApi = {
 /** An alert the panel stored, with its state and how it was resolved. */
 export type Alert = Schema<"AlertHistoryResponse">;
 
-/** One page of the alert history (`PaginatedResponse_AlertHistoryResponse`). */
-export interface AlertPage {
-	data: Alert[];
-	page: number;
-	per_page: number;
-	total: number;
-	total_pages: number;
-}
+export type AlertPage = Schema<"PaginatedResponse_AlertHistoryResponse">;
 
 export const alertsApi = {
 	/** The alerts, the newest first, by state (`open`, `resolved` or `closed`) and by severity (`info`, `warn` or `error`). */
@@ -5075,16 +4959,7 @@ export interface CapabilityMatrix {
 	resources: { resource: string; capabilities: string[] }[];
 }
 
-/** A member of an organization (`MemberResponse`), as `GET /organizations/{id}/members` answers it. */
-export interface OrgMember {
-	id: string;
-	organization_id: string;
-	user_id: string;
-	role: string;
-	email: string | null;
-	is_default: boolean;
-	created_at: string;
-}
+export type OrgMember = Schema<"MemberResponse">;
 
 export const groupsApi = {
 	list: (orgId: string) => apiFetchList<Group>(`/organizations/${orgId}/groups`),
@@ -5217,120 +5092,21 @@ export const terminalsApi = {
 
 // ── Automation (P20) ─────────────────────────────────────────────────
 
-export interface AutomationProcedure {
-	id: string;
-	name: string;
-	description?: string | null;
-	stages: unknown;
-	enabled: boolean;
-	organization_id?: string | null;
-	created_at: string;
-	updated_at: string;
-}
+export type AutomationProcedure = Schema<"ProcedureResponse">;
 
-export interface AutomationAction {
-	id: string;
-	name: string;
-	description?: string | null;
-	runtime: string;
-	script: string;
-	image?: string | null;
-	timeout_secs: number;
-	memory_limit?: string | null;
-	cpu_limit?: string | null;
-	network: string;
-	enabled: boolean;
-	owner_user_id: string;
-	organization_id?: string | null;
-	created_at: string;
-	updated_at: string;
-}
+export type AutomationAction = Schema<"ActionResponse">;
 
-export interface AutomationRun {
-	id: string;
-	kind: string;
-	procedure_id?: string | null;
-	action_id?: string | null;
-	repo_id?: string | null;
-	sync_id?: string | null;
-	job_id?: string | null;
-	status: string;
-	stage_results: unknown;
-	output?: string | null;
-	error?: string | null;
-	actor_user_id?: string | null;
-	started_at?: string | null;
-	finished_at?: string | null;
-	created_at: string;
-}
+export type AutomationRun = Schema<"RunResponse">;
 
-export interface AutomationSchedule {
-	id: string;
-	name: string;
-	target_type: string;
-	target_id: string;
-	expression: string;
-	cron_expression: string;
-	timezone: string;
-	enabled: boolean;
-	last_run_at?: string | null;
-	next_run_at?: string | null;
-	created_at: string;
-	updated_at: string;
-}
+export type AutomationSchedule = Schema<"AutomationScheduleResponse">;
 
-export interface AutomationRepo {
-	id: string;
-	name: string;
-	server_id?: string | null;
-	git_url: string;
-	branch?: string | null;
-	repo_path?: string | null;
-	script: string;
-	enabled: boolean;
-	last_run_at?: string | null;
-	organization_id?: string | null;
-	created_at: string;
-	updated_at: string;
-}
+export type AutomationRepo = Schema<"RepoResponse">;
 
-export interface AutomationSync {
-	id: string;
-	name: string;
-	source_type: string;
-	git_url?: string | null;
-	branch?: string | null;
-	repo_path?: string | null;
-	server_id?: string | null;
-	toml_text?: string | null;
-	auto_apply: boolean;
-	delete_enabled: boolean;
-	pending_diff: unknown;
-	last_applied_at?: string | null;
-	organization_id?: string | null;
-	created_at: string;
-	updated_at: string;
-}
+export type AutomationSync = Schema<"SyncResponse">;
 
-export interface AutomationWebhook {
-	id: string;
-	name: string;
-	target_type: string;
-	target_id: string;
-	branch_filter?: string | null;
-	enabled: boolean;
-	trigger_path: string;
-	organization_id?: string | null;
-	created_at: string;
-	updated_at: string;
-	secret?: string | null;
-}
+export type AutomationWebhook = Schema<"WebhookResponse">;
 
-export interface AutomationRunAccepted {
-	run_id: string;
-	job_id: string;
-	status: string;
-}
+export type AutomationRunAccepted = Schema<"RunAccepted">;
 
 export const automationApi = {
 	listProcedures: () => apiFetchList<AutomationProcedure>("/automation/procedures"),

@@ -26,6 +26,7 @@ use crate::cloudflare::Cloudflare;
 use crate::docker::{ContainerExit, ExecResult, ServiceDetails, Throwaway};
 use crate::fake_github::FakeGitHub;
 use crate::fake_hetzner::FakeHetzner;
+use crate::fake_ngrok::FakeNgrok;
 use crate::fake_ses::FakeSes;
 use crate::git::{GitRepo, GitServer};
 use crate::nodes::{Node, Placement, RemoteNode, RemoteServer, Topology};
@@ -402,6 +403,8 @@ pub struct Env {
     /// The Hetzner API stand-in the cloud provider form and provision job
     /// are pointed at (`OXPLOY_HETZNER_API_BASE`).
     hetzner: Option<FakeHetzner>,
+    /// The ngrok local agent API stand-in the delivery check probes.
+    ngrok: Option<FakeNgrok>,
     /// The OpenID Connect stand-in an SSO provider names as its issuer.
     oidc_fake: Option<Oidc>,
     /// The issuer URL the auth service inside the throwaway host reaches the
@@ -478,6 +481,7 @@ impl Env {
             cloudflare: None,
             ses_fake: None,
             hetzner: None,
+            ngrok: None,
             oidc_fake: None,
             oidc_issuer: None,
             repos: HashMap::new(),
@@ -726,6 +730,25 @@ impl Env {
     #[must_use]
     pub fn ses_url(&self) -> String {
         self.ses_fake.as_ref().map_or_else(|| "http://127.0.0.1:9".to_owned(), FakeSes::url)
+    }
+
+    /// The fake ngrok local agent API base URL.
+    #[must_use]
+    pub fn ngrok_url(&self) -> String {
+        self.ngrok.as_ref().map_or_else(|| "http://127.0.0.1:4040".to_owned(), FakeNgrok::url)
+    }
+
+    /// Whether the fake ngrok agent reports a running tunnel.
+    pub fn set_ngrok_active(&self, active: bool) {
+        if let Some(ngrok) = &self.ngrok {
+            ngrok.set_active(active);
+        }
+    }
+
+    /// The fake Tailscale CLI the panel's delivery check runs.
+    #[must_use]
+    pub fn tailscale_fake_path(&self) -> PathBuf {
+        self.work_dir.join("fake-bin").join("tailscale")
     }
 
     /// Where the cloud provider forms and the provision job reach the
@@ -2443,6 +2466,7 @@ impl Env {
         self.telegram = Some(Telegram::start().await?);
         self.cloudflare = Some(Cloudflare::start().await?);
         self.ses_fake = Some(FakeSes::start().await?);
+        self.ngrok = Some(FakeNgrok::start().await?);
         // The cloud provider form creates its server at the address of node
         // B when the topology has one, so provisioning reaches a real SSH
         // host and ends ready.
@@ -2510,6 +2534,9 @@ impl Env {
             ("OXPLOY_HETZNER_API_BASE".to_owned(), self.hetzner_url()),
             // Fake AWS SES endpoint for transactional email e2e (P24).
             ("OXPLOY_SES_API_BASE".to_owned(), self.ses_url()),
+            // Local agent interfaces the delivery connector check probes (EDG-008).
+            ("OXPLOY_TAILSCALE_BIN".to_owned(), self.tailscale_fake_path().display().to_string()),
+            ("OXPLOY_NGROK_API_BASE".to_owned(), self.ngrok_url()),
             ("OXPLOY_UPDATE_IMAGE_REPOSITORY".to_owned(), "ghcr.io/hmziqagent/oxploy".to_owned()),
             // A browser spec fake SMTP speaks plain (no STARTTLS): the panel is
             // opted in for the harness, as a deployment with a private relay would.

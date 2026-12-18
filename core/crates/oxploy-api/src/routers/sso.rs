@@ -46,16 +46,6 @@ use crate::extractors::AuthUser;
 use crate::routers::admin::{client_ip, create_full_session, record_auth_audit, user_agent};
 use crate::state::AppState;
 
-/// Schema mirror of [`SsoProtocol`] for the OpenAPI document.
-#[derive(Debug, serde::Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "lowercase")]
-#[schema(as = SsoProtocol)]
-#[allow(dead_code)]
-enum SsoProtocolSchema {
-    Oidc,
-    Saml,
-}
-
 /// Response for a single SSO provider (secrets never included).
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct SsoProviderResponse {
@@ -63,7 +53,6 @@ pub struct SsoProviderResponse {
     /// Unique provider slug used in login/callback URLs.
     pub provider_id: String,
     /// Protocol configured for this provider (`oidc` or `saml`).
-    #[schema(value_type = SsoProtocolSchema)]
     pub protocol: SsoProtocol,
     pub issuer: String,
     pub domain: String,

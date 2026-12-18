@@ -9,7 +9,7 @@ use std::fmt::{self, Write as _};
 use utoipa::ToSchema;
 
 /// SSO protocol discriminator for an `sso_provider` row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SsoProtocol {
     /// OpenID Connect (OAuth 2.0 authorization-code flow).

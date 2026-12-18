@@ -11566,7 +11566,7 @@ pub mod schemas {
         pub userinfo_url: Option<String>,
     }
 
-    #[doc = "Schema mirror of [`SsoProtocol`] for the OpenAPI document."]
+    #[doc = "SSO protocol discriminator for an `sso_provider` row."]
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
     pub enum SsoProtocol {
         #[serde(rename = "oidc")]

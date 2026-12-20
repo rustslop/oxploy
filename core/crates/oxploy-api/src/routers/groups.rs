@@ -65,14 +65,14 @@ pub struct GroupMember {
 }
 
 /// The matrix: which capability means something on which kind of resource.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CapabilityMatrixResponse {
     /// For each kind of resource, the capabilities that are valid on it.
     pub resources: Vec<CapabilityMatrixRow>,
 }
 
 /// One row of the matrix.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CapabilityMatrixRow {
     /// The kind of resource.
     pub resource: CapabilityResource,
@@ -596,7 +596,7 @@ pub async fn remove_group_member(
     path = "/capabilities",
     operation_id = "groups_get_capability_matrix",
     tag = "groups",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CapabilityMatrixResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_capability_matrix(

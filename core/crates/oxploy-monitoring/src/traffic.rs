@@ -63,7 +63,8 @@ const VISITOR_HASH_BYTES: usize = 16;
 const UNKEYED_SALT: &[u8] = b"oxploy-traffic-visitor";
 
 /// How a client address is kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = monitoring::IpMode)]
 #[serde(rename_all = "snake_case")]
 pub enum IpMode {
     /// A hash of the address keyed with the data key of the panel: the same
@@ -179,8 +180,11 @@ impl TrustedProxy {
     pub fn contains(&self, ip: IpAddr) -> bool {
         match (self.network, ip.to_canonical()) {
             (IpAddr::V4(network), IpAddr::V4(ip)) => {
-                let mask = leading_mask(self.prefix);
-                u128::from(u32::from(network)) & mask == u128::from(u32::from(ip)) & mask
+                // The mask is in the 32 bits of the address: widened to
+                // 128 bits first, every IPv4 address would sit in every
+                // network.
+                let mask = if self.prefix == 0 { 0 } else { u32::MAX << (32 - self.prefix) };
+                u32::from(network) & mask == u32::from(ip) & mask
             }
             (IpAddr::V6(network), IpAddr::V6(ip)) => {
                 let mask = leading_mask(self.prefix);
@@ -228,7 +232,10 @@ pub fn client_of(
     if !is_trusted(peer) {
         return Some(peer);
     }
-    let chain: Vec<IpAddr> = forwarded_for?
+    let Some(forwarded_for) = forwarded_for else {
+        return Some(peer);
+    };
+    let chain: Vec<IpAddr> = forwarded_for
         .rsplit(',')
         .take(MAX_FORWARDED_ENTRIES)
         .filter_map(|entry| entry.trim().parse::<IpAddr>().ok())
@@ -477,11 +484,11 @@ fn whole(value: f64) -> Option<i64> {
 
 /// The instant `seconds` after the epoch.
 fn epoch_of(seconds: f64) -> Option<DateTime<Utc>> {
-    let nanos = whole(seconds * 1_000_000_000.0)?;
-    DateTime::<Utc>::from_timestamp(
-        nanos.div_euclid(1_000_000_000),
-        u32::try_from(nanos.rem_euclid(1_000_000_000)).ok()?,
-    )
+    // Whole seconds and the fraction apart: the nanoseconds of a current
+    // timestamp alone are past what `whole` takes as a count.
+    let secs = whole(seconds.floor())?;
+    let nanos = whole((seconds - seconds.floor()) * 1_000_000_000.0)?;
+    DateTime::<Utc>::from_timestamp(secs, u32::try_from(nanos).ok()?)
 }
 
 /// A duration Caddy writes in seconds, in milliseconds; missing where it is
@@ -503,7 +510,8 @@ fn client_ip_of(addr: &str) -> Option<IpAddr> {
 
 /// What is counted: a duration and four groups of status, with what went
 /// over the wire.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, utoipa::ToSchema)]
+#[schema(as = monitoring::Counters)]
 pub struct Counters {
     /// Requests.
     pub requests: i64,
@@ -553,7 +561,20 @@ impl Counters {
 }
 
 /// What a row is one of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    utoipa::ToSchema,
+)]
+#[schema(as = monitoring::Dimension)]
 #[serde(rename_all = "snake_case")]
 pub enum Dimension {
     /// Every request of the hour or day: one row of value `""`.
@@ -592,7 +613,8 @@ impl Dimension {
 }
 
 /// How wide a row's bucket is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = monitoring::Grain)]
 #[serde(rename_all = "snake_case")]
 pub enum Grain {
     /// One hour.
@@ -658,9 +680,11 @@ pub fn retained_from(grain: Grain, now: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 /// One row: what was counted of one value of one dimension in one bucket.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[schema(as = monitoring::RollupRow)]
 pub struct RollupRow {
     /// The start of the hour or day, UTC.
+    #[schema(value_type = String, format = DateTime)]
     pub bucket: DateTime<Utc>,
     /// What the row is one of.
     pub dimension: Dimension,
@@ -814,7 +838,8 @@ pub fn to_daily(rows: impl IntoIterator<Item = RollupRow>) -> Vec<RollupRow> {
 
 /// One value of one dimension in a range: a host, path, country or visitor
 /// with what was counted of it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[schema(as = monitoring::Entry)]
 pub struct Entry {
     /// The host, path, country or visitor key.
     pub value: String,
@@ -825,7 +850,8 @@ pub struct Entry {
 }
 
 /// Every request of a range, added up.
-#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, utoipa::ToSchema)]
+#[schema(as = monitoring::Overview)]
 pub struct Overview {
     /// Requests.
     pub requests: i64,
@@ -846,9 +872,11 @@ pub struct Overview {
 }
 
 /// One bucket of a range: what was counted in that hour or day.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[schema(as = monitoring::Bucket)]
 pub struct Bucket {
     /// The start of the hour or day, UTC.
+    #[schema(value_type = String, format = DateTime)]
     pub bucket: DateTime<Utc>,
     /// What was counted.
     #[serde(flatten)]
@@ -856,7 +884,8 @@ pub struct Bucket {
 }
 
 /// What a range of rows answers.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+#[schema(as = monitoring::Summary)]
 pub struct Summary {
     /// Every request of the range, added up.
     pub overview: Overview,

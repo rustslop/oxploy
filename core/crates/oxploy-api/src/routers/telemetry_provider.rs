@@ -35,8 +35,119 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long reading the collector of one server may take.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The settings of a provider as an answer shows them: each key is
+/// replaced by whether there is one. Fields the kind does not use are left
+/// out.
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub struct ProviderSettingsResponse {
+    /// The endpoint of the backend.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// The user name, where the backend takes one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Whether an API key is saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<bool>,
+    /// The tenant id, where the backend takes one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    /// Whether a license key is saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license_key: Option<bool>,
+    /// The region, where the backend takes one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// The organization, where the backend takes one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
+    /// The bucket, where the backend takes one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<String>,
+    /// The site, where the backend takes one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// Whether an access key id is saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access_key_id: Option<bool>,
+    /// Whether a secret access key is saved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_access_key: Option<bool>,
+    /// The log group, where the backend takes one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_group: Option<String>,
+    /// The log stream, where the backend takes one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_stream: Option<String>,
+    /// The index, where the backend takes one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<String>,
+    /// The source type, where the backend takes one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sourcetype: Option<String>,
+    /// The metrics index, where the backend takes one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metrics_index: Option<String>,
+}
+
+/// The settings of a provider as a request gives them. A key left out keeps
+/// the one saved.
+#[derive(Debug, Default, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderSettingsRequest {
+    /// The endpoint of the backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// The user name, where the backend takes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// The API key or token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// The tenant id, where the backend takes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    /// The license key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_key: Option<String>,
+    /// The region, where the backend takes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// The organization, where the backend takes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org: Option<String>,
+    /// The bucket, where the backend takes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bucket: Option<String>,
+    /// The site, where the backend takes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// Access key id of an IAM user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_key_id: Option<String>,
+    /// Secret access key of that user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_access_key: Option<String>,
+    /// The log group name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_group: Option<String>,
+    /// The log stream name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_stream: Option<String>,
+    /// The index for logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<String>,
+    /// The source type for logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sourcetype: Option<String>,
+    /// The index for metrics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics_index: Option<String>,
+}
+
 /// A provider, as a request sees it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[schema(as = TelemetryProviderResponse)]
 pub struct ProviderResponse {
     /// ULID of the provider.
     pub id: String,
@@ -52,14 +163,14 @@ pub struct ProviderResponse {
     pub enabled: bool,
     /// The settings as saved, with each key replaced by whether there is
     /// one.
-    pub settings: Value,
+    pub settings: ProviderSettingsResponse,
     /// When the provider was made, in seconds since the epoch.
     pub created_at: i64,
 }
 
 /// A provider and what changing or removing it did to the collectors that
 /// sent to it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ChangeResponse {
     /// The provider.
     #[serde(flatten)]
@@ -71,7 +182,7 @@ pub struct ChangeResponse {
 }
 
 /// One kind of backend, and what its settings are.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct TypeResponse {
     /// The kind.
     pub kind: Kind,
@@ -86,7 +197,7 @@ pub struct TypeResponse {
 }
 
 /// The collector of one server, as last read.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ServerStatus {
     /// The server.
     pub server_id: String,
@@ -118,8 +229,9 @@ pub struct TestResponse {
 }
 
 /// Request body of `POST /telemetry/providers`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = TelemetryCreateProviderRequest)]
 pub struct CreateProviderRequest {
     /// Name of the provider.
     pub name: String,
@@ -131,11 +243,11 @@ pub struct CreateProviderRequest {
     #[serde(default = "yes")]
     pub enabled: bool,
     /// The settings of the backend.
-    pub settings: Value,
+    pub settings: ProviderSettingsRequest,
 }
 
 /// Request body of `PATCH /telemetry/providers/{id}`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateProviderRequest {
     /// A new name.
@@ -147,11 +259,11 @@ pub struct UpdateProviderRequest {
     /// Whether it ships.
     pub enabled: Option<bool>,
     /// The settings; a key left out keeps the one saved.
-    pub settings: Option<Value>,
+    pub settings: Option<ProviderSettingsRequest>,
 }
 
 /// Request body of `POST /telemetry/providers/test`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TestProviderRequest {
     /// Which backend.
@@ -159,11 +271,11 @@ pub struct TestProviderRequest {
     /// Which signals would go to it.
     pub signals: Vec<Signal>,
     /// The settings of the backend.
-    pub settings: Value,
+    pub settings: ProviderSettingsRequest,
 }
 
 /// Request body of `POST /telemetry/providers/{id}/test`.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TestSavedRequest {
     /// Other signals than those saved.
@@ -174,6 +286,7 @@ pub struct TestSavedRequest {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::ToSchema)]
+#[schema(as = TelemetryDeployRequest)]
 pub struct DeployRequest {
     /// The providers the server sends to; at least one.
     pub provider_ids: Vec<String>,
@@ -222,7 +335,7 @@ fn response_of(row: &telemetry_provider::Model) -> Result<ProviderResponse, ApiE
 
 /// The settings as a request sees them: each key replaced by whether there
 /// is one.
-fn masked(saved: &Value, kind: Kind) -> Result<Value, ApiError> {
+fn masked(saved: &Value, kind: Kind) -> Result<ProviderSettingsResponse, ApiError> {
     let mut shown = saved.clone();
     let part = shown
         .as_object_mut()
@@ -233,7 +346,14 @@ fn masked(saved: &Value, kind: Kind) -> Result<Value, ApiError> {
             part.insert(field.to_owned(), Value::Bool(there));
         }
     }
-    Ok(shown)
+    serde_json::from_value(shown)
+        .map_err(|e| internal(format!("a provider is saved with settings that do not fit: {e}")))
+}
+
+/// The settings of a request as JSON, the shape `Settings::parse` and the
+/// row keep.
+fn request_settings(settings: &ProviderSettingsRequest) -> Result<Value, ApiError> {
+    serde_json::to_value(settings).map_err(internal)
 }
 
 /// The settings as the row keeps them: `given`, with each key sealed.
@@ -508,7 +628,7 @@ async fn status_of(state: &AppState, server: &server::Model) -> ServerStatus {
     path = "/telemetry/providers/types",
     operation_id = "telemetry_provider_types",
     tag = "telemetry_provider",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<TypeResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn types(auth: AuthUser) -> Result<Json<Vec<TypeResponse>>, ApiError> {
@@ -534,7 +654,7 @@ pub async fn types(auth: AuthUser) -> Result<Json<Vec<TypeResponse>>, ApiError> 
     path = "/telemetry/providers",
     operation_id = "telemetry_provider_list",
     tag = "telemetry_provider",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<ProviderResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list(
@@ -558,8 +678,8 @@ pub async fn list(
     path = "/telemetry/providers",
     operation_id = "telemetry_provider_create",
     tag = "telemetry_provider",
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = CreateProviderRequest,
+    responses((status = OK, body = ProviderResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create(
@@ -571,7 +691,8 @@ pub async fn create(
     let organization_id = organization_of(&auth, &state).await;
     check_name(&body.name)?;
     check_signals(body.kind, &body.signals)?;
-    let settings = Settings::parse(body.kind, &body.signals, &body.settings)
+    let given = request_settings(&body.settings)?;
+    let settings = Settings::parse(body.kind, &body.signals, &given)
         .map_err(|e| refused(e.field, e.reason))?;
     let sealed = telemetry::seal(&settings, key_of(&state)).map_err(internal)?;
     let row = telemetry_provider::ActiveModel {
@@ -580,7 +701,7 @@ pub async fn create(
         name: Set(body.name.trim().to_owned()),
         kind: Set(body.kind.as_str().to_owned()),
         signals: Set(json!(body.signals)),
-        settings: Set(sealed_of(body.kind, &body.settings, &sealed)?),
+        settings: Set(sealed_of(body.kind, &given, &sealed)?),
         enabled: Set(body.enabled),
         ..Default::default()
     }
@@ -597,7 +718,7 @@ pub async fn create(
     operation_id = "telemetry_provider_one",
     tag = "telemetry_provider",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ProviderResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn one(
@@ -619,8 +740,8 @@ pub async fn one(
     operation_id = "telemetry_provider_update",
     tag = "telemetry_provider",
     params(("id" = String, Path)),
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = UpdateProviderRequest,
+    responses((status = OK, body = ChangeResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update(
@@ -643,7 +764,7 @@ pub async fn update(
     // A key left out keeps the one saved; another kind brings its own settings.
     let settings_json = match (&body.settings, kind == saved_kind) {
         (Some(given), true) => {
-            let mut merged = given.clone();
+            let mut merged = request_settings(given)?;
             for field in kind.key_fields() {
                 let left_out = merged.get(field).is_none_or(|value| {
                     value.is_null() || value.as_str().is_some_and(str::is_empty)
@@ -655,7 +776,7 @@ pub async fn update(
             }
             merged
         }
-        (Some(given), false) => given.clone(),
+        (Some(given), false) => request_settings(given)?,
         (None, true) => row.settings.clone(),
         (None, false) => {
             return Err(refused(
@@ -703,7 +824,7 @@ pub async fn update(
     operation_id = "telemetry_provider_remove",
     tag = "telemetry_provider",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ChangeResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn remove(
@@ -744,7 +865,7 @@ pub async fn remove(
     path = "/telemetry/providers/servers",
     operation_id = "telemetry_provider_server_status",
     tag = "telemetry_provider",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<ServerStatus>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn server_status(
@@ -770,7 +891,7 @@ pub async fn server_status(
     path = "/telemetry/providers/test",
     operation_id = "telemetry_provider_test",
     tag = "telemetry_provider",
-    request_body = Object,
+    request_body = TestProviderRequest,
     responses((status = OK, body = TestResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -780,7 +901,8 @@ pub async fn test(
 ) -> Result<Json<TestResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Server)?;
     check_signals(body.kind, &body.signals)?;
-    let settings = Settings::parse(body.kind, &body.signals, &body.settings)
+    let given = request_settings(&body.settings)?;
+    let settings = Settings::parse(body.kind, &body.signals, &given)
         .map_err(|e| refused(e.field, e.reason))?;
     probe(&body.kind, &body.signals, &settings).await
 }
@@ -793,6 +915,7 @@ pub async fn test(
     operation_id = "telemetry_provider_test_saved",
     tag = "telemetry_provider",
     params(("id" = String, Path)),
+    request_body = TestSavedRequest,
     responses((status = OK, body = TestResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -830,7 +953,7 @@ pub async fn test_saved(
     tag = "telemetry_provider",
     params(("id" = String, Path)),
     request_body = DeployRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ServerStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn deploy(
@@ -885,7 +1008,7 @@ pub async fn deploy(
     operation_id = "telemetry_provider_remove_on_server",
     tag = "telemetry_provider",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ServerStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn remove_on_server(

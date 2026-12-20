@@ -43,6 +43,14 @@ const FIELDS = {
 	oxploy_e2e_application: "browser-app",
 	oxploy_e2e_compose: "browser-compose",
 	oxploy_e2e_database: "browser-db",
+	oxploy_e2e_data_dir: "/tmp/oxploy-e2e-data",
+	oxploy_e2e_proxy: "http://127.0.0.1:8080",
+	oxploy_e2e_proxy_secure: "https://127.0.0.1:8443",
+	oxploy_e2e_s3: "http://127.0.0.1:8333",
+	oxploy_e2e_telegram: "http://127.0.0.1:8443",
+	oxploy_e2e_github: "http://127.0.0.1:9001",
+	oxploy_e2e_dns: "http://127.0.0.1:9002",
+	oxploy_e2e_oidc: "http://172.17.0.1:9003",
 };
 
 /** Shaped like the password of a real run, which the runner makes up as 64 hex characters (`Env::new` in env.rs). */
@@ -86,6 +94,14 @@ describe("the E2E stack's ready line (admin suite vs oxploy-e2e --stack)", () =>
 			application: "browser-app",
 			compose: "browser-compose",
 			database: "browser-db",
+			dataDir: "/tmp/oxploy-e2e-data",
+			proxy: "http://127.0.0.1:8080",
+			proxySecure: "https://127.0.0.1:8443",
+			s3: "http://127.0.0.1:8333",
+			telegram: "http://127.0.0.1:8443",
+			github: "http://127.0.0.1:9001",
+			dns: "http://127.0.0.1:9002",
+			oidc: "http://172.17.0.1:9003",
 		});
 	});
 

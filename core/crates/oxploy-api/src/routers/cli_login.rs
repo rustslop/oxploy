@@ -9,7 +9,9 @@
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::routers::admin::client_ip;
-use crate::routers::api_key::{CreateApiKeyRequest, issue_api_key, parse_requested_scopes};
+use crate::routers::api_key::{
+    CreateApiKeyRequest, TokenScopeSchema, issue_api_key, parse_requested_scopes,
+};
 use crate::state::AppState;
 use axum::{
     Json,
@@ -122,13 +124,14 @@ pub struct CliUserCodeRequest {
 }
 
 /// What a user code is asking for, as `GET /auth/cli/request` answers it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CliRequestResponse {
     /// The code as it is shown.
     pub user_code: String,
     /// What asks to sign in.
     pub device_name: String,
     /// What the approved key may do.
+    #[schema(value_type = Vec<TokenScopeSchema>)]
     pub scopes: Vec<TokenScope>,
     /// How many days the approved key lasts.
     pub expires_in_days: Option<i32>,
@@ -338,7 +341,7 @@ async fn collect(
     operation_id = "cli_login_request",
     tag = "cli_login",
     params(CliUserCodeRequest),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CliRequestResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn request(

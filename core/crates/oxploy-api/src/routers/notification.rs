@@ -62,7 +62,7 @@ fn open_credential_option(
 }
 
 /// Response for notification resources.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct NotificationResponse {
     pub id: String,
     pub name: String,
@@ -117,6 +117,8 @@ pub struct NotificationResponse {
     pub version_mismatch: bool,
     /// Scheduled weekly summary digest (NTF-030).
     pub weekly_digest: bool,
+    /// An application-observability alarm fired or resolved (APM-015).
+    pub observability_alarm: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -154,6 +156,7 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             swarm_unhealthy: m.swarm_unhealthy,
             version_mismatch: m.version_mismatch,
             weekly_digest: m.weekly_digest,
+            observability_alarm: m.observability_alarm,
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -168,7 +171,7 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
     operation_id = "notification_list_notifications",
     tag = "notification",
     params(PaginationParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = PaginatedResponse<NotificationResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_notifications(
@@ -187,7 +190,7 @@ pub async fn list_notifications(
 }
 
 /// Request body for creating a notification.
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateNotificationRequest {
     #[garde(length(min = 1, max = 100))]
@@ -316,6 +319,10 @@ pub struct CreateNotificationRequest {
     #[garde(skip)]
     /// Scheduled weekly summary digest (NTF-030).
     pub weekly_digest: bool,
+    #[serde(default)]
+    #[garde(skip)]
+    /// An application-observability alarm fired or resolved (APM-015).
+    pub observability_alarm: bool,
 }
 
 /// New channels get every event. A channel that silently receives nothing is a
@@ -380,6 +387,8 @@ pub struct EventFlags {
     pub version_mismatch: Option<bool>,
     /// Scheduled weekly summary digest (NTF-030).
     pub weekly_digest: Option<bool>,
+    /// An application-observability alarm fired or resolved (APM-015).
+    pub observability_alarm: Option<bool>,
 }
 
 /// Apply the event choices a channel was created with.
@@ -467,6 +476,9 @@ async fn apply_event_flags(
     if let Some(v) = events.weekly_digest {
         active.weekly_digest = sea_orm::Set(v);
     }
+    if let Some(v) = events.observability_alarm {
+        active.observability_alarm = sea_orm::Set(v);
+    }
     Ok(sea_orm::ActiveModelTrait::update(active, &state.db).await?)
 }
 
@@ -503,8 +515,8 @@ fn parse_notification_type(raw: &str) -> Result<NotificationType, ApiError> {
     path = "/notifications",
     operation_id = "notification_create_notification",
     tag = "notification",
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = CreateNotificationRequest,
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_notification(
@@ -552,6 +564,7 @@ pub async fn create_notification(
             swarm_unhealthy: Set(body.swarm_unhealthy),
             version_mismatch: Set(body.version_mismatch),
             weekly_digest: Set(body.weekly_digest),
+            observability_alarm: Set(body.observability_alarm),
             notification_type: Set(notification_type),
             created_at: Set(now.clone()),
             updated_at: Set(now),
@@ -585,7 +598,7 @@ pub async fn create_notification(
     operation_id = "notification_get_notification",
     tag = "notification",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_notification(
@@ -649,6 +662,8 @@ pub struct UpdateNotificationRequest {
     pub version_mismatch: Option<bool>,
     /// Scheduled weekly summary digest (NTF-030).
     pub weekly_digest: Option<bool>,
+    /// An application-observability alarm fired or resolved (APM-015).
+    pub observability_alarm: Option<bool>,
 }
 
 /// Update a notification by ID.
@@ -660,7 +675,7 @@ pub struct UpdateNotificationRequest {
     tag = "notification",
     params(("id" = String, Path)),
     request_body = UpdateNotificationRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_notification(
@@ -755,6 +770,9 @@ pub async fn update_notification(
     }
     if let Some(weekly_digest) = body.weekly_digest {
         active.weekly_digest = Set(weekly_digest);
+    }
+    if let Some(observability_alarm) = body.observability_alarm {
+        active.observability_alarm = Set(observability_alarm);
     }
 
     let updated = oxploy_infra::db::services::infra::update_notification(&state.db, active).await?;
@@ -2158,7 +2176,7 @@ pub async fn create_pushover(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = SlackChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_slack(
@@ -2192,7 +2210,7 @@ pub async fn update_slack(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = DiscordChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_discord(
@@ -2231,7 +2249,7 @@ pub async fn update_discord(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = TelegramChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_telegram(
@@ -2285,7 +2303,7 @@ pub async fn update_telegram(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = EmailChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_email(
@@ -2331,7 +2349,7 @@ pub async fn update_email(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = ResendChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_resend(
@@ -2374,7 +2392,7 @@ pub async fn update_resend(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = GotifyChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_gotify(
@@ -2415,7 +2433,7 @@ pub async fn update_gotify(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = NtfyChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_ntfy(
@@ -2456,7 +2474,7 @@ pub async fn update_ntfy(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = MattermostChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_mattermost(
@@ -2496,7 +2514,7 @@ pub async fn update_mattermost(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = CustomChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_custom(
@@ -2535,7 +2553,7 @@ pub async fn update_custom(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = LarkChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_lark(
@@ -2568,7 +2586,7 @@ pub async fn update_lark(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = TeamsChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_teams(
@@ -2601,7 +2619,7 @@ pub async fn update_teams(
     tag = "notification",
     params(("id" = String, Path)),
     request_body = PushoverChannelRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = NotificationResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_pushover(
@@ -3347,6 +3365,7 @@ mod tests {
             swarm_unhealthy: false,
             version_mismatch: false,
             weekly_digest: false,
+            observability_alarm: false,
             created_at: "2025-06-15T10:00:00Z".into(),
             updated_at: "2025-06-15T12:00:00Z".into(),
         };
@@ -3403,6 +3422,7 @@ mod tests {
             swarm_unhealthy: false,
             version_mismatch: false,
             weekly_digest: false,
+            observability_alarm: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };

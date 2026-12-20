@@ -3,9 +3,8 @@
 //! What the runner sets up is checked in every two-node scenario: node B up
 //! on the test network, registered as a remote server through the API, and
 //! the server asked to reach it over SSH. This scenario shows that the two
-//! nodes can be told apart, with a service on each, and says what the product
-//! cannot do with a remote server today. Those are reported on purpose: each
-//! line names the plan step that fixes it.
+//! nodes can be told apart, with a service on each, and that an application
+//! assigned to the remote server deploys there and not on the local host.
 
 use std::time::Duration;
 
@@ -15,12 +14,10 @@ use serde_json::{Value, json};
 use super::steps::{self, WHOAMI};
 use crate::Failure;
 use crate::api::{CreateApplication, CreateServer, Id, Page, Source, SshKey};
-use crate::checks::Bug;
 use crate::env::Env;
 use crate::nodes::{Node, SSH_PORT, SSH_USER};
 
-/// The service the harness puts on node B itself. Nothing the product
-/// deploys lands there today.
+/// The service the harness puts on node B itself, through node B's own daemon.
 const SEED: &str = "oxploy-seed";
 
 /// How long a service's task gets to start, two seconds apart: the daemon
@@ -110,61 +107,30 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 })
             })
             .await;
-        let placed = env.where_is(&remote.service()).await?;
-        let landed = placed.describe();
-        match placed.only_on(&remote.service(), Node::B) {
-            Ok(()) => env.known_bug(
-                || String::from("an application assigned to a remote server deploys to the local host"),
-                "P03.S02",
-                Bug::Gone,
-                "remote server routing",
-            ),
-            Err(why) if !placed.on(Node::A).is_empty() => env.known_bug(
-                || {
-                    format!("an application assigned to a remote server deploys to the local host: {why}")
-                },
-                "P03.S02",
-                Bug::Present,
-                "remote server routing",
-            ),
-            Err(why) => env.fail(
-                "an application assigned to a remote server is on neither node",
-                format!("its deploy ended as {status}: {why}; {landed}"),
-            ),
-        }
+        let tail = steps::log_tail(env, &remote.id);
+        env.is("the remote application's deploy ends done", status == "done", || {
+            format!("ended {status}: {tail}")
+        });
+        env.assert_only_on(&remote.service(), Node::B).await?;
 
         env.section("What the server answers about the remote server");
         let tested = api.test_server(&server.id).await?;
         env.eq("the server tests the connection to node B", &tested.code(), &200);
         let validated = api.validate_server(&server.id).await?;
-        let valid =
-            validated.decode::<Value>().is_ok_and(|answer| answer["valid"] == Value::Bool(true));
-        match (validated.code(), valid) {
-            (200..=299, false) => env.known_bug(
-                || {
-                    format!(
-                        "validate does not vouch for a healthy remote server: {}",
-                        validated.problem()
-                    )
-                },
-                "P03.S01",
-                Bug::Present,
-                "remote server validation",
-            ),
-            (_, true) => env.known_bug(
-                || String::from("validate does not vouch for a healthy remote server"),
-                "P03.S01",
-                Bug::Gone,
-                "remote server validation",
-            ),
-            (code, _) => env.fail(
-                "validate answers about the remote server",
-                format!("status {code}: {}", validated.problem()),
-            ),
-        }
+        env.eq("validate answers about the remote server", &validated.code(), &200);
+        let answer: Value = validated.decode()?;
+        env.eq(
+            "validate vouches for a healthy remote server",
+            &answer["valid"],
+            &Value::Bool(true),
+        );
 
         env.section("A key stored by its public half");
-        // The key the server generated for node B is listed with its public half. Stored again through `POST /ssh-keys`, the same public key makes a second key row, and that a second server row for the same node. Node B lets that key in. Whether the server can use the row depends on what it kept of the key.
+        // The key the server generated for node B is listed with its public half. Stored
+        // by that half alone through `POST /ssh-keys` it could never log in, so the
+        // server refuses it (P03.S01). A key stored with its private half, as an
+        // operator's own key is, logs in: a second server row for the same node, given
+        // that key, answers its prerequisites over SSH there.
         let keys: Page<SshKey> = api.get("ssh-keys").await?.decode()?;
         let public = env.need(
             "the generated key's public half",
@@ -176,18 +142,32 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // Without an organization the server files the key under the one it uses by default.
         let stored =
             api.post("ssh-keys", json!({ "name": "public-half", "public_key": public })).await?;
-        env.eq("a key can be stored by its public half", &stored.code(), &200);
+        env.is(
+            "a key stored by its public half alone is refused",
+            !(200..300).contains(&stored.code()),
+            || format!("it answered {}: {}", stored.code(), stored.problem()),
+        );
+        let (private_key, owned_public) = steps::make_keypair(env).await?;
+        steps::authorize_key_on_b(env, &owned_public).await?;
+        let stored = api
+            .post(
+                "ssh-keys",
+                json!({ "name": "owned", "private_key": private_key, "public_key": owned_public }),
+            )
+            .await?;
+        env.eq("a key stored with its private half is accepted", &stored.code(), &200);
         let stored: SshKey = stored.decode()?;
         let second = api
             .post_typed(
                 "servers",
                 &CreateServer {
-                    name: "public-half".to_owned(),
+                    name: "owned-b".to_owned(),
                     ip_address: server.address.to_string(),
                     port: Some(i32::from(SSH_PORT)),
                     username: SSH_USER.to_owned(),
                     ssh_key_id: Some(stored.id),
                     organization_id: "default".to_owned(),
+                    jump_server_id: None,
                 },
             )
             .await?;
@@ -195,30 +175,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let second: Id = second.decode()?;
         // The answer is read raw: a refusal is the server's words, which a decoded report would lose.
         let report = api.get(&format!("servers/{}/prerequisites", second.id)).await?;
-        if (200..300).contains(&report.code()) {
-            env.known_bug(
-                || {
-                    String::from(
-                        "a key stored by its public half cannot log in to a server given it",
-                    )
-                },
-                "P03.S01",
-                Bug::Gone,
-                "a stored key's private half",
-            );
-        } else {
-            env.known_bug(
-                || {
-                    format!(
-                        "a key stored by its public half cannot log in to a server given it: {}",
-                        report.problem()
-                    )
-                },
-                "P03.S01",
-                Bug::Present,
-                "a stored key's private half",
-            );
-        }
+        env.eq("the server logs in with a key stored by its private half", &report.code(), &200);
         Ok(())
     })
 }

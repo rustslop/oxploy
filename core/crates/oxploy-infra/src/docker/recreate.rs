@@ -85,6 +85,11 @@ pub fn recreate_body(
     }
 
     // The default bridge and the host's own network take no endpoint config.
+    // A container created with an explicit endpoint has an empty
+    // network_mode but sits on named networks all the same; what it was
+    // attached to is in its inspect, so the recreation joins those again.
+    // Leaving them out puts the new container on the default bridge,
+    // where the panel's database hostname does not resolve (P18.S07).
     let named_network = host.network_mode.as_deref().is_some_and(|mode| {
         !matches!(mode, "" | "default" | "bridge" | "host" | "none")
             && !mode.starts_with("container:")
@@ -92,6 +97,9 @@ pub fn recreate_body(
     let mut endpoints = HashMap::new();
     if let Some(networks) = inspect.network_settings.as_ref().and_then(|n| n.networks.as_ref()) {
         for (name, endpoint) in networks {
+            if matches!(name.as_str(), "bridge" | "host" | "none") {
+                continue;
+            }
             endpoints.insert(
                 name.clone(),
                 EndpointSettings {
@@ -103,6 +111,12 @@ pub fn recreate_body(
                 },
             );
         }
+    }
+    if endpoints.is_empty()
+        && let Some(mode) = host.network_mode.as_deref()
+        && named_network
+    {
+        endpoints.insert(mode.to_string(), EndpointSettings::default());
     }
 
     Ok(ContainerCreateBody {
@@ -118,7 +132,7 @@ pub fn recreate_body(
         volumes: config.volumes.clone(),
         stop_signal: config.stop_signal.clone(),
         host_config: Some(host),
-        networking_config: named_network
+        networking_config: (!endpoints.is_empty())
             .then_some(NetworkingConfig { endpoints_config: Some(endpoints) }),
         ..Default::default()
     })
@@ -259,4 +273,48 @@ where
         }
     }
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inspect(network_mode: &str, networks: &serde_json::Value) -> ContainerInspectResponse {
+        serde_json::from_value(serde_json::json!({
+            "Id": "abc123",
+            "Config": {
+                "Env": ["DATABASE_URL=postgres://u:p@upd-pg:5432/oxploy"],
+                "ExposedPorts": {"3000/tcp": {}}
+            },
+            "HostConfig": {"NetworkMode": network_mode, "PortBindings": {}},
+            "NetworkSettings": {"Networks": networks}
+        }))
+        .expect("the fixture parses as a container inspect")
+    }
+
+    /// A panel created with an explicit endpoint has an empty
+    /// `network_mode` but sits on a named network. The recreation must
+    /// join that network again, or the new container cannot resolve its
+    /// database by name and the update's migration step fails before it
+    /// starts (P18.S07, run 49298507100).
+    #[test]
+    fn recreated_container_joins_the_networks_the_panel_was_on() {
+        let panel = inspect("", &serde_json::json!({"upd-net": {"Aliases": ["panel"]}}));
+        let body = recreate_body(&panel, "img", None).expect("the body builds");
+        let endpoints = body
+            .networking_config
+            .as_ref()
+            .and_then(|config| config.endpoints_config.as_ref())
+            .expect("the recreation carries networking config");
+        assert!(endpoints.contains_key("upd-net"), "networks carried: {endpoints:?}");
+    }
+
+    #[test]
+    fn recreated_container_on_the_default_bridge_gets_no_endpoint_config() {
+        let panel = inspect("default", &serde_json::json!({"bridge": {"Aliases": []}}));
+        let body = recreate_body(&panel, "img", None).expect("the body builds");
+        let endpoints =
+            body.networking_config.as_ref().and_then(|config| config.endpoints_config.as_ref());
+        assert!(endpoints.is_none_or(|e| !e.contains_key("bridge")), "networks: {endpoints:?}");
+    }
 }

@@ -19,6 +19,7 @@ use serde_json::Value;
 use thiserror::Error;
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Duration, Month, OffsetDateTime, Time, UtcOffset};
+use utoipa::ToSchema;
 use x509_parser::extensions::GeneralName;
 use x509_parser::pem::parse_x509_pem;
 
@@ -136,7 +137,7 @@ pub struct X509Metadata {
 ///
 /// Private key material and raw PEM blocks are intentionally excluded so this
 /// type is always safe to serialize and log.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct AcmeCertificate {
     /// Deterministic SHA-256 hex identifier of this entry (computed from public
     /// fields only, never from the private key).
@@ -170,7 +171,7 @@ pub struct AcmeCertificate {
 }
 
 /// Metadata for one `acme.json` backup snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct AcmeSnapshot {
     /// Snapshot filename (`acme.json.backup-YYYYMMDDTHHMMSSZ-<8hex>`).
     pub name: String,

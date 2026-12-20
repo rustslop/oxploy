@@ -43,8 +43,17 @@ const LOG_TAIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long a helper container of the volume file browser gets to end.
 const VOLUME_HELPER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// How long a one-off container run gets to end before it is removed and the caller is told it
+/// did not end: a config check or a probe that never ends must fail its deploy, not hang it.
+const CONTAINER_RUN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// How much of a helper container's standard error is kept.
 const VOLUME_HELPER_STDERR_LIMIT: usize = 65_536;
+
+/// How much of a one-off container's standard output is kept, whole message by whole
+/// message: a file read from an image (Cassandra's 125 KiB `cassandra.yaml`) and a
+/// Trivy JSON report must arrive entire, or the settings/report past the cut vanish.
+const EXEC_CAPTURE_LIMIT: usize = 8 << 20;
 
 async fn collect_log_tail<S>(stream: S, max_bytes: usize) -> Result<String, InfraError>
 where
@@ -195,6 +204,27 @@ pub struct DockerClient {
     cli_docker_host: Option<String>,
     /// Owned SSH tunnel lifecycle guard (`None` for direct/local daemons).
     tunnel: Option<std::sync::Arc<TunnelGuard>>,
+}
+
+/// Whether a Docker container name (with its leading slash) is the one a
+/// caller asked for. Both sides may carry the `oxploy-` prefix, and a Swarm
+/// task is `{service}.{slot}.{id}`.
+fn normalize_container_name(value: &str) -> &str {
+    let bare = value.trim_start_matches('/');
+    bare.strip_prefix("oxploy-").unwrap_or(bare)
+}
+
+fn container_name_matches(candidate: &str, name: &str) -> bool {
+    let candidate = normalize_container_name(candidate);
+    let name = normalize_container_name(name);
+    candidate == name || candidate.starts_with(&format!("{name}."))
+}
+
+/// Options for the shared throwaway-container runner.
+struct RunToExitOptions<'a> {
+    network: Option<&'a str>,
+    env: HashMap<String, String>,
+    auto_remove: bool,
 }
 
 impl DockerClient {
@@ -408,6 +438,95 @@ impl DockerClient {
         let docker =
             Docker::connect_with_http(addr.as_str(), 120, &version).map_err(InfraError::Docker)?;
 
+        Ok(Self { docker, cli_docker_host: Some(format!("tcp://{addr}")), tunnel })
+    }
+
+    /// Connect to the Docker daemon of a server over its outbound agent
+    /// connection (P21.S01): a loopback listener forwards bytes into Docker
+    /// sessions on the agent, which pumps them to its local daemon socket.
+    /// A server with no connected agent fails here, loudly, before any
+    /// request is made.
+    #[instrument(skip_all, fields(server_id))]
+    pub async fn connect_via_agent(server_id: &str) -> Result<Self, InfraError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        use crate::server::agent_transport::{AgentHub, DockerEvent};
+
+        let hub = AgentHub::shared();
+        if !hub.is_connected(server_id) {
+            return Err(InfraError::OperationFailed(format!(
+                "server {server_id} is on the agent transport but its agent is not connected"
+            )));
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| {
+            InfraError::OperationFailed(format!("failed to bind local tunnel port: {e}"))
+        })?;
+        let local_port = listener
+            .local_addr()
+            .map_err(|e| InfraError::OperationFailed(format!("failed to get local port: {e}")))?
+            .port();
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+        let server_for_accept = server_id.to_owned();
+        let accept_task = tokio::spawn(async move {
+            loop {
+                let accepted = tokio::select! {
+                    // Cancellation safety: watch::Receiver::changed is cancel-safe;
+                    // dropping listener.accept() stops waiting for new connections.
+                    _ = shutdown_rx.changed() => break,
+                    res = listener.accept() => res,
+                };
+                let Ok((mut local_stream, _addr)) = accepted else {
+                    break;
+                };
+                let hub = AgentHub::shared();
+                let (session, mut events) = match hub.open_docker_session(&server_for_accept) {
+                    Ok(opened) => opened,
+                    Err(e) => {
+                        tracing::warn!(server_id = %server_for_accept, error = %e, "could not open a Docker session on the agent");
+                        continue;
+                    }
+                };
+                let mut shutdown = shutdown_rx.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16 * 1024];
+                    loop {
+                        tokio::select! {
+                            // Cancellation safety: watch::Receiver::changed is cancel-safe.
+                            _ = shutdown.changed() => break,
+                            read = local_stream.read(&mut buf) => {
+                                match read {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => {
+                                        if hub.send_docker_data(&session, &buf[..n]).is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            // Cancellation safety: mpsc::Receiver::recv is cancel-safe.
+                            event = events.recv() => {
+                                match event {
+                                    Some(DockerEvent::Data(bytes)) => {
+                                        if local_stream.write_all(&bytes).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Some(DockerEvent::Closed) | None => break,
+                                }
+                            }
+                        }
+                    }
+                    hub.close_docker_session(&session);
+                    let _ = local_stream.shutdown().await;
+                });
+            }
+        });
+        let tunnel = Some(std::sync::Arc::new(TunnelGuard { shutdown: shutdown_tx, accept_task }));
+        let version = ClientVersion { major_version: 1, minor_version: 45 };
+        let addr = format!("127.0.0.1:{local_port}");
+        let docker =
+            Docker::connect_with_http(addr.as_str(), 120, &version).map_err(InfraError::Docker)?;
         Ok(Self { docker, cli_docker_host: Some(format!("tcp://{addr}")), tunnel })
     }
 
@@ -1072,7 +1191,14 @@ impl DockerClient {
         let options = ListContainersOptionsBuilder::default().filters(&filters).build();
         let containers =
             self.docker.list_containers(Some(options)).await.map_err(InfraError::Docker)?;
-        Ok(containers.into_iter().next().and_then(|c| c.id))
+        Ok(containers
+            .iter()
+            .find(|c| {
+                c.names
+                    .as_ref()
+                    .is_some_and(|names| names.iter().any(|n| container_name_matches(n, name)))
+            })
+            .and_then(|c| c.id.clone()))
     }
 
     /// Every running container carrying the label `label_key=label_value`, as
@@ -1162,8 +1288,24 @@ impl DockerClient {
         shell: &str,
         command: &str,
     ) -> Result<ExecResult, InfraError> {
-        let exec_id =
-            self.create_exec_with_tty(container_id, &[shell, "-c", command], false).await?;
+        // No stdin is attached: a one-shot command that reads its stdin (mongosh among
+        // them) would wait on a pipe nobody writes to, or never run its eval at all,
+        // where the same command with stdin closed runs and ends. Commands that need
+        // input go through `exec_with_stdin`, which attaches and feeds it.
+        let create_config = bollard::exec::CreateExecOptions {
+            attach_stdin: Some(false),
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            tty: Some(false),
+            cmd: Some(vec![shell.to_owned(), "-c".to_owned(), command.to_owned()]),
+            ..Default::default()
+        };
+        let exec_id = self
+            .docker
+            .create_exec(container_id, create_config)
+            .await
+            .map_err(InfraError::Docker)?
+            .id;
         let start_config =
             bollard::exec::StartExecOptions { tty: false, detach: false, output_capacity: None };
         let result = self
@@ -1544,7 +1686,7 @@ impl DockerClient {
                         tap(ExecChunk::Stderr(text));
                     }
                     Ok(LogOutput::StdOut { message } | LogOutput::Console { message }) => {
-                        if stdout.len() < 65_536 {
+                        if stdout.len() < EXEC_CAPTURE_LIMIT {
                             stdout.push_str(&String::from_utf8_lossy(&message));
                         }
                         tap(ExecChunk::Stdout(message.to_vec()));
@@ -1709,7 +1851,7 @@ impl DockerClient {
                         stderr.push_str(&String::from_utf8_lossy(&message));
                     }
                     Ok(LogOutput::StdOut { message } | LogOutput::Console { message })
-                        if stdout.len() < 65_536 =>
+                        if stdout.len() < EXEC_CAPTURE_LIMIT =>
                     {
                         stdout.push_str(&String::from_utf8_lossy(&message));
                     }
@@ -1751,13 +1893,66 @@ impl DockerClient {
         argv: &[String],
         binds: Vec<String>,
     ) -> Result<ExecResult, InfraError> {
+        let options = RunToExitOptions { network: None, env: HashMap::new(), auto_remove: false };
+        self.run_container_to_exit_inner(image, user, argv, binds, options).await
+    }
+
+    /// Like [`run_container_to_exit`](Self::run_container_to_exit) for a
+    /// helper container that must not outlive a crashed panel: the daemon
+    /// removes it when it exits, so an interrupted scan or screenshot leaves
+    /// no container or writable layer behind.
+    ///
+    /// # Errors
+    ///
+    /// As [`run_container_to_exit`](Self::run_container_to_exit), and when
+    /// the container does not end within the shared timeout.
+    #[instrument(skip(self, argv, binds), fields(image = %image))]
+    pub async fn run_ephemeral_container_to_exit(
+        &self,
+        image: &str,
+        user: Option<&str>,
+        argv: &[String],
+        binds: Vec<String>,
+    ) -> Result<ExecResult, InfraError> {
+        let options = RunToExitOptions { network: None, env: HashMap::new(), auto_remove: true };
+        self.run_container_to_exit_inner(image, user, argv, binds, options).await
+    }
+
+    /// Like [`Self::run_container_to_exit`], with a network mode (such as
+    /// `host`, for reaching the WireGuard mesh directly) and environment
+    /// variables passed in the container's environment rather than its
+    /// command line.
+    #[instrument(skip_all)]
+    pub async fn run_container_to_exit_with(
+        &self,
+        image: &str,
+        user: Option<&str>,
+        argv: &[String],
+        binds: Vec<String>,
+        network: Option<&str>,
+        env: HashMap<String, String>,
+    ) -> Result<ExecResult, InfraError> {
+        let options = RunToExitOptions { network, env, auto_remove: false };
+        self.run_container_to_exit_inner(image, user, argv, binds, options).await
+    }
+
+    async fn run_container_to_exit_inner(
+        &self,
+        image: &str,
+        user: Option<&str>,
+        argv: &[String],
+        binds: Vec<String>,
+        options: RunToExitOptions<'_>,
+    ) -> Result<ExecResult, InfraError> {
+        let RunToExitOptions { network, env, auto_remove } = options;
         use futures_util::StreamExt;
         let (program, arguments) = argv.split_first().ok_or_else(|| {
-            InfraError::OperationFailed("run_container_to_exit needs a program".to_owned())
+            InfraError::OperationFailed("run_container_to_exit_with needs a program".to_owned())
         })?;
         let host_config = bollard::service::HostConfig {
             binds: (!binds.is_empty()).then_some(binds),
-            auto_remove: Some(false),
+            network_mode: network.map(str::to_owned),
+            auto_remove: Some(auto_remove),
             ..Default::default()
         };
         let body = ContainerCreateBody {
@@ -1765,6 +1960,8 @@ impl DockerClient {
             entrypoint: Some(vec![program.clone()]),
             cmd: Some(arguments.to_vec()),
             user: user.map(str::to_owned),
+            env: (!env.is_empty())
+                .then(|| env.into_iter().map(|(key, value)| format!("{key}={value}")).collect()),
             attach_stdout: Some(true),
             attach_stderr: Some(true),
             tty: Some(false),
@@ -1789,26 +1986,40 @@ impl DockerClient {
             return Err(InfraError::Docker(e));
         }
 
-        let mut stdout = String::new();
-        let mut stderr = String::new();
-        let mut stream = attached.output;
-        while let Some(item) = stream.next().await {
-            match item {
-                Ok(LogOutput::StdErr { message }) if stderr.len() < 65_536 => {
-                    stderr.push_str(&String::from_utf8_lossy(&message));
+        let run = async {
+            let mut stdout = String::new();
+            let mut stderr = String::new();
+            let mut stream = attached.output;
+            let read = async {
+                while let Some(item) = stream.next().await {
+                    match item {
+                        Ok(LogOutput::StdErr { message }) if stderr.len() < 65_536 => {
+                            stderr.push_str(&String::from_utf8_lossy(&message));
+                        }
+                        Ok(LogOutput::StdOut { message } | LogOutput::Console { message })
+                            if stdout.len() < EXEC_CAPTURE_LIMIT =>
+                        {
+                            stdout.push_str(&String::from_utf8_lossy(&message));
+                        }
+                        _ => {}
+                    }
                 }
-                Ok(LogOutput::StdOut { message } | LogOutput::Console { message })
-                    if stdout.len() < 65_536 =>
-                {
-                    stdout.push_str(&String::from_utf8_lossy(&message));
-                }
-                _ => {}
-            }
+                (stdout, stderr)
+            };
+            let wait = self.wait_container_exit_code(&container_id);
+            let ((stdout, stderr), exit_code) = tokio::join!(read, wait);
+            Ok::<_, InfraError>(ExecResult { stdout, stderr, exit_code: exit_code? })
+        };
+        let outcome = tokio::time::timeout(CONTAINER_RUN_TIMEOUT, run).await;
+        if !auto_remove {
+            let _ = self.remove_container(&container_id, true).await;
         }
-
-        let exit_code = self.wait_container_exit_code(&container_id).await;
-        let _ = self.remove_container(&container_id, true).await;
-        Ok(ExecResult { stdout, stderr, exit_code: exit_code? })
+        outcome.unwrap_or_else(|_| {
+            Err(InfraError::OperationFailed(format!(
+                "a one-off container of {image} did not end within {} seconds",
+                CONTAINER_RUN_TIMEOUT.as_secs()
+            )))
+        })
     }
 
     /// Run one command in a throwaway container of the image of the volume file
@@ -1944,8 +2155,14 @@ impl DockerClient {
             .build();
         let mut wait_stream = self.docker.wait_container(container_id, Some(options));
         if let Some(item) = wait_stream.next().await {
-            let resp = item.map_err(InfraError::Docker)?;
-            return Ok(resp.status_code);
+            // Bollard turns every positive exit code of a wait into this
+            // error, code included; an ended container that exits 3 is not
+            // a failed wait, so the code is the answer either way.
+            return match item {
+                Ok(resp) => Ok(resp.status_code),
+                Err(bollard::errors::Error::DockerContainerWaitError { code, .. }) => Ok(code),
+                Err(error) => Err(InfraError::Docker(error)),
+            };
         }
         Ok(-1)
     }
@@ -3090,6 +3307,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn container_name_matches_both_oxploy_forms_and_swarm_tasks() {
+        assert!(super::container_name_matches("/oxploy-placed-r0", "oxploy-placed-r0"));
+        assert!(super::container_name_matches("/oxploy-placed-r0", "placed-r0"));
+        assert!(super::container_name_matches("/oxploy-web.1.abc", "web"));
+        assert!(super::container_name_matches("/web", "oxploy-web"));
+        assert!(!super::container_name_matches("/oxploy-pgplan17", "pgplan"));
+        assert!(!super::container_name_matches("/other", "oxploy-placed-r0"));
+    }
 
     #[test]
     fn exec_result_default_values() {

@@ -97,7 +97,7 @@
 	let once = $state<RunValues>({ service: "", command: [] });
 	let onceOutput = $state<ServiceRun | null>(null);
 	const onceMut = useMutation(
-		() => composeApi.runService(composeId, once.service, once.command),
+		() => composeApi.runService(composeId, once.service, { command: once.command }),
 		{ onSuccess: (result) => (onceOutput = result) },
 	);
 </script>

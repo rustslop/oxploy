@@ -38,8 +38,13 @@ pub struct Config {
     pub push_url: String,
     /// The server as its row is known to the panel.
     pub server_id: String,
-    /// The token of the server.
+    /// The token of the server. May be empty before self-enrollment.
     pub token: String,
+    /// Single-use onboarding key for agent transport self-enrollment (MSH-002).
+    pub onboarding_key: Option<String>,
+    /// Single-use worker enrollment token (MSH-007). When set, the agent
+    /// enrolls this server as a cluster worker after it has a server token.
+    pub worker_enroll_token: Option<String>,
     /// How long the agent waits between two readings.
     pub interval: Duration,
     /// The directory of the buffer.
@@ -51,6 +56,14 @@ pub struct Config {
     /// A PEM file with a certificate to trust the panel with, where it is
     /// not signed by a root the agent knows.
     pub ca_file: Option<PathBuf>,
+    /// Whether the outbound agent transport is on (P21.S01): the agent dials
+    /// the panel and holds the connection for exec, file and Docker frames.
+    pub transport_enabled: bool,
+    /// The WebSocket URL of the transport connection, derived from the panel
+    /// URL unless OXPLOY_AGENT_CONNECT_URL names it.
+    pub connect_url: String,
+    /// The Docker daemon socket frames forward bytes to.
+    pub docker_socket: PathBuf,
 }
 
 impl std::fmt::Debug for Config {
@@ -65,6 +78,11 @@ impl std::fmt::Debug for Config {
             .field("buffer_ticks", &self.buffer_ticks)
             .field("buffer_bytes", &self.buffer_bytes)
             .field("ca_file", &self.ca_file)
+            .field("transport_enabled", &self.transport_enabled)
+            .field("connect_url", &self.connect_url)
+            .field("docker_socket", &self.docker_socket)
+            .field("onboarding_key", &self.onboarding_key.as_ref().map(|_| "<redacted>"))
+            .field("worker_enroll_token", &self.worker_enroll_token.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -159,8 +177,22 @@ impl Config {
                 ),
             ));
         }
-        let token = required("OXPLOY_AGENT_TOKEN", "the token the agent pushes with")?;
-        if token.chars().count() > MAX_TOKEN_CHARS || !token.chars().all(|c| c.is_ascii_graphic()) {
+        let onboarding_key = set("OXPLOY_AGENT_ONBOARDING_KEY");
+        let worker_enroll_token = set("OXPLOY_AGENT_WORKER_ENROLL_TOKEN");
+        let token = match set("OXPLOY_AGENT_TOKEN") {
+            Some(token) => token,
+            None if onboarding_key.is_some() => String::new(),
+            None => {
+                return Err(ConfigError::Missing {
+                    name: "OXPLOY_AGENT_TOKEN",
+                    what: "the token the agent pushes with (or set OXPLOY_AGENT_ONBOARDING_KEY for self-enrollment)",
+                });
+            }
+        };
+        if !token.is_empty()
+            && (token.chars().count() > MAX_TOKEN_CHARS
+                || !token.chars().all(|c| c.is_ascii_graphic()))
+        {
             return Err(invalid(
                 "OXPLOY_AGENT_TOKEN",
                 &token,
@@ -185,6 +217,15 @@ impl Config {
             number_of("OXPLOY_AGENT_BUFFER_MAX_MB", set("OXPLOY_AGENT_BUFFER_MAX_MB"), 1..=16_384)?
                 .unwrap_or(DEFAULT_BUFFER_MIB);
 
+        let connect_url = set("OXPLOY_AGENT_CONNECT_URL").unwrap_or_else(|| {
+            let ws_scheme = if panel_url.starts_with("https://") { "wss" } else { "ws" };
+            let base = panel_url
+                .strip_prefix("https://")
+                .or_else(|| panel_url.strip_prefix("http://"))
+                .unwrap_or(&panel_url);
+            format!("{ws_scheme}://{base}/api/v1/agent-transport/connect?server_id={server_id}")
+        });
+
         Ok(Self {
             push_url: format!("{panel_url}/api/v1/agent/servers/{server_id}/metrics"),
             panel_url,
@@ -196,6 +237,13 @@ impl Config {
             buffer_ticks,
             buffer_bytes: buffer_mib * 1024 * 1024,
             ca_file: set("OXPLOY_AGENT_CA_FILE").map(PathBuf::from),
+            transport_enabled: set("OXPLOY_AGENT_TRANSPORT")
+                .is_some_and(|v| v.eq_ignore_ascii_case("agent")),
+            connect_url,
+            docker_socket: set("OXPLOY_AGENT_DOCKER_SOCKET")
+                .map_or_else(|| PathBuf::from("/var/run/docker.sock"), PathBuf::from),
+            onboarding_key,
+            worker_enroll_token,
         })
     }
 }

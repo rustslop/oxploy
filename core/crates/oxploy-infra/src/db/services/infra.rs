@@ -330,6 +330,7 @@ pub async fn create_backup(
         include_encryption_key: Set(true),
         wal_archiving: Set(false),
         replica_destination_id: Set(None),
+        compression_cpu_percentage: Set(None),
         created_at: NotSet,
         last_success_at: Set(None),
         missing_alert_sent_at: Set(None),
@@ -454,6 +455,9 @@ pub async fn create_domain(
         forward_auth_enabled: Set(false),
         is_primary: Set(false),
         certificate_id: Set(None),
+        delivery_profile: Set("direct".to_owned()),
+        delivery_connector: Set(None),
+        delivery_upstream: Set(None),
     };
     model.insert(db).await
 }
@@ -622,6 +626,7 @@ pub async fn create_notification(
         swarm_unhealthy: Set(false),
         version_mismatch: Set(false),
         weekly_digest: Set(false),
+        observability_alarm: Set(false),
         notification_type: Set(notification_type),
         created_at: Set(now_rfc3339()),
         updated_at: Set(now_rfc3339()),
@@ -2277,6 +2282,10 @@ pub async fn create_engine_database(
     engine: &str,
     name: String,
     app_name: String,
+    database_name: Option<String>,
+    database_user: Option<String>,
+    // The already-encrypted password, as the six dedicated stores receive it.
+    password: String,
     docker_image: String,
     environment_id: String,
 ) -> Result<engine_database::Model, DbErr> {
@@ -2285,9 +2294,9 @@ pub async fn create_engine_database(
         engine: Set(engine.to_owned()),
         name: Set(name),
         app_name: Set(app_name),
-        database_name: Set(None),
-        database_user: Set(None),
-        database_password: Set(String::new()),
+        database_name: Set(database_name),
+        database_user: Set(database_user),
+        database_password: Set(password),
         description: Set(None),
         docker_image: Set(docker_image),
         command: Set(None),

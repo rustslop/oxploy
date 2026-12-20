@@ -44,6 +44,14 @@ pub struct Model {
     /// row, when `certificate_type` is `custom` and it names one (PRX-023).
     /// Caddy serves an uploaded certificate only to a domain that names it.
     pub certificate_id: Option<String>,
+    /// How traffic reaches the app (P25.S04): `direct`, `tunnel` or
+    /// `connector` (`oxploy_domain::delivery`).
+    pub delivery_profile: String,
+    /// The connector kind for the `connector` profile
+    /// (`cloudflare_tunnel`, `tailscale`, `ngrok`, `custom`).
+    pub delivery_connector: Option<String>,
+    /// The upstream URL of a `custom` connector.
+    pub delivery_upstream: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

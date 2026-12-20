@@ -1,12 +1,13 @@
 [package]
 name = "oxploy-notifications"
-version = "0.1.0"
+version = "0.1.4"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+utoipa = { version = "6", features = ["preserve_order"] }
 oxploy-auth = { path = "../oxploy-auth" }
 oxploy-infra = { path = "../oxploy-infra" }
 reqwest = { workspace = true }
@@ -24,6 +25,7 @@ ulid = { workspace = true }
 croner = { workspace = true }
 
 [dev-dependencies]
+oxploy-test-support = { path = "../oxploy-test-support" }
 wiremock = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros"] }
 

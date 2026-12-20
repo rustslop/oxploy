@@ -71,7 +71,7 @@ describe("usersApi sessions", () => {
 describe("apiKeysApi", () => {
 	it("create POSTs to /api-keys and returns the reveal-once key", async () => {
 		mockFetch.mockReturnValue(
-			okJson({ id: "k1", name: "ci", prefix: "oxp_ci", key: "oxp_ci_SECRET", created_at: "now" }),
+			okJson({ id: "k1", name: "ci", prefix: "oxp_ci", key: "oxp_ci_SECRET", scopes: ["read"], expires_at: null, created_at: "now" }),
 		);
 
 		const result = await apiKeysApi.create({ name: "ci", expires_in_days: 30 });
@@ -98,15 +98,34 @@ describe("notificationsApi event flags", () => {
 			id: "n1",
 			name: "prod",
 			notification_type: "slack",
+			api_token_expiring: false,
 			app_deploy: true,
 			app_build_error: true,
+			app_unhealthy: false,
+			backup_failed: false,
+			certificate_expiring: false,
+			cloud_provision_failed: false,
+			container_status_changed: false,
 			database_backup: false,
+			docker_cleanup: false,
+			high_disk_usage: false,
+			image_update_available: false,
+			observability_alarm: false,
+			proxy_down: false,
+			proxy_outdated: false,
+			restart_limit_reached: false,
+			scheduled_task: false,
 			volume_backup: false,
 			server_restart: false,
 			server_backup: false,
-			docker_cleanup: false,
 			server_threshold: true,
+			server_unreachable: false,
+			server_updates_pending: false,
+			swarm_unhealthy: false,
+			version_mismatch: false,
+			weekly_digest: false,
 			created_at: "now",
+			updated_at: "now",
 		};
 		mockFetch.mockReturnValue(okJson(listBody([notif])));
 
@@ -127,9 +146,16 @@ describe("notificationsApi event flags", () => {
 		mockFetch.mockReturnValue(
 			okJson({
 				id: "n1", name: "prod", notification_type: "slack",
-				app_deploy: true, app_build_error: false, database_backup: true,
+				api_token_expiring: false, app_deploy: true, app_build_error: false,
+				app_unhealthy: false, backup_failed: false, certificate_expiring: false,
+				cloud_provision_failed: false, container_status_changed: false,
+				database_backup: true, docker_cleanup: false, high_disk_usage: false,
+				image_update_available: false, observability_alarm: false, proxy_down: false,
+				proxy_outdated: false, restart_limit_reached: false, scheduled_task: false,
 				volume_backup: false, server_restart: false, server_backup: true,
-				docker_cleanup: false, server_threshold: true, created_at: "now",
+				server_threshold: true, server_unreachable: false,
+				server_updates_pending: false, swarm_unhealthy: false, version_mismatch: false,
+				weekly_digest: false, created_at: "now", updated_at: "now",
 			}),
 		);
 

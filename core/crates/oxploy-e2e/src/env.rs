@@ -22,19 +22,42 @@ use crate::api::{
     CreateOrganization, CreateServer, GenerateSshKey, Organization, Prerequisites, Response, SshKey,
 };
 use crate::checks::{Bug, Checks};
+use crate::cloudflare::Cloudflare;
 use crate::docker::{ContainerExit, ExecResult, ServiceDetails, Throwaway};
+use crate::fake_github::FakeGitHub;
+use crate::fake_hetzner::FakeHetzner;
+use crate::fake_ngrok::FakeNgrok;
+use crate::fake_ses::FakeSes;
 use crate::git::{GitRepo, GitServer};
 use crate::nodes::{Node, Placement, RemoteNode, RemoteServer, Topology};
 use crate::nodes::{REMOTE_ROLE, SSH_PORT, SSH_USER, SSHD_LOG};
+use crate::oidc::Oidc;
+use crate::releases::Releases;
 use crate::report::Out;
 use crate::sink::Sink;
+use crate::telegram::Telegram;
 use crate::{E2eError, Failure};
+
+/// Test override: when true, start the server with sandboxes enabled.
+pub static SANDBOXES_ENABLED_OVERRIDE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// The port the daemon inside `docker:dind` listens on, without TLS.
 const DIND_PORT: u16 = 2375;
 
 /// The port the proxy answers on inside the throwaway Docker host.
 const WEB_PORT: u16 = 80;
+
+/// The port the proxy answers TLS on inside the throwaway Docker host.
+const WEBSECURE_PORT: u16 = 443;
+
+/// The alternate host ports a proxy may be rebound onto inside the
+/// throwaway host (P09.S17: the saved Traefik ports pair).
+const ALT_WEB_PORT: u16 = 18080;
+const ALT_WEBSECURE_PORT: u16 = 18443;
+
+/// The throwaway-host port the fake OIDC provider publishes on (P09.S04).
+const OIDC_PORT: u16 = 18081;
 
 /// The port Postgres listens on.
 const POSTGRES_PORT: u16 = 5432;
@@ -45,8 +68,11 @@ const S3_PORT: u16 = 8333;
 /// How many tries the throwaway containers get to answer, two seconds apart.
 const STARTUP_TRIES: usize = 90;
 
-/// How long the server gets to leave before it is killed.
-const SHUTDOWN: Duration = Duration::from_secs(20);
+/// How long the server gets to leave before it is killed. A server asked to
+/// stop while a job runs lets that job go only when its grace period (30 s)
+/// ends, and the pool then gets ten seconds more (P02.S06), so the wait must
+/// cover both.
+const SHUTDOWN: Duration = Duration::from_secs(60);
 
 /// How many lines of the server log a failed run prints.
 const LOG_LINES: usize = 80;
@@ -93,6 +119,12 @@ pub struct Options {
     /// of a privileged Docker host: the README says what that asks of the
     /// network it is on.
     pub bind: Option<SocketAddr>,
+    /// The proxy `oxploy setup` installs: `traefik` (the default), `caddy`
+    /// or `none`, from `OXPLOY_E2E_PROXY`.
+    pub proxy: String,
+    /// Whether the product under test deploys to the standalone Docker
+    /// runtime instead of Swarm (OXPLOY_E2E_RUNTIME=standalone, P04.S04).
+    pub standalone: bool,
 }
 
 impl Options {
@@ -131,6 +163,8 @@ impl Options {
             keep_work_dir: std::env::var_os("OXPLOY_E2E_KEEP_WORK_DIR").is_some(),
             admin_dir: std::env::var_os("OXPLOY_E2E_ADMIN_DIR").map(PathBuf::from),
             bind: bind(std::env::var("OXPLOY_E2E_BIND").ok().as_deref())?,
+            proxy: proxy_from_env()?,
+            standalone: standalone_runtime(std::env::var("OXPLOY_E2E_RUNTIME").ok().as_deref())?,
         })
     }
 
@@ -149,7 +183,32 @@ impl Options {
             keep_work_dir: false,
             admin_dir: None,
             bind: None,
+            proxy: "traefik".to_owned(),
+            standalone: false,
         }
+    }
+}
+
+/// `OXPLOY_E2E_PROXY`: the proxy the environment is set up with.
+fn proxy_from_env() -> Result<String, E2eError> {
+    let proxy = env_or("OXPLOY_E2E_PROXY", "traefik");
+    if ["traefik", "caddy", "none"].contains(&proxy.as_str()) {
+        Ok(proxy)
+    } else {
+        Err(E2eError::Other(format!("OXPLOY_E2E_PROXY '{proxy}' is not traefik, caddy or none")))
+    }
+}
+
+/// OXPLOY_E2E_RUNTIME: nothing or swarm is the default Swarm runtime,
+/// standalone selects the plain Docker runtime (P04.S04). Anything else
+/// is an error rather than a silent default.
+pub(crate) fn standalone_runtime(value: Option<&str>) -> Result<bool, E2eError> {
+    match value.map(str::trim) {
+        None | Some("" | "swarm") => Ok(false),
+        Some("standalone") => Ok(true),
+        Some(other) => Err(E2eError::Other(format!(
+            "OXPLOY_E2E_RUNTIME '{other}' is not a runtime (expected 'swarm' or 'standalone')"
+        ))),
     }
 }
 
@@ -160,6 +219,8 @@ fn env_or(name: &str, default: &str) -> String {
 /// `OXPLOY_E2E_BIND`: nothing when it is unset, and an address with a port
 /// when it is one.
 pub(crate) fn bind(value: Option<&str>) -> Result<Option<SocketAddr>, E2eError> {
+    // A blank value (an empty dispatch input passed through) is no bind.
+    let value = value.filter(|value| !value.trim().is_empty());
     value.map_or(Ok(None), |value| {
         value.parse::<SocketAddr>().ok().filter(|addr| addr.port() != 0).map(Some).ok_or_else(
             || {
@@ -191,7 +252,18 @@ pub fn work_root(requested: Option<&Path>, home: &Path) -> PathBuf {
 }
 
 fn free_port() -> Result<u16, E2eError> {
-    Ok(std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+    // Docker gives unpublished container ports from the kernel's ephemeral
+    // range (32768-60999 on Linux). A port picked there and released before
+    // the panel binds it can be handed to a dind port mapping in between, so
+    // panel ports come from below that range and are checked one by one.
+    for port in 23_000..=32_000u16 {
+        if let Ok(listener) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            let chosen = listener.local_addr()?.port();
+            drop(listener);
+            return Ok(chosen);
+        }
+    }
+    Err(E2eError::Other("no free loopback port between 23000 and 32000".to_owned()))
 }
 
 fn random_hex(bytes: usize) -> String {
@@ -280,6 +352,22 @@ struct Remote {
     server_id: Option<String>,
 }
 
+/// A second Oxploy panel started beside the environment's own panel, with
+/// its own database, port and data directory (P21.S03).
+#[derive(Debug, Clone)]
+pub struct SecondPanel {
+    /// Its base URL, as this host reaches it.
+    pub url: String,
+    /// Its API root, with a trailing slash.
+    pub api_base: String,
+    /// The database it uses in the run's Postgres container.
+    pub database: String,
+    /// Its server log.
+    pub log: PathBuf,
+    /// A client signed in as its administrator.
+    pub api: ApiClient,
+}
+
 /// A clean environment. [`Env::up`] brings it here and installs the product
 /// into it; [`Env::teardown`] removes every trace of it.
 #[derive(Debug)]
@@ -297,14 +385,48 @@ pub struct Env {
     /// The network of the run, the test network, when there is a node B.
     network: Option<String>,
     remote: Option<Remote>,
+    /// Node C, when the scenario asked for three nodes (P03.S07).
+    remote_c: Option<Remote>,
+    /// The host daemon's bridge gateway: the address containers inside
+    /// the throwaway host reach a process listening on this host at
+    /// (the registry gateway pattern, for the edge hook's address).
+    host_gateway: Option<String>,
     traefik: Option<SocketAddr>,
+    traefik_secure: Option<SocketAddr>,
+    traefik_alt: Option<SocketAddr>,
+    traefik_alt_secure: Option<SocketAddr>,
+    oidc_port: Option<SocketAddr>,
     s3: Option<SocketAddr>,
     api_port: u16,
     postgres_port: Option<u16>,
     sink: Option<Sink>,
     git: Option<GitServer>,
+    releases: Option<Releases>,
+
+    github_fake: Option<FakeGitHub>,
+
+    telegram: Option<Telegram>,
+    /// The Cloudflare API stand-in the panel's DNS providers and tunnels are
+    /// pointed at (`OXPLOY_DNS_API_BASE`).
+    cloudflare: Option<Cloudflare>,
+    /// Fake AWS SES v2 endpoint (`OXPLOY_SES_API_BASE`).
+    ses_fake: Option<FakeSes>,
+    /// The Hetzner API stand-in the cloud provider form and provision job
+    /// are pointed at (`OXPLOY_HETZNER_API_BASE`).
+    hetzner: Option<FakeHetzner>,
+    /// The ngrok local agent API stand-in the delivery check probes.
+    ngrok: Option<FakeNgrok>,
+    /// The OpenID Connect stand-in an SSO provider names as its issuer.
+    oidc_fake: Option<Oidc>,
+    /// The issuer URL the auth service inside the throwaway host reaches the
+    /// OpenID Connect stand-in at, through the bridge network's gateway.
+    oidc_issuer: Option<String>,
     repos: HashMap<String, Arc<GitRepo>>,
     server: Option<Child>,
+    /// The second panel, when [`Env::start_second_panel`] started one.
+    second_panel: Option<SecondPanel>,
+    /// The second panel's process, killed at teardown.
+    second_panel_child: Option<Child>,
     admin: Option<ApiClient>,
     /// The admin's user id, which an organization names as its owner.
     admin_id: Option<String>,
@@ -317,6 +439,15 @@ pub struct Env {
     admin_password: String,
     data_key: String,
     secret: String,
+}
+
+/// Where a run's throwaway registry is reached from, per side.
+#[derive(Debug, Clone)]
+pub struct RegistryRef {
+    /// `127.0.0.1:{port}` for a process on this host.
+    pub loopback: String,
+    /// `{bridge gateway}:{port}` for the daemon in DinD.
+    pub gateway: String,
 }
 
 impl Env {
@@ -341,15 +472,33 @@ impl Env {
             dind: None,
             network: None,
             remote: None,
+            remote_c: None,
+            host_gateway: None,
             traefik: None,
+            traefik_secure: None,
+            traefik_alt: None,
+            traefik_alt_secure: None,
+            oidc_port: None,
             s3: None,
             // The port is the bind's when there is one: the server cannot be reached at another.
             api_port: options.bind.map_or_else(free_port, |addr| Ok(addr.port()))?,
             postgres_port: None,
             sink: None,
             git: None,
+            releases: None,
+
+            github_fake: None,
+            telegram: None,
+            cloudflare: None,
+            ses_fake: None,
+            hetzner: None,
+            ngrok: None,
+            oidc_fake: None,
+            oidc_issuer: None,
             repos: HashMap::new(),
             server: None,
+            second_panel: None,
+            second_panel_child: None,
             admin: None,
             admin_id: None,
             admin_email: "admin@example.com".to_owned(),
@@ -369,6 +518,19 @@ impl Env {
     #[must_use]
     pub fn work_dir(&self) -> &Path {
         &self.work_dir
+    }
+
+    /// Where the server under test keeps its files: the proxy's config,
+    /// certificates and logs live under it.
+    #[must_use]
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// The proxy this environment was set up with.
+    #[must_use]
+    pub fn proxy(&self) -> &str {
+        &self.options.proxy
     }
 
     /// The number of checks that passed, failed and so on, in words.
@@ -406,6 +568,11 @@ impl Env {
                 .as_ref()
                 .map(|remote| &remote.docker)
                 .ok_or_else(|| Failure::new(NOT_TWO_NODES)),
+            Node::C => self.remote_c.as_ref().map(|remote| &remote.docker).ok_or_else(|| {
+                Failure::new(
+                    "node C was not started; register the scenario with Scenario::three_nodes",
+                )
+            }),
         }
     }
 
@@ -518,6 +685,14 @@ impl Env {
 
     // ---- addresses ----
 
+    /// Whether the server under test listens where other machines reach
+    /// it (`OXPLOY_E2E_BIND`): a container in a DinD node can then be
+    /// given the host's gateway address as the panel's address.
+    #[must_use]
+    pub fn panel_externally_bound(&self) -> bool {
+        self.options.bind.is_some()
+    }
+
     /// Where a browser on this machine reaches the server under test: its
     /// SPA and its API, whatever address it was told to listen on.
     #[must_use]
@@ -529,6 +704,85 @@ impl Env {
     #[must_use]
     pub fn api_base(&self) -> String {
         format!("{}/api/v1/", self.url())
+    }
+
+    /// The releases URL the panel is given: the stand-in's, or the fork's
+    /// own releases before the stand-in has started.
+    #[must_use]
+    pub fn releases_url(&self) -> String {
+        self.releases.as_ref().map_or_else(
+            || "https://api.github.com/repos/hmziqagent/oxploy/releases".to_owned(),
+            Releases::url,
+        )
+    }
+
+    /// The Telegram Bot API base the panel is given: the stand-in's, or the
+    /// real API before the stand-in has started.
+    #[must_use]
+    pub fn telegram_url(&self) -> String {
+        self.telegram.as_ref().map_or_else(|| "https://api.telegram.org".to_owned(), Telegram::url)
+    }
+
+    /// The Telegram stand-in, where the stack publishes it for a spec.
+    #[must_use]
+    pub fn telegram_stand_in_url(&self) -> Option<String> {
+        self.telegram.as_ref().map(|stand_in| stand_in.url())
+    }
+
+    /// The Cloudflare API stand-in, where the stack points the panel at.
+    #[must_use]
+    pub fn cloudflare_url(&self) -> String {
+        self.cloudflare
+            .as_ref()
+            .map_or_else(|| "https://api.cloudflare.com".to_owned(), Cloudflare::url)
+    }
+
+    /// The fake SES endpoint URL, if started.
+    #[must_use]
+    pub fn ses_url(&self) -> String {
+        self.ses_fake.as_ref().map_or_else(|| "http://127.0.0.1:9".to_owned(), FakeSes::url)
+    }
+
+    /// The fake ngrok local agent API base URL.
+    #[must_use]
+    pub fn ngrok_url(&self) -> String {
+        self.ngrok.as_ref().map_or_else(|| "http://127.0.0.1:4040".to_owned(), FakeNgrok::url)
+    }
+
+    /// Whether the fake ngrok agent reports a running tunnel.
+    pub fn set_ngrok_active(&self, active: bool) {
+        if let Some(ngrok) = &self.ngrok {
+            ngrok.set_active(active);
+        }
+    }
+
+    /// The fake Tailscale CLI the panel's delivery check runs.
+    #[must_use]
+    pub fn tailscale_fake_path(&self) -> PathBuf {
+        self.work_dir.join("fake-bin").join("tailscale")
+    }
+
+    /// Where the cloud provider forms and the provision job reach the
+    /// Hetzner stand-in.
+    #[must_use]
+    pub fn hetzner_url(&self) -> String {
+        self.hetzner
+            .as_ref()
+            .map_or_else(|| "https://api.hetzner.cloud/v1".to_owned(), FakeHetzner::url)
+    }
+
+    /// The Cloudflare API stand-in, where the stack publishes it for a spec.
+    #[must_use]
+    pub fn cloudflare_stand_in_url(&self) -> Option<String> {
+        self.cloudflare.as_ref().map(Cloudflare::url)
+    }
+
+    /// The issuer an SSO provider names so the auth service inside the
+    /// throwaway host reaches the OpenID Connect stand-in. `None` where the
+    /// bridge network named no gateway.
+    #[must_use]
+    pub fn oidc_issuer(&self) -> Option<String> {
+        self.oidc_issuer.clone()
     }
 
     /// Where the server under test reaches the webhook sink.
@@ -544,8 +798,34 @@ impl Env {
         self.git_url_of(crate::git::DOCKERFILE_REPO)
     }
 
+    /// Start a throwaway registry on the host daemon and say where it is
+    /// reached from: `loopback` by a process on this host (the server under
+    /// test, for digest reads), `gateway` by the daemon in DinD (for pushes
+    /// and pulls, which the daemon does itself).
+    pub async fn start_registry_gateway(&self) -> Result<RegistryRef, Failure> {
+        let (port, gateway_ip) = crate::docker::start_registry(self.host()?, &self.run_id)
+            .await
+            .map_err(Failure::from)?;
+        Ok(RegistryRef {
+            loopback: format!("127.0.0.1:{port}"),
+            gateway: format!("{gateway_ip}:{port}"),
+        })
+    }
+
     /// Where the server under test clones the repository `name` from.
     #[must_use]
+    /// The fake GitHub of this run, when it started.
+    pub fn fake_github(&self) -> Option<&FakeGitHub> {
+        self.github_fake.as_ref()
+    }
+
+    /// Where an App account names the fake GitHub as its API.
+    #[must_use]
+    pub fn fake_github_url(&self) -> String {
+        self.github_fake.as_ref().map_or_else(String::new, FakeGitHub::url)
+    }
+
+    /// Where the server under test clones the repository `name` from.
     pub fn git_url_of(&self, name: &str) -> String {
         self.git.as_ref().map_or_else(String::new, |git| git.url(name))
     }
@@ -588,6 +868,32 @@ impl Env {
     #[must_use]
     pub fn traefik(&self) -> Option<SocketAddr> {
         self.traefik
+    }
+
+    /// The proxy's TLS address: send a request here with SNI/Host `host`.
+    #[must_use]
+    pub fn traefik_secure(&self) -> Option<SocketAddr> {
+        self.traefik_secure
+    }
+
+    /// The proxy's alternate HTTP address (host port 8080 inside the
+    /// throwaway host), when a saved ports pair rebinds it there.
+    #[must_use]
+    pub fn traefik_alt(&self) -> Option<SocketAddr> {
+        self.traefik_alt
+    }
+
+    /// Where the runner reaches a container that published the OIDC
+    /// port inside the throwaway host on that same number.
+    #[must_use]
+    pub fn oidc_port(&self) -> Option<SocketAddr> {
+        self.oidc_port
+    }
+
+    /// The S3 stand-in's address, where a destination under test points.
+    #[must_use]
+    pub fn s3(&self) -> Option<SocketAddr> {
+        self.s3
     }
 
     /// An HTTP client for requests of the scenario's own, such as the proxy.
@@ -635,6 +941,150 @@ impl Env {
     /// Log in as `email`; `None` when the server gave no session cookie.
     pub async fn login(&self, email: &str, password: &str) -> Option<ApiClient> {
         ApiClient::login(&self.api_base(), email, password).await.ok()
+    }
+
+    /// The second panel, when [`Env::start_second_panel`] started one.
+    #[must_use]
+    pub fn second_panel(&self) -> Option<&SecondPanel> {
+        self.second_panel.as_ref()
+    }
+
+    /// Start a second Oxploy panel process beside the environment's own:
+    /// its own database (`oxploy_b`) in the run's Postgres, its own data
+    /// directory, port and admin session. The two panels share the
+    /// environment's Docker daemon and stand-ins, and the same panel secret,
+    /// which is what lets a promotion bundle signed by one verify on the
+    /// other.
+    ///
+    /// # Errors
+    ///
+    /// When the database cannot be made, the first admin cannot be created,
+    /// the panel does not become healthy, or login fails.
+    pub async fn start_second_panel(&mut self) -> Result<SecondPanel, Failure> {
+        if let Some(panel) = &self.second_panel {
+            return Ok(panel.clone());
+        }
+        let database = "oxploy_b".to_owned();
+        let created = self.panel_sql("postgres", "CREATE DATABASE oxploy_b OWNER oxploy").await;
+        let created_ok = created.as_ref().is_ok_and(ExecResult::succeeded);
+        let created_detail = match &created {
+            Err(error) => format!("psql could not be run: {error}"),
+            Ok(result) => format!("psql answered: {}", result.output().trim_end()),
+        };
+        self.checks.is(
+            "the second panel's database is created in the run's Postgres",
+            created_ok,
+            || created_detail,
+        );
+        if !created_ok {
+            return Err(Failure::new("the second panel's database could not be created"));
+        }
+        let port = free_port()?;
+        let url = format!("http://127.0.0.1:{port}");
+        let api_base = format!("{url}/api/v1/");
+        let database_url = format!(
+            "postgres://oxploy:oxploy@127.0.0.1:{}/{database}",
+            self.postgres_port.unwrap_or(0)
+        );
+        let setup = self
+            .product_output(
+                &[
+                    "setup-admin",
+                    "--email",
+                    self.admin_email.as_str(),
+                    "--password",
+                    self.admin_password.as_str(),
+                    "--database-url",
+                    database_url.as_str(),
+                ],
+                &[("DATABASE_URL", database_url.as_str())],
+            )
+            .await;
+        let setup_ok = setup.as_ref().is_ok_and(|output| output.status.success());
+        let setup_detail = match &setup {
+            Err(error) => error.to_string(),
+            Ok(output) => format!(
+                "exit code {:?}: {}",
+                output.status.code(),
+                self.redacted(&stderr_tail(&output.stderr))
+            ),
+        };
+        self.checks.is("the second panel's first administrator is made", setup_ok, || setup_detail);
+        if !setup_ok {
+            return Err(Failure::new("the second panel's first administrator could not be made"));
+        }
+        let panel_dir = self.work_dir.join("panel-b-data");
+        std::fs::create_dir_all(&panel_dir)?;
+        let log = self.work_dir.join("panel-b.log");
+        let out = std::fs::OpenOptions::new().create(true).append(true).open(&log)?;
+        let err = out.try_clone()?;
+        let listen = format!("127.0.0.1:{port}");
+        let admin_url = format!("http://localhost:{port}");
+        let data = panel_dir.display().to_string();
+        let base_env = self.product_env();
+        let child = Command::new(&self.options.oxploy_bin)
+            .arg("serve")
+            .arg("--bind")
+            .arg(&listen)
+            .arg("--database-url")
+            .arg(&database_url)
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--admin-url")
+            .arg(&admin_url)
+            .arg("--no-setup")
+            .envs(base_env)
+            .env("DATABASE_URL", &database_url)
+            .env("OXPLOY_DATA_DIR", &data)
+            .env("OXPLOY_API_URL", &url)
+            .env("RUST_LOG", "warn")
+            .current_dir(&self.work_dir)
+            .stdout(Stdio::from(out))
+            .stderr(Stdio::from(err))
+            .kill_on_drop(true)
+            .spawn()?;
+        self.second_panel_child = Some(child);
+        let anonymous = ApiClient::anonymous(&api_base)?;
+        let mut healthy = false;
+        for _ in 0..30 {
+            if let Ok(answer) = anonymous.health().await
+                && answer.status == "ok"
+            {
+                healthy = true;
+                break;
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+        let healthy_detail = format!("no healthy answer at {url}; see {}", log.display());
+        self.checks.is("the second panel boots and reports healthy", healthy, || healthy_detail);
+        if !healthy {
+            return Err(Failure::new(format!("the second panel never reported healthy at {url}")));
+        }
+        let api = ApiClient::login(&api_base, &self.admin_email, &self.admin_password)
+            .await
+            .map_err(|error| Failure::new(format!("login to the second panel failed: {error}")))?;
+        self.checks.pass("login to the second panel sets a session cookie");
+        let panel = SecondPanel { url, api_base, database, log, api };
+        self.second_panel = Some(panel.clone());
+        Ok(panel)
+    }
+
+    /// Run one SQL statement in a database of the run's Postgres container:
+    /// `oxploy` for this environment's panel, or `postgres` to create another.
+    ///
+    /// # Errors
+    ///
+    /// When the container cannot be reached or the command cannot be run.
+    pub async fn panel_sql(&self, database: &str, sql: &str) -> Result<ExecResult, Failure> {
+        let host = self.host()?;
+        let container = format!("oxploy-e2e-{}-postgres", self.run_id);
+        Ok(crate::docker::exec(
+            host,
+            &container,
+            &["PGPASSWORD=oxploy".to_owned()],
+            &["psql", "-h", "127.0.0.1", "-U", "oxploy", "-d", database, "-Atc", sql],
+        )
+        .await?)
     }
 
     /// `GET http://<proxy>/` with `Host: host`: the status, or 0 when nothing answered.
@@ -732,6 +1182,15 @@ impl Env {
         Ok(crate::docker::inventory(self.dd()?).await?.named(needle))
     }
 
+    /// The names of every named volume on the host.
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway Docker host cannot be asked.
+    pub async fn volume_names(&self) -> Result<Vec<String>, Failure> {
+        Ok(crate::docker::inventory(self.dd()?).await?.volumes)
+    }
+
     /// Ask [`Env::objects_named`] until nothing carries `needle`, or `rounds`
     /// times, two seconds apart. Returns what is left in the end: Swarm
     /// removes a service's containers a moment after the service.
@@ -774,6 +1233,189 @@ impl Env {
         Ok(crate::docker::container_exit(self.dd()?, name).await?)
     }
 
+    /// The Docker health of the container named `name`, as the daemon reports it, or `None`
+    /// where there is no such container or it carries no health check.
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway Docker host cannot be asked.
+    pub async fn container_health(&self, name: &str) -> Result<Option<String>, Failure> {
+        Ok(crate::docker::container_health(self.dd()?, name).await?)
+    }
+
+    /// Inspect the first running container whose name contains the name
+    /// asked for, on node A.
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway Docker host cannot be asked.
+    pub async fn container_details(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::docker::ContainerDetails>, Failure> {
+        Ok(crate::docker::container_details(self.dd()?, name).await?)
+    }
+
+    /// Inspect the first container whose name contains the name asked for
+    /// on the given node, stopped ones included when `all`.
+    ///
+    /// # Errors
+    ///
+    /// When a daemon cannot be asked.
+    pub async fn container_details_on(
+        &self,
+        node: Node,
+        name: &str,
+        all: bool,
+    ) -> Result<Option<crate::docker::ContainerDetails>, Failure> {
+        let docker = self.node(node)?;
+        let found = if all {
+            crate::docker::container_details_all(docker, name).await?
+        } else {
+            crate::docker::container_details(docker, name).await?
+        };
+        Ok(found)
+    }
+
+    /// Kill the first running container whose name contains the name asked
+    /// for, on node A.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such container, or a daemon cannot be asked.
+    pub async fn kill_container_named(&self, name: &str) -> Result<(), Failure> {
+        let id = self
+            .container(name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no running container named {name}")))?;
+        Ok(crate::docker::kill_container(self.dd()?, &id).await?)
+    }
+
+    /// Stop (``docker stop``) the first container whose name contains the
+    /// name asked for, on node A: its restart policy does not bring a
+    /// manually stopped container back, so only the product's watchdog
+    /// can.
+    ///
+    /// # Errors
+    ///
+    /// When there is no container by that name, or a daemon cannot be
+    /// asked.
+    pub async fn stop_container_named(&self, name: &str) -> Result<(), Failure> {
+        let id = crate::docker::container_id(self.dd()?, name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no container named {name}")))?;
+        crate::docker::kill_container(self.host()?, &id).await?;
+        Ok(())
+    }
+
+    /// Stop node C's container on the host daemon, as losing that node does.
+    ///
+    /// # Errors
+    ///
+    /// When there is no node C, or the host daemon cannot stop it.
+    pub async fn stop_remote_c(&self) -> Result<(), Failure> {
+        let remote = self.remote_c.as_ref().ok_or_else(|| {
+            Failure::new("node C was not started; register the scenario with Scenario::three_nodes")
+        })?;
+        let id = crate::docker::container_id(self.host()?, &remote.node.name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no container named {}", remote.node.name)))?;
+        crate::docker::kill_container(self.host()?, &id).await?;
+        Ok(())
+    }
+
+    /// Start node C's container again after [`Env::stop_remote_c`].
+    ///
+    /// # Errors
+    ///
+    /// When there is no node C, or the host daemon cannot start it.
+    pub async fn start_remote_c(&self) -> Result<(), Failure> {
+        let remote = self.remote_c.as_ref().ok_or_else(|| {
+            Failure::new("node C was not started; register the scenario with Scenario::three_nodes")
+        })?;
+        let details = crate::docker::container_details_all(self.host()?, &remote.node.name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no container named {}", remote.node.name)))?;
+        let id = details.id;
+        self.host()?
+            .start_container(&id, None::<bollard::query_parameters::StartContainerOptions>)
+            .await
+            .map_err(|e| Failure::new(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Kill the first running container whose name contains the name asked
+    /// for, on the given node.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such container, or a daemon cannot be asked.
+    pub async fn kill_container_on(&self, node: Node, name: &str) -> Result<(), Failure> {
+        let docker = self.node(node)?;
+        let id = crate::docker::container_id(docker, name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no running container named {name}")))?;
+        Ok(crate::docker::kill_container(docker, &id).await?)
+    }
+
+    /// The last lines of a container's log, by the name it is found under,
+    /// on node A.
+    ///
+    /// # Errors
+    ///
+    /// When a daemon cannot be asked.
+    pub async fn container_logs(&self, name: &str, lines: usize) -> Result<String, Failure> {
+        let id = self
+            .container(name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no container named {name} is running")))?;
+        Ok(crate::docker::logs(self.dd()?, &id, lines).await?)
+    }
+
+    /// The last lines of a container's log on the given node, by the name
+    /// it is found under there (stopped containers included).
+    ///
+    /// # Errors
+    ///
+    /// When a daemon cannot be asked.
+    pub async fn container_logs_on(
+        &self,
+        node: Node,
+        name: &str,
+        lines: usize,
+    ) -> Result<String, Failure> {
+        let docker = self.node(node)?;
+        let id = crate::docker::container_id(docker, name)
+            .await?
+            .ok_or_else(|| Failure::new(format!("no container named {name} is running")))?;
+        Ok(crate::docker::logs(docker, &id, lines).await?)
+    }
+
+    /// Whether a service or a running container named by `needle` exists on
+    /// the given node, asked from that node's daemon.
+    ///
+    /// # Errors
+    ///
+    /// When a daemon cannot be asked.
+    pub async fn exists_on(&self, node: Node, needle: &str) -> Result<bool, Failure> {
+        let inventory = crate::docker::inventory(self.node(node)?).await?;
+        Ok(!inventory.named(needle).is_empty())
+    }
+
+    /// The service details of a service on the given node; None when there
+    /// is no such service there.
+    ///
+    /// # Errors
+    ///
+    /// When a daemon cannot be asked.
+    pub async fn service_on(
+        &self,
+        node: Node,
+        name: &str,
+    ) -> Result<Option<crate::docker::ServiceDetails>, Failure> {
+        Ok(crate::docker::service(self.node(node)?, name).await?)
+    }
+
     /// `docker exec` in the first running container whose name contains `name`.
     ///
     /// # Errors
@@ -806,6 +1448,195 @@ impl Env {
         Ok(crate::docker::exec(self.dd()?, container, env, cmd).await?)
     }
 
+    /// `docker exec` in a container on the host daemon: node B's own container,
+    /// which lives there and not in the inner daemon [`Env::exec`] asks.
+    ///
+    /// # Errors
+    ///
+    /// When no host daemon was reached, or the command could not be run.
+    pub async fn host_exec(
+        &self,
+        container: &str,
+        env: &[String],
+        cmd: &[&str],
+    ) -> Result<ExecResult, Failure> {
+        Ok(crate::docker::exec(self.host()?, container, env, cmd).await?)
+    }
+
+    /// Start a plain-HTTP registry container on the test network and attach
+    /// node A's daemon container to that network, returning the registry's
+    /// `address:5000` as both daemons see it, so a build on A can push what
+    /// a deploy on B then pulls.
+    ///
+    /// # Errors
+    ///
+    /// When there is no node B, the registry cannot be started, or node A
+    /// cannot join its network.
+    pub async fn start_registry_on_network(&self) -> Result<String, Failure> {
+        let network = self.network.clone().ok_or_else(|| Failure::new(NOT_TWO_NODES))?;
+        let host = self.host()?.clone();
+        let started = crate::docker::start(
+            &host,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "registry",
+                image: "registry:2",
+                env: Vec::new(),
+                cmd: Vec::new(),
+                privileged: false,
+                binds: Vec::new(),
+                ports: Vec::new(),
+                network: Some(&network),
+                static_ip: None,
+                fixed_ports: false,
+            },
+        )
+        .await?;
+        self.note_started(&started);
+        let address = started.address.ok_or_else(|| {
+            Failure::new(format!("{} reported no address on {network}", started.name))
+        })?;
+        // Node A's daemon lives in this container: put it on the test network
+        // too, or it could never reach the registry it is asked to push to
+        // (cross-bridge forwarding to the registry's subnet times out). The
+        // test network's pinned subnet (172.30.0.0/16) never collides with
+        // the default bridge's, so joining it cannot route-conflict.
+        let dind = format!("oxploy-e2e-{}-dind", self.run_id);
+        let request = bollard::models::NetworkConnectRequest {
+            container: dind.clone(),
+            endpoint_config: None,
+        };
+        match host.connect_network(&network, request).await {
+            Ok(()) => {}
+            Err(error) => {
+                if !error.to_string().contains("already exists") {
+                    return Err(Failure::new(format!("node A could not join {network}: {error}")));
+                }
+            }
+        }
+        Ok(format!("{address}:5000"))
+    }
+    /// Start a registry on the test network that refuses anyone without
+    /// credentials, whose htpasswd line is `htpasswd_line`
+    /// (`<user>:<bcrypt hash>`), and attach node A's daemon container to
+    /// that network as [`Env::start_registry_on_network`] does. Answers the
+    /// registry's `address:5000` and the name of the volume holding its
+    /// htpasswd file, which the caller removes when it is done: the volume
+    /// is how the file reaches a container of the host daemon without
+    /// either side knowing the other's filesystem.
+    ///
+    /// # Errors
+    ///
+    /// When there is no node B, the volume or containers cannot be started,
+    /// or the file cannot be written.
+    pub async fn start_auth_registry_on_network(
+        &self,
+        htpasswd_line: &str,
+    ) -> Result<(String, String), Failure> {
+        let network = self.network.clone().ok_or_else(|| Failure::new(NOT_TWO_NODES))?;
+        let host = self.host()?.clone();
+        let volume = format!("oxploy-e2e-{}-regauth", self.run_id);
+        crate::docker::create_volume(&host, &volume).await?;
+        let writer = crate::docker::start(
+            &host,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "regauth-write",
+                image: "busybox:stable",
+                env: Vec::new(),
+                cmd: vec!["sleep".to_owned(), "300".to_owned()],
+                privileged: false,
+                binds: vec![format!("{volume}:/auth")],
+                ports: Vec::new(),
+                network: None,
+                static_ip: None,
+                fixed_ports: false,
+            },
+        )
+        .await?;
+        self.note_started(&writer);
+        let written = crate::docker::exec(
+            &host,
+            &writer.name,
+            &[],
+            &["sh", "-c", &format!("printf '%s\\n' '{htpasswd_line}' > /auth/htpasswd")],
+        )
+        .await?;
+        if !written.succeeded() {
+            return Err(Failure::new(format!(
+                "writing the registry htpasswd file failed: {}",
+                written.output()
+            )));
+        }
+        let _ = host
+            .remove_container(
+                &writer.name,
+                Some(
+                    bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                        .force(true)
+                        .build(),
+                ),
+            )
+            .await;
+        let started = crate::docker::start(
+            &host,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "authregistry",
+                image: "registry:2",
+                env: vec![
+                    "REGISTRY_AUTH=htpasswd".to_owned(),
+                    "REGISTRY_AUTH_HTPASSWD_REALM=registry".to_owned(),
+                    "REGISTRY_AUTH_HTPASSWD_PATH=/auth/htpasswd".to_owned(),
+                ],
+                cmd: Vec::new(),
+                privileged: false,
+                binds: vec![format!("{volume}:/auth:ro")],
+                ports: Vec::new(),
+                network: Some(&network),
+                static_ip: None,
+                fixed_ports: false,
+            },
+        )
+        .await?;
+        self.note_started(&started);
+        let address = started.address.ok_or_else(|| {
+            Failure::new(format!("{} reported no address on {network}", started.name))
+        })?;
+        let dind = format!("oxploy-e2e-{}-dind", self.run_id);
+        let request = bollard::models::NetworkConnectRequest {
+            container: dind.clone(),
+            endpoint_config: None,
+        };
+        match host.connect_network(&network, request).await {
+            Ok(()) => {}
+            Err(error) => {
+                if !error.to_string().contains("already exists") {
+                    return Err(Failure::new(format!("node A could not join {network}: {error}")));
+                }
+            }
+        }
+        Ok((format!("{address}:5000"), volume))
+    }
+
+    /// Node B's container name (`oxploy-e2e-<run id>-remote`), `None` on one node.
+    #[must_use]
+    pub fn remote_container(&self) -> Option<String> {
+        self.remote.as_ref().map(|remote| remote.node.name.clone())
+    }
+
+    /// Node C as the runner reaches it, `None` on fewer than three nodes.
+    #[must_use]
+    pub fn third_node(&self) -> Option<crate::nodes::RemoteNode> {
+        self.remote_c.as_ref().map(|remote| remote.node.clone())
+    }
+
+    /// Node C's container name (`oxploy-e2e-<run id>-remote-c`), `None` on fewer than three nodes.
+    #[must_use]
+    pub fn third_container(&self) -> Option<String> {
+        self.remote_c.as_ref().map(|remote| remote.node.name.clone())
+    }
+
     /// `docker run --rm --network NETWORK IMAGE CMD...`: what the container wrote.
     ///
     /// # Errors
@@ -825,6 +1656,51 @@ impl Env {
         self.inner
             .as_ref()
             .ok_or_else(|| Failure::new("the throwaway Docker daemon never answered"))
+    }
+
+    /// The host daemon (not the throwaway one): what a scenario that must
+    /// start real containers beside the product needs, such as the panel
+    /// image proving its own update (P18.S07).
+    pub fn host_docker(&self) -> Result<&Docker, Failure> {
+        self.host()
+    }
+
+    /// Put a forwarder named `oxploy-panel` on the inner Docker network,
+    /// forwarding port 3000 to the panel process on the host, so the proxy in
+    /// the throwaway host can serve the panel's own domain in the browser
+    /// stack (UI-045).
+    ///
+    /// # Errors
+    ///
+    /// When the throwaway daemon or host gateway is unavailable, or the
+    /// forwarder cannot start.
+    pub async fn start_panel_forwarder(&self) -> Result<(), Failure> {
+        let docker = self.dd()?;
+        let gateway = self
+            .host_gateway()
+            .ok_or_else(|| Failure::new("the host daemon names no bridge gateway"))?;
+        let ip: std::net::IpAddr = gateway
+            .parse()
+            .map_err(|e| Failure::new(format!("host gateway {gateway} is not an address: {e}")))?;
+        let target = SocketAddr::new(ip, self.api_port);
+        crate::docker::start_forwarder_on_network(
+            docker,
+            &self.run_id,
+            "panel-forwarder",
+            "alpine/socat",
+            "oxploy-network",
+            "oxploy-panel",
+            target,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// The loopback-facing address of the host daemon's default bridge, as a
+    /// sandbox on that bridge reaches the host and its helper containers.
+    #[must_use]
+    pub fn host_gateway(&self) -> Option<&str> {
+        self.host_gateway.as_deref()
     }
 
     fn host(&self) -> Result<&Docker, Failure> {
@@ -927,9 +1803,14 @@ impl Env {
         let docker = crate::docker::connect(&self.options.docker_host).await?;
         self.host = Some(docker.clone());
         self.start_containers(&docker).await?;
-        let two_nodes = topology == Topology::TwoNodes;
+        self.host_gateway = crate::docker::bridge_gateway(&docker).await.ok();
+        let three_nodes = topology == Topology::ThreeNodes;
+        let two_nodes = three_nodes || topology == Topology::TwoNodes;
         if two_nodes {
             self.start_node_b(&docker).await?;
+        }
+        if three_nodes {
+            self.start_node_c(&docker).await?;
         }
         self.wait_for_daemons().await?;
         self.start_local_servers().await?;
@@ -938,6 +1819,9 @@ impl Env {
         if two_nodes {
             self.check_node_b().await?;
             self.register_remote_server().await?;
+        }
+        if three_nodes {
+            self.check_node_c().await?;
         }
         Ok(())
     }
@@ -955,17 +1839,41 @@ impl Env {
                 image: &self.options.image_dind,
                 // An empty value switches TLS off: the daemon answers on 2375, on loopback only.
                 env: vec!["DOCKER_TLS_CERTDIR=".to_owned()],
-                cmd: Vec::new(),
+                // Private bridge registries (the build-server scenario's local
+                // registry on a bridge network) and loopback registries are plain
+                // HTTP: a daemon that refuses them could never pull from a local
+                // registry at all.
+                cmd: vec![
+                    "/usr/local/bin/dockerd-entrypoint.sh".to_owned(),
+                    "--tls=false".to_owned(),
+                    "--insecure-registry=127.0.0.0/8".to_owned(),
+                    "--insecure-registry=172.16.0.0/12".to_owned(),
+                    "--insecure-registry=10.0.0.0/8".to_owned(),
+                    "--insecure-registry=192.168.0.0/16".to_owned(),
+                ],
                 privileged: true,
                 binds: vec![format!("{data}:{data}")],
-                ports: vec![DIND_PORT, WEB_PORT],
+                ports: vec![
+                    DIND_PORT,
+                    WEB_PORT,
+                    WEBSECURE_PORT,
+                    ALT_WEB_PORT,
+                    ALT_WEBSECURE_PORT,
+                    OIDC_PORT,
+                ],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
         self.note_started(&dind);
         self.dind = Some(required_port(&dind, DIND_PORT)?);
         self.traefik = dind.ports.get(&WEB_PORT).copied();
+        self.traefik_secure = dind.ports.get(&WEBSECURE_PORT).copied();
+        self.traefik_alt = dind.ports.get(&ALT_WEB_PORT).copied();
+        self.traefik_alt_secure = dind.ports.get(&ALT_WEBSECURE_PORT).copied();
+        self.oidc_port = dind.ports.get(&OIDC_PORT).copied();
 
         let postgres = crate::docker::start(
             docker,
@@ -983,6 +1891,8 @@ impl Env {
                 binds: Vec::new(),
                 ports: vec![POSTGRES_PORT],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
@@ -1001,12 +1911,71 @@ impl Env {
                 binds: Vec::new(),
                 ports: vec![S3_PORT],
                 network: None,
+                static_ip: None,
+                fixed_ports: false,
             },
         )
         .await?;
         self.note_started(&s3);
         self.s3 = Some(required_port(&s3, S3_PORT)?);
         Ok(())
+    }
+
+    /// Start a Keycloak container on the host daemon (P14.S06), for the
+    /// `saml_keycloak` scenario: same published-port pattern as the
+    /// postgres and s3 containers, torn down with the run by label.
+    /// Returns the base URL the runner reaches it at (`http://127.0.0.1:<port>`).
+    ///
+    /// # Errors
+    ///
+    /// When the image cannot be pulled or the container cannot be started.
+    pub(crate) async fn start_keycloak(&self) -> Result<String, Failure> {
+        let docker = self.host()?.clone();
+        let image = env_or("OXPLOY_E2E_IMAGE_KEYCLOAK", "quay.io/keycloak/keycloak:26.3.2");
+        let container = crate::docker::start(
+            &docker,
+            &crate::docker::Spec {
+                run_id: self.run_id.clone(),
+                role: "keycloak",
+                image: &image,
+                env: vec![
+                    "KC_BOOTSTRAP_ADMIN_USERNAME=admin".to_owned(),
+                    "KC_BOOTSTRAP_ADMIN_PASSWORD=keycloak-admin-p14".to_owned(),
+                    "KC_HOSTNAME_STRICT=false".to_owned(),
+                    "KC_HTTP_ENABLED=true".to_owned(),
+                    "KC_HEALTH_ENABLED=true".to_owned(),
+                ],
+                cmd: vec!["start-dev".to_owned()],
+                privileged: false,
+                binds: Vec::new(),
+                ports: vec![8080],
+                network: None,
+                static_ip: None,
+                fixed_ports: false,
+            },
+        )
+        .await?;
+        self.note_started(&container);
+        let addr = required_port(&container, 8080)?;
+        let base = format!("http://{addr}");
+        // Wait until the realm endpoint answers (the health endpoints are
+        // not enabled by default); on timeout the container's own log tail
+        // is the failure message, which is how the 2026-12-14 CI run failed
+        // opaquely when Keycloak never came up.
+        for _ in 0..150 {
+            if let Ok(reply) = self.http.get(format!("{base}/realms/master")).send().await
+                && reply.status().is_success()
+            {
+                return Ok(base);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+        let tail = crate::docker::logs(&docker, &container.name, 40)
+            .await
+            .unwrap_or_else(|e| format!("(no container log: {e})"));
+        Err(Failure::new(format!(
+            "keycloak never answered {base}/realms/master; last log lines:\n{tail}"
+        )))
     }
 
     /// Bring node B up on the test network: a second Docker-in-Docker host
@@ -1043,6 +2012,62 @@ impl Env {
         Ok(())
     }
 
+    /// Bring node C up on the test network: a third Docker-in-Docker host
+    /// with `sshd`, like node B but behind it for jump-host scenarios.
+    ///
+    /// # Errors
+    ///
+    /// When the container cannot be started or reports no address.
+    async fn start_node_c(&mut self, docker: &Docker) -> Result<(), Failure> {
+        let network = self.network.clone().ok_or_else(|| Failure::new(NOT_TWO_NODES))?;
+        let image = crate::docker::ensure_sshd_image(docker, &self.options.image_dind).await?;
+        let mut spec = crate::nodes::node_b_spec(&self.run_id, &network, &image.name);
+        spec.role = "remote-c";
+        let remote = crate::docker::start(docker, &spec).await?;
+        self.note_started(&remote);
+        let address = remote.address.ok_or_else(|| {
+            Failure::new(format!("{} reported no address on {network}", remote.name))
+        })?;
+        let daemon = crate::docker::connect_inner(SocketAddr::new(address, DIND_PORT))?;
+        self.remote_c = Some(Remote {
+            node: RemoteNode { name: remote.name, address },
+            docker: daemon,
+            server_id: None,
+        });
+        Ok(())
+    }
+
+    /// Record what has to hold of node C: it answers, and only on the test network.
+    ///
+    /// # Errors
+    ///
+    /// When node C or its container cannot be asked.
+    async fn check_node_c(&mut self) -> Result<(), Failure> {
+        self.checks.section("Node C");
+        let remote = self.remote_c.as_ref().ok_or_else(|| {
+            Failure::new("node C was not started; register the scenario with Scenario::three_nodes")
+        })?;
+        let (name, address, ssh) =
+            (remote.node.name.clone(), remote.node.address, remote.node.ssh());
+        let daemon = answers(remote.docker.ping()).await;
+        self.checks.is("node C's Docker daemon answers on the test network", daemon, || {
+            format!("no answer at {address}:{DIND_PORT}")
+        });
+        let takes = answers(tokio::net::TcpStream::connect(ssh)).await;
+        self.checks.is("node C's sshd takes connections on the test network", takes, || {
+            format!("no connection at {ssh}")
+        });
+        let network = self.network.clone().ok_or_else(|| Failure::new(NOT_TWO_NODES))?;
+        let settings = crate::docker::network_settings(self.host()?, &name).await?;
+        let (published, networks) = crate::docker::reachable_at(&settings);
+        self.is("node C publishes no port", published.is_empty(), || {
+            format!("published on the host: {}", published.join(", "))
+        });
+        self.is("node C is on the test network alone", networks == [network], || {
+            networks.join(", ")
+        });
+        Ok(())
+    }
     fn note_started(&self, container: &Throwaway) {
         let mut ports: Vec<(u16, String)> =
             container.ports.iter().map(|(port, addr)| (*port, addr.to_string())).collect();
@@ -1109,6 +2134,20 @@ impl Env {
         if !answers(tokio::net::TcpStream::connect(remote.node.ssh())).await {
             missing.push(format!("its sshd does not take connections at {}", remote.node.ssh()));
         }
+        if let Some(remote_c) = &self.remote_c {
+            if !answers(remote_c.docker.ping()).await {
+                missing.push(format!(
+                    "node C's Docker daemon does not answer at {}:{}",
+                    remote_c.node.address, DIND_PORT
+                ));
+            }
+            if !answers(tokio::net::TcpStream::connect(remote_c.node.ssh())).await {
+                missing.push(format!(
+                    "node C's sshd does not take connections at {}",
+                    remote_c.node.ssh()
+                ));
+            }
+        }
         if missing.is_empty() { Ok(true) } else { Err(missing.join(" and ")) }
     }
 
@@ -1148,8 +2187,7 @@ impl Env {
     /// does: the server generates a key pair, the public half goes onto node
     /// B, and the server's row for node B carries the key's id. It ends by
     /// asking the server to reach node B over SSH, which is what a
-    /// registration is for. That it cannot today is reported as a known bug
-    /// of P03.S01.
+    /// registration is for (P03.S01).
     ///
     /// # Errors
     ///
@@ -1224,6 +2262,7 @@ impl Env {
                     username: SSH_USER.to_owned(),
                     ssh_key_id: Some(key.id),
                     organization_id: organization,
+                    jump_server_id: None,
                 },
             ),
         )
@@ -1233,19 +2272,20 @@ impl Env {
             self.checks.need("remote server id", (!server.id.is_empty()).then_some(server.id))?;
         self.node_b_mut()?.server_id = Some(server.clone());
 
-        // What the registration is for: the server logs in to node B with the key, and runs a command there. It cannot today, so a refusal is a known bug and not a failure: the rest of a two-node scenario does not depend on it. The answer is read raw, so that the line carries the server's own words.
+        // What the registration is for: the server logs in to node B with the key it
+        // generated and runs its prerequisites there over SSH (P03.S01). The answer
+        // is read raw, so that a refusal carries the server's own words, and a
+        // refusal fails every two-node scenario at registration, as it should: no
+        // remote deploy can work without it.
         let version =
             crate::docker::daemon_version(&self.node_b()?.docker).await.unwrap_or_default();
         let answer = api.get(&format!("servers/{server}/prerequisites")).await?;
         let accepted = (200..300).contains(&answer.code());
         let why = if accepted { String::new() } else { format!("; {}", self.why_no_login().await) };
         let said = answer.problem();
-        self.checks.known_bug(
-            || format!("the server cannot log in to node B with the key it generated: {said}{why}"),
-            "P03.S01",
-            if accepted { Bug::Gone } else { Bug::Present },
-            "the server's key",
-        );
+        self.checks.is("the server logs in to node B with the key it generated", accepted, || {
+            format!("{said}{why}")
+        });
         if accepted {
             let report: Prerequisites = answer.decode()?;
             self.checks.is(
@@ -1391,6 +2431,39 @@ impl Env {
                     &[(crate::git::PAGE, crate::git::FIRST_PAGE)],
                 )?),
             ),
+            (
+                crate::git::COMMIT_REPO,
+                Arc::new(GitRepo::write(
+                    &self.work_dir.join(crate::git::COMMIT_REPO),
+                    &[
+                        (crate::git::PAGE, crate::git::FIRST_PAGE),
+                        ("Dockerfile", crate::git::COMMIT_DOCKERFILE),
+                    ],
+                )?),
+            ),
+            (
+                crate::git::ENVFLAGS_REPO,
+                Arc::new(GitRepo::write(
+                    &self.work_dir.join(crate::git::ENVFLAGS_REPO),
+                    &[
+                        (crate::git::PAGE, crate::git::FIRST_PAGE),
+                        ("Dockerfile", crate::git::ENVFLAGS_DOCKERFILE),
+                        (".env.example", "# an example\nPREFILL_ME=from-example\n"),
+                    ],
+                )?),
+            ),
+            (
+                crate::git::PY_REPO,
+                Arc::new(GitRepo::write(
+                    &self.work_dir.join(crate::git::PY_REPO),
+                    &[
+                        (crate::git::PAGE, crate::git::FIRST_PAGE),
+                        ("server.py", crate::git::PY_SERVER),
+                        ("requirements.txt", "# no dependencies\n"),
+                        ("Procfile", crate::git::PY_PROCFILE),
+                    ],
+                )?),
+            ),
         ])
     }
 
@@ -1398,7 +2471,36 @@ impl Env {
         let repos = self.sample_repos()?;
         self.repos = repos.iter().map(|(name, repo)| ((*name).to_owned(), repo.clone())).collect();
         self.git = Some(GitServer::start(&repos).await?);
+        self.github_fake = Some(FakeGitHub::start().await?);
         self.sink = Some(Sink::start().await?);
+        self.releases = Some(Releases::start().await?);
+        self.telegram = Some(Telegram::start().await?);
+        self.cloudflare = Some(Cloudflare::start().await?);
+        self.ses_fake = Some(FakeSes::start().await?);
+        self.ngrok = Some(FakeNgrok::start().await?);
+        // The cloud provider form creates its server at the address of node
+        // B when the topology has one, so provisioning reaches a real SSH
+        // host and ends ready.
+        let cloud_ip = self
+            .remote
+            .as_ref()
+            .map_or_else(|| "127.0.0.1".to_owned(), |remote| remote.node.address.to_string());
+        self.hetzner = Some(FakeHetzner::start(&cloud_ip).await?);
+        let oidc = Oidc::start().await?;
+        // The auth service inside the throwaway host reaches the stand-in
+        // through the bridge network's gateway, the way its containers reach
+        // a registry the runner holds (`RegistryRef::gateway`).
+        let port = oidc
+            .url()
+            .rsplit(':')
+            .next()
+            .and_then(|port| port.parse::<u16>().ok())
+            .ok_or_else(|| Failure::new("the OIDC stand-in bound no port"))?;
+        let gateway = crate::docker::bridge_gateway(self.host()?).await.map_err(Failure::from)?;
+        let issuer = format!("http://{gateway}:{port}");
+        oidc.set_issuer(issuer.clone());
+        self.oidc_issuer = Some(issuer);
+        self.oidc_fake = Some(oidc);
         Ok(())
     }
 
@@ -1406,21 +2508,134 @@ impl Env {
     fn product_env(&self) -> Vec<(String, String)> {
         let docker_host =
             self.dind.map_or_else(|| "127.0.0.1:9".to_owned(), |addr| format!("tcp://{addr}"));
-        vec![
+        let mut env = vec![
             ("DOCKER_HOST".to_owned(), docker_host),
             ("DATABASE_URL".to_owned(), self.postgres_url()),
             ("OXPLOY_DATA_KEY".to_owned(), self.data_key.clone()),
             ("OXPLOY_SECRET".to_owned(), self.secret.clone()),
             ("OXPLOY_DATA_DIR".to_owned(), self.data_dir.display().to_string()),
-        ]
+            // No OXPLOY_PROXY pin: setup persists the chosen proxy in
+            // the settings row, and a switch through the API stores it
+            // there too. Pinning it here would make every later switch
+            // read back as unchanged.
+            // The connector image a tunnel scenario builds on the
+            // target daemon (see `ensure_cloudflared_fake`).
+            (
+                "OXPLOY_CLOUDFLARED_IMAGE".to_owned(),
+                "oxploy-e2e-fake-cloudflared:latest".to_owned(),
+            ),
+            // The agent image a two-node scenario builds on node B from
+            // the binary beside the runner (see `ensure_agent_image`):
+            // node B has no registry image of Oxploy's to pull.
+            ("OXPLOY_AGENT_IMAGE".to_owned(), "oxploy-e2e-agent:latest".to_owned()),
+            // The releases the panel checks against: the stack's stand-in,
+            // reached through the same OXPLOY_RELEASES_URL override a fork
+            // deployment uses for its own releases, so a run never waits on
+            // the real host's rate limits. Before the stand-in starts, the
+            // fork's releases are the fallback.
+            ("OXPLOY_RELEASES_URL".to_owned(), self.releases_url()),
+            // The Telegram stand-in: a channel test proves its message lands in
+            // the thread of its event without a real bot (UI-041).
+            ("OXPLOY_TELEGRAM_API_BASE".to_owned(), self.telegram_url()),
+            // The Cloudflare API stand-in: a DNS provider and a tunnel made
+            // through one are proven without a real account (UI-012).
+            ("OXPLOY_DNS_API_BASE".to_owned(), self.cloudflare_url()),
+            // The Hetzner API stand-in: a server ordered from the browser is
+            // really provisioned over SSH on node B (UI-014).
+            ("OXPLOY_HETZNER_API_BASE".to_owned(), self.hetzner_url()),
+            // Fake AWS SES endpoint for transactional email e2e (P24).
+            ("OXPLOY_SES_API_BASE".to_owned(), self.ses_url()),
+            // Local agent interfaces the delivery connector check probes (EDG-008).
+            ("OXPLOY_TAILSCALE_BIN".to_owned(), self.tailscale_fake_path().display().to_string()),
+            ("OXPLOY_NGROK_API_BASE".to_owned(), self.ngrok_url()),
+            ("OXPLOY_UPDATE_IMAGE_REPOSITORY".to_owned(), "ghcr.io/hmziqagent/oxploy".to_owned()),
+            // A browser spec fake SMTP speaks plain (no STARTTLS): the panel is
+            // opted in for the harness, as a deployment with a private relay would.
+            ("OXPLOY_SMTP_ALLOW_PLAIN".to_owned(), "1".to_owned()),
+            // The panel's own API, so scripted actions (P20.S02) can call back
+            // into it. Action containers run on the DinD docker daemon, so
+            // host.docker.internal resolves to the DinD container (not the
+            // runner host where the panel process listens). Use the outer
+            // bridge gateway IP instead: it is the runner host, reachable
+            // from the DinD container and from inner DinD bridge containers
+            // routed through it; the panel listens on 0.0.0.0 in e2e.
+            (
+                "OXPLOY_API_URL".to_owned(),
+                format!(
+                    "http://{}:{}",
+                    self.host_gateway.as_deref().unwrap_or("host.docker.internal"),
+                    self.api_port
+                ),
+            ),
+            // Sandbox feature flags (P26): disabled by default; e2e can opt in.
+            (
+                "OXPLOY_SANDBOXES_ENABLED".to_owned(),
+                if SANDBOXES_ENABLED_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+                    "true".to_owned()
+                } else {
+                    std::env::var("OXPLOY_SANDBOXES_ENABLED").unwrap_or_else(|_| "false".to_owned())
+                },
+            ),
+            // The panel is a process on this host, not a container on the
+            // shared network: the proxy inside the throwaway host reaches
+            // it at the host daemon's bridge gateway (the address its
+            // registries are reached at too), which the panel binds (see
+            // server_args), not by the oxploy-panel alias a
+            // containerised panel answers to.
+            (
+                "OXPLOY_EDGE_FORWARD_AUTH_URL".to_owned(),
+                format!(
+                    "http://{}:{}/api/v1/edge/forward-auth",
+                    self.host_gateway.as_deref().unwrap_or("host.docker.internal"),
+                    self.api_port
+                ),
+            ),
+            // The panel runs on the host in e2e, so it cannot resolve swarm
+            // service DNS names. The cache origin fetch falls back to the
+            // host-mapped traefik port (same address the e2e client uses).
+            (
+                "OXPLOY_EDGE_CACHE_ORIGIN_URL".to_owned(),
+                format!("http://127.0.0.1:{}", self.traefik.map_or(80, |a| a.port())),
+            ),
+        ];
+        if let Ok(v) = std::env::var("OXPLOY_FIRECRACKER_BIN") {
+            env.push(("OXPLOY_FIRECRACKER_BIN".to_owned(), v));
+        }
+        if self.options.standalone {
+            env.push(("OXPLOY_RUNTIME_TARGET".to_owned(), "standalone".to_owned()));
+        }
+        env
     }
 
-    async fn oxploy(&self, args: &[&str]) -> Result<std::process::Output, E2eError> {
+    /// Whether this run deploys to the standalone Docker runtime rather
+    /// than Swarm (OXPLOY_E2E_RUNTIME=standalone).
+    #[must_use]
+    pub fn is_standalone(&self) -> bool {
+        self.options.standalone
+    }
+
+    pub(crate) async fn oxploy(&self, args: &[&str]) -> Result<std::process::Output, E2eError> {
         Ok(Command::new(&self.options.oxploy_bin)
             .args(args)
             .envs(self.product_env())
             .output()
             .await?)
+    }
+
+    /// A command running the `oxploy` binary under test, with the environment's variables plus `envs`. A scenario that drives the CLI against the panel it brought up (`cli_everyday`) uses this; `envs` carries its `HOME`, so a saved login lands in the scenario's work dir.
+    pub(crate) fn product_command(&self, args: &[&str], envs: &[(&str, &str)]) -> Command {
+        let mut command = Command::new(&self.options.oxploy_bin);
+        command.args(args).envs(self.product_env()).envs(envs.iter().copied());
+        command
+    }
+
+    /// Run the `oxploy` binary under test to completion and collect its output.
+    pub(crate) async fn product_output(
+        &self,
+        args: &[&str],
+        envs: &[(&str, &str)],
+    ) -> Result<std::process::Output, Failure> {
+        Ok(self.product_command(args, envs).output().await?)
     }
 
     /// `text` with the database's password out of it: a command's error may
@@ -1457,15 +2672,27 @@ impl Env {
         self.product_check("migrations apply to an empty Postgres", &["migrate"]).await?;
         let data = self.data_dir.display().to_string();
         let url = self.postgres_url();
+        let proxy = self.options.proxy.clone();
         self.product_check(
             "setup works on a fresh host",
-            &["setup", "--proxy", "traefik", "--data-dir", &data, "--database-url", &url],
+            &["setup", "--proxy", &proxy, "--data-dir", &data, "--database-url", &url],
         )
         .await?;
         let state = self.swarm_state().await?;
-        self.checks.eq("setup started Swarm", state.as_str(), "active");
-        let networks = self.network_count("oxploy-network").await?;
-        self.checks.eq("setup created the shared network", &networks, &1);
+        if self.options.standalone {
+            // A standalone target needs no Swarm: setup may still start
+            // one for the proxy, but deploys must not depend on it.
+            self.checks.is(
+                "setup left a usable daemon for the standalone runtime",
+                !state.is_empty(),
+                || format!("swarm state read {state:?}"),
+            );
+            self.out.line("== Standalone runtime: deploys go to plain Docker containers");
+        } else {
+            self.checks.eq("setup started Swarm", state.as_str(), "active");
+            let networks = self.network_count("oxploy-network").await?;
+            self.checks.eq("setup created the shared network", &networks, &1);
+        }
         self.start_server().await
     }
 
@@ -1500,10 +2727,14 @@ impl Env {
     /// loopback: that is where the runner talks to it, and what it takes for
     /// the public address of its admin UI.
     pub(crate) fn server_args(&self) -> Vec<String> {
+        // Bound on every interface by default, not loopback: containers
+        // inside the throwaway host reach the panel process at the
+        // host-gateway name (the edge hook, P25), which loopback would
+        // refuse. The runner still talks to it on loopback.
         let listen = self
             .options
             .bind
-            .map_or_else(|| format!("127.0.0.1:{}", self.api_port), |addr| addr.to_string());
+            .map_or_else(|| format!("0.0.0.0:{}", self.api_port), |addr| addr.to_string());
         let mut args = vec![
             "serve".to_owned(),
             "--bind".to_owned(),
@@ -1511,7 +2742,12 @@ impl Env {
             "--data-dir".to_owned(),
             self.data_dir.display().to_string(),
             "--admin-url".to_owned(),
-            self.url(),
+            // The panel's public URL by name, not number: links it builds
+            // (invites, resets) and the WebAuthn RP origin (passkeys,
+            // P14.S08) must match the origin browsers sign in at, and an
+            // IP-literal RP ID is rejected (register/start 500). The server
+            // binds loopback on this port either way.
+            format!("http://localhost:{}", self.api_port),
         ];
         if let Some(admin_dir) = &self.options.admin_dir {
             args.extend(["--admin-dir".to_owned(), admin_dir.display().to_string()]);
@@ -1522,7 +2758,18 @@ impl Env {
     /// Wait until the server answers its health check, and record whether it
     /// does. Thirty seconds, as the smoke script allowed.
     async fn wait_healthy(&mut self, label: &str) -> Result<(), Failure> {
-        self.wait_for(30, Duration::from_secs(1), || async {
+        self.wait_healthy_for(label, 30).await
+    }
+
+    /// Like [`wait_healthy`](Self::wait_healthy) with an explicit round
+    /// budget (one round is one probe, about a second). The restart path
+    /// gets more: on a loaded test bed the panel legitimately takes
+    /// longer than 30 s to answer again after a kill, and a healthy
+    /// panel that is merely slow is not a failed restart (the soak's
+    /// iteration 450, 2026-12-16). The check itself is unchanged: the
+    /// health answer must still be `ok`.
+    async fn wait_healthy_for(&mut self, label: &str, rounds: usize) -> Result<(), Failure> {
+        self.wait_for(rounds, Duration::from_secs(1), || async {
             let Ok(api) = self.anonymous() else {
                 return false;
             };
@@ -1547,6 +2794,123 @@ impl Env {
         server.kill().await.is_ok()
     }
 
+    /// Ask the server under test to stop gracefully, as `SIGTERM` does: it
+    /// stops claiming, lets the jobs it runs finish within its grace
+    /// period, and leaves the rest queued. Waits up to [`SHUTDOWN`] for it
+    /// to leave, then kills what is left. Returns whether it left on its
+    /// own.
+    pub async fn terminate_server(&mut self) -> bool {
+        let Some(mut server) = self.server.take() else {
+            return false;
+        };
+        if let Some(pid) = server.id() {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        if timeout(SHUTDOWN, server.wait()).await.is_ok() {
+            return true;
+        }
+        let _ = server.kill().await;
+        let _ = server.wait().await;
+        false
+    }
+
+    /// Whether a process on this host currently has `needle` in its command
+    /// line (`ps -eo args`). The server under test runs on this host, so a
+    /// secret handed to a host process would show here.
+    #[must_use]
+    pub fn host_ps_contains(&self, needle: &str) -> bool {
+        let Ok(output) = std::process::Command::new("ps").args(["-eo", "args"]).output() else {
+            return false;
+        };
+        String::from_utf8_lossy(&output.stdout).contains(needle)
+    }
+
+    /// The first line of `ps -eo args` on this host carrying `needle`, with
+    /// the needle itself masked: where a secret leaked, without repeating it.
+    #[must_use]
+    pub fn host_ps_line(&self, needle: &str) -> Option<String> {
+        let output = std::process::Command::new("ps").args(["-eo", "args"]).output().ok()?;
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find(|line| line.contains(needle))
+            .map(|line| line.replace(needle, "***").chars().take(300).collect())
+    }
+
+    /// A path under the temp directory of this host, where the server under
+    /// test (a child of the runner) leaves what a deploy made.
+    #[must_use]
+    pub fn temp_artifact(&self, prefix: &str, deployment_id: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("{prefix}{deployment_id}"))
+    }
+
+    /// Start a plain Docker registry inside the throwaway daemon, publishing
+    /// a fixed loopback port there, and return that port. It lives inside
+    /// because `docker login` asks the daemon to ping the registry, and the
+    /// daemon's loopback is the throwaway host's: a registry on the runner
+    /// host is connection-refused from there.
+    ///
+    /// # Errors
+    ///
+    /// When no port could be bound, the registry never comes up, or the
+    /// throwaway daemon cannot be asked. The container is labelled with the
+    /// run, so teardown removes it.
+    pub async fn start_registry(&mut self) -> Result<u16, Failure> {
+        let inner = self
+            .inner()
+            .ok_or_else(|| Failure::new("the throwaway Docker daemon never answered"))?
+            .clone();
+        // A port from the run id, so two runs rarely want the same one; a
+        // taken port (a crashed run's registry) is passed over.
+        let seed = self
+            .run_id
+            .bytes()
+            .fold(0_usize, |acc, byte| acc.wrapping_mul(31).wrapping_add(usize::from(byte)));
+        for offset in 0..16_usize {
+            let port = 20_000_u16 + u16::try_from((seed + offset) % 128).unwrap_or(0);
+            let started = crate::docker::start_fixed_port(
+                &inner,
+                &self.run_id,
+                "registry",
+                "registry:2",
+                port,
+                5000,
+            )
+            .await;
+            let Ok(started) = started else { continue };
+            // A started container is not yet a listening one: wait until it
+            // reports running, then a moment more for its HTTP server.
+            let mut up = false;
+            for _ in 0..60 {
+                let running = inner
+                    .inspect_container(
+                        &started.name,
+                        None::<bollard::query_parameters::InspectContainerOptions>,
+                    )
+                    .await
+                    .ok()
+                    .and_then(|inspect| inspect.state)
+                    .and_then(|state| state.running)
+                    .unwrap_or(false);
+                if running {
+                    up = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            if up {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                self.out.line(format!("registry {} answers on {port}", started.name));
+                return Ok(port);
+            }
+            self.out.line(format!("registry {} on {port} never came up", started.name));
+        }
+        Err(Failure::new("no port in the forwarded block could be bound for a registry"))
+    }
+
     /// Start the server again after [`Env::kill_server`], on the same port,
     /// database and data directory, and record whether it comes back.
     ///
@@ -1555,7 +2919,7 @@ impl Env {
     /// When the server cannot be started.
     pub async fn restart_server(&mut self) -> Result<(), Failure> {
         self.spawn_server()?;
-        self.wait_healthy("the server comes back after it was killed").await
+        self.wait_healthy_for("the server comes back after it was killed", 90).await
     }
 
     /// The setup token of this fresh panel, which `oxploy setup-token` prints
@@ -1617,15 +2981,27 @@ impl Env {
     /// for every service on the throwaway Docker host.
     pub async fn diagnostics(&mut self) {
         let log = self.work_dir.join("server.log");
-        let tail = tail(&log, LOG_LINES);
+        let server_tail = tail(&log, LOG_LINES);
         self.out.line(format!(
             "---- server log: the last {} of {} lines of {} ----",
-            tail.len(),
+            server_tail.len(),
             std::fs::read_to_string(&log).map_or(0, |text| text.lines().count()),
             log.display()
         ));
-        for line in tail {
+        for line in server_tail {
             self.out.line(line);
+        }
+        let panel_log = self.work_dir.join("panel-b.log");
+        if panel_log.is_file() {
+            let panel_tail = tail(&panel_log, LOG_LINES);
+            self.out.line(format!(
+                "---- second panel log: the last {} lines of {} ----",
+                panel_tail.len(),
+                panel_log.display()
+            ));
+            for line in panel_tail {
+                self.out.line(line);
+            }
         }
         self.out.line("---- docker service ps ----");
         match &self.inner {
@@ -1682,11 +3058,39 @@ impl Env {
                 let _ = server.kill().await;
             }
         }
+        if let Some(mut child) = self.second_panel_child.take() {
+            let _ = child.kill().await;
+        }
+        self.second_panel = None;
         if let Some(git) = self.git.take() {
             git.stop().await;
         }
+        if let Some(fake) = self.github_fake.take() {
+            fake.stop().await;
+        }
         if let Some(sink) = self.sink.take() {
             sink.stop().await;
+        }
+        if let Some(releases) = self.releases.take() {
+            releases.stop().await;
+        }
+        if let Some(telegram) = self.telegram.take() {
+            telegram.stop().await;
+        }
+        if let Some(oidc) = self.oidc_fake.take() {
+            oidc.stop().await;
+        }
+        if let Some(cloudflare) = self.cloudflare.take() {
+            cloudflare.stop().await;
+        }
+        if let Some(ses) = self.ses_fake.take() {
+            ses.stop().await;
+        }
+        if let Some(ngrok) = self.ngrok.take() {
+            ngrok.stop().await;
+        }
+        if let Some(hetzner) = self.hetzner.take() {
+            hetzner.stop().await;
         }
         match &self.host {
             None => self.out.line("== Teardown removed 0 container(s): no daemon was ever reached"),
@@ -1803,6 +3207,15 @@ mod tests {
             }
         });
         (addr, asked)
+    }
+
+    #[test]
+    fn runtime_selection_defaults_to_swarm_and_rejects_unknown_runtimes() {
+        assert!(!standalone_runtime(None).unwrap());
+        assert!(!standalone_runtime(Some("")).unwrap());
+        assert!(!standalone_runtime(Some("swarm")).unwrap());
+        assert!(standalone_runtime(Some("standalone")).unwrap());
+        assert!(standalone_runtime(Some("kubernetes")).is_err());
     }
 
     #[tokio::test]

@@ -7,8 +7,11 @@
 	import { Input } from "$lib/components/ui/input";
 	import { Label } from "$lib/components/ui/label";
 	import { Textarea } from "$lib/components/ui/textarea";
-	import { serverSettingsApi, backupApi, type Backup } from "$lib/api/client";
+	import { certificatesApi, serverSettingsApi, backupApi, type Backup } from "$lib/api/client";
 	import MaturityLabel from "$lib/components/shared/MaturityLabel.svelte";
+	import ResourceForm, { type Field } from "$lib/components/shared/ResourceForm.svelte";
+	import ResourceTable, { type Column } from "$lib/components/shared/ResourceTable.svelte";
+	import TypedConfirm from "$lib/components/shared/TypedConfirm.svelte";
 
 	let traefikConfig = $state("");
 	let toast: { ok: boolean; message: string } | null = $state(null);
@@ -131,6 +134,109 @@
 		},
 	);
 
+	// Where the panel answers, and moving it (P17.S27, DOM-015/017/020/021).
+	const panelDomain = useQuery(() => serverSettingsApi.getPanelDomain());
+	const certificates = useQuery(() => certificatesApi.list());
+
+	type PanelMoveValues = {
+		host: string;
+		https: boolean;
+		certificate_type: string;
+		certificate_id: string;
+		create_dns_record: boolean;
+	};
+
+	let moveValues = $state<PanelMoveValues>({
+		host: "",
+		https: false,
+		certificate_type: "letsencrypt",
+		certificate_id: "",
+		create_dns_record: true,
+	});
+	let movePrimed = $state(false);
+	$effect(() => {
+		const current = panelDomain.data;
+		if (current && !movePrimed) {
+			movePrimed = true;
+			moveValues = {
+				host: current.host ?? "",
+				https: current.https,
+				certificate_type: current.certificate_type,
+				certificate_id: current.certificate_id ?? "",
+				create_dns_record: true,
+			};
+		}
+	});
+
+	const moveFields = $derived<Field<PanelMoveValues>[]>([
+		{
+			kind: "text",
+			name: "host",
+			label: "Domain",
+			required: true,
+			placeholder: "oxploy.example.com",
+			help: "A hostname, without a scheme or port. The panel answers at the new domain when it is saved.",
+		},
+		{ kind: "toggle", name: "https", label: "Serve over HTTPS" },
+		{
+			kind: "select",
+			name: "certificate_type",
+			label: "Certificate",
+			options: [
+				{ value: "letsencrypt", label: "Let's Encrypt" },
+				{ value: "custom", label: "An uploaded certificate" },
+				{ value: "none", label: "None (plain HTTP)" },
+			],
+		},
+		{
+			kind: "select",
+			name: "certificate_id",
+			label: "Uploaded certificate",
+			options: [
+				{ value: "", label: "None named" },
+				...(certificates.data ?? []).map((certificate) => ({ value: certificate.id, label: certificate.name })),
+			],
+			help: "The certificate Caddy serves to this address, with the certificate type custom.",
+		},
+		{ kind: "toggle", name: "create_dns_record", label: "Make the DNS record at a provider whose zone covers it" },
+	]);
+
+	const addressColumns: Column<{ id: string; address: string }>[] = [
+		{ label: "Address", value: (row) => row.address, class: "font-mono text-xs" },
+	];
+
+	let confirmMove = $state(false);
+	const movePanelMut = useMutation(
+		(v: PanelMoveValues) =>
+			serverSettingsApi.setPanelDomain({
+				host: v.host.trim(),
+				https: v.https,
+				certificate_type: v.certificate_type || undefined,
+				certificate_id: v.certificate_type === "custom" ? v.certificate_id : undefined,
+				create_dns_record: v.create_dns_record,
+			}),
+		{
+			onSuccess: () => {
+				confirmMove = false;
+				showToast(true, "The panel was moved.");
+				panelDomain.refetch();
+				settings.refetch();
+			},
+		},
+	);
+
+	let addressToRemove = $state<string | null>(null);
+	const removeAddressMut = useMutation(
+		(host: string) => serverSettingsApi.removePanelAddress(host),
+		{
+			onSuccess: () => {
+				addressToRemove = null;
+				showToast(true, "The old address was removed.");
+				panelDomain.refetch();
+			},
+		},
+	);
+
 	const manualBackupMut = useMutation(
 		(id: string) => backupApi.manualWebserver(id),
 		{
@@ -239,6 +345,48 @@
 						{#if saveDomainMut.isError}
 							<p class="text-xs text-destructive">{saveDomainMut.error}</p>
 						{/if}
+					</div>
+
+<!-- Where the panel answers (P17.S27): addresses, nip.io name, move. -->
+					<div class="flex flex-col gap-4">
+						<h2 class="text-sm font-semibold flex items-center gap-2"><Globe class="size-4" /> Where the panel answers</h2>
+						{#if panelDomain.isLoading}
+							<p role="status" class="text-sm text-muted-foreground">Reading where the panel answers…</p>
+						{:else if panelDomain.error}
+							<p role="alert" class="text-sm text-destructive">{panelDomain.error}</p>
+						{:else if panelDomain.data}
+							{@const where = panelDomain.data}
+							<p class="text-sm text-muted-foreground">
+								{#if where.host}
+								The panel answers at {where.host}{where.https ? " over HTTPS" : ""}, with certificate type {where.certificate_type}.
+								{:else}
+								The panel has no domain of its own{where.nip_io ? `; it is offered at ${where.nip_io}` : ""}.
+								{/if}
+							</p>
+							<ResourceTable columns={addressColumns} rows={where.addresses.map((address) => ({ id: address, address }))} emptyText="The panel answers at no address.">
+								{#snippet actions(entry)}
+								{#if entry.address === where.host}
+							<span class="text-xs text-muted-foreground">current</span>
+								{:else}
+							<Button variant="outline" size="sm" aria-label="Remove address {entry.address}" onclick={() => (addressToRemove = entry.address)}>Remove</Button>
+								{/if}
+								{/snippet}
+							</ResourceTable>
+							{#if where.error}<p role="alert" class="text-sm text-destructive">{where.error}</p>{/if}
+							{#if where.managed_dns}<p class="text-xs text-muted-foreground">Its DNS record at {where.managed_dns.provider}: {where.managed_dns.message}</p>{/if}
+						{/if}
+
+						<ResourceForm
+							fields={moveFields}
+							bind:values={moveValues}
+							title="Move the panel"
+							description="Moving changes the address of the panel itself. You will be asked to confirm it."
+							submitLabel="Move the panel…"
+							pending={movePanelMut.isPending}
+							error={movePanelMut.error}
+							fieldErrors={movePanelMut.fields}
+							onsubmit={() => (confirmMove = true)}
+						/>
 					</div>
 
 					<div class="flex flex-col gap-4">
@@ -410,6 +558,30 @@
 		</div>
 	</Card>
 </div>
+
+<TypedConfirm
+	open={confirmMove}
+	title="Move the panel"
+	description="The panel will answer at the new domain. This page may stop answering at the old one."
+	expected={moveValues.host.trim() || "host"}
+	confirmLabel="Move the panel"
+	pending={movePanelMut.isPending}
+	error={movePanelMut.error}
+	onconfirm={() => movePanelMut.mutate(moveValues)}
+	onopenchange={(open) => (confirmMove = open)}
+/>
+
+<TypedConfirm
+	open={addressToRemove !== null}
+	title="Remove an old address"
+	description="The panel stops answering at this address."
+	expected={addressToRemove ?? ""}
+	confirmLabel="Remove address"
+	pending={removeAddressMut.isPending}
+	error={removeAddressMut.error}
+	onconfirm={() => addressToRemove && removeAddressMut.mutate(addressToRemove)}
+	onopenchange={(open) => { if (!open) addressToRemove = null; }}
+/>
 
 {#if toast}
 	<div class="fixed bottom-4 right-4 z-50 flex items-center gap-2 px-4 py-3 rounded-lg shadow-lg border {toast.ok ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950 dark:border-emerald-800 dark:text-emerald-300' : 'bg-red-50 border-red-200 text-red-700 dark:bg-red-950 dark:border-red-800 dark:text-red-300'}">

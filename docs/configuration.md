@@ -120,23 +120,39 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | Variable | Default | Description |
 |---|---|---|
 | OXPLOY_DATA_KEY | unset (at-rest encryption disabled for new secrets; AI provider keys and the credentials of a GitHub App made through the manifest flow are refused until a key is set) | Hex AES-256-GCM key for secrets at rest; rotate it with `oxploy migrate-secret` (state.rs, backup.rs, sso.rs) |
+| OXPLOY_API_URL | unset (panel admin URL with a loopback host rewritten to host.docker.internal) | Base URL scripted actions call the panel at from their container (automation.rs); set it when the panel listens on a non-loopback address the container can reach directly |
+| OXPLOY_SANDBOXES_ENABLED | unset (disabled) | Set to true on a dedicated node to allow creating Docker and Firecracker sandboxes (sandboxes router, P26) |
+| OXPLOY_FIRECRACKER_BIN | unset (Firecracker unavailable) | Path to the Firecracker binary for Firecracker sandboxes; /dev/kvm is required too (sandboxes router, P26) |
 | DOCKER_HOST | local socket | Docker daemon endpoint used by bollard (setup.rs) |
 | RUST_LOG | oxploy=debug,tower_http=debug | tracing subscriber filter (main.rs EnvFilter) |
 | OXPLOY_TEMPLATES_DIR | {data_dir}/templates | Service-template catalog directory (templates router) |
 | OXPLOY_RELEASE_TAG | v{crate version} | Release tag reported by GET /settings/release-tag (settings router) |
+| OXPLOY_RELEASES_URL | https://api.github.com/repos/hmziqrs/oxploy/releases | Releases API read for update checks and the changelog (oxploy-infra update, via the settings update routers); point it at a fork mirror to follow that fork's releases |
+| OXPLOY_GITHUB_TOKEN | unset (unauthenticated; the host IP's hourly API allowance) | Token for the releases API in oxploy-infra update (Bearer), so a panel behind a busy NAT is not rate-limited; needs only read access to the releases API it points at |
+| OXPLOY_UPDATE_IMAGE_REPOSITORY | ghcr.io/hmziqrs/oxploy | Container image repository panel updates pull (oxploy-infra update::image_for); point it at a fork mirror together with OXPLOY_RELEASES_URL |
 | OXPLOY_WEBHOOK_ALLOW_UNSIGNED | unset (fail closed) | Emergency opt-in to unsigned git webhooks (git_provider router) |
 | OXPLOY_THRESHOLD_RECEIVER_TOKEN | unset | Shared secret for the monitoring threshold receiver (notification router) |
 | OXPLOY_CLOUD_IPS | unset (empty list) | Cloud egress IP allowlist override (settings router) |
+| OXPLOY_EDGE_FORWARD_AUTH_URL | http://oxploy-panel:3000/api/v1/edge/forward-auth | Address the proxy asks for edge decisions (P25); override it when the panel is not reachable from the proxy containers under the oxploy-panel alias (oxploy-proxy edge_panel) |
+| OXPLOY_EDGE_CACHE_ORIGIN_URL | unset (oxploy-traefik service DNS, then host-mapped proxy) | Proxy base URL the edge cache endpoint fetches uncached assets through when the origin service DNS is unreachable, such as an e2e panel running on the host (edge router cache) |
+| OXPLOY_PUBLIC_URL | unset (same-host edge entry used) | Public base URL of the panel (scheme and host); used as the edge entry address in the Caddy forward-auth sign-in redirect of edge-protected domains (proxy_routes.rs) |
 | OXPLOY_AGENT_IMAGE | ghcr.io/oxploy/agent:latest | Image the metrics agent of a server runs from, as a stand-in on a test bed is (server/agent.rs) |
-| OXPLOY_OTEL_COLLECTOR_IMAGE | ghcr.io/open-telemetry/opentelemetry-collector-contrib/opentelemetry-collector-contrib:0.131.0 | Image the telemetry collector of a server runs from, as a stand-in on a test bed is (server/telemetry.rs) |
+| OXPLOY_OTEL_COLLECTOR_IMAGE | ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.131.0 | Image the telemetry collector of a server runs from, as a stand-in on a test bed is (server/telemetry.rs) |
 | OXPLOY_OAUTH_{PROVIDER}_CLIENT_ID | unset | OAuth client id per provider, e.g. OXPLOY_OAUTH_GITHUB_CLIENT_ID (auth router) |
 | OXPLOY_OAUTH_{PROVIDER}_CLIENT_SECRET | unset | OAuth client secret per provider (auth router) |
 | STRIPE_WEBHOOK_SECRET | unset | Stripe webhook signature secret (billing router; billing is scheduled for removal at 1.0, decision O-2) |
+| OXPLOY_SMTP_ALLOW_PLAIN | unset (STARTTLS required) | Set to 1/true/yes to allow notification email over a plain unencrypted SMTP relay (notifications email channel) |
+| OXPLOY_TELEGRAM_API_BASE | https://api.telegram.org | Base URL of the Telegram Bot API for notification channels, or of a stand-in in tests (notifications telegram channel) |
 | TZ | container default (UTC) | Inherited by child processes for their own formatting. The instance-level timezone for cron and display is the `instance_timezone` setting (P16.S03), not this variable |
 | OXPLOY_RUNTIME_TARGET | swarm | What the local server runs on, `swarm` or `standalone`; anything else is the default (server/context.rs) |
 | OXPLOY_SSH_POOL_IDLE_SECS | 300 | Seconds a connection of the SSH pool no one uses stays open, a whole number above 0 (ssh/pool.rs) |
 | OXPLOY_FORWARD_AUTH_IMAGE | quay.io/oauth2-proxy/oauth2-proxy:v7.15.6 | Image the forward-auth service of a proxy is made from (oxploy-proxy lib.rs) |
 | OXPLOY_DNS_API_BASE | https://api.cloudflare.com/client/v4 | Base URL of the Cloudflare API for DNS records and tunnels, or of a stand-in in tests (state.rs; managed_dns router) |
+| OXPLOY_TAILSCALE_BIN | tailscale | Tailscale CLI command the server delivery check runs for a Tailscale Funnel connector, or a stand-in in tests (delivery router) |
+| OXPLOY_NGROK_API_BASE | http://127.0.0.1:4040 | Base URL of the ngrok local agent API the server delivery check reads for an ngrok connector, or a stand-in in tests (delivery router) |
+| OXPLOY_SES_API_BASE | unset (AWS regional SES endpoint) | Base URL of the SES v2 API for sending transactional email, or of a stand-in in tests (state.rs; app_services router) |
+| OXPLOY_NPM_UPSTREAM_URL | https://registry.npmjs.org | Base URL of the npm upstream the registry proxies when its settings row is first made (npm_registry router) |
+| PATH | unset (not passed to plugin child processes) | Process path the panel inherits, passed to plugin child processes when set (plugins router) |
 | HOSTNAME | unset (the hostname is read from /etc/hostname) | Hostname of the container the server runs in, read where /etc/hostname cannot be; 12 hex digits name that container to the daemon (proxy_ops router) |
 
 ### Proxy and TLS (read when the reverse proxy is configured)
@@ -182,7 +198,11 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | OXPLOY_E2E_WORK_ROOT | ~/.cache/oxploy-e2e | Under it every E2E run gets its own work directory |
 | OXPLOY_E2E_KEEP_WORK_DIR | unset (the work directory goes when the run ends) | Set to any value to keep the E2E work directory |
 | OXPLOY_E2E_ADMIN_DIR | unset (the product looks for the SPA where it does for anyone) | The built admin SPA the E2E server under test serves |
+| OXPLOY_E2E_RUNTIME | unset (Swarm) | `swarm` or `standalone`: the runtime the scenarios deploy on (P04.S04) |
 | OXPLOY_E2E_BIND | unset (a free loopback port) | Where the E2E server under test listens, such as 0.0.0.0:3000; an address other machines reach exposes its admin console to them, in front of a privileged Docker host |
+| OXPLOY_E2E_SOAK_MINUTES | 30 | How many minutes the soak scenario loops (P18.S04); 1440 on the test bed |
+| OXPLOY_E2E_SMTP_HOST | 127.0.0.1 | SMTP host the transactional_email E2E scenario uses for the in-process sink (P24.S01) |
+| HOME | /home/axent when unset | Home directory of the user the runner runs as; the real-host scenarios (real_host.rs, server_security_tools.rs) append their temporary key to `$HOME/.ssh/authorized_keys` |
 
 ### Metrics agent (read by `oxploy-agent` in its container; `POST /servers/{id}/agent/install` sets the first three)
 

@@ -11,7 +11,8 @@
 //!    plan link would run nothing.
 //! 2. The jobs `gh pr checks` would report exist, and each still runs the
 //!    command its failure type is supposed to redden: fmt and clippy in
-//!    `check`, `cargo test --workspace` in `test`, bun check/test/build in
+//!    `check`, `cargo test --workspace --lib --tests` in `test` (the doctests are
+//!    documentation and their link crashed the CI runner's linker), bun check/test/build in
 //!    `admin`, deny and audit in `lint`, and — after syncing `ref/` — the
 //!    plan check in `plan`. P00.S11 added the feature-gated job (`cloud`
 //!    then, `billing` since IAM-025/P14.S02 renamed the last gate), which
@@ -216,6 +217,135 @@ fn ci_has_the_six_jobs_the_pr_checks_surface_reports() {
     }
 }
 
+/// The focused dispatch selector (P20+ lanes): `only` lets one workflow_dispatch
+/// run just the job group it asks for instead of the whole suite.
+#[test]
+fn workflow_dispatch_only_selects_the_job_groups() {
+    let text = workflow_text();
+    assert!(text.contains("only:"), "ci.yml has no only input for workflow_dispatch");
+    let lines: Vec<&str> = text.lines().collect();
+    for (job, group) in [
+        ("e2e", "e2e"),
+        ("browser", "browser"),
+        ("admin", "admin"),
+        ("lint", "lint"),
+        ("plan", "plan"),
+        ("check", "check"),
+        ("test", "test"),
+        ("billing", "billing"),
+        ("panel-update-proof", "proofs"),
+        ("coolify-import-proof", "proofs"),
+        ("browser-ssh", "browser-ssh"),
+    ] {
+        let block = job_block(&lines, job);
+        assert!(!block.is_empty(), "ci.yml has no {job} job");
+        assert!(
+            block.iter().any(|line| line.trim().starts_with("if:") && line.contains(group)),
+            "the `{job}` job does not honor the `{group}` group of `only`:
+{}",
+            block.join(
+                "
+"
+            )
+        );
+    }
+}
+
+/// P18.S10 / REL-008: the real-Coolify import proof runs only on manual
+/// dispatch (the test bed is too small for Coolify's PHP-FPM), through
+/// `scripts/coolify-import-proof.sh`, from a panel built in the same job
+/// so the importer under test is this tree's, not a published image's.
+#[test]
+fn coolify_import_proof_job_runs_only_on_manual_dispatch() {
+    let text = workflow_text();
+    let lines: Vec<&str> = text.lines().collect();
+    let block = job_block(&lines, "coolify-import-proof");
+    assert!(
+        !block.is_empty(),
+        ".github/workflows/ci.yml has no `coolify-import-proof` job; the P18.S10 real-Coolify \
+         proof would have nowhere to run.\nJobs currently defined: {:?}",
+        job_ids(&text)
+    );
+    assert!(
+        block
+            .iter()
+            .any(|line| line.trim().starts_with("if: github.event_name == 'workflow_dispatch'")),
+        "the `coolify-import-proof` job must stay manual-only (workflow_dispatch); its block:\n{}",
+        block.join("\n")
+    );
+    let commands = job_run_commands(&text, "coolify-import-proof");
+    assert!(
+        commands.iter().any(|cmd| cmd == "bash scripts/coolify-import-proof.sh"),
+        "the `coolify-import-proof` job must run `bash scripts/coolify-import-proof.sh`.\n\
+         Run commands: {commands:?}"
+    );
+    assert!(
+        commands.iter().any(|cmd| cmd == "cargo build -p oxploy-cli"),
+        "the `coolify-import-proof` job must build this tree's panel (`cargo build -p oxploy-cli`) \
+         before the script, so the proof exercises this branch's importer.\nRun commands: {commands:?}"
+    );
+    assert!(
+        repo_root().join("scripts/coolify-import-proof.sh").is_file(),
+        "scripts/coolify-import-proof.sh is not in the tree, so the job runs nothing"
+    );
+}
+
+/// TST-024 (P01.S17): the clean browser suite over `OXPLOY_E2E_SSH` is proven
+/// in CI, on the runner's own unprivileged sshd — the proof the test bed could
+/// not stay free for (P18's soak). Like the manual proofs above it runs only
+/// on manual dispatch, and it runs the suite itself through the recipe's ssh
+/// branch: the prefix names the loopback sshd, the stack's last lines are
+/// asserted from the captured output, and the daemon must be empty afterwards.
+#[test]
+fn browser_ssh_job_proves_the_suite_over_ssh_on_manual_dispatch() {
+    let text = workflow_text();
+    let lines: Vec<&str> = text.lines().collect();
+    let block = job_block(&lines, "browser-ssh");
+    assert!(
+        !block.is_empty(),
+        ".github/workflows/ci.yml has no `browser-ssh` job; the clean browser suite over \
+         `OXPLOY_E2E_SSH` (TST-024) has no CI proof.\nJobs currently defined: {:?}",
+        job_ids(&text)
+    );
+    assert!(
+        block
+            .iter()
+            .any(|line| line.trim().starts_with("if: github.event_name == 'workflow_dispatch'")),
+        "the `browser-ssh` job must stay manual-only (workflow_dispatch); its block:\n{}",
+        block.join("\n")
+    );
+    assert!(
+        block.iter().any(|line| {
+            line.trim().starts_with("OXPLOY_E2E_SSH:")
+                && line.contains("ssh -i")
+                && line.contains("runner@127.0.0.1")
+        }),
+        "the `browser-ssh` job must run the suite through the recipe's remote branch, with \
+         `OXPLOY_E2E_SSH` naming the runner's loopback sshd.\nThe `browser-ssh` job:\n{}",
+        block.join("\n")
+    );
+    assert!(
+        block.iter().any(|line| line.trim().starts_with("bunx playwright test")),
+        "the `browser-ssh` job must run the clean suite itself (`cd admin && bunx playwright \
+         test` through the recipe's `--stack`), not a stand-in.\nThe `browser-ssh` job:\n{}",
+        block.join("\n")
+    );
+    for expected in ["== Teardown removed", "stack: PASS"] {
+        assert!(
+            block.iter().any(|line| line.contains(expected)),
+            "the `browser-ssh` job must assert that the stack's line `{expected}` reached this \
+             machine through ssh (TST-024).\nThe `browser-ssh` job:\n{}",
+            block.join("\n")
+        );
+    }
+    assert!(
+        block.iter().any(|line| line.contains("docker ps -aq --filter label=oxploy-e2e.run")),
+        "the `browser-ssh` job must count the stack's containers afterwards, so a run over ssh \
+         leaves nothing behind (TST-024).\nThe `browser-ssh` job:\n{}",
+        block.join("\n")
+    );
+}
+
 #[test]
 fn check_job_runs_fmt_and_clippy_with_deny_warnings() {
     let commands = run_commands(&workflow_text());
@@ -236,8 +366,8 @@ fn check_job_runs_fmt_and_clippy_with_deny_warnings() {
 fn test_job_runs_the_entire_workspace_suite() {
     let commands = run_commands(&workflow_text());
     assert!(
-        commands.iter().any(|cmd| cmd == "cargo test --workspace"),
-        "no step runs `cargo test --workspace`; a failing unit test would go unnoticed.\n\
+        commands.iter().any(|cmd| cmd == "cargo test --workspace --lib --tests"),
+        "no step runs `cargo test --workspace --lib --tests`; a failing unit test would go unnoticed.\n\
          Run commands: {commands:?}"
     );
 }
@@ -289,7 +419,9 @@ fn lint_job_runs_deny_and_audit() {
 /// feature once carried 27 compile errors because nothing ever built it;
 /// IAM-025 (P14.S02) removed that gate everywhere but Stripe billing and
 /// renamed the remnant `billing` — this job is what keeps it visible
-/// instead of silently rotting.
+/// instead of silently rotting. The doctests run in the `test` job; the
+/// billing build's `oxploy-infra` doctest link crashed the runner's linker
+/// on 2026-12-12, so this job runs the libraries and test binaries alone.
 #[test]
 fn billing_job_runs_fmt_clippy_and_tests_with_the_billing_feature() {
     let commands = job_run_commands(&workflow_text(), "billing");
@@ -301,7 +433,7 @@ fn billing_job_runs_fmt_clippy_and_tests_with_the_billing_feature() {
     for expected in [
         "cargo fmt --all -- --check",
         "cargo clippy --workspace --all-targets --features billing -- -D warnings",
-        "cargo test --workspace --features billing",
+        "cargo test --workspace --features billing --lib --tests",
     ] {
         assert!(
             commands.iter().any(|cmd| cmd == expected),

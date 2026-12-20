@@ -3,6 +3,7 @@
 #![allow(clippy::unnecessary_literal_bound)]
 
 use crate::channels::NotificationSender;
+use crate::channels::url_guard::check_outbound_url;
 use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
@@ -27,17 +28,13 @@ impl DiscordSender {
         if webhook_url.is_empty() {
             return Err(NotificationError::config("discord", "webhook URL is required"));
         }
+        check_outbound_url("discord", &webhook_url)?;
         Ok(Self { client, webhook_url })
     }
-}
 
-#[async_trait::async_trait]
-impl NotificationSender for DiscordSender {
-    fn name(&self) -> &str {
-        "discord"
-    }
-
-    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+    /// Build the Discord webhook payload (one embed) for `message`.
+    #[must_use]
+    pub fn build_payload(message: &NotificationMessage) -> serde_json::Value {
         let mut embed = serde_json::json!({
             "title": message.title,
             "description": message.body,
@@ -66,9 +63,20 @@ impl NotificationSender for DiscordSender {
             embed["url"] = serde_json::json!(url);
         }
 
-        let payload = serde_json::json!({
+        serde_json::json!({
             "embeds": [embed],
-        });
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl NotificationSender for DiscordSender {
+    fn name(&self) -> &str {
+        "discord"
+    }
+
+    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+        let payload = Self::build_payload(message);
 
         let response = self
             .client

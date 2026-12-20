@@ -25,6 +25,7 @@ use bollard::models::ContainerInspectResponse;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use serde::Serialize;
 use tracing::{instrument, warn};
+use utoipa::ToSchema;
 
 use crate::db::entities::server;
 use crate::docker::{ContainerResourceLimits, ContainerRunConfig};
@@ -100,7 +101,8 @@ impl std::fmt::Debug for AgentConfig {
 }
 
 /// What starting an agent came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = AgentInstalled)]
 pub enum Installed {
     /// No agent was there: this one was created.
     Created,
@@ -109,7 +111,8 @@ pub enum Installed {
 }
 
 /// What removing an agent came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = AgentRemoved)]
 pub enum Removed {
     /// The container and its volume are gone.
     Removed,
@@ -118,7 +121,7 @@ pub enum Removed {
 }
 
 /// The agent container of a server, as its Docker daemon describes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct AgentContainer {
     /// Name of the container.
     pub name: String,
@@ -339,6 +342,10 @@ fn environment(config: &AgentConfig) -> HashMap<String, String> {
         ("OXPLOY_AGENT_SERVER_ID".to_owned(), config.server_id.clone()),
         ("OXPLOY_AGENT_TOKEN".to_owned(), config.token.clone()),
         ("OXPLOY_AGENT_INTERVAL_SECS".to_owned(), config.interval_secs.to_string()),
+        // The outbound transport (P21.S01): the agent dials the panel and
+        // holds the connection for exec/file/Docker frames. Harmless on a
+        // metrics-only server: the panel routes by the server's transport.
+        ("OXPLOY_AGENT_TRANSPORT".to_owned(), "agent".to_owned()),
         ("OXPLOY_AGENT_BUFFER_DIR".to_owned(), BUFFER_DIR.to_owned()),
     ])
 }

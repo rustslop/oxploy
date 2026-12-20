@@ -43,6 +43,24 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                               `oxploy migrate-secret` (state.rs, backup.rs, sso.rs)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_API_URL",
+                default: "unset (panel admin URL with a loopback host rewritten to \
+                          host.docker.internal)",
+                description: "Base URL scripted actions call the panel at from their \
+                              container (automation.rs); set it when the panel listens on a \
+                              non-loopback address the container can reach directly",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_SANDBOXES_ENABLED",
+                default: "unset (disabled)",
+                description: "Set to true on a dedicated node to allow creating Docker and Firecracker sandboxes (sandboxes router, P26)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_FIRECRACKER_BIN",
+                default: "unset (Firecracker unavailable)",
+                description: "Path to the Firecracker binary for Firecracker sandboxes; /dev/kvm is required too (sandboxes router, P26)",
+            },
+            RuntimeEnvVar {
                 name: "DOCKER_HOST",
                 default: "local socket",
                 description: "Docker daemon endpoint used by bollard (setup.rs)",
@@ -63,6 +81,27 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 description: "Release tag reported by GET /settings/release-tag (settings router)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_RELEASES_URL",
+                default: "https://api.github.com/repos/hmziqrs/oxploy/releases",
+                description: "Releases API read for update checks and the changelog \
+                              (oxploy-infra update, via the settings update routers); point it at a \
+                              fork mirror to follow that fork's releases",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_GITHUB_TOKEN",
+                default: "unset (unauthenticated; the host IP's hourly API allowance)",
+                description: "Token for the releases API in oxploy-infra update (Bearer), so a \
+                              panel behind a busy NAT is not rate-limited; needs only read \
+                              access to the releases API it points at",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_UPDATE_IMAGE_REPOSITORY",
+                default: "ghcr.io/hmziqrs/oxploy",
+                description: "Container image repository panel updates pull (oxploy-infra \
+                              update::image_for); point it at a fork mirror together with \
+                              OXPLOY_RELEASES_URL",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_WEBHOOK_ALLOW_UNSIGNED",
                 default: "unset (fail closed)",
                 description: "Emergency opt-in to unsigned git webhooks (git_provider router)",
@@ -79,6 +118,27 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 description: "Cloud egress IP allowlist override (settings router)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_EDGE_FORWARD_AUTH_URL",
+                default: "http://oxploy-panel:3000/api/v1/edge/forward-auth",
+                description: "Address the proxy asks for edge decisions (P25); override it when \
+                              the panel is not reachable from the proxy containers under the \
+                              oxploy-panel alias (oxploy-proxy edge_panel)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_EDGE_CACHE_ORIGIN_URL",
+                default: "unset (oxploy-traefik service DNS, then host-mapped proxy)",
+                description: "Proxy base URL the edge cache endpoint fetches uncached assets \
+                              through when the origin service DNS is unreachable, such as an \
+                              e2e panel running on the host (edge router cache)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_PUBLIC_URL",
+                default: "unset (same-host edge entry used)",
+                description: "Public base URL of the panel (scheme and host); used as the edge \
+                              entry address in the Caddy forward-auth sign-in redirect of \
+                              edge-protected domains (proxy_routes.rs)",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_AGENT_IMAGE",
                 default: "ghcr.io/oxploy/agent:latest",
                 description: "Image the metrics agent of a server runs from, as a stand-in \
@@ -86,7 +146,7 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
             },
             RuntimeEnvVar {
                 name: "OXPLOY_OTEL_COLLECTOR_IMAGE",
-                default: "ghcr.io/open-telemetry/opentelemetry-collector-contrib/\
+                default: "ghcr.io/open-telemetry/opentelemetry-collector-releases/\
                           opentelemetry-collector-contrib:0.131.0",
                 description: "Image the telemetry collector of a server runs from, as a \
                               stand-in on a test bed is (server/telemetry.rs)",
@@ -107,6 +167,18 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 default: "unset",
                 description: "Stripe webhook signature secret (billing router; billing is \
                               scheduled for removal at 1.0, decision O-2)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_SMTP_ALLOW_PLAIN",
+                default: "unset (STARTTLS required)",
+                description: "Set to 1/true/yes to allow notification email over a plain \
+                              unencrypted SMTP relay (notifications email channel)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_TELEGRAM_API_BASE",
+                default: "https://api.telegram.org",
+                description: "Base URL of the Telegram Bot API for notification channels, or \
+                              of a stand-in in tests (notifications telegram channel)",
             },
             RuntimeEnvVar {
                 name: "TZ",
@@ -138,6 +210,36 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 default: "https://api.cloudflare.com/client/v4",
                 description: "Base URL of the Cloudflare API for DNS records and tunnels, or of \
                               a stand-in in tests (state.rs; managed_dns router)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_TAILSCALE_BIN",
+                default: "tailscale",
+                description: "Tailscale CLI command the server delivery check runs for a Tailscale \
+                              Funnel connector, or a stand-in in tests (delivery router)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_NGROK_API_BASE",
+                default: "http://127.0.0.1:4040",
+                description: "Base URL of the ngrok local agent API the server delivery check \
+                              reads for an ngrok connector, or a stand-in in tests (delivery router)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_SES_API_BASE",
+                default: "unset (AWS regional SES endpoint)",
+                description: "Base URL of the SES v2 API for sending transactional email, or \
+                              of a stand-in in tests (state.rs; app_services router)",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_NPM_UPSTREAM_URL",
+                default: "https://registry.npmjs.org",
+                description: "Base URL of the npm upstream the registry proxies when its \
+                              settings row is first made (npm_registry router)",
+            },
+            RuntimeEnvVar {
+                name: "PATH",
+                default: "unset (not passed to plugin child processes)",
+                description: "Process path the panel inherits, passed to plugin child \
+                              processes when set (plugins router)",
             },
             RuntimeEnvVar {
                 name: "HOSTNAME",
@@ -288,11 +390,34 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                 description: "The built admin SPA the E2E server under test serves",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_E2E_RUNTIME",
+                default: "unset (Swarm)",
+                description: "`swarm` or `standalone`: the runtime the scenarios deploy on \
+                              (P04.S04)",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_E2E_BIND",
                 default: "unset (a free loopback port)",
                 description: "Where the E2E server under test listens, such as 0.0.0.0:3000; an \
                               address other machines reach exposes its admin console to them, in \
                               front of a privileged Docker host",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_E2E_SOAK_MINUTES",
+                default: "30",
+                description: "How many minutes the soak scenario loops (P18.S04); 1440 on the test bed",
+            },
+            RuntimeEnvVar {
+                name: "OXPLOY_E2E_SMTP_HOST",
+                default: "127.0.0.1",
+                description: "SMTP host the transactional_email E2E scenario uses for the in-process sink (P24.S01)",
+            },
+            RuntimeEnvVar {
+                name: "HOME",
+                default: "/home/axent when unset",
+                description: "Home directory of the user the runner runs as; the real-host \
+                              scenarios (real_host.rs, server_security_tools.rs) append their \
+                              temporary key to `$HOME/.ssh/authorized_keys`",
             },
         ],
     ),

@@ -295,6 +295,26 @@ function main(): number {
 	const apiTypes: Lookup = (name) => schemas.get(name);
 	const keys = [...operations.keys()];
 	const problems: string[] = [];
+
+	// UI-005: API wire shapes belong to generated.ts. client.ts may still declare the
+	// browser's WebAuthn shapes and its internal transport wrapper; any other interface
+	// there is a hand-written API shape that has to become `Schema<"...">` or a type
+	// derived from one.
+	const CLIENT_INTERFACES = new Set([
+		"PaginatedData",
+		"RegisteredCredential",
+		"SignedCredential",
+		"PublicKeyCreationOptions",
+		"PublicKeyRequestOptions",
+	]);
+	const client = files.find((file) => relative(LIB, file.fileName) === "client.ts");
+	if (client) {
+		for (const statement of client.statements) {
+			if (ts.isInterfaceDeclaration(statement) && !CLIENT_INTERFACES.has(statement.name.text)) {
+				problems.push(`src/lib/api/client.ts: hand-written interface ${statement.name.text}; derive API shapes from generated.ts`);
+			}
+		}
+	}
 	const dynamicUsed = new Set<string>();
 	const knownUsed = new Set<string>();
 	const knownWhole = new Set<string>();
@@ -388,7 +408,7 @@ function main(): number {
 		console.error(`check-api: ${problems.length} problem${problems.length === 1 ? "" : "s"} between the client and the API.`);
 		return 1;
 	}
-	console.log(`check-api: ${calls} calls, ${held} held to the fields the API sends; every route written out is one the panel serves.`);
+	console.log(`check-api: ${calls} calls, ${held} held to the fields the API sends; every route written out is one the panel serves; client.ts has no hand-written API response interfaces.`);
 	return 0;
 }
 

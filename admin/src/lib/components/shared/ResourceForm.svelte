@@ -157,7 +157,7 @@
 	{#if loading}
 		<p role="status" class="text-sm text-muted-foreground">Loading…</p>
 	{:else}
-		<fieldset disabled={disabled || pending} class="flex min-w-0 flex-col gap-4">
+		<fieldset disabled={pending} class="flex min-w-0 flex-col gap-4">
 			{#each fields as field (field.name)}
 				{@const id = `${formId}-${field.name}`}
 				{@const messages = fieldErrors[field.name] ?? []}

@@ -58,7 +58,13 @@ pub const CONTAINER_CADDYFILE: &str = "/etc/caddy/Caddyfile";
 /// The command that makes the running Caddy read its files again. It goes
 /// through the admin API, which the main Caddyfile keeps on the container's
 /// own loopback.
-pub const RELOAD_COMMAND: &str = "caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile";
+///
+/// `--force`: a plain reload with an unchanged configuration keeps
+/// the certificates already loaded, so a replaced uploaded
+/// certificate (same paths, new contents) would keep being served
+/// (live on `certificate_update`).
+pub const RELOAD_COMMAND: &str =
+    "caddy reload --force --config /etc/caddy/Caddyfile --adapter caddyfile";
 
 /// The name of the file a site writes its access log to (OBS-025), in the
 /// directory the container mounts at [`CONTAINER_CONFIG_DIR`]: on the host it
@@ -430,6 +436,26 @@ fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, P
         })?;
         out.push_str(&render_forward_auth(auth)?);
     }
+    if route.edge_cache {
+        let auth = routes
+            .edge_forward_auth
+            .as_ref()
+            .ok_or(ProxyError::Unsupported("edge_cache", ProxyType::Caddy))?;
+        out.push_str(&render_edge_cache(auth)?);
+    }
+    if route.edge_forward_auth {
+        let auth = routes
+            .edge_forward_auth
+            .as_ref()
+            .ok_or(ProxyError::Unsupported("edge_forward_auth", ProxyType::Caddy))?;
+        // The edge entry (P25.S02/S03) on this very host, proxied to the
+        // panel: Caddy cannot show the auth answer's body, so a 401 goes
+        // to the entry page, which serves the challenge or sign-in.
+        // It is handled before the hook below, so the entry path itself
+        // is never challenged.
+        out.push_str(&render_edge_entry(auth)?);
+        out.push_str(&render_edge_forward_auth(auth)?);
+    }
     for (n, redirect) in routes.redirects.iter().enumerate() {
         let matcher = format!("oxploy_redirect_{n}");
         let code = if redirect.permanent { 301 } else { 302 };
@@ -440,7 +466,11 @@ fn render_route(route: &ProxyRoute, routes: &ProxyAppRoutes) -> Result<String, P
         );
     }
     let upstream = route.service.clone().unwrap_or_else(|| routes.upstream.clone());
-    let _ = writeln!(out, "\t\t\treverse_proxy {}:{}", token(&upstream)?, route.port);
+    // One token for host and port together: quoting the host alone
+    // (`host`:4180) makes Caddy read two upstreams, the second with
+    // an empty host, so any port other than the upstream's own 80
+    // was never dialled (live on `proxy_switch_routes`).
+    let _ = writeln!(out, "\t\t\treverse_proxy {}", token(&format!("{upstream}:{}", route.port))?);
     out.push_str("\t\t}\n");
     out.push_str("\t}\n");
     Ok(out)
@@ -468,13 +498,122 @@ fn render_forward_auth(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
     let _ = writeln!(out, "\t\t\tforward_auth {} {{", token(upstream)?);
     let _ = writeln!(out, "\t\t\t\turi {}", token(&format!("/{path}"))?);
     let _ = writeln!(out, "\t\t\t\tcopy_headers {headers}");
-    out.push_str("\t\t\t\thandle_response {\n");
-    out.push_str("\t\t\t\t\t@oxploy_unauthorized status 401\n");
-    out.push_str("\t\t\t\t\thandle_response @oxploy_unauthorized {\n");
-    let _ = writeln!(out, "\t\t\t\t\t\tredir * {} 302", token(&redirect)?);
-    out.push_str("\t\t\t\t\t}\n");
+    // The denied-response matcher is defined inside the forward_auth
+    // block and its handler is a sibling: wrapping both in an outer
+    // handle_response made Caddy reject the whole file ("getting
+    // matcher module 'status'"), so no site of the app loaded at all
+    // (live on `forward_auth` with Caddy).
+    out.push_str("\t\t\t\t@oxploy_unauthorized status 401\n");
+    out.push_str("\t\t\t\thandle_response @oxploy_unauthorized {\n");
+    let _ = writeln!(out, "\t\t\t\t\tredir * {} 302", token(&redirect)?);
     out.push_str("\t\t\t\t}\n");
     out.push_str("\t\t\t}\n");
+    Ok(out)
+}
+
+/// The same-host edge entry (P25.S02/S03): `/.oxploy/edge-entry` on the
+/// application's host is proxied to the panel's entry endpoint, which
+/// serves the proof-of-work page or sends the visitor to sign in. The
+/// upstream is the panel address of the edge service.
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] for a value that cannot be written as a
+/// Caddyfile token, or an address that is not an http one.
+fn render_edge_entry(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
+    let upstream =
+        auth.address.strip_prefix("http://").and_then(|rest| rest.split('/').next()).ok_or_else(
+            || ProxyError::InvalidConfig(format!("'{}' is not an http address", auth.address)),
+        )?;
+    let mut out = String::new();
+    out.push_str("\t\t\t@oxploy_edge_entry path /.oxploy/*\n");
+    out.push_str("\t\t\thandle @oxploy_edge_entry {\n");
+    let _ = writeln!(out, "\t\t\t\turi strip_prefix {}", token("/.oxploy")?);
+    let _ = writeln!(out, "\t\t\t\treverse_proxy {} {{", token(upstream)?);
+    out.push_str("\t\t\t\theader_up Host {host}\n");
+    out.push_str("\t		}\n");
+    out.push_str("\t		}\n");
+    Ok(out)
+}
+
+/// The `forward_auth` block of the edge hook (P25.S01): every request is
+/// checked at the panel's edge endpoint. A `401` (challenge or gate
+/// sign-in) redirects to the entry address — the public panel entry
+/// when one is configured, else the same-host entry above — with the
+/// original address as `rd`.
+///
+/// # Errors
+///
+/// [`ProxyError::InvalidConfig`] for a value that cannot be written as a
+/// Caddyfile token, or an address that is not an http one.
+/// The static-asset cache (P25.S04, EDG-009): cacheable GET/HEAD
+/// requests for static extensions are routed to the panel cache
+/// endpoint, which serves a stored body on a hit and fetches/stores on
+/// a miss. The endpoint enforces the edge decision itself.
+fn render_edge_cache(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
+    let upstream =
+        auth.address.strip_prefix("http://").and_then(|rest| rest.split('/').next()).ok_or_else(
+            || ProxyError::InvalidConfig(format!("'{}' is not an http address", auth.address)),
+        )?;
+    let mut out = String::new();
+    out.push_str(
+        "			@oxploy_edge_cache {
+",
+    );
+    out.push_str(
+        "				method GET HEAD
+",
+    );
+    out.push_str("				path_regexp cacheasset (?i)\\.(css|js|mjs|map|png|jpg|jpeg|gif|svg|webp|avif|ico|woff2?|ttf|otf|eot|pdf|wasm)(\\?.*)?$\n");
+    out.push_str(
+        "			}
+",
+    );
+    out.push_str(
+        "			handle @oxploy_edge_cache {
+",
+    );
+    out.push_str(
+        "				rewrite * /api/v1/edge/cache
+",
+    );
+    let _ = writeln!(out, "				reverse_proxy {} {{", token(upstream)?);
+    out.push_str(
+        "					header_up Host {host}
+",
+    );
+    out.push_str(
+        "				}
+",
+    );
+    out.push_str(
+        "			}
+",
+    );
+    Ok(out)
+}
+
+fn render_edge_forward_auth(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
+    let (upstream, path) =
+        auth.address.strip_prefix("http://").and_then(|rest| rest.split_once('/')).ok_or_else(
+            || ProxyError::InvalidConfig(format!("'{}' is not an http address", auth.address)),
+        )?;
+    let headers = auth.response_headers.join(" ");
+    let entry = if auth.sign_in_url.trim().is_empty() {
+        "/.oxploy/api/v1/edge/entry".to_owned()
+    } else {
+        auth.sign_in_url.trim_end_matches('/').to_owned()
+    };
+    let redirect = format!("{entry}?rd={{scheme}}://{{host}}{{uri}}");
+    let mut out = String::new();
+    let _ = writeln!(out, "\t		forward_auth {} {{", token(upstream)?);
+    let _ = writeln!(out, "\t		\turi {}", token(&format!("/{path}"))?);
+    let _ = writeln!(out, "\t		\tcopy_headers {headers}");
+    out.push_str("\t		\t@oxploy_edge_unauthorized status 401\n");
+    out.push_str("\t		\thandle_response @oxploy_edge_unauthorized {\n");
+    let _ = writeln!(out, "\t		\t\tredir * {} 302", token(&redirect)?);
+    out.push_str("\t		\t}\n");
+    out.push_str("\t		}\n");
     Ok(out)
 }
 
@@ -482,7 +621,7 @@ fn render_forward_auth(auth: &ProxyForwardAuth) -> Result<String, ProxyError> {
 /// site block.
 fn redirect_matchers(routes: &ProxyAppRoutes, out: &mut String) -> Result<(), ProxyError> {
     for (n, redirect) in routes.redirects.iter().enumerate() {
-        let _ = writeln!(out, "\t@oxploy_redirect_{n} regexp {}", token(&redirect.regex)?);
+        let _ = writeln!(out, "\t@oxploy_redirect_{n} path_regexp {}", token(&redirect.regex)?);
     }
     Ok(())
 }
@@ -539,4 +678,70 @@ fn file_stem(app_name: &str) -> String {
 #[must_use]
 pub fn app_route_file(app_name: &str) -> PathBuf {
     PathBuf::from("caddy").join("sites").join(format!("{}.caddy", file_stem(app_name)))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxploy_proxy::{
+        ProxyAppOptions, ProxyAuthUser, ProxyCertificate, ProxyRedirect, ProxyRoute,
+    };
+
+    /// A redirect matcher Caddy 2.x registers is `path_regexp`, not
+    /// `regexp`: with the latter the whole site file fails to load on
+    /// reload and every later route of the application is silently not
+    /// applied (live: `domain_basic` on Caddy answered 200 past both the
+    /// redirect and basic auth).
+    #[test]
+    fn a_redirect_is_written_with_the_path_regexp_matcher() {
+        let routes = ProxyAppRoutes {
+            app_name: "app".to_owned(),
+            upstream: "oxploy-app".to_owned(),
+            base_port: 80,
+            routes: vec![ProxyRoute {
+                host: "app.example.com".to_owned(),
+                https: false,
+                path: None,
+                strip_path: false,
+                internal_path: None,
+                service: None,
+                port: 80,
+                custom_entrypoint: None,
+                certificate: ProxyCertificate::None,
+                certificate_id: None,
+                custom_cert_resolver: None,
+                extra_middlewares: Vec::new(),
+                forward_auth: false,
+                edge_forward_auth: false,
+                edge_cache: false,
+                primary: false,
+            }],
+            disabled_hosts: Vec::new(),
+            redirects: vec![ProxyRedirect {
+                regex: "^(.*)/old$".to_owned(),
+                replacement: "$1/new".to_owned(),
+                permanent: true,
+                unique_config_key: None,
+            }],
+            basic_auth: vec![ProxyAuthUser {
+                username: "e2e-user".to_owned(),
+                password: "e2e-secret-password".to_owned(),
+            }],
+            options: ProxyAppOptions::default(),
+            forward_auth: None,
+            edge_forward_auth: None,
+            access_log: false,
+        };
+        let rendered = render_app_routes(&routes);
+        assert!(rendered.is_ok(), "routes render: {rendered:?}");
+        let rendered = rendered.unwrap_or_default();
+        let text = String::from_utf8(rendered[0].content.clone());
+        assert!(text.is_ok(), "utf8");
+        let text = text.unwrap_or_default();
+        assert!(text.contains("path_regexp"), "{text}");
+        assert!(!text.contains(" regexp "), "{text}");
+        assert!(text.contains("{re.oxploy_redirect_0.1}/new"), "{text}");
+        // Host and port are one quoted token: `host`:4180 reads as two
+        // upstreams in Caddy, the second with an empty host.
+        assert!(text.contains("reverse_proxy `oxploy-app:80`"), "{text}");
+    }
 }

@@ -17,6 +17,10 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrde
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
+use super::application::{
+    CancelDeploymentResponse, CleanQueuesResponse, ClearDeploymentsResponse, DeployByTokenResponse,
+    EnvTextResponse, KillBuildResponse, OperationOkResponse, RefreshTokenResponse,
+};
 use super::registry::PullCredentials;
 
 /// Response for compose resources.
@@ -30,6 +34,7 @@ pub struct ComposeResponse {
     pub server_id: Option<String>,
     pub network_id: Option<String>,
     pub compose_source_type: String,
+    pub compose_type: String,
     pub compose_status: String,
     pub repo_url: Option<String>,
     pub branch: Option<String>,
@@ -49,6 +54,131 @@ pub struct ComposeResponse {
     pub compose_files: Vec<String>,
     /// Whether a deploy starts nothing when no service changed since the last one (CMP-018).
     pub only_if_changed: bool,
+}
+
+/// What deploying a compose answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ComposeDeployResponse {
+    pub job_id: String,
+    #[serde(rename = "deploymentId")]
+    pub deployment_id: String,
+    pub status: String,
+}
+
+/// What stopping a compose answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ComposeStopResponse {
+    pub ok: bool,
+    pub stopped: bool,
+}
+
+/// What starting a compose answers: either it started, or it fell back to a
+/// full deploy.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ComposeStartResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(rename = "deploymentId", skip_serializing_if = "Option::is_none")]
+    pub deployment_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+/// What committing an edit of a Git-backed compose file answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ComposeCommitResponse {
+    pub commit: String,
+    pub branch: String,
+    pub path: String,
+    pub message: String,
+}
+
+/// The logs of a compose service.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ComposeLogsResponse {
+    pub logs: String,
+    #[serde(rename = "containerId")]
+    pub container_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+}
+
+/// The source type of a compose file.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ComposeSourceTypeResponse {
+    #[serde(rename = "sourceType")]
+    pub source_type: String,
+}
+
+/// The compose content a deploy would write.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ConvertedComposeResponse {
+    #[serde(rename = "composeFile")]
+    pub compose_file: String,
+}
+
+/// The command a compose service starts with.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DefaultCommandResponse {
+    pub command: String,
+}
+
+/// The tags of a template and the template that was asked for.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TemplateTagsResponse {
+    pub tags: Vec<String>,
+    #[serde(rename = "templateId")]
+    pub template_id: Option<String>,
+}
+
+/// One domain a processed template resolved.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TemplateProcessedDomain {
+    pub service_name: String,
+    pub port: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
+
+/// One file mount a processed template resolved.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TemplateProcessedMount {
+    pub file_path: String,
+    pub content: String,
+}
+
+/// The environment, domains and mounts a template processes to.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ProcessTemplateResponse {
+    pub envs: Vec<String>,
+    pub domains: Vec<TemplateProcessedDomain>,
+    pub mounts: Vec<TemplateProcessedMount>,
+}
+
+/// One suggested template for a compose prompt.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSuggestion {
+    pub template_id: String,
+    pub name: String,
+    pub description: String,
+    pub tags: Vec<String>,
+    pub format: TemplateFormat,
+    pub score: usize,
+}
+
+/// The templates suggested for a compose prompt and how the remote catalog
+/// was got.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AiSuggestResponse {
+    pub suggestions: Vec<AiSuggestion>,
+    pub remote: RemoteSource,
 }
 
 /// The response of a compose from its row alone, with no account read: what
@@ -99,6 +229,7 @@ impl ComposeResponse {
             server_id: m.server_id,
             network_id: m.network_id,
             compose_source_type: format!("{:?}", m.source_type).to_lowercase(),
+            compose_type: compose_type_name(m.compose_type).to_owned(),
             compose_status: format!("{:?}", m.compose_status).to_lowercase(),
             repo_url,
             branch,
@@ -299,6 +430,13 @@ pub struct CreateComposeRequest {
     /// and only the services that did (CMP-018).
     #[garde(skip)]
     pub only_if_changed: Option<bool>,
+    /// `docker-compose` (the default) or `stack` for a Swarm stack (CMP-004).
+    #[garde(skip)]
+    pub compose_type: Option<String>,
+    /// The GitHub account (for its App) a `github` compose clones with
+    /// (CMP-028, CMP-036).
+    #[garde(skip)]
+    pub github_id: Option<String>,
 }
 
 /// The most compose files a compose lists after its own.
@@ -493,6 +631,7 @@ pub async fn create_compose(
 
     let source_type = created_source_type(body.compose_source_type.as_deref())?;
     let trigger_type = created_trigger_type(body.trigger_type.as_deref())?;
+    let compose_type = created_compose_type(body.compose_type.as_deref())?;
     let compose = oxploy_infra::db::services::core::create_compose(
         &state.db,
         body.name.clone(),
@@ -557,6 +696,12 @@ pub async fn create_compose(
     if let Some(command) = build_command {
         active.build_command = Set(command);
     }
+    if let Some(kind) = compose_type {
+        active.compose_type = Set(kind);
+    }
+    if let Some(github_id) = body.github_id {
+        active.github_id = Set(Some(github_id));
+    }
     active.raw_mode = Set(raw_mode);
     active.only_if_changed = Set(only_if_changed);
     if let Some(files) = compose_files {
@@ -611,7 +756,7 @@ pub async fn get_compose(
 /// `customGitUrl`/`customGitBranch`, `autoDeploy`, `triggerType`,
 /// `watchPaths`, plus the deploy-shaping fields (`command`, `composePath`,
 /// `enableSubmodules`, `suffix`, `randomize`, `createEnvFile`).
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateComposeRequest {
     #[garde(length(min = 1, max = 100))]
@@ -671,6 +816,13 @@ pub struct UpdateComposeRequest {
     /// and only the services that did (CMP-018).
     #[garde(skip)]
     pub only_if_changed: Option<bool>,
+    /// `docker-compose` (the default) or `stack` for a Swarm stack (CMP-004).
+    #[garde(skip)]
+    pub compose_type: Option<String>,
+    /// The GitHub account (for its App) a `github` compose clones with
+    /// (CMP-028, CMP-036).
+    #[garde(skip)]
+    pub github_id: Option<String>,
 }
 
 /// Parse a `sourceType` string into the compose source enum.
@@ -718,6 +870,37 @@ fn unknown_trigger_type(value: &str) -> ApiError {
     ApiError::BadRequest(format!(
         "unknown trigger type {value:?}: trigger_type must be one of push, tag"
     ))
+}
+
+/// Parse a `compose_type` string into the compose type enum (CMP-004):
+/// `docker-compose` for a standalone project, `stack` for a Swarm stack.
+fn parse_compose_type(
+    value: &str,
+) -> Result<oxploy_infra::db::entities::enums::ComposeType, ApiError> {
+    use oxploy_infra::db::entities::enums::ComposeType;
+    match value {
+        "docker-compose" => Ok(ComposeType::DockerCompose),
+        "stack" => Ok(ComposeType::Stack),
+        _ => Err(ApiError::BadRequest(format!(
+            "unknown compose type {value:?}: compose_type must be one of docker-compose, stack"
+        ))),
+    }
+}
+
+/// The compose type a request names, when it names one.
+fn created_compose_type(
+    named: Option<&str>,
+) -> Result<Option<oxploy_infra::db::entities::enums::ComposeType>, ApiError> {
+    named.map(parse_compose_type).transpose()
+}
+
+/// How a compose type is written in answers.
+fn compose_type_name(kind: oxploy_infra::db::entities::enums::ComposeType) -> &'static str {
+    use oxploy_infra::db::entities::enums::ComposeType;
+    match kind {
+        ComposeType::DockerCompose => "docker-compose",
+        ComposeType::Stack => "stack",
+    }
 }
 
 fn created_trigger_type(
@@ -835,7 +1018,7 @@ impl SourceColumns {
     operation_id = "compose_update_compose",
     tag = "compose",
     params(("id" = String, Path)),
-    request_body = Object,
+    request_body = UpdateComposeRequest,
     responses((status = OK, body = ComposeResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
@@ -962,6 +1145,12 @@ pub async fn update_compose(
     if let Some(files) = compose_files {
         active.compose_files = Set(Some(serde_json::json!(files)));
     }
+    if let Some(named) = body.compose_type.as_deref() {
+        active.compose_type = Set(parse_compose_type(named)?);
+    }
+    if let Some(github_id) = body.github_id {
+        active.github_id = Set(Some(github_id));
+    }
     if let Some(only_if_changed) = body.only_if_changed {
         // The first deploy under the option is a full one: what a deploy
         // started before it was turned on is not known to match (CMP-018).
@@ -1049,7 +1238,7 @@ fn requested_delete_volumes(
     operation_id = "compose_delete_compose",
     tag = "compose",
     params(("id" = String, Path), DeleteComposeParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = OperationOkResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn delete_compose(
@@ -1057,7 +1246,7 @@ pub async fn delete_compose(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(params): Query<DeleteComposeParams>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OperationOkResponse>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Compose)?;
     let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
@@ -1067,7 +1256,7 @@ pub async fn delete_compose(
     remove_compose_artifacts(&state, &compose, delete_volumes).await?;
 
     oxploy_infra::db::services::core::delete_compose(&state.db, &id).await?;
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(OperationOkResponse { ok: true }))
 }
 
 /// `docker args...` on the daemon `ctx` reaches, in no directory of its own.
@@ -1851,7 +2040,7 @@ pub async fn start_compose_deploy(
     operation_id = "compose_deploy",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ComposeDeployResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn deploy(
@@ -1859,7 +2048,7 @@ pub async fn deploy(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Option<Json<DeployComposeRequest>>,
-) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(axum::http::StatusCode, Json<ComposeDeployResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
@@ -1872,11 +2061,7 @@ pub async fn deploy(
 
     Ok((
         axum::http::StatusCode::ACCEPTED,
-        Json(serde_json::json!({
-            "job_id": job_id,
-            "deploymentId": deployment_id,
-            "status": "queued"
-        })),
+        Json(ComposeDeployResponse { job_id, deployment_id, status: "queued".to_owned() }),
     ))
 }
 
@@ -1894,13 +2079,13 @@ pub async fn deploy(
     operation_id = "compose_deploy_by_token",
     tag = "compose",
     params(("refresh_token" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DeployByTokenResponse)),
 )]
 pub async fn deploy_by_token(
     State(state): State<AppState>,
     Path(refresh_token): Path<String>,
     body: Option<Json<serde_json::Value>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DeployByTokenResponse>, ApiError> {
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
 
     if refresh_token.is_empty() {
@@ -1940,10 +2125,12 @@ pub async fn deploy_by_token(
                 compose_id = %compose.compose_id,
                 "compose deploy-by-token skipped: no changed file matches watch paths"
             );
-            return Ok(Json(serde_json::json!({
-                "deployed": false,
-                "reason": "no changed file matches the configured watch paths"
-            })));
+            return Ok(Json(DeployByTokenResponse {
+                deployed: false,
+                reason: Some("no changed file matches the configured watch paths".to_owned()),
+                deployment_id: None,
+                status: None,
+            }));
         }
     }
 
@@ -1978,11 +2165,12 @@ pub async fn deploy_by_token(
     .await?;
     tx.commit().await?;
 
-    Ok(Json(serde_json::json!({
-        "deployed": true,
-        "deploymentId": deployment_id,
-        "status": "running"
-    })))
+    Ok(Json(DeployByTokenResponse {
+        deployed: true,
+        reason: None,
+        deployment_id: Some(deployment_id),
+        status: Some("running".to_owned()),
+    }))
 }
 
 /// Stop a compose service, on its own server (CMP-025).
@@ -1999,14 +2187,14 @@ pub async fn deploy_by_token(
     operation_id = "compose_stop",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ComposeStopResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn stop(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ComposeStopResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
@@ -2022,7 +2210,7 @@ pub async fn stop(
     active.service_hashes = Set(None);
     oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
 
-    Ok(Json(serde_json::json!({"ok": true, "stopped": stopped})))
+    Ok(Json(ComposeStopResponse { ok: true, stopped }))
 }
 
 /// [`stop`] on the server the compose belongs to: whether its daemon stopped
@@ -2093,14 +2281,14 @@ fn exited_well(
     operation_id = "compose_start",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ComposeStartResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn start(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ComposeStartResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
@@ -2114,7 +2302,15 @@ pub async fn start(
     };
     if outcome == StackStart::Gone {
         tracing::info!(compose_id = %id, "nothing of the stack on its server to start, falling back to full deploy");
-        return deploy(auth, State(state), Path(id), None).await.map(|(_status, body)| body);
+        return deploy(auth, State(state), Path(id), None).await.map(|(_status, Json(body))| {
+            Json(ComposeStartResponse {
+                ok: None,
+                started: None,
+                job_id: Some(body.job_id),
+                deployment_id: Some(body.deployment_id),
+                status: Some(body.status),
+            })
+        });
     }
 
     let start_success = outcome == StackStart::Started;
@@ -2123,7 +2319,13 @@ pub async fn start(
         Set(if start_success { ApplicationStatus::Done } else { ApplicationStatus::Error });
     oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
 
-    Ok(Json(serde_json::json!({"ok": true, "started": start_success})))
+    Ok(Json(ComposeStartResponse {
+        ok: Some(true),
+        started: Some(start_success),
+        job_id: None,
+        deployment_id: None,
+        status: None,
+    }))
 }
 
 /// What [`start`] found on the compose's server.
@@ -2269,14 +2471,14 @@ impl PauseAction {
     operation_id = "compose_pause",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = OperationOkResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn pause(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OperationOkResponse>, ApiError> {
     set_paused(auth, State(state), Path(id), PauseAction::Pause).await
 }
 
@@ -2290,14 +2492,14 @@ pub async fn pause(
     operation_id = "compose_unpause",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = OperationOkResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn unpause(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OperationOkResponse>, ApiError> {
     set_paused(auth, State(state), Path(id), PauseAction::Unpause).await
 }
 
@@ -2308,7 +2510,7 @@ async fn set_paused(
     State(state): State<AppState>,
     Path(id): Path<String>,
     action: PauseAction,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OperationOkResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
@@ -2332,7 +2534,7 @@ async fn set_paused(
     active.compose_status = Set(action.parts().0);
     oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
 
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(OperationOkResponse { ok: true }))
 }
 
 /// `action` on the containers of the compose project `app_name` on the
@@ -2413,6 +2615,14 @@ impl ServiceAction {
             Self::Restart => "restart",
         }
     }
+}
+
+/// What a per-service action on a compose answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ComposeServiceActionResponse {
+    pub ok: bool,
+    pub service: String,
+    pub action: String,
 }
 
 /// A compose service name as Docker knows it: the key of a service in the
@@ -2703,7 +2913,7 @@ async fn service_action(
     id: &str,
     service: &str,
     action: ServiceAction,
-) -> Result<serde_json::Value, ApiError> {
+) -> Result<ComposeServiceActionResponse, ApiError> {
     use oxploy_infra::db::entities::enums::ComposeType;
     validate_service_name(service)?;
     let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, id)
@@ -2736,11 +2946,11 @@ async fn service_action(
     };
     ctx.close().await;
     result?;
-    Ok(serde_json::json!({
-        "ok": true,
-        "service": service,
-        "action": action.name()
-    }))
+    Ok(ComposeServiceActionResponse {
+        ok: true,
+        service: service.to_owned(),
+        action: action.name().to_owned(),
+    })
 }
 
 /// Start one service of a compose stack (CMP-014).
@@ -2751,14 +2961,14 @@ async fn service_action(
     operation_id = "compose_start_service",
     tag = "compose",
     params(("id" = String, Path), ("service" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ComposeServiceActionResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn start_service(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, service)): Path<(String, String)>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ComposeServiceActionResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     Ok(Json(service_action(&state, &id, &service, ServiceAction::Start).await?))
 }
@@ -2771,14 +2981,14 @@ pub async fn start_service(
     operation_id = "compose_stop_service",
     tag = "compose",
     params(("id" = String, Path), ("service" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ComposeServiceActionResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn stop_service(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, service)): Path<(String, String)>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ComposeServiceActionResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     Ok(Json(service_action(&state, &id, &service, ServiceAction::Stop).await?))
 }
@@ -2791,14 +3001,14 @@ pub async fn stop_service(
     operation_id = "compose_restart_service",
     tag = "compose",
     params(("id" = String, Path), ("service" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ComposeServiceActionResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn restart_service(
     auth: AuthUser,
     State(state): State<AppState>,
     Path((id, service)): Path<(String, String)>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ComposeServiceActionResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     Ok(Json(service_action(&state, &id, &service, ServiceAction::Restart).await?))
 }
@@ -2815,6 +3025,16 @@ const MAX_RUN_COMMAND_WORD: usize = 4096;
 
 /// The most characters of a one-off command's output that an error repeats.
 const RUN_ERROR_OUTPUT_LIMIT: usize = 2000;
+
+/// What a one-off run of a service printed.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct RunServiceResponse {
+    pub ok: bool,
+    pub service: String,
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
 
 /// What a one-off run of a service is asked to run (CMP-019).
 #[derive(Debug, Deserialize)]
@@ -2918,7 +3138,7 @@ async fn run_in_service(
     env_file: Option<&str>,
     service: &str,
     command: &[String],
-) -> Result<serde_json::Value, ApiError> {
+) -> Result<RunServiceResponse, ApiError> {
     use oxploy_infra::server::context::FileApi;
 
     for file in files {
@@ -2940,13 +3160,13 @@ async fn run_in_service(
         .await
         .map_err(|e| ApiError::Upstream(format!("docker compose run could not run: {e}")))?;
     if output.success() {
-        return Ok(serde_json::json!({
-            "ok": true,
-            "service": service,
-            "exit_code": 0,
-            "stdout": output.stdout,
-            "stderr": output.stderr
-        }));
+        return Ok(RunServiceResponse {
+            ok: true,
+            service: service.to_owned(),
+            exit_code: 0,
+            stdout: output.stdout,
+            stderr: output.stderr,
+        });
     }
     Err(ApiError::Upstream(format!(
         "the command exited with {} in service {service} of compose {}: {}",
@@ -2977,7 +3197,7 @@ async fn run_in_service(
     tag = "compose",
     params(("id" = String, Path), ("service" = String, Path)),
     request_body = RunServiceRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = RunServiceResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn run_service(
@@ -2985,7 +3205,7 @@ pub async fn run_service(
     State(state): State<AppState>,
     Path((id, service)): Path<(String, String)>,
     Json(body): Json<RunServiceRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<RunServiceResponse>, ApiError> {
     use oxploy_infra::db::entities::enums::ComposeType;
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     validate_service_name(&service)?;
@@ -3102,7 +3322,7 @@ fn commit_edit_and_push(
     tag = "compose",
     params(("id" = String, Path)),
     request_body = CommitComposeRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ComposeCommitResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn commit(
@@ -3110,7 +3330,7 @@ pub async fn commit(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<CommitComposeRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ComposeCommitResponse>, ApiError> {
     use oxploy_infra::db::entities::enums::SourceTypeCompose;
 
     auth.require_permission(Action::Update, ResourceType::Compose)?;
@@ -3172,12 +3392,12 @@ pub async fn commit(
         path = %path,
         "an edit of a compose file was committed and pushed"
     );
-    Ok(Json(serde_json::json!({
-        "commit": committed.commit,
-        "branch": committed.branch,
-        "path": path,
-        "message": message
-    })))
+    Ok(Json(ComposeCommitResponse {
+        commit: committed.commit,
+        branch: committed.branch,
+        path,
+        message,
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -3192,7 +3412,7 @@ pub async fn commit(
     operation_id = "compose_redeploy",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ComposeDeployResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn redeploy(
@@ -3200,7 +3420,7 @@ pub async fn redeploy(
     State(state): State<AppState>,
     Path(id): Path<String>,
     body: Option<Json<DeployComposeRequest>>,
-) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
+) -> Result<(axum::http::StatusCode, Json<ComposeDeployResponse>), ApiError> {
     deploy(auth, State(state), Path(id), body).await
 }
 
@@ -3218,14 +3438,14 @@ pub async fn redeploy(
     operation_id = "compose_cancel_deployment",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CancelDeploymentResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn cancel_deployment(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CancelDeploymentResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
@@ -3236,11 +3456,11 @@ pub async fn cancel_deployment(
         ..Default::default()
     });
     let outcome = oxploy_jobs::queue::request_cancel(&state.db, scope).await?;
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "cancelled": outcome.cancelled.len(),
-        "stopping": outcome.stopping.len()
-    })))
+    Ok(Json(CancelDeploymentResponse {
+        ok: true,
+        cancelled: outcome.cancelled.len(),
+        stopping: outcome.stopping.len(),
+    }))
 }
 
 /// Cancel every deployment of a compose service that is still queued. One a
@@ -3252,21 +3472,21 @@ pub async fn cancel_deployment(
     operation_id = "compose_clean_queues",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CleanQueuesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn clean_queues(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CleanQueuesResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     let queue = super::deployment::deployment_queue(oxploy_jobs::queue::JobFilter {
         compose_id: Some(&id),
         ..Default::default()
     });
     let cleaned = oxploy_jobs::queue::cancel_queued(&state.db, queue).await?.len();
-    Ok(Json(serde_json::json!({"ok": true, "cleaned": cleaned})))
+    Ok(Json(CleanQueuesResponse { ok: true, cleaned }))
 }
 
 /// Clear old deployments for a compose service, keeping only the most recent.
@@ -3279,14 +3499,14 @@ pub async fn clean_queues(
     operation_id = "compose_clear_deployments",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ClearDeploymentsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn clear_deployments(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ClearDeploymentsResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     let all = oxploy_infra::db::entities::deployment::Entity::find()
         .filter(oxploy_infra::db::entities::deployment::Column::ComposeId.eq(id.clone()))
@@ -3294,11 +3514,11 @@ pub async fn clear_deployments(
         .all(&state.db)
         .await?;
     let cleared = super::deployment::clear_all_but_latest(&state.db, all).await?;
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "cancelled": cleared.cancelled,
-        "deleted": cleared.deleted
-    })))
+    Ok(Json(ClearDeploymentsResponse {
+        ok: true,
+        cancelled: cleared.cancelled,
+        deleted: cleared.deleted,
+    }))
 }
 
 /// Ask a running deployment of a compose service to stop (JOB-007). Its
@@ -3311,14 +3531,14 @@ pub async fn clear_deployments(
     operation_id = "compose_kill_build",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = KillBuildResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn kill_build(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<KillBuildResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
     oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
@@ -3330,10 +3550,7 @@ pub async fn kill_build(
         ..Default::default()
     });
     let outcome = oxploy_jobs::queue::request_cancel(&state.db, scope).await?;
-    Ok(Json(serde_json::json!({
-        "ok": true,
-        "stopping": outcome.stopping.len()
-    })))
+    Ok(Json(KillBuildResponse { ok: true, stopping: outcome.stopping.len() }))
 }
 
 // ---------------------------------------------------------------------------
@@ -3381,14 +3598,14 @@ async fn legacy_token_match(
     operation_id = "compose_refresh_token",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = RefreshTokenResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn refresh_token(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<RefreshTokenResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Compose)?;
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
@@ -3400,10 +3617,7 @@ pub async fn refresh_token(
     active.refresh_token = Set(Some(oxploy_auth::hash_session_token(&raw_token)));
 
     let updated = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
-    Ok(Json(serde_json::json!({
-        "id": updated.compose_id,
-        "refreshToken": raw_token,
-    })))
+    Ok(Json(RefreshTokenResponse { id: updated.compose_id, refresh_token: raw_token }))
 }
 
 /// Disconnect git provider from a compose service.
@@ -3604,7 +3818,7 @@ pub struct ComposeLogsQuery {
     operation_id = "compose_read_logs",
     tag = "compose",
     params(("id" = String, Path), ComposeLogsQuery),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ComposeLogsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn read_logs(
@@ -3612,7 +3826,7 @@ pub async fn read_logs(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<ComposeLogsQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ComposeLogsResponse>, ApiError> {
     use crate::ws::LogSource;
     auth.require_permission(Action::Read, ResourceType::Compose)?;
     auth.require_capability(CapabilityResource::Compose, Capability::Logs)?;
@@ -3635,11 +3849,11 @@ pub async fn read_logs(
             }
         };
         ctx.close().await;
-        return Ok(Json(serde_json::json!({
-            "logs": logs,
-            "containerId": container_id,
-            "service": service
-        })));
+        return Ok(Json(ComposeLogsResponse {
+            logs,
+            container_id,
+            service: Some(service.to_owned()),
+        }));
     }
 
     let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
@@ -3665,16 +3879,17 @@ pub async fn read_logs(
         .and_then(|c| c.id)
     else {
         ctx.close().await;
-        return Ok(Json(serde_json::json!({"logs": "", "containerId": null})));
+        return Ok(Json(ComposeLogsResponse {
+            logs: String::new(),
+            container_id: None,
+            service: None,
+        }));
     };
 
     let logs = recent_container_logs(&ctx, &container_id).await;
     ctx.close().await;
 
-    Ok(Json(serde_json::json!({
-        "logs": logs,
-        "containerId": container_id
-    })))
+    Ok(Json(ComposeLogsResponse { logs, container_id: Some(container_id), service: None }))
 }
 
 /// Request body for moving a compose service to a different environment.
@@ -3727,7 +3942,7 @@ pub async fn move_compose(
     operation_id = "compose_load_services",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = serde_json::Value)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn load_services(
@@ -3758,7 +3973,7 @@ pub async fn load_services(
     operation_id = "compose_load_mounts_by_service",
     tag = "compose",
     params(("id" = String, Path), LoadMountsParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = serde_json::Value)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn load_mounts_by_service(
@@ -3797,22 +4012,22 @@ pub struct LoadMountsParams {
     operation_id = "compose_fetch_source_type",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ComposeSourceTypeResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn fetch_source_type(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ComposeSourceTypeResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
     let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    Ok(Json(serde_json::json!({
-        "sourceType": format!("{:?}", compose.source_type).to_lowercase()
-    })))
+    Ok(Json(ComposeSourceTypeResponse {
+        source_type: format!("{:?}", compose.source_type).to_lowercase(),
+    }))
 }
 
 /// Get the converted (randomized + domain-merged) compose content
@@ -3831,14 +4046,14 @@ pub async fn fetch_source_type(
     operation_id = "compose_get_converted_compose",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ConvertedComposeResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_converted_compose(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ConvertedComposeResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
     let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
@@ -3895,9 +4110,7 @@ pub async fn get_converted_compose(
         }
     };
 
-    Ok(Json(serde_json::json!({
-        "composeFile": content
-    })))
+    Ok(Json(ConvertedComposeResponse { compose_file: content }))
 }
 
 /// Update randomization settings for a compose service.
@@ -4014,26 +4227,26 @@ pub async fn isolated_deployment(
     operation_id = "compose_get_default_command",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DefaultCommandResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_default_command(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DefaultCommandResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
     let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
-    Ok(Json(serde_json::json!({
-        "command": format!("docker compose -p {} up -d", compose.app_name)
-    })))
+    Ok(Json(DefaultCommandResponse {
+        command: format!("docker compose -p {} up -d", compose.app_name),
+    }))
 }
 
 /// Save environment variables for a compose service.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct SaveEnvironmentRequest {
     pub env_vars: serde_json::Value,
 }
@@ -4045,8 +4258,8 @@ pub struct SaveEnvironmentRequest {
     operation_id = "compose_save_environment",
     tag = "compose",
     params(("id" = String, Path)),
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = SaveEnvironmentRequest,
+    responses((status = OK, body = OperationOkResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn save_environment(
@@ -4054,7 +4267,7 @@ pub async fn save_environment(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(body): Json<SaveEnvironmentRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<OperationOkResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Compose)?;
 
     // The pasted text becomes the per-variable records, and the blob is
@@ -4063,7 +4276,7 @@ pub async fn save_environment(
     let text = super::normalized_env(&body.env_vars)?;
     super::env_vars::import_lines(&state, super::env_vars::Resource::Compose, &id, &text).await?;
 
-    Ok(Json(serde_json::json!({"ok": true})))
+    Ok(Json(OperationOkResponse { ok: true }))
 }
 
 /// Read a compose service's stored environment variables, as `KEY=VALUE` lines.
@@ -4079,14 +4292,14 @@ pub async fn save_environment(
     operation_id = "compose_get_environment",
     tag = "compose",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = EnvTextResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_environment(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<EnvTextResponse>, ApiError> {
     let unmasked = auth.require_env_read_access(ResourceType::Compose)?;
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
@@ -4102,7 +4315,7 @@ pub async fn get_environment(
     .await?;
     if unmasked {
         let env = reveal_env(&state, existing.env.as_deref())?;
-        Ok(Json(serde_json::json!({"env": env.unwrap_or_default()})))
+        Ok(Json(EnvTextResponse { env: env.unwrap_or_default(), masked: None }))
     } else {
         // Masked variable by variable (P15.S02): a value with line breaks is
         // one variable, where masking the text line by line would show every
@@ -4114,7 +4327,7 @@ pub async fn get_environment(
             existing.env.as_deref(),
         )
         .await?;
-        Ok(Json(serde_json::json!({ "env": masked, "masked": true })))
+        Ok(Json(EnvTextResponse { env: masked, masked: Some(true) }))
     }
 }
 
@@ -4127,25 +4340,25 @@ use oxploy_templates::catalog::{CatalogEntry, TemplateFormat};
 use oxploy_templates::registry::RemoteTemplateList;
 
 /// How the remote part of the catalog was got, for a listing to say.
-#[derive(Debug, Serialize)]
-struct RemoteSource {
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct RemoteSource {
     /// The registry the remote part comes from.
-    url: String,
+    pub url: String,
     /// `fetched` from the registry now, `cached` from the disk cache, or
     /// `unavailable` when neither had a list.
-    status: RemoteStatus,
+    pub status: RemoteStatus,
     /// When the list was last fetched from the registry, in RFC 3339.
     #[serde(skip_serializing_if = "Option::is_none")]
-    fetched_at: Option<String>,
+    pub fetched_at: Option<String>,
     /// Why the registry could not be reached, when it could not.
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    pub error: Option<String>,
 }
 
 /// Where the remote part of a listing came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
-enum RemoteStatus {
+pub enum RemoteStatus {
     /// Fetched from the registry on this request.
     Fetched,
     /// Served from the disk cache, because the registry could not be
@@ -4153,6 +4366,15 @@ enum RemoteStatus {
     Cached,
     /// No list: the registry could not be reached and there is no cache of it.
     Unavailable,
+}
+
+/// The one template catalog as the listing answers it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CatalogListing {
+    /// The templates the listing holds.
+    pub templates: Vec<CatalogEntry>,
+    /// How the remote part of the catalog was got.
+    pub remote: RemoteSource,
 }
 
 /// The one catalog: the remote list (fresh, else cached on disk), then the
@@ -4224,10 +4446,11 @@ fn registry_unreachable(remote: &RemoteSource) -> ApiError {
 /// disk), then the local `{data_dir}/templates/*.json` catalog, then the
 /// templates bundled with the binary. `search`, `category`, `tag` and
 /// `format` narrow the list. A registry that cannot be reached is an
-/// upstream error when there is no local catalog to fall back to — an
-/// empty success would pretend the marketplace is merely empty while
-/// every fetch fails (TPL-012); with a local catalog present, the local
-/// list is served and `remote` says what became of the rest.
+/// upstream error only when the merged listing holds nothing to serve —
+/// an empty success would pretend the marketplace is merely empty while
+/// every fetch fails (TPL-012); the bundled catalog is always something
+/// to serve, so with it present the list answers and `remote` says what
+/// became of the rest (TPL-011).
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -4240,23 +4463,24 @@ fn registry_unreachable(remote: &RemoteSource) -> ApiError {
         ("tag" = Option<String>, Query, description = "Only templates carrying this tag."),
         ("format" = Option<String>, Query, description = "Only templates of this format: `blueprint` or `magic-compose`.")
     ),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CatalogListing)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn templates(
     auth: AuthUser,
     State(state): State<AppState>,
     Query(query): Query<oxploy_templates::catalog::CatalogQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CatalogListing>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
-    let (entries, remote, has_local) = catalog_listing(&state, false).await;
-    if remote.status == RemoteStatus::Unavailable && !has_local {
+    let (entries, remote, _has_local) = catalog_listing(&state, false).await;
+    if remote.status == RemoteStatus::Unavailable && entries.is_empty() {
         return Err(registry_unreachable(&remote));
     }
-    let templates = oxploy_templates::catalog::filter(&entries, &query);
+    let templates: Vec<_> =
+        oxploy_templates::catalog::filter(&entries, &query).into_iter().cloned().collect();
 
-    Ok(Json(serde_json::json!({ "templates": templates, "remote": remote })))
+    Ok(Json(CatalogListing { templates, remote }))
 }
 
 /// `POST /compose/templates/refresh` — fetch the remote list now.
@@ -4271,13 +4495,13 @@ pub async fn templates(
     path = "/compose/templates/refresh",
     operation_id = "compose_refresh_templates",
     tag = "compose",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = CatalogListing)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn refresh_templates(
     auth: AuthUser,
     State(state): State<AppState>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<CatalogListing>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Compose)?;
 
     let (entries, remote, _has_local) = catalog_listing(&state, true).await;
@@ -4285,7 +4509,7 @@ pub async fn refresh_templates(
         return Err(registry_unreachable(&remote));
     }
 
-    Ok(Json(serde_json::json!({ "templates": entries, "remote": remote })))
+    Ok(Json(CatalogListing { templates: entries, remote }))
 }
 
 /// Read the local template catalog from `{data_dir}/templates/*.json`: the
@@ -4343,33 +4567,30 @@ pub struct GetTagsParams {
     operation_id = "compose_get_tags",
     tag = "compose",
     params(GetTagsParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TemplateTagsResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_tags(
     auth: AuthUser,
     State(state): State<AppState>,
     Query(params): Query<GetTagsParams>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<TemplateTagsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
     let Some(template_id) = params.template_id.as_deref() else {
-        return Ok(Json(serde_json::json!({ "tags": [], "templateId": null })));
+        return Ok(Json(TemplateTagsResponse { tags: Vec::new(), template_id: None }));
     };
 
     let (entries, remote, _has_local) = catalog_listing(&state, false).await;
     let tags = match oxploy_templates::catalog::pick(&entries, template_id, params.format) {
-        Some(entry) => serde_json::json!(entry.tags),
+        Some(entry) => entry.tags.clone(),
         None if remote.status == RemoteStatus::Unavailable => {
             return Err(registry_unreachable(&remote));
         }
-        None => serde_json::json!([]),
+        None => Vec::new(),
     };
 
-    Ok(Json(serde_json::json!({
-        "tags": tags,
-        "templateId": params.template_id
-    })))
+    Ok(Json(TemplateTagsResponse { tags, template_id: Some(template_id.to_owned()) }))
 }
 
 /// Process a template — resolve variables and return the full processed
@@ -4391,13 +4612,13 @@ pub struct ProcessTemplateRequest {
     operation_id = "compose_process_template",
     tag = "compose",
     request_body = ProcessTemplateRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ProcessTemplateResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn process_template(
     auth: AuthUser,
     Json(body): Json<ProcessTemplateRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<ProcessTemplateResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
     let schema = oxploy_templates::helpers::Schema {
@@ -4421,18 +4642,29 @@ pub async fn process_template(
     };
 
     let processed = oxploy_templates::processors::process_template(&template, &schema);
+    let domains = processed
+        .domains
+        .into_iter()
+        .map(|domain| TemplateProcessedDomain {
+            service_name: domain.service_name,
+            port: domain.port,
+            path: domain.path,
+            host: domain.host,
+        })
+        .collect::<Vec<_>>();
+    let mounts = processed
+        .mounts
+        .into_iter()
+        .map(|mount| TemplateProcessedMount { file_path: mount.file_path, content: mount.content })
+        .collect::<Vec<_>>();
 
-    Ok(Json(serde_json::json!({
-        "envs": processed.envs,
-        "domains": processed.domains,
-        "mounts": processed.mounts
-    })))
+    Ok(Json(ProcessTemplateResponse { envs: processed.envs, domains, mounts }))
 }
 
 /// Preview a template — process and return the full compose content with all
 /// variables resolved. Supports a raw compose body or a `template_id` from
 /// the one catalog.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PreviewTemplateRequest {
     pub compose_content: Option<String>,
@@ -4445,21 +4677,28 @@ pub struct PreviewTemplateRequest {
     pub project_name: Option<String>,
 }
 
+/// The compose a template preview resolved.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewTemplateResponse {
+    pub resolved_compose: String,
+}
+
 #[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/compose/templates/preview",
     operation_id = "compose_preview_template",
     tag = "compose",
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = PreviewTemplateRequest,
+    responses((status = OK, body = PreviewTemplateResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn preview_template(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<PreviewTemplateRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<PreviewTemplateResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
     let schema = oxploy_templates::helpers::Schema {
@@ -4481,9 +4720,7 @@ pub async fn preview_template(
     // Also process built-in helpers
     resolved = oxploy_templates::helpers::process_value(&resolved, &body.variables, &schema);
 
-    Ok(Json(serde_json::json!({
-        "resolvedCompose": resolved
-    })))
+    Ok(Json(PreviewTemplateResponse { resolved_compose: resolved }))
 }
 
 /// The compose of a template by id: the registry's, read through its cache,
@@ -4542,10 +4779,113 @@ fn apply_variables(
     compose
 }
 
+/// A domain a template deploy would generate.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TemplateDomain {
+    pub host: String,
+    pub port: Option<u16>,
+    pub service_name: String,
+}
+
+/// The values a template deploy would generate.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct TemplateGeneratedValuesResponse {
+    pub values: std::collections::BTreeMap<String, String>,
+    pub generated: Vec<String>,
+    pub domains: Vec<TemplateDomain>,
+}
+
+/// The values a template deploy would generate (P17.S17, UI-033), so the
+/// catalog form can show them, and the values it holds, before the deploy.
+///
+/// A value the request already holds is kept as it is, as the deploy keeps
+/// a stored one; sending the shown values back as the deploy's variables
+/// makes the edited ones the ones the containers get.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateGeneratedValuesRequest {
+    pub template_id: Option<String>,
+    pub format: Option<TemplateFormat>,
+    pub compose_content: Option<String>,
+    pub name: Option<String>,
+    #[serde(default)]
+    pub variables: std::collections::HashMap<String, String>,
+    pub server_ip: Option<String>,
+    pub server_id: Option<String>,
+}
+
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/compose/templates/generated-values",
+    operation_id = "compose_template_generated_values",
+    tag = "compose",
+    request_body = TemplateGeneratedValuesRequest,
+    responses((status = OK, body = TemplateGeneratedValuesResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn template_generated_values(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Json(body): Json<TemplateGeneratedValuesRequest>,
+) -> Result<Json<TemplateGeneratedValuesResponse>, ApiError> {
+    auth.require_permission(Action::Read, ResourceType::Compose)?;
+    if let Some(name) = body.name.as_deref() {
+        super::validate_name_arg(name)?;
+    }
+    let base = match body.template_id.as_deref() {
+        Some(template_id) => bundled_or_registry_compose(&state, template_id, body.format).await?,
+        None => body.compose_content.unwrap_or_default(),
+    };
+    let scan = oxploy_templates::magic::scan_compose(&base)
+        .map_err(|e| ApiError::BadRequest(format!("the template compose: {e}")))?;
+    let app_name = body.name.clone().unwrap_or_else(|| "app".to_owned());
+    let server_ip = match body.server_ip.clone() {
+        Some(ip) if !ip.trim().is_empty() => ip,
+        _ => magic_server_ip(&state, body.server_id.as_deref()).await?,
+    };
+    let resolution = oxploy_templates::magic::resolve(
+        &scan,
+        &oxploy_templates::magic::MagicContext { app_name: &app_name, server_ip: &server_ip },
+        &body.variables,
+    );
+    let values = resolution
+        .env
+        .iter()
+        .map(|row| (row.key.clone(), row.value.clone()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let generated = resolution
+        .env
+        .iter()
+        .filter(|row| row.generated)
+        .map(|row| row.key.clone())
+        .collect::<Vec<_>>();
+    let domains = resolution
+        .domains
+        .iter()
+        .map(|domain| TemplateDomain {
+            host: domain.host.clone(),
+            port: domain.port,
+            service_name: domain.service_name.clone(),
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(TemplateGeneratedValuesResponse { values, generated, domains }))
+}
+
+/// What deploying a template answers: the compose it made and the
+/// deployment it queued.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TemplateDeployment {
+    pub compose_id: String,
+    pub deployment_id: String,
+    pub status: String,
+}
+
 /// Deploy a template — create compose from a template of the one catalog
 /// (or raw compose content), persist the processed domains / mounts / env /
 /// icon, then deploy (compose-templates task 9).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeployTemplateRequest {
     pub name: String,
@@ -4561,6 +4901,11 @@ pub struct DeployTemplateRequest {
     #[serde(default)]
     pub variables: Option<std::collections::HashMap<String, String>>,
     pub server_ip: Option<String>,
+    /// The environment the compose goes to (P17.S17); without it, the
+    /// project's default environment.
+    pub environment_id: Option<String>,
+    /// The server the compose runs on (P17.S17).
+    pub server_id: Option<String>,
     /// Override the isolated opt-out from the template config.
     pub isolated: Option<bool>,
 }
@@ -4571,16 +4916,27 @@ pub struct DeployTemplateRequest {
     path = "/compose/templates/deploy",
     operation_id = "compose_deploy_template",
     tag = "compose",
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = DeployTemplateRequest,
+    responses((status = OK, body = TemplateDeployment)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn deploy_template(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<DeployTemplateRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<TemplateDeployment>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
+    // P17.S17 (UI-034): the name doubles as the docker compose project, so
+    // refuse what create_compose refuses, before anything is made.
+    super::validate_name_arg(&body.name)?;
+    super::require_attach_to_server(&auth, body.server_id.as_deref(), None)?;
+    let (resolved_server_id, _) = super::network::resolve_and_validate_target_network(
+        &state.db,
+        body.server_id.as_deref(),
+        None,
+        None,
+    )
+    .await?;
 
     let schema = oxploy_templates::helpers::Schema {
         server_ip: body.server_ip.clone().unwrap_or_else(|| "localhost".into()),
@@ -4661,18 +5017,30 @@ pub async fn deploy_template(
         )
     };
 
-    // Find the default environment for the project
-    let envs =
-        oxploy_infra::db::services::core::find_environments_by_project(&state.db, &body.project_id)
-            .await?;
-    let environment_id = envs
-        .iter()
-        .find(|e| e.is_default)
-        .or_else(|| envs.first())
-        .map(|e| e.environment_id.clone())
-        .ok_or_else(|| {
-            ApiError::Internal(format!("no environment found for project {}", body.project_id))
-        })?;
+    // The environment the deploy chooses (P17.S17), or the project's
+    // default one when it names none.
+    let environment_id = if let Some(eid) = body.environment_id.as_deref() {
+        oxploy_infra::db::services::core::find_environment_by_id(&state.db, eid)
+            .await?
+            .ok_or_else(|| ApiError::BadRequest(format!("environment {eid} not found")))?;
+        eid.to_owned()
+    } else {
+        let envs = oxploy_infra::db::services::core::find_environments_by_project(
+            &state.db,
+            &body.project_id,
+        )
+        .await?;
+        envs.iter()
+            .find(|e| e.is_default)
+            .or_else(|| envs.first())
+            .map(|e| e.environment_id.clone())
+            .ok_or_else(|| {
+                ApiError::BadRequest(format!(
+                    "no environment found for project {}",
+                    body.project_id
+                ))
+            })?
+    };
 
     // The policy of the project and the validation hold before the compose
     // exists, so a refused file leaves no row behind (CMP-021).
@@ -4698,15 +5066,36 @@ pub async fn deploy_template(
     {
         use sea_orm::Set;
         let mut active: oxploy_infra::db::entities::compose::ActiveModel = compose.clone().into();
-        if let Some(ref processed) = processed {
-            if !processed.envs.is_empty() {
-                // Template variables are already `KEY=VALUE` strings; every
-                // value is sealed before it is stored (P15.S03).
-                let text = processed.envs.join("\n");
+        // The values the form holds win (P17.S17): a SERVICE_* value the
+        // deploy generated and the user changed arrives in `variables`, and
+        // seeding the env with it is what the deploy materializes from, so
+        // the changed value is the one the container gets. The template's
+        // own envs come first; the request's variables override them.
+        {
+            let mut env_map: std::collections::BTreeMap<String, String> =
+                std::collections::BTreeMap::new();
+            if let Some(ref processed) = processed {
+                for line in &processed.envs {
+                    if let Some((k, v)) = line.split_once('=') {
+                        env_map.insert(k.trim().to_owned(), v.trim().to_owned());
+                    }
+                }
+            }
+            if let Some(vars) = body.variables.as_ref() {
+                for (k, v) in vars {
+                    env_map.insert(k.clone(), v.clone());
+                }
+            }
+            if !env_map.is_empty() {
+                // Every value is sealed before it is stored (P15.S03).
+                let text =
+                    env_map.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n");
                 let key = state.encryption_key.as_deref().map(Vec::as_slice);
                 active.env =
                     Set(Some(oxploy_infra::db::services::env_var::seal_env_text(key, &text)?));
             }
+        }
+        if processed.is_some() {
             // Template `isolated` opt-out (defaults to isolated upstream).
             if let Some(isolated) = body.isolated {
                 active.isolated_deployment = Set(isolated);
@@ -4714,6 +5103,9 @@ pub async fn deploy_template(
         }
         if let Some(icon) = icon {
             active.icon = Set(Some(icon));
+        }
+        if resolved_server_id.is_some() {
+            active.server_id = Set(resolved_server_id.clone());
         }
         compose = oxploy_infra::db::services::core::update_compose(&state.db, active).await?;
     }
@@ -4765,11 +5157,11 @@ pub async fn deploy_template(
         .await?;
         tx.commit().await?;
 
-        Ok(Json(serde_json::json!({
-            "composeId": compose.compose_id,
-            "deploymentId": deployment.deployment_id,
-            "status": "running"
-        })))
+        Ok(Json(TemplateDeployment {
+            compose_id: compose.compose_id.clone(),
+            deployment_id: deployment.deployment_id.clone(),
+            status: "running".to_owned(),
+        }))
     }
 }
 
@@ -4845,14 +5237,14 @@ pub struct ImportComposeRequest {
     operation_id = "compose_import_compose",
     tag = "compose",
     request_body = ImportComposeRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = TemplateDeployment)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn import_compose(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<ImportComposeRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<TemplateDeployment>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
 
     let envs =
@@ -4936,11 +5328,11 @@ pub async fn import_compose(
         .await?;
         tx.commit().await?;
 
-        Ok(Json(serde_json::json!({
-            "composeId": compose.compose_id,
-            "deploymentId": deployment.deployment_id,
-            "status": "running"
-        })))
+        Ok(Json(TemplateDeployment {
+            compose_id: compose.compose_id.clone(),
+            deployment_id: deployment.deployment_id.clone(),
+            status: "running".to_owned(),
+        }))
     }
 }
 
@@ -4977,14 +5369,14 @@ const AI_SUGGESTION_LIMIT: usize = 5;
     operation_id = "compose_ai_suggest",
     tag = "compose",
     request_body = AiSuggestRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = AiSuggestResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn ai_suggest(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<AiSuggestRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<AiSuggestResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
 
     let (entries, remote, _has_local) = catalog_listing(&state, false).await;
@@ -4992,23 +5384,21 @@ pub async fn ai_suggest(
         oxploy_templates::catalog::suggest(&entries, &body.prompt, AI_SUGGESTION_LIMIT);
     let suggestions = suggestions
         .into_iter()
-        .map(|suggestion| {
-            serde_json::json!({
-                "templateId": suggestion.entry.id,
-                "name": suggestion.entry.name,
-                "description": suggestion.entry.description,
-                "tags": suggestion.entry.tags,
-                "format": suggestion.entry.format,
-                "score": suggestion.score,
-            })
+        .map(|suggestion| AiSuggestion {
+            template_id: suggestion.entry.id.clone(),
+            name: suggestion.entry.name.clone(),
+            description: suggestion.entry.description.clone(),
+            tags: suggestion.entry.tags.clone(),
+            format: suggestion.entry.format,
+            score: suggestion.score,
         })
         .collect::<Vec<_>>();
 
-    Ok(Json(serde_json::json!({ "suggestions": suggestions, "remote": remote })))
+    Ok(Json(AiSuggestResponse { suggestions, remote }))
 }
 
 /// `POST /compose/ai/deploy` — deploy a suggested variant.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AiDeployRequest {
     pub template_id: String,
@@ -5030,15 +5420,15 @@ pub struct AiDeployRequest {
     path = "/compose/ai/deploy",
     operation_id = "compose_ai_deploy",
     tag = "compose",
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = AiDeployRequest,
+    responses((status = OK, body = TemplateDeployment)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn ai_deploy(
     auth: AuthUser,
     State(state): State<AppState>,
     Json(body): Json<AiDeployRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<TemplateDeployment>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
 
     let inner = DeployTemplateRequest {
@@ -5049,6 +5439,8 @@ pub async fn ai_deploy(
         compose_content: None,
         variables: body.variables,
         server_ip: body.server_ip,
+        environment_id: None,
+        server_id: None,
         isolated: None,
     };
     deploy_template(auth, State(state), Json(inner)).await

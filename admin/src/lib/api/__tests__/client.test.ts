@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { Schema } from "../generated";
 
 // ---------------------------------------------------------------------------
 // We must mock fetch *before* importing the module under test so that the
@@ -369,10 +370,11 @@ describe("projectsApi", () => {
 // ===========================================================================
 describe("applicationsApi", () => {
 	it("deploy sends POST to correct URL", async () => {
-		mockFetch.mockReturnValue(okJson({ ok: true }));
+		const answer = { deploymentId: "dep-1", job_id: "job-1", job_ids: ["job-1"], status: "queued" };
+		mockFetch.mockReturnValue(okJson(answer));
 
 		const result = await applicationsApi.deploy("app-1");
-		expect(result).toEqual({ ok: true });
+		expect(result).toEqual(answer);
 		expect(mockFetch.mock.calls[0][0]).toBe("/api/v1/applications/app-1/deploy");
 		expect(mockFetch.mock.calls[0][1].method).toBe("POST");
 	});
@@ -839,7 +841,7 @@ describe("gitSourceApi", () => {
 				ssh_url: "git@github.com:octo/app.git",
 			}],
 			total: 1,
-		}));
+		} satisfies Schema<"GithubRepositoriesResponse">));
 
 		const repos = await gitSourceApi.getRepositories("github");
 
@@ -864,7 +866,7 @@ describe("gitSourceApi", () => {
 				ssh_url_to_repo: "git@gitlab.example.com:group/proj.git",
 			}],
 			total: 1,
-		}));
+		} satisfies Schema<"GitlabRepositoriesResponse">));
 
 		const repos = await gitSourceApi.getRepositories("gitlab");
 
@@ -944,7 +946,7 @@ describe("database APIs", () => {
 // ===========================================================================
 describe("serverSettingsApi", () => {
 	it("update sends PATCH with partial body", async () => {
-		const updated = { server_ip: "1.2.3.4", host: "x.y", https: true, lets_encrypt_email: "a@b.c", enable_docker_cleanup: false, traefik_dashboard: false };
+		const updated = { server_ip: "1.2.3.4", host: "x.y", https: true, lets_encrypt_email: "a@b.c", enable_docker_cleanup: false, traefik_dashboard: false, instance_timezone: "UTC", allow_privileged_container_options: false, max_restart_count: 0, max_upload_size_mb: 100, rollback_retention_count: 5, remote_servers_only: false, is_registration_enabled: false, is_passkey_enabled: false, api_allowed_ips: [] };
 		mockFetch.mockReturnValue(okJson(updated));
 
 		const result = await serverSettingsApi.update({ https: true });

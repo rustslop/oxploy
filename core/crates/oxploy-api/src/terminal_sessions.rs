@@ -52,7 +52,8 @@ const LIVE_BUFFER: usize = 256;
 const INPUT_BUFFER: usize = 64;
 
 /// Where a terminal opens.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, utoipa::ToSchema)]
+#[schema(as = TerminalTarget)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Target {
     /// A shell on a server, over SSH.
@@ -91,7 +92,8 @@ impl Target {
 }
 
 /// How a terminal reaches what it opens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = TerminalMode)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     /// A shell on a server.
@@ -103,7 +105,8 @@ pub enum Mode {
 }
 
 /// Whether the process of a session is still there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[schema(as = TerminalState)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum State {
     /// It takes input.
@@ -130,7 +133,8 @@ pub(crate) enum Live {
 }
 
 /// A session as the API answers it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[schema(as = TerminalView)]
 pub struct TerminalView {
     /// The id of the session.
     pub id: String,
@@ -147,6 +151,7 @@ pub struct TerminalView {
     /// The user who started the session.
     pub created_by: String,
     /// When it was started.
+    #[schema(value_type = String)]
     pub created_at: chrono::DateTime<chrono::Utc>,
     /// Browsers attached to it now.
     pub attached: usize,

@@ -55,7 +55,7 @@ use oxploy_infra::db::services::infra::{
 };
 use oxploy_infra::docker::{AttachedContainer, AttachedExec, DockerClient, ExecChunk};
 use oxploy_infra::error::InfraError;
-use oxploy_infra::s3::S3Service;
+use oxploy_infra::s3::{ObjectStore, S3Service};
 use oxploy_infra::server::ServerContext;
 use oxploy_infra::ssh::SshChunk;
 use sea_orm::sea_query::OnConflict;
@@ -180,7 +180,7 @@ impl Noted {
 ))]
 pub async fn run_backup(
     db: &DatabaseConnection,
-    s3: &S3Service,
+    s3: &ObjectStore,
     job_id: &str,
     job: BackupJob,
 ) -> JobResult<BackupResult> {
@@ -241,7 +241,7 @@ pub async fn run_backup(
 async fn run(
     db: &DatabaseConnection,
     job_id: &str,
-    s3: &S3Service,
+    s3: &ObjectStore,
     job: &BackupJob,
     log: &Log<'_>,
 ) -> JobResult<BackupResult> {
@@ -250,14 +250,17 @@ async fn run(
     let what = if of_a_volume { "volume" } else { "database" };
     log.say(format!("Backup of {} ({}) started", job.app_name, what)).await;
 
-    // 1. Load destination config from DB
-    let _destination = find_destination_by_id(db, &job.destination_id)
-        .await
-        .map_err(JobError::Database)?
-        .ok_or_else(|| JobError::NotFound {
-            resource_type: "destination".to_owned(),
-            id: job.destination_id.clone(),
-        })?;
+    // 1. Load destination config from DB. A local-only backup (empty
+    // destination, P08.S03) has no destination row to load.
+    if !job.destination_id.is_empty() {
+        let _destination = find_destination_by_id(db, &job.destination_id)
+            .await
+            .map_err(JobError::Database)?
+            .ok_or_else(|| JobError::NotFound {
+                resource_type: "destination".to_owned(),
+                id: job.destination_id.clone(),
+            })?;
+    }
 
     // 2. Resolve owning server context (never falls back to local for remote IDs)
     let server_ctx =
@@ -330,7 +333,16 @@ async fn run(
     let keeps_an_archive =
         job.wal_archiving && job.backup_type == "database" && is_postgres(&job.database_type);
     if keeps_an_archive {
-        archive_wal(db, server_ctx.docker(), s3, job, log).await?;
+        match s3 {
+            ObjectStore::S3(s3_service) => {
+                archive_wal(db, server_ctx.docker(), s3_service, job, log).await?;
+            }
+            ObjectStore::Local(_) => {
+                return Err(JobError::Other(
+                    "WAL archiving needs an S3 destination: a local backup keeps no continuous archive".to_owned(),
+                ));
+            }
+        }
     }
 
     // 5. Rotate old backups
@@ -355,8 +367,10 @@ async fn run(
     if let Some(keep) = job.keep_latest_count
         && keep > 0
         && keeps_an_archive
+        && let ObjectStore::S3(s3_service) = s3
     {
-        crate::wal_archive::rotate(s3, &job.app_name, &job.prefix, keep as usize, log).await?;
+        crate::wal_archive::rotate(s3_service, &job.app_name, &job.prefix, keep as usize, log)
+            .await?;
     }
 
     // 6. Optional replica destination (P08.S04, BAK-013): copy after primary;
@@ -426,7 +440,7 @@ enum ReplicaTransferError {
 /// failure as a warning so the primary backup still succeeds (BAK-013).
 async fn replicate_to_destination(
     db: &DatabaseConnection,
-    primary_s3: &S3Service,
+    primary_s3: &ObjectStore,
     replica_id: &str,
     s3_key: &str,
     job: &BackupJob,
@@ -494,7 +508,7 @@ async fn replicate_to_destination(
             {
                 let rotate_res = if of_a_volume {
                     rotate_volume_backups(
-                        &replica_s3,
+                        &oxploy_infra::s3::ObjectStore::S3(replica_s3.clone()),
                         &job.app_name,
                         &job.prefix,
                         &job.service_name,
@@ -504,7 +518,7 @@ async fn replicate_to_destination(
                     .await
                 } else {
                     rotate_backups(
-                        &replica_s3,
+                        &oxploy_infra::s3::ObjectStore::S3(replica_s3.clone()),
                         &job.app_name,
                         &job.prefix,
                         &job.database_type,
@@ -538,7 +552,7 @@ async fn replicate_to_destination(
 /// Stream an object from `primary` straight into `replica` using a bounded
 /// 64 KiB buffer so the Oxploy host never buffers the full dump in memory.
 async fn stream_s3_object_to_replica(
-    primary: &S3Service,
+    primary: &ObjectStore,
     replica: &S3Service,
     s3_key: &str,
 ) -> Result<u64, ReplicaTransferError> {
@@ -660,6 +674,7 @@ pub async fn enqueue_backup(
         turn_off: false,
         wal_archiving: record.wal_archiving,
         replica_destination_id: record.replica_destination_id.clone(),
+        compression_cpu_percentage: record.compression_cpu_percentage,
     };
     let new_job = NewJob::new(JobKind::Backup, &job, server_id.as_deref(), actor)?;
     let queued = enqueue_in(&tx, new_job).await?;
@@ -954,6 +969,7 @@ pub async fn enqueue_volume_backup(
         turn_off: record.turn_off,
         wal_archiving: false,
         replica_destination_id: record.replica_destination_id.clone(),
+        compression_cpu_percentage: None,
     };
     let new_job = NewJob::new(JobKind::Backup, &job, server_id.as_deref(), actor)?;
     let queued = enqueue_in(&tx, new_job).await?;
@@ -1134,7 +1150,7 @@ pub fn backup_file_folder(record: &backup::Model) -> String {
 ///
 /// Returns what [`newest_file_under`] does.
 #[instrument(skip_all, fields(backup_id = %record.backup_id))]
-pub async fn newest_backup_file(s3: &S3Service, record: &backup::Model) -> JobResult<String> {
+pub async fn newest_backup_file(s3: &ObjectStore, record: &backup::Model) -> JobResult<String> {
     let folder = backup_file_folder(record);
     newest_file_under(s3, &folder, BACKUP_FILE_EXTENSION).await
 }
@@ -1148,7 +1164,7 @@ pub async fn newest_backup_file(s3: &S3Service, record: &backup::Model) -> JobRe
 /// Returns what [`newest_file_under`] does.
 #[instrument(skip(s3), fields(app_name, prefix, volume_name))]
 pub async fn newest_volume_archive(
-    s3: &S3Service,
+    s3: &ObjectStore,
     app_name: &str,
     prefix: &str,
     volume_name: &str,
@@ -1169,7 +1185,7 @@ pub async fn newest_volume_archive(
 /// Returns [`JobError::S3`] when the destination cannot be listed, and
 /// [`JobError::NotFound`] naming the folder when it holds no such file.
 #[instrument(skip(s3), fields(folder, extension))]
-async fn newest_file_under(s3: &S3Service, folder: &str, extension: &str) -> JobResult<String> {
+async fn newest_file_under(s3: &ObjectStore, folder: &str, extension: &str) -> JobResult<String> {
     let objects = s3.list_every_object_with_sizes(folder).await?;
     let suffix = format!(".{extension}");
     let newest = objects
@@ -1199,7 +1215,7 @@ fn shell_quote(s: &str) -> String {
 /// exits non-zero, so no partial backup object is ever finalized in S3.
 pub(crate) async fn stream_exec_to_s3(
     mut exec: AttachedExec,
-    s3: &S3Service,
+    s3: &ObjectStore,
     s3_key: &str,
     label: &str,
     log: &Log<'_>,
@@ -1256,7 +1272,7 @@ pub(crate) async fn stream_exec_to_s3(
 /// removing the container on both success and failure.
 async fn stream_container_to_s3(
     mut container: AttachedContainer,
-    s3: &S3Service,
+    s3: &ObjectStore,
     s3_key: &str,
     label: &str,
     log: &Log<'_>,
@@ -1324,6 +1340,10 @@ pub struct ComposeService {
     /// Whether the compose deploys as a Swarm stack, whose services have no
     /// containers of their own.
     pub stack: bool,
+    /// Whether the compose randomizes service names. A suffix the deploy
+    /// generated (none stored) is not known here, so the service is then
+    /// matched by its unsuffixed name as a prefix.
+    pub randomized: bool,
 }
 
 /// The compose service the backup `backup_id` dumps, when it is a database
@@ -1362,6 +1382,7 @@ pub(crate) async fn recorded_service(
         project: compose.app_name,
         service,
         stack: compose.compose_type == ComposeType::Stack,
+        randomized: compose.randomize,
     }))
 }
 
@@ -1394,8 +1415,10 @@ pub async fn find_compose_service_container(
             let Some(labels) = container.labels.as_ref() else {
                 return false;
             };
-            labels.get("com.docker.compose.service").is_some_and(|found| found == &target.service)
-                && labels.get("com.docker.compose.oneoff").is_none_or(|found| found != "True")
+            labels.get("com.docker.compose.service").is_some_and(|found| {
+                found == &target.service
+                    || (target.randomized && found.starts_with(&format!("{}-", target.service)))
+            }) && labels.get("com.docker.compose.oneoff").is_none_or(|found| found != "True")
         })
         .and_then(|container| container.id)
         .ok_or_else(|| {
@@ -1428,7 +1451,7 @@ async fn resolve_db_container(docker: &DockerClient, service_name: &str) -> Stri
 ))]
 async fn stream_database_to_s3(
     docker: &DockerClient,
-    s3: &S3Service,
+    s3: &ObjectStore,
     s3_key: &str,
     job: &BackupJob,
     compose_service: Option<&ComposeService>,
@@ -1449,6 +1472,7 @@ async fn stream_database_to_s3(
                 &job.database,
                 job.database_user.as_deref(),
                 job.database_password.as_deref(),
+                job.compression_cpu_percentage,
                 log,
             )
             .await
@@ -1463,6 +1487,7 @@ async fn stream_database_to_s3(
                 &job.database_type,
                 job.database_user.as_deref(),
                 job.database_password.as_deref(),
+                job.compression_cpu_percentage,
                 log,
             )
             .await
@@ -1476,11 +1501,23 @@ async fn stream_database_to_s3(
                 &job.database,
                 job.database_user.as_deref(),
                 job.database_password.as_deref(),
+                job.compression_cpu_percentage,
                 log,
             )
             .await
         }
-        "libsql" => dump_libsql_to_s3(docker, s3, s3_key, &container, &job.database, log).await,
+        "libsql" => {
+            dump_libsql_to_s3(
+                docker,
+                s3,
+                s3_key,
+                &container,
+                &job.database,
+                job.compression_cpu_percentage,
+                log,
+            )
+            .await
+        }
         "sqlite" => {
             dump_described_to_s3(docker, s3, s3_key, &container, Engine::Sqlite, &job.database, log)
                 .await
@@ -1500,30 +1537,54 @@ async fn stream_database_to_s3(
 #[allow(clippy::too_many_arguments)]
 async fn dump_postgres_to_s3(
     docker: &DockerClient,
-    s3: &S3Service,
+    s3: &ObjectStore,
     s3_key: &str,
     service_name: &str,
     database: &str,
     database_user: Option<&str>,
     database_password: Option<&str>,
+    cpu: Option<i32>,
     log: &Log<'_>,
 ) -> JobResult<u64> {
     let user = database_user.unwrap_or("postgres");
     let env = database_password
         .filter(|password| !password.is_empty())
         .map_or_else(Vec::new, |password| vec![("PGPASSWORD", password)]);
+    let cmd = dump_command("pg_dump", &["-U", user, "-d", database, "--format=custom"], cpu);
+    let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
 
     let exec = docker
-        .start_exec_output(
-            service_name,
-            &["pg_dump", "-U", user, "-d", database, "--format=custom"],
-            &env,
-        )
+        .start_exec_output(service_name, &cmd, &env)
         .await
         .map_err(|e| JobError::Other(format!("failed to execute pg_dump: {e}")))?;
 
     let label = format!("pg_dump for {service_name}/{database}");
     stream_exec_to_s3(exec, s3, s3_key, &label, log).await
+}
+
+/// The command that runs a dump program, bounded to `cpu` percent of one
+/// core where the backup row sets one (P08.S03, BAK-017): `cpulimit` when
+/// the image carries it, else `nice` — both looked up in the container at
+/// run time, so an image without either still dumps, nice being in every
+/// busybox and coreutils userland the database images ship. No percentage
+/// (or `0`/`100`) leaves the command as itself.
+#[must_use]
+pub(crate) fn dump_command(program: &str, args: &[&str], cpu: Option<i32>) -> Vec<String> {
+    let plain = || -> Vec<String> {
+        std::iter::once(program.to_owned())
+            .chain(args.iter().map(|arg| (*arg).to_owned()))
+            .collect()
+    };
+    let Some(pct) = cpu.filter(|pct| (1..100).contains(pct)) else {
+        return plain();
+    };
+    let script = format!(
+        "if command -v cpulimit >/dev/null 2>&1; then exec cpulimit -l {pct} -z -- \"$@\"; else exec nice -n 19 \"$@\"; fi"
+    );
+    std::iter::once("sh".to_owned())
+        .chain(["-c".to_owned(), script, "sh".to_owned(), program.to_owned()])
+        .chain(args.iter().map(|arg| (*arg).to_owned()))
+        .collect()
 }
 
 /// Stream a MariaDB or MySQL dump (`mysqldump`) through the Docker API
@@ -1539,13 +1600,14 @@ async fn dump_postgres_to_s3(
 ))]
 async fn dump_mysql_compat_to_s3(
     docker: &DockerClient,
-    s3: &S3Service,
+    s3: &ObjectStore,
     s3_key: &str,
     service_name: &str,
     database: &str,
     db_type: &str,
     database_user: Option<&str>,
     database_password: Option<&str>,
+    cpu: Option<i32>,
     log: &Log<'_>,
 ) -> JobResult<u64> {
     let default_user = match db_type {
@@ -1557,20 +1619,27 @@ async fn dump_mysql_compat_to_s3(
         .filter(|password| !password.is_empty())
         .map_or_else(Vec::new, |password| vec![("MYSQL_PWD", password)]);
 
+    // MariaDB's image carries `mariadb-dump`, not the `mysqldump` name
+    // (exit 127), and both speak TCP here: the socket a plain local
+    // connection would use is not where these servers listen.
+    let program = if db_type == "mariadb" { "mariadb-dump" } else { "mysqldump" };
+    let cmd = dump_command(
+        program,
+        &[
+            "-h",
+            "127.0.0.1",
+            "-u",
+            user,
+            "--single-transaction",
+            "--routines",
+            "--triggers",
+            database,
+        ],
+        cpu,
+    );
+    let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
     let exec = docker
-        .start_exec_output(
-            service_name,
-            &[
-                "mysqldump",
-                "-u",
-                user,
-                "--single-transaction",
-                "--routines",
-                "--triggers",
-                database,
-            ],
-            &env,
-        )
+        .start_exec_output(service_name, &cmd, &env)
         .await
         .map_err(|e| JobError::Other(format!("failed to execute mysqldump: {e}")))?;
 
@@ -1591,12 +1660,13 @@ async fn dump_mysql_compat_to_s3(
 ))]
 async fn dump_mongo_to_s3(
     docker: &DockerClient,
-    s3: &S3Service,
+    s3: &ObjectStore,
     s3_key: &str,
     service_name: &str,
     database: &str,
     database_user: Option<&str>,
     database_password: Option<&str>,
+    cpu: Option<i32>,
     log: &Log<'_>,
 ) -> JobResult<u64> {
     let config_path = crate::restore::write_mongo_password_config(
@@ -1616,7 +1686,9 @@ async fn dump_mongo_to_s3(
     }
     args.extend(["--db", database, "--archive"]);
 
-    let result = match docker.start_exec_output(service_name, &args, &[]).await {
+    let cmd = dump_command("mongodump", &args[1..], cpu);
+    let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
+    let result = match docker.start_exec_output(service_name, &cmd, &[]).await {
         Ok(exec) => {
             let label = format!("mongodump for {service_name}/{database}");
             stream_exec_to_s3(exec, s3, s3_key, &label, log).await
@@ -1634,15 +1706,18 @@ async fn dump_mongo_to_s3(
 /// Stream a LibSQL dump (`sqlite3 ... .dump`) through the Docker API directly to S3.
 async fn dump_libsql_to_s3(
     docker: &DockerClient,
-    s3: &S3Service,
+    s3: &ObjectStore,
     s3_key: &str,
     service_name: &str,
     database: &str,
+    cpu: Option<i32>,
     log: &Log<'_>,
 ) -> JobResult<u64> {
     let db_path = format!("/var/lib/libsql/{database}");
+    let cmd = dump_command("sqlite3", &[&db_path, ".dump"], cpu);
+    let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
     let exec = docker
-        .start_exec_output(service_name, &["sqlite3", &db_path, ".dump"], &[])
+        .start_exec_output(service_name, &cmd, &[])
         .await
         .map_err(|e| JobError::Other(format!("failed to execute sqlite3 dump: {e}")))?;
 
@@ -1654,7 +1729,7 @@ async fn dump_libsql_to_s3(
 /// into S3.
 async fn dump_described_to_s3(
     docker: &DockerClient,
-    s3: &S3Service,
+    s3: &ObjectStore,
     s3_key: &str,
     service_name: &str,
     engine: Engine,
@@ -1669,7 +1744,9 @@ async fn dump_described_to_s3(
     };
     let args: Vec<String> =
         arguments.iter().map(|argument| argument.replace("$database", database)).collect();
-    let cmd: Vec<&str> = std::iter::once(program).chain(args.iter().map(String::as_str)).collect();
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let cmd = dump_command(program, &arg_refs, None);
+    let cmd: Vec<&str> = cmd.iter().map(String::as_str).collect();
     let exec = docker
         .start_exec_output(service_name, &cmd, &[])
         .await
@@ -1699,7 +1776,7 @@ pub(crate) fn is_plain_name(name: &str) -> bool {
 /// carries a password.
 async fn dump_clickhouse_to_s3(
     docker: &DockerClient,
-    s3: &S3Service,
+    s3: &ObjectStore,
     s3_key: &str,
     service_name: &str,
     database: &str,
@@ -1711,7 +1788,7 @@ async fn dump_clickhouse_to_s3(
              and '-' only"
         )));
     }
-    let archive = format!("oxploy-{}.backup", Utc::now().timestamp_millis());
+    let archive = format!("oxploy-{}.zip", Utc::now().timestamp_millis());
     let statement = format!("BACKUP DATABASE `{database}` TO File('{archive}')");
     log.say(format!("ClickHouse is writing the archive {archive}")).await;
     let made = docker
@@ -1750,7 +1827,7 @@ async fn dump_clickhouse_to_s3(
 /// exported beside it, and delete the older ones ([`rotate_under`]).
 #[instrument(skip(s3, log), fields(app_name = %app_name, prefix = %prefix, db_type = %db_type, keep))]
 async fn rotate_backups(
-    s3: &S3Service,
+    s3: &ObjectStore,
     app_name: &str,
     prefix: &str,
     db_type: &str,
@@ -1766,7 +1843,7 @@ async fn rotate_backups(
 /// archives of another volume of the same application are not counted.
 #[instrument(skip(s3, log), fields(app_name = %app_name, prefix = %prefix, volume_name = %volume_name, keep))]
 async fn rotate_volume_backups(
-    s3: &S3Service,
+    s3: &ObjectStore,
     app_name: &str,
     prefix: &str,
     volume_name: &str,
@@ -1787,7 +1864,7 @@ async fn rotate_volume_backups(
 /// new file is already stored.
 #[instrument(skip(s3, log), fields(list_prefix, extension, keep))]
 async fn rotate_under(
-    s3: &S3Service,
+    s3: &ObjectStore,
     list_prefix: &str,
     extension: &str,
     keep: usize,
@@ -1824,7 +1901,7 @@ async fn rotate_under(
 
 /// Delete one object of a rotation, say in the log whether that went, and
 /// tell whether it did.
-async fn delete_or_say(s3: &S3Service, key: &str, log: &Log<'_>) -> bool {
+async fn delete_or_say(s3: &ObjectStore, key: &str, log: &Log<'_>) -> bool {
     match s3.delete_object(key).await {
         Ok(()) => {
             info!(key = %key, "deleted old backup file");
@@ -2249,7 +2326,7 @@ async fn hold_volume_still(
 
 /// The replicas of the Swarm service `service`, which has to be a replicated
 /// service: a global one has no replicas to come back to.
-async fn service_replicas(docker: &DockerClient, service: &str) -> JobResult<u64> {
+pub(crate) async fn service_replicas(docker: &DockerClient, service: &str) -> JobResult<u64> {
     let spec = docker
         .inspect_service(service)
         .await
@@ -2268,7 +2345,10 @@ async fn service_replicas(docker: &DockerClient, service: &str) -> JobResult<u64
 }
 
 /// Wait until no task of the Swarm service `service` is running any more.
-async fn wait_for_service_stopped(docker: &DockerClient, service: &str) -> JobResult<()> {
+pub(crate) async fn wait_for_service_stopped(
+    docker: &DockerClient,
+    service: &str,
+) -> JobResult<()> {
     let mut filters = std::collections::HashMap::new();
     filters.insert("service".to_owned(), vec![service.to_owned()]);
     let deadline = Instant::now() + SWARM_STOP_TIMEOUT;
@@ -2353,7 +2433,7 @@ async fn stream_volume_to_s3(
     db: &DatabaseConnection,
     job_id: &str,
     docker: &DockerClient,
-    s3: &S3Service,
+    s3: &ObjectStore,
     s3_key: &str,
     job: &BackupJob,
     log: &Log<'_>,
@@ -2414,7 +2494,7 @@ async fn stream_volume_to_s3(
 ))]
 async fn stream_compose_volumes_to_s3(
     docker: &DockerClient,
-    s3: &S3Service,
+    s3: &ObjectStore,
     s3_key: &str,
     app_name: &str,
     service_name: &str,
@@ -2472,9 +2552,42 @@ async fn list_compose_volumes(
 
     if !service_name.is_empty() && service_name != app_name {
         let prefix = format!("{app_name}_{service_name}_");
-        let filtered: Vec<String> =
-            volumes.into_iter().filter(|v| v.starts_with(&prefix)).collect();
-        return Ok(filtered);
+        let prefixed: Vec<String> =
+            volumes.iter().filter(|v| v.starts_with(&prefix)).cloned().collect();
+        if !prefixed.is_empty() {
+            return Ok(prefixed);
+        }
+        // A swarm stack names every volume {stack}_{volume}, with no service
+        // in it: the service's volumes are the ones its containers mount.
+        let containers = docker
+            .list_containers_by_label(&format!("com.docker.compose.project={app_name}"))
+            .await
+            .map_err(|e| JobError::Other(format!("failed to list containers: {e}")))?;
+        let mut owned: Vec<String> = Vec::new();
+        for summary in &containers {
+            let labels = summary.labels.as_ref();
+            let service =
+                labels.and_then(|l| l.get("com.docker.compose.service")).cloned().or_else(|| {
+                    labels
+                        .and_then(|l| l.get("com.docker.swarm.service.name"))
+                        .and_then(|name| name.rsplit('_').next())
+                        .map(ToOwned::to_owned)
+                });
+            if service.as_deref() != Some(service_name) {
+                continue;
+            }
+            let Some(id) = summary.id.as_deref() else { continue };
+            let Ok(info) = docker.inspect_container(id).await else { continue };
+            for mount in info.mounts.unwrap_or_default() {
+                if let Some(name) = mount.name
+                    && volumes.contains(&name)
+                    && !owned.contains(&name)
+                {
+                    owned.push(name);
+                }
+            }
+        }
+        return Ok(owned);
     }
 
     Ok(volumes)
@@ -2489,7 +2602,7 @@ async fn list_compose_volumes(
 #[instrument(skip(server_ctx, s3, data_dir, log), fields(data_dir = ?data_dir, s3_key = %s3_key))]
 async fn stream_webserver_to_s3(
     server_ctx: &ServerContext,
-    s3: &S3Service,
+    s3: &ObjectStore,
     s3_key: &str,
     data_dir: Option<&str>,
     log: &Log<'_>,
@@ -2633,6 +2746,7 @@ mod tests {
             turn_off: false,
             wal_archiving: false,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
         }
     }
 
@@ -2740,5 +2854,26 @@ mod tests {
         assert!(args.contains(&"tar"));
         assert!(args.contains(&"/volume_data"));
         assert_eq!(image, "alpine");
+    }
+}
+
+#[cfg(test)]
+mod dump_command_tests {
+    use super::dump_command;
+
+    /// P08.S03, BAK-017: with no percentage the dump runs as itself; with
+    /// one it runs under cpulimit when present, else nice, through sh.
+    #[test]
+    fn a_percentage_wraps_the_dump_in_a_cpu_bounded_shell() {
+        let plain = dump_command("pg_dump", &["-U", "app"], None);
+        assert_eq!(plain, vec!["pg_dump".to_owned(), "-U".to_owned(), "app".to_owned()]);
+        let bounded = dump_command("pg_dump", &["-U", "app"], Some(50));
+        assert_eq!(bounded[0], "sh");
+        assert!(bounded[2].contains("cpulimit"), "bounded command: {bounded:?}");
+        assert!(bounded[2].contains("-l 50"), "bounded command: {bounded:?}");
+        assert!(bounded[2].contains("nice"), "bounded command falls back to nice: {bounded:?}");
+        assert_eq!(bounded[4], "pg_dump");
+        assert_eq!(dump_command("pg_dump", &[], Some(0)), vec!["pg_dump".to_owned()]);
+        assert_eq!(dump_command("pg_dump", &[], Some(100)), vec!["pg_dump".to_owned()]);
     }
 }

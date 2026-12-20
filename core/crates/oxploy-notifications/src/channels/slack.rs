@@ -3,6 +3,7 @@
 #![allow(clippy::unnecessary_literal_bound)]
 
 use crate::channels::NotificationSender;
+use crate::channels::url_guard::check_outbound_url;
 use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 use serde_json::json;
@@ -31,17 +32,13 @@ impl SlackSender {
         if webhook_url.is_empty() {
             return Err(NotificationError::config("slack", "webhook URL is required"));
         }
+        check_outbound_url("slack", &webhook_url)?;
         Ok(Self { client, webhook_url, channel })
     }
-}
 
-#[async_trait::async_trait]
-impl NotificationSender for SlackSender {
-    fn name(&self) -> &str {
-        "slack"
-    }
-
-    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+    /// Build the Slack webhook payload for `message`.
+    #[must_use]
+    pub fn build_payload(&self, message: &NotificationMessage) -> serde_json::Value {
         let mut payload = json!({
             "text": format!("{} {}", message.severity.emoji(), message.title),
             "blocks": [
@@ -105,6 +102,19 @@ impl NotificationSender for SlackSender {
         if let Some(channel) = &self.channel {
             payload.as_object_mut().map(|o| o.insert("channel".to_string(), json!(channel)));
         }
+
+        payload
+    }
+}
+
+#[async_trait::async_trait]
+impl NotificationSender for SlackSender {
+    fn name(&self) -> &str {
+        "slack"
+    }
+
+    async fn send(&self, message: &NotificationMessage) -> Result<(), NotificationError> {
+        let payload = self.build_payload(message);
 
         let response = self
             .client

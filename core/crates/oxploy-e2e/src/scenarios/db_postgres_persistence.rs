@@ -84,7 +84,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         // The container that holds the data now; the redeploy replaces it.
         let old_container = env.container(NAME).await?;
         let response = api.rebuild_postgres(&postgres, DATABASE_DEPLOY).await?;
-        env.eq("redeploy is accepted", &response.code(), &200);
+        // A database redeploy is long work: 202 with the job, not 200.
+        env.is("redeploy is accepted", matches!(response.code(), 200 | 202), || response.problem());
         let ready = env
             .wait_for(40, Duration::from_secs(3), || replaced_and_ready(env, old_container.clone()))
             .await;

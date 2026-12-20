@@ -21,6 +21,7 @@ use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::instrument;
+use utoipa::ToSchema;
 
 use crate::error::InfraError;
 use crate::process::{ProcessExecutor, ProcessOutput};
@@ -170,14 +171,16 @@ pub fn is_ip_or_cidr(value: &str) -> bool {
 #[must_use]
 pub fn ip_allowed(allow_list: &[String], ip: IpAddr) -> bool {
     let ip = ip.to_canonical();
-    allow_list.iter().any(|entry| {
-        entry
-            .trim()
-            .split_once('/')
-            .and_then(|(address, prefix)| {
-                Some((address.parse::<IpAddr>().ok()?, prefix.parse::<u32>().ok()?))
-            })
-            .is_some_and(|(network, prefix)| in_network(ip, network, prefix))
+    if allow_list.is_empty() {
+        return true;
+    }
+    allow_list.iter().any(|entry| match entry.trim().split_once('/') {
+        Some((address, prefix)) => address
+            .parse::<IpAddr>()
+            .ok()
+            .and_then(|network| prefix.parse::<u32>().ok().map(|bits| (network, bits)))
+            .is_some_and(|(network, bits)| in_network(ip, network, bits)),
+        None => entry.trim().parse::<IpAddr>().is_ok_and(|address| address.to_canonical() == ip),
     })
 }
 
@@ -249,7 +252,7 @@ async fn oxploy_key_fingerprint(
 
 /// What fail2ban does with an address that fails too often, and the
 /// addresses it leaves alone.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Fail2banConfig {
     /// Seconds a ban lasts; -1 until it is lifted by hand.
     pub bantime: i64,
@@ -266,7 +269,7 @@ pub const DEFAULT_FAIL2BAN_CONFIG: Fail2banConfig =
     Fail2banConfig { bantime: 3600, findtime: 600, maxretry: 5, ignoreip: Vec::new() };
 
 /// One jail of fail2ban and its counters.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Fail2banJail {
     /// Name of the jail.
     pub name: String,
@@ -279,7 +282,7 @@ pub struct Fail2banJail {
 }
 
 /// One address banned in one jail.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Fail2banBan {
     /// The banned address.
     pub ip: String,
@@ -294,7 +297,7 @@ pub struct Fail2banBan {
 }
 
 /// What fail2ban looks like on a server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct Fail2banStatus {
     /// Whether `fail2ban-client` is on the server.
     pub installed: bool,
@@ -315,7 +318,7 @@ pub struct Fail2banStatus {
 const FAIL2BAN_STATUS_SCRIPT: &str = r#"
 installed=false; $SUDO sh -c 'command -v fail2ban-client' >/dev/null 2>&1 && installed=true
 active=false
-if [ "$installed" = true ] && [ "$($SUDO fail2ban-client ping 2>/dev/null)" = "pong" ]; then active=true; fi
+if [ "$installed" = true ] && $SUDO fail2ban-client ping 2>/dev/null | grep -q pong; then active=true; fi
 echo "<<status"
 echo "installed=$installed"
 echo "active=$active"
@@ -500,10 +503,20 @@ if command -v systemctl >/dev/null 2>&1; then
 elif command -v rc-service >/dev/null 2>&1; then
     $SUDO rc-update add fail2ban default >/dev/null 2>&1 || true
     $SUDO rc-service fail2ban restart
-elif [ "$($SUDO fail2ban-client ping 2>/dev/null)" = "pong" ]; then
+elif $SUDO fail2ban-client ping 2>/dev/null | grep -q pong; then
     $SUDO fail2ban-client reload
 else
+    $SUDO mkdir -p /run/fail2ban
     $SUDO fail2ban-server -b
+    n=0
+    while [ "$n" -lt 100 ] && ! $SUDO fail2ban-client ping 2>/dev/null | grep -q pong; do
+        sleep 0.2
+        n=$((n+1))
+    done
+    $SUDO fail2ban-client ping 2>/dev/null | grep -q pong || {
+        echo "fail2ban did not answer after it was started" >&2
+        exit 1
+    }
 fi
 "#;
 
@@ -591,7 +604,7 @@ port = __SSH_PORT__
 # Holds the addresses banned by hand from Oxploy: it matches no log and bans on every port until unbanned
 [__MANUAL_JAIL__]
 enabled = true
-filter =
+filter = sshd
 backend = polling
 logpath = /dev/null
 banaction = %(banaction_allports)s
@@ -614,9 +627,9 @@ SSHD=$(command -v sshd || echo /usr/sbin/sshd)
 SSH_PORT=$($SUDO "$SSHD" -T 2>/dev/null | awk '/^port /{{print $2; exit}}')
 case "$SSH_PORT" in ''|*[!0-9]*) SSH_PORT=22 ;; esac
 # A default of the distribution may name a firewall tool that is not installed, which makes a ban fail silently
-if command -v nft >/dev/null 2>&1; then
+if command -v nft >/dev/null 2>&1 || [ -x /usr/sbin/nft ] || [ -x /sbin/nft ]; then
     BANACTION="nftables"; BANACTION_ALLPORTS="nftables[type=allports]"
-elif command -v iptables >/dev/null 2>&1; then
+elif command -v iptables >/dev/null 2>&1 || [ -x /usr/sbin/iptables ] || [ -x /sbin/iptables ]; then
     BANACTION="iptables-multiport"; BANACTION_ALLPORTS="iptables-allports"
 else
     echo "Neither nftables nor iptables is installed, so fail2ban cannot block an address" >&2
@@ -626,9 +639,26 @@ $SUDO mkdir -p /etc/fail2ban/jail.d
 echo "{jail}" | base64 -d | sed -e "s/__SSH_PORT__/$SSH_PORT/" -e "s/__BANACTION_ALLPORTS__/$BANACTION_ALLPORTS/" -e "s/__BANACTION__/$BANACTION/" | $SUDO tee {jail_path} >/dev/null
 $SUDO mkdir -p /etc/fail2ban/fail2ban.d
 echo "{daemon}" | base64 -d | $SUDO tee {daemon_path} >/dev/null
-# Distributions without auth.log or secure, as Debian 12, log sshd to the journal only
+# Alpine's package enables a second sshd jail of its own that reads /var/log/messages,
+# which a host without syslog does not have; Oxploy manages the sshd jail alone.
+if [ -f /etc/fail2ban/jail.d/alpine-ssh.conf ]; then
+    printf '[sshd-ddos]\nenabled = false\n' | $SUDO tee /etc/fail2ban/jail.d/oxploy-alpine.local >/dev/null
+else
+    $SUDO rm -f /etc/fail2ban/jail.d/oxploy-alpine.local
+fi
+# Distributions without auth.log or secure, as Debian 12, log sshd to the
+# journal, which only a systemd host has; other hosts get a polling path that
+# exists so fail2ban starts there too.
 if [ ! -f /var/log/auth.log ] && [ ! -f /var/log/secure ]; then
-    printf '[sshd]\nbackend = systemd\n' | $SUDO tee {backend_path} >/dev/null
+    if command -v systemctl >/dev/null 2>&1; then
+        printf '[sshd]\nbackend = systemd\n' | $SUDO tee {backend_path} >/dev/null
+    elif [ -f /var/log/sshd.log ]; then
+        printf '[sshd]\nbackend = polling\nlogpath = /var/log/sshd.log\n' | $SUDO tee {backend_path} >/dev/null
+    elif [ -f /var/log/messages ]; then
+        printf '[sshd]\nbackend = polling\nlogpath = /var/log/messages\n' | $SUDO tee {backend_path} >/dev/null
+    else
+        printf '[sshd]\nbackend = polling\nlogpath = /dev/null\n' | $SUDO tee {backend_path} >/dev/null
+    fi
 else
     $SUDO rm -f {backend_path}
 fi
@@ -659,7 +689,17 @@ if command -v systemctl >/dev/null 2>&1; then
 elif command -v rc-service >/dev/null 2>&1; then
     __OPENRC__
 elif [ "__ENABLED__" = true ]; then
+    $SUDO mkdir -p /run/fail2ban
     $SUDO fail2ban-server -b
+    n=0
+    while [ "$n" -lt 100 ] && ! $SUDO fail2ban-client ping 2>/dev/null | grep -q pong; do
+        sleep 0.2
+        n=$((n+1))
+    done
+    $SUDO fail2ban-client ping 2>/dev/null | grep -q pong || {
+        echo "fail2ban did not answer after it was started" >&2
+        exit 1
+    }
 else
     $SUDO fail2ban-client stop
 fi
@@ -726,7 +766,16 @@ fi
 $SUDO fail2ban-client set {FAIL2BAN_MANUAL_JAIL} banip {ip}
 "#,
     );
-    fail2ban_answer(&exec(ctx, &script).await?)?;
+    let output = exec(ctx, &script).await?;
+    if output.exit_code != 0 {
+        let detail = reason(&output);
+        if detail.contains("Oxploy's own session")
+            || detail.contains("Save the fail2ban configuration")
+        {
+            return Err(SecurityError::Refused(detail));
+        }
+    }
+    fail2ban_answer(&output)?;
     Ok(())
 }
 
@@ -745,8 +794,9 @@ pub async fn unban_ip(ctx: &ServerContext, jail: &str, ip: &str) -> Result<(), S
 }
 
 /// How much a port that listens on a server should worry about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
+#[schema(rename_all = "lowercase")]
 pub enum PortRisk {
     /// An administration interface without a password, open to all.
     Critical,
@@ -791,7 +841,7 @@ fn known_port(key: &str) -> Option<KnownPort> {
 }
 
 /// One port a server listens on for the network.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ExposedPort {
     /// `tcp` or `udp`.
     pub protocol: String,
@@ -810,7 +860,7 @@ pub struct ExposedPort {
 }
 
 /// Whether a firewall is in front of the ports of a server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct UfwStatus {
     /// Whether `ufw` is on the server.
     pub installed: bool,
@@ -821,7 +871,7 @@ pub struct UfwStatus {
 }
 
 /// The ports a server listens on for the network, the riskiest first.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ExposedPorts {
     /// The ports, each with the addresses it listens on.
     pub ports: Vec<ExposedPort>,
@@ -962,8 +1012,9 @@ pub async fn exposed_ports(ctx: &ServerContext) -> Result<ExposedPorts, Security
 }
 
 /// Whether `root` may log in over SSH.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "kebab-case")]
+#[schema(rename_all = "kebab-case")]
 pub enum PermitRootLogin {
     /// With a password or a key.
     Yes,
@@ -996,7 +1047,7 @@ impl PermitRootLogin {
 }
 
 /// The settings of `sshd` a change from Oxploy can make.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SshSettings {
     /// Whether a password may log in.
     pub password_authentication: bool,
@@ -1007,7 +1058,7 @@ pub struct SshSettings {
 }
 
 /// One key allowed to log in as the user Oxploy reaches the server with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct AuthorizedKey {
     /// The line of `authorized_keys` the key is on.
     pub line: u32,
@@ -1024,7 +1075,7 @@ pub struct AuthorizedKey {
 }
 
 /// The settings of `sshd` on a server and the keys allowed to log in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SshSecurity {
     /// The user Oxploy reaches the server with.
     pub username: String,
@@ -1304,7 +1355,10 @@ MaxAuthTries __TRIES__
         .replace("__PASSWORD__", password)
         .replace("__ROOT__", &root)
         .replace("__TRIES__", &settings.max_auth_tries.to_string());
-    run(ctx, &apply).await?;
+    let applied = exec(ctx, &apply).await?;
+    if applied.exit_code != 0 {
+        return Err(SecurityError::Refused(reason(&applied)));
+    }
 
     // A session opened now proves that the new configuration still lets
     // Oxploy in; the pooled one was open before the change and proves nothing.
@@ -1363,11 +1417,16 @@ pub async fn remove_authorized_key(
 set -e
 f="$HOME/.ssh/authorized_keys"
 target=__FINGERPRINT__
-# Without the lock, two removals at once both rewrite the original file and one of the keys comes back
-if command -v flock >/dev/null 2>&1; then
-    exec 9>"$f.oxploy.lock"
-    flock -w 30 9 || { echo "Another key removal is in progress, try again" >&2; exit 1; }
-fi
+# Without the lock, two removals at once both rewrite the original file and one of the keys comes back.
+# A mkdir spinlock, not flock: busybox flock (an Alpine server's) takes no fd form and fails at once.
+lockdir="$f.oxploy.lockdir"
+tried=0
+while ! mkdir "$lockdir" 2>/dev/null; do
+    tried=$((tried + 1))
+    [ "$tried" -lt 60 ] || { echo "Another key removal is in progress, try again" >&2; exit 1; }
+    sleep 0.5
+done
+trap 'rmdir "$lockdir" 2>/dev/null' EXIT INT TERM
 tmp=$(mktemp)
 removed=0
 while IFS= read -r line || [ -n "$line" ]; do
@@ -1387,7 +1446,7 @@ rm -f "$tmp"
 }
 
 /// A session logged in on a server now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ActiveSession {
     /// The user of the session.
     pub user: String,
@@ -1400,7 +1459,7 @@ pub struct ActiveSession {
 }
 
 /// A login that ended.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct RecentLogin {
     /// The user that logged in.
     pub user: String,
@@ -1413,7 +1472,7 @@ pub struct RecentLogin {
 }
 
 /// An address that failed to log in, and how often.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct FailedLoginSource {
     /// The address.
     pub ip: String,
@@ -1422,7 +1481,7 @@ pub struct FailedLoginSource {
 }
 
 /// The sessions and the logins of a server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ServerActivity {
     /// The sessions logged in now.
     pub active_sessions: Vec<ActiveSession>,
@@ -1479,9 +1538,19 @@ pub async fn server_activity(ctx: &ServerContext) -> Result<ServerActivity, Secu
         .into_iter()
         .flatten()
         .filter_map(|line| {
-            let mut columns = line.split_whitespace();
-            let (user, terminal) = (columns.next()?.to_owned(), columns.next()?.to_owned());
-            let written = columns.collect::<Vec<_>>().join(" ");
+            let tokens: Vec<&str> = line.split_whitespace().collect();
+            let user = tokens.first()?.to_string();
+            // Some distributions' `who` (systemd-aware coreutils) print the
+            // service before the terminal, e.g. `axent sshd pts/0 ...`; the
+            // terminal is the first token that names a tty.
+            let terminal_at = tokens
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find(|(_, token)| token.starts_with("pts/") || token.starts_with("tty"))
+                .map_or(1, |(index, _)| index);
+            let terminal = tokens.get(terminal_at)?.to_string();
+            let written = tokens.get(terminal_at + 1..)?.join(" ");
             // `date time (address)`, where the server knows the address
             let (since, from) = match written.strip_suffix(')') {
                 Some(head) => head.rfind('(').map_or_else(
@@ -1561,4 +1630,47 @@ fi
     );
     run(ctx, &script).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn ip_allowed_matches_plain_addresses_and_networks() {
+        let v4 = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
+        assert!(ip_allowed(&["10.0.0.5".to_owned()], v4));
+        assert!(!ip_allowed(&["10.0.0.6".to_owned()], v4));
+        assert!(ip_allowed(&["10.0.0.0/24".to_owned()], v4));
+        assert!(!ip_allowed(&["10.0.1.0/24".to_owned()], v4));
+        assert!(ip_allowed(&[], v4));
+        assert!(!ip_allowed(&["not-an-ip".to_owned()], v4));
+        let v6_mapped =
+            IpAddr::V6(Ipv6Addr::from([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 10, 0, 0, 5]));
+        assert!(ip_allowed(&["10.0.0.5".to_owned()], v6_mapped));
+    }
+
+    #[test]
+    fn address_validators() {
+        assert!(is_ip("127.0.0.1"));
+        assert!(is_ip("::1"));
+        assert!(!is_ip("127.0.0.1/32"));
+        assert!(!is_ip("999.0.0.1"));
+        assert!(is_ip_or_cidr("10.0.0.0/8"));
+        assert!(is_ip_or_cidr("2001:db8::/32"));
+        assert!(!is_ip_or_cidr("10.0.0.0/33"));
+        assert!(!is_ip_or_cidr("10.0.0.0/-1"));
+        assert!(!is_ip_or_cidr("10.0.0.0/"));
+        assert!(is_jail_name("oxploy-manual"));
+        assert!(!is_jail_name("bad jail"));
+        assert!(!is_jail_name(""));
+        assert!(is_fingerprint(&format!("SHA256:{}", "a".repeat(43))));
+        assert!(!is_fingerprint("SHA256:short"));
+        assert!(!is_fingerprint(&"a".repeat(43)));
+        assert!(is_terminal("pts/0"));
+        assert!(is_terminal("tty1"));
+        assert!(!is_terminal("pts/"));
+        assert!(!is_terminal("../pts/0"));
+    }
 }

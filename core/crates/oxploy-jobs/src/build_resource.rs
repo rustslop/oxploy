@@ -36,6 +36,7 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOr
 use serde::Serialize;
 use time::OffsetDateTime;
 use tracing::{info, instrument, warn};
+use utoipa::ToSchema;
 
 use crate::JobError;
 use crate::JobResult;
@@ -174,7 +175,7 @@ pub async fn run_log_path_of(
 }
 
 /// One version of a build: what a run that ended well produced.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct BuildVersion {
     /// The job that built it.
     pub job_id: String,
@@ -187,6 +188,7 @@ pub struct BuildVersion {
     /// The commit built, when the source is a Git repository.
     pub commit: Option<String>,
     /// When the run ended.
+    #[schema(value_type = Option<String>)]
     pub finished_at: Option<OffsetDateTime>,
     /// How long the run took.
     pub duration_ms: i64,
@@ -218,7 +220,7 @@ pub async fn versions(db: &DatabaseConnection, build_id: &str) -> JobResult<Vec<
 }
 
 /// What one month of runs of a build came to (BLD-023).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct BuildMonthlyStats {
     /// The month, as `2026-12`.
     pub month: String,
@@ -229,6 +231,7 @@ pub struct BuildMonthlyStats {
     /// How long the runs took together.
     pub build_ms: i64,
     /// When the last of them started.
+    #[schema(value_type = Option<String>)]
     pub last_run_at: Option<OffsetDateTime>,
     /// How long that one took.
     pub last_run_ms: Option<i64>,

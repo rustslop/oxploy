@@ -54,6 +54,7 @@
 	const SIGNALS: readonly TelemetrySignal[] = ["logs", "metrics"];
 
 	/** The names of the settings of every kind of backend, as `GET /telemetry/providers/types` lists them. */
+	type SettingName = keyof TelemetryProvider["settings"];
 	const SETTING_NAMES = [
 		"endpoint",
 		"api_key",
@@ -71,8 +72,8 @@
 		"index",
 		"sourcetype",
 		"metrics_index",
-	] as const;
-	type SettingName = (typeof SETTING_NAMES)[number];
+	] as const satisfies readonly SettingName[];
+	const isSettingName = (name: string): name is SettingName => (SETTING_NAMES as readonly string[]).includes(name);
 
 	type ProviderValues = {
 		name: string;
@@ -292,7 +293,7 @@
 		if (!names) return null;
 		return names.length === 0
 			? "None to set"
-			: `${names.filter((name) => provider.settings[name] === true).length} of ${names.length} set`;
+			: `${names.filter((name) => isSettingName(name) && provider.settings[name] === true).length} of ${names.length} set`;
 	}
 
 	const providerColumns: Column<TelemetryProvider>[] = [

@@ -30,6 +30,8 @@ use crate::state::AppState;
 use axum::{
     Json,
     extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use garde::Validate;
 use oxploy_domain::id::GithubId;
@@ -63,6 +65,30 @@ fn state_mismatch() -> ApiError {
          who asks, or it is no longer valid"
             .to_owned(),
     )
+}
+
+/// Whether the caller is a browser navigation, as GitHub's sends to the
+/// callbacks: its `Accept` asks for HTML. An API client that asks for JSON
+/// (or nothing) keeps the JSON answer (P17.S19).
+fn wants_html(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("text/html"))
+}
+
+/// Where a browser navigation is sent instead of a JSON document: the Git
+/// Providers page, whose GitHub App section says what became of the App and
+/// of its installation (P17.S19, UI-037).
+fn git_providers_redirect() -> Response {
+    // Relative to the origin the browser is on: the panel's public URL can
+    // differ from the request host (a test stack, an alias or a health URL),
+    // and the SPA route is the same hash path on every origin.
+    (
+        StatusCode::SEE_OTHER,
+        [(header::LOCATION, HeaderValue::from_static("/#/dashboard/settings/git-providers"))],
+    )
+        .into_response()
 }
 
 /// Check the state of a step: signed, still valid, issued for this provider
@@ -456,7 +482,8 @@ pub async fn manifest_callback(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<ManifestCallbackQuery>,
-) -> Result<Json<ManifestMade>, ApiError> {
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
     verify_step(&query.state, &manifest_step(&id), &auth)?;
     let provider = github_provider_of(&state, &auth, &id).await?;
@@ -515,6 +542,9 @@ pub async fn manifest_callback(
     ));
     tracing::info!(provider = %id, app_id, "a GitHub App was made from a manifest and stored");
 
+    if wants_html(&headers) {
+        return Ok(git_providers_redirect());
+    }
     Ok(Json(ManifestMade {
         ok: true,
         provider_id: id,
@@ -525,7 +555,8 @@ pub async fn manifest_callback(
         message: "The GitHub App is made. Install it on the account that holds the repositories \
                   to deploy."
             .to_owned(),
-    }))
+    })
+    .into_response())
 }
 
 /// The answer that leads to the installation page.
@@ -644,7 +675,8 @@ pub async fn manifest_installed(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Query(query): Query<ManifestInstalledQuery>,
-) -> Result<Json<ManifestInstalled>, ApiError> {
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     auth.require_permission(Action::Create, ResourceType::GitProvider)?;
     if !matches!(query.setup_action.as_str(), "install" | "update") {
         return Err(ApiError::BadRequest("setup_action must be install or update".to_owned()));
@@ -668,6 +700,9 @@ pub async fn manifest_installed(
                 query.installation_id
             )));
         };
+        if wants_html(&headers) {
+            return Ok(git_providers_redirect());
+        }
         return Ok(Json(ManifestInstalled {
             ok: true,
             provider_id: id,
@@ -676,7 +711,8 @@ pub async fn manifest_installed(
             account_login: None,
             missing_permissions: stored_missing(&account),
             permissions_error: account.github_permissions_sync_error,
-        }));
+        })
+        .into_response());
     };
 
     verify_step(state_token, &install_step(&id), &auth)?;
@@ -736,6 +772,9 @@ pub async fn manifest_installed(
     tx.commit().await?;
     tracing::info!(provider = %id, installation, "a GitHub App was installed");
 
+    if wants_html(&headers) {
+        return Ok(git_providers_redirect());
+    }
     Ok(Json(ManifestInstalled {
         ok: true,
         provider_id: id,
@@ -744,7 +783,8 @@ pub async fn manifest_installed(
         account_login: Some(read.account_login),
         missing_permissions,
         permissions_error,
-    }))
+    })
+    .into_response())
 }
 
 /// The answer when there is no App whose installation could be written.
@@ -850,4 +890,22 @@ pub async fn app_permissions(
             .and_then(|account| account.github_permissions_synced_at.clone()),
         error: account.as_ref().and_then(|account| account.github_permissions_sync_error.clone()),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wants_html_only_for_a_browser_navigation() {
+        // P17.S19: GitHub's browser navigation asks for HTML; an API client
+        // that asks for JSON (or nothing) keeps the JSON answer.
+        let mut browser = HeaderMap::new();
+        browser.insert(header::ACCEPT, HeaderValue::from_static("text/html,application/xhtml+xml"));
+        assert!(wants_html(&browser));
+        let mut api = HeaderMap::new();
+        api.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+        assert!(!wants_html(&api));
+        assert!(!wants_html(&HeaderMap::new()));
+    }
 }

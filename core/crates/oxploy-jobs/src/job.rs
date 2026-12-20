@@ -296,6 +296,10 @@ pub struct DatabaseDeployJob {
     pub data_dir: String,
     /// Log file path for streaming deploy logs.
     pub log_path: String,
+    /// The PostgreSQL major to upgrade the data directory to, image tag and all, where this
+    /// deploy is an upgrade and not a plain redeploy (DBS-031). `None` deploys as stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade_to: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -362,6 +366,9 @@ pub struct BackupJob {
     /// field existed has it missing, which reads as `None`.
     #[serde(default)]
     pub replica_destination_id: Option<String>,
+    /// CPU percentage the dump compression may use (BAK-017).
+    #[serde(default)]
+    pub compression_cpu_percentage: Option<i32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -436,6 +443,11 @@ pub struct RestoreJob {
     /// before this field existed has it missing, which reads as `false`.
     #[serde(default)]
     pub overwrite: bool,
+    /// The data directory of this server, where a local-only backup's
+    /// files live (P08.S03). A job saved before this field existed has it
+    /// missing, which reads as `None`.
+    #[serde(default)]
+    pub data_dir: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -468,6 +480,11 @@ pub struct VolumeRestoreJob {
     /// Optional deployment record ID linked to this volume restore run.
     #[serde(default)]
     pub deployment_id: Option<String>,
+    /// The data directory of this server, where a local-only backup's
+    /// files live (P08.S03). A job saved before this field existed has it
+    /// missing, which reads as `None`.
+    #[serde(default)]
+    pub data_dir: Option<String>,
 }
 
 /// Result of a volume restore operation.
@@ -912,6 +929,7 @@ mod tests {
             turn_off: false,
             wal_archiving: false,
             replica_destination_id: None,
+            compression_cpu_percentage: None,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: BackupJob = serde_json::from_str(&json).unwrap();
@@ -956,6 +974,7 @@ mod tests {
             deployment_id: None,
             restore_to: None,
             overwrite: false,
+            data_dir: None,
         };
         let json = serde_json::to_string(&job).unwrap();
         let parsed: RestoreJob = serde_json::from_str(&json).unwrap();

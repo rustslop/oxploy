@@ -156,21 +156,15 @@ fn create_database_statements(family: Family, name: &str, owner: &str) -> Vec<St
 
 /// The statements that drop the logical database `name`.
 fn drop_database_statements(family: Family, name: &str) -> Vec<Statement> {
-    let name = family.quote(name);
+    let quoted = family.quote(name);
     let database = family.maintenance();
     match family {
-        // The sessions on it are ended first: a database with a session on it cannot be dropped.
-        Family::Postgres => vec![
-            Statement {
-                database: database.clone(),
-                sql: format!(
-                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = {name} \
-                     AND pid <> pg_backend_pid()"
-                ),
-            },
-            Statement { database, sql: format!("DROP DATABASE {name}") },
-        ],
-        Family::Sql => vec![Statement { database, sql: format!("DROP DATABASE {name}") }],
+        // FORCE ends the sessions on it and drops it in one statement: ending them
+        // first and dropping after races the terminations still in flight.
+        Family::Postgres => {
+            vec![Statement { database, sql: format!("DROP DATABASE {quoted} WITH (FORCE)") }]
+        }
+        Family::Sql => vec![Statement { database, sql: format!("DROP DATABASE {quoted}") }],
     }
 }
 
@@ -356,14 +350,17 @@ impl Admin {
                 "-d".to_owned(),
                 database.to_owned(),
             ],
-            Family::Sql => vec![
-                self.client.to_owned(),
-                "-u".to_owned(),
-                "root".to_owned(),
-                "-N".to_owned(),
-                "-B".to_owned(),
-                format!("--database={database}"),
-            ],
+            Family::Sql => {
+                let mut argv = vec![self.client.to_owned(), "-u".to_owned(), "root".to_owned()];
+                // MySQL's client does not find the server's socket in the image's container
+                // (reached over TCP, as `change-password` does): root over TCP. MariaDB's
+                // socket answers.
+                if self.client == "mysql" {
+                    argv.extend(["-h".to_owned(), "127.0.0.1".to_owned()]);
+                }
+                argv.extend(["-N".to_owned(), "-B".to_owned(), format!("--database={database}")]);
+                argv
+            }
         }
     }
 
@@ -841,7 +838,19 @@ pub async fn drop_user<S: EngineStore>(
             "{name} is the user of this service: change its password instead"
         )));
     }
-    admin.run(&[drop_user_statements(family, &name)]).await?;
+    // A role PostgreSQL will not drop while it holds grants or owned objects in any
+    // database: DROP OWNED BY removes both, database by database, before the role goes.
+    let mut statements = Vec::new();
+    if matches!(family, Family::Postgres) {
+        for database in admin.database_names().await? {
+            statements.push(Statement {
+                database: database.into(),
+                sql: format!("DROP OWNED BY {}", family.quote(&name)),
+            });
+        }
+    }
+    statements.push(drop_user_statements(family, &name));
+    admin.run(&statements).await?;
     tracing::info!(container = %item.app_name, engine = engine.slug(), "a user was dropped");
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -960,11 +969,14 @@ pub async fn query_stats<S: EngineStore>(
         params.order.column()
     );
     let listed = admin.lines(&database, &query).await?;
-    let items = match listed.first() {
-        Some(json) => serde_json::from_str(json).map_err(|e| {
+    // psql wraps a long unaligned line across lines; the JSON is the lines joined back.
+    let joined = listed.concat();
+    let items = if joined.is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(&joined).map_err(|e| {
             ApiError::Upstream(format!("pg_stat_statements answered what is not a list: {e}"))
-        })?,
-        None => Vec::new(),
+        })?
     };
     Ok(Json(QueryStats { enabled: true, hint: None, items }))
 }

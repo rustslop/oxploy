@@ -1,6 +1,6 @@
 [package]
 name = "oxploy-api"
-version = "0.1.0"
+version = "0.1.4"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -19,8 +19,9 @@ oxploy-templates = { path = "../oxploy-templates" }
 oxploy-providers = { path = "../oxploy-providers" }
 oxploy-proxy = { path = "../oxploy-proxy" }
 rsa = { workspace = true }
+lettre = { workspace = true }
 bollard = { workspace = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, features = ["stream"] }
 axum = { workspace = true, features = ["ws", "multipart"] }
 tower-http = { workspace = true }
 http = { workspace = true }
@@ -47,10 +48,15 @@ chrono = { workspace = true }
 chrono-tz = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
+uuid = { workspace = true }
+sha1 = { workspace = true }
+oxploy-import = { path = "../oxploy-import" }
 url = { workspace = true }
 tempfile = { workspace = true }
 # The OpenAPI document, built from the annotations on the handlers (P16.S01).
 utoipa = { version = "6", features = ["preserve_order"] }
+# Cloudflare Access JWT verification (P25.S03): RS256 against the team JWKS.
+jsonwebtoken = { workspace = true }
 # Swagger UI at `/api/docs` over that document. `vendored` serves the UI from the
 # crate: the build downloads nothing.
 utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"] }
@@ -60,6 +66,10 @@ utoipa-swagger-ui = { version = "10", features = ["axum", "vendored"] }
 # product's `totp-rs` verifier checks it; no non-test target of this crate uses
 # ring (P00.S16, REP-027).
 ring = { workspace = true }
+# `p10_git_providers_tests` installs a process rustls provider (ring) before
+# any GitHub App client is built: this crate's own graph enables neither
+# rustls provider feature, and octocrab's client build panics without one.
+rustls = { workspace = true }
 oxploy-test-support = { path = "../oxploy-test-support" }
 # The scenarios of the E2E suite: the test that holds every Stable feature of the maturity
 # registry to one of them asks the suite for its table (PLT-026).
@@ -68,6 +78,8 @@ tracing-subscriber = { workspace = true }
 serde_json = { workspace = true }
 serde_urlencoded = "0.7"
 tokio = { workspace = true }
+# The terminal tests open real WebSocket connections to the API's WS router.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 
 [features]
 default = []

@@ -17,13 +17,31 @@ use tracing::instrument;
 
 const LEGACY_ROOT_WARNING_MSG: &str = "This API key was created before token scopes were introduced and was granted 'root' scope for compatibility. Narrow its scopes or replace it with a least-privilege key.";
 
-#[derive(Debug, Serialize)]
+/// Schema mirror of `TokenScope`, so the API key schemas do not depend on the
+/// domain crate deriving `ToSchema`.
+#[derive(Debug, Clone, Copy, serde::Serialize, utoipa::ToSchema)]
+#[schema(as = TokenScope)]
+pub enum TokenScopeSchema {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "read:sensitive")]
+    ReadSensitive,
+    #[serde(rename = "write")]
+    Write,
+    #[serde(rename = "deploy")]
+    Deploy,
+    #[serde(rename = "root")]
+    Root,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ApiKeyResponse {
     pub id: String,
     pub name: Option<String>,
     pub prefix: Option<String>,
     pub enabled: Option<bool>,
     pub rate_limit_enabled: Option<bool>,
+    #[schema(value_type = Vec<TokenScopeSchema>)]
     pub scopes: Vec<TokenScope>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
@@ -61,18 +79,19 @@ impl From<oxploy_infra::db::entities::api_key::Model> for ApiKeyResponse {
 }
 
 /// Response for API key creation — includes the full key (only shown once).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CreateApiKeyResponse {
     pub id: String,
     pub name: Option<String>,
     pub prefix: String,
     pub key: String,
+    #[schema(value_type = Vec<TokenScopeSchema>)]
     pub scopes: Vec<TokenScope>,
     pub expires_at: Option<String>,
     pub created_at: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateApiKeyRequest {
     pub name: Option<String>,
@@ -81,10 +100,11 @@ pub struct CreateApiKeyRequest {
     pub expires_in_days: Option<i32>,
     /// Token capability scopes (`read`, `read:sensitive`, `write`, `deploy`, `root`).
     /// Defaults to `["read"]` when omitted (IAM-012).
+    #[schema(value_type = Option<Vec<TokenScopeSchema>>)]
     pub scopes: Option<Vec<TokenScope>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateApiKeyRequest {
     pub name: Option<String>,
@@ -93,6 +113,7 @@ pub struct UpdateApiKeyRequest {
     pub rate_limit_max: Option<i32>,
     pub rate_limit_time_window: Option<i32>,
     /// Replace the token's capability scopes (clears any legacy root warning).
+    #[schema(value_type = Option<Vec<TokenScopeSchema>>)]
     pub scopes: Option<Vec<TokenScope>>,
     /// Update expiration to `now + expires_in_days` (resets expiry warning flag).
     pub expires_in_days: Option<i32>,
@@ -154,7 +175,7 @@ fn compute_expires_at(
     operation_id = "api_key_list_api_keys",
     tag = "api_key",
     params(PaginationParams),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = PaginatedResponse<ApiKeyResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_api_keys(
@@ -190,8 +211,8 @@ pub async fn list_api_keys(
     path = "/api-keys",
     operation_id = "api_key_create_api_key",
     tag = "api_key",
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = CreateApiKeyRequest,
+    responses((status = OK, body = CreateApiKeyResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_api_key(
@@ -282,7 +303,7 @@ pub(crate) async fn issue_api_key(
     operation_id = "api_key_get_api_key",
     tag = "api_key",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = ApiKeyResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_api_key(
@@ -313,8 +334,8 @@ pub async fn get_api_key(
     operation_id = "api_key_update_api_key",
     tag = "api_key",
     params(("id" = String, Path)),
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = UpdateApiKeyRequest,
+    responses((status = OK, body = ApiKeyResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_api_key(

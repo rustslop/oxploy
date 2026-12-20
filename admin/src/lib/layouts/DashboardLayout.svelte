@@ -39,7 +39,8 @@
 	import { Button } from "$lib/components/ui/button";
 	import { Badge } from "$lib/components/ui/badge";
 	import { getTheme, setTheme, resolvedTheme, type Theme } from "$lib/stores/theme.svelte";
-	import { instanceSettingsApi, usersApi, type User as UserType } from "$lib/api/client";
+	import { adminUsersApi, instanceSettingsApi, usersApi, type User as UserType } from "$lib/api/client";
+	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { branding } from "$lib/stores/branding.svelte";
 	import { openSearch } from "$lib/stores/search.svelte";
@@ -54,6 +55,10 @@
 
 	// The version the panel runs, in the footer: read once the user has arrived, since only an
 	// administrator may ask for it.
+	const stopImpersonationMut = useMutation(() => adminUsersApi.stopImpersonation(), {
+		onSuccess: () => window.location.reload(),
+	});
+
 	const version = useQuery(async () =>
 		currentUser?.is_admin ? (await instanceSettingsApi.version()).version : null,
 	);
@@ -307,6 +312,7 @@
 					<SidebarMenuItem>
 						<SidebarMenuButton
 							tooltipContent="Updates"
+							aria-label={version.data ? `Version ${version.data}` : "Version"}
 							class="text-xs text-muted-foreground"
 							onclick={() => push("/dashboard/settings/updates")}
 						>
@@ -327,6 +333,8 @@
 				<Eye class="size-4 shrink-0" />
 				<span class="font-medium">Impersonation active</span>
 				<span class="text-muted-foreground">— you are viewing as {userEmail}; actions are performed under this account.</span>
+				<Button variant="outline" size="xs" disabled={stopImpersonationMut.isPending} onclick={() => stopImpersonationMut.mutate()}>Stop impersonating</Button>
+				{#if stopImpersonationMut.error}<span role="alert" class="text-destructive">{stopImpersonationMut.error}</span>{/if}
 			</div>
 		{/if}
 		<header class="flex h-16 shrink-0 items-center gap-2 transition-[width,height] ease-linear group-has-[[data-collapsible=icon]]/sidebar-wrapper:h-12">

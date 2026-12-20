@@ -35,6 +35,11 @@ const POSTGRES_SERVICE_NAME: &str = "oxploy-postgres";
 pub const DATA_SUBDIRS: &[&str] = &[
     "traefik/dynamic",
     "traefik/dynamic/certificates",
+    // Uploaded certificates live here (`certificate_files`); setup must
+    // create it as the panel's user before the Caddy container mounts
+    // it, or Docker creates it root-owned and every upload on a Caddy
+    // host fails with permission denied (live on `certificate_update`).
+    "traefik/certificates",
     "traefik/acme",
     "caddy/sites",
     "caddy/data",
@@ -121,6 +126,18 @@ pub async fn run(
     // 7. Start reverse proxy container (with dns-challenge env when present).
     let dns_env = load_dns_challenge_env(&proxy_config_dir);
     start_proxy_container(&docker, proxy.as_ref(), &proxy_config_dir, proxy_type, dns_env).await?;
+
+    // 7b. Persist the chosen proxy where the panel reads it: the settings
+    // row `proxy_type_for_server` falls back to when no environment pins
+    // one. Without it a proxy switched to through the API is stored
+    // there while every reader that honours an environment pin keeps
+    // seeing the proxy setup chose, and a host set up without a pin
+    // answers Traefik whatever was chosen here.
+    if let Some(url) = database_url
+        && let Err(e) = persist_proxy_choice(url, proxy_type).await
+    {
+        warn!(error = %e, "the chosen proxy could not be saved to the settings; the panel reads it from there");
+    }
 
     // 8. Deploy Postgres as Swarm service (unless external DB provided)
     if database_url.is_none() {
@@ -658,6 +675,32 @@ fn generate_password() -> String {
     hex::encode(bytes)
 }
 
+/// Save the proxy `setup` chose into the settings row the panel reads
+/// (`web_server_settings.id = "default"`), inserting it where there is
+/// none yet.
+async fn persist_proxy_choice(database_url: &str, proxy_type: ProxyType) -> Result<()> {
+    use sea_orm::{EntityTrait, Set, sea_query::OnConflict};
+    type Settings = oxploy_infra::db::entities::web_server_settings::Entity;
+    let db = sea_orm::Database::connect(database_url)
+        .await
+        .context("connecting to the database to save the chosen proxy")?;
+    let model = oxploy_infra::db::entities::web_server_settings::ActiveModel {
+        id: Set("default".to_owned()),
+        proxy_type: Set(proxy_type.to_string()),
+        ..Default::default()
+    };
+    Settings::insert(model)
+        .on_conflict(
+            OnConflict::columns([oxploy_infra::db::entities::web_server_settings::Column::Id])
+                .update_column(oxploy_infra::db::entities::web_server_settings::Column::ProxyType)
+                .to_owned(),
+        )
+        .exec(&db)
+        .await
+        .context("saving the chosen proxy to the settings")?;
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
@@ -721,6 +764,7 @@ mod tests {
         let expected = [
             "traefik/dynamic",
             "traefik/dynamic/certificates",
+            "traefik/certificates",
             "traefik/acme",
             "caddy/sites",
             "caddy/data",

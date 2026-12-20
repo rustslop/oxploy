@@ -59,6 +59,27 @@ test-core:
 test-admin:
     cd admin && bun run test
 
+# Measure the panel's idle cost and the 100-application listing (P18.S03).
+# Needs a Postgres the bench may write to; OXPLOY_BENCH_DATABASE_URL names it.
+# The soak run (P18.S04): deploys, backups and restores while the panel and
+# node B are killed at random. Minutes from OXPLOY_E2E_SOAK_MINUTES (default
+# 30 in the scenario; 1440 is the plan's 24 hours).
+soak:
+    #!/usr/bin/env bash
+    # The test-bed VM's disk lives on this host: a full host disk wedges the
+    # guest mid-soak (2026-12-15). Fail fast instead.
+    free_kb=$(df --output=avail -k . | tail -1)
+    if [ "$free_kb" -lt 20971520 ]; then echo "soak: under 20 GiB free on this host ($free_kb KiB); free space first" >&2; exit 2; fi
+    just e2e soak
+
+bench:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd core && {{cargo}} build -p oxploy-cli)
+    target="$(cd core && {{cargo}} metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
+    if [ -z "$target" ]; then echo "bench: cannot find cargo's target directory" >&2; exit 2; fi
+    OXPLOY_BIN="$target/debug/oxploy" python3 scripts/bench.py
+
 # The clients of the OpenAPI document the panel builds from its handlers: the
 # TypeScript types of the admin (P16.S02) and the Rust client of the CLI
 # (P16.S07). CI runs this and fails when either file changes, so commit what
@@ -99,10 +120,10 @@ e2e *scenarios:
         export OXPLOY_E2E_ADMIN_DIR="$PWD/admin/dist"
     fi
     if [ -z "${OXPLOY_BIN:-}" ]; then
-        (cd core && {{cargo}} build -p oxploy-cli -p oxploy-e2e)
+        (cd core && {{cargo}} build -p oxploy-cli -p oxploy-e2e -p oxploy-agent)
         build_cli=1
     else
-        (cd core && {{cargo}} build -p oxploy-e2e)
+        (cd core && {{cargo}} build -p oxploy-e2e -p oxploy-agent)
         build_cli=0
     fi
     target="$(cd core && {{cargo}} metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
@@ -114,68 +135,41 @@ e2e *scenarios:
     if [ "$build_cli" = 1 ]; then
         OXPLOY_BIN="$target/debug/oxploy"
     fi
+    probe="$target/debug/oxploy-otel-probe"
+    case " {{scenarios}} " in
+        *" otel_ingest "*|"  ")
+            (cd core && {{cargo}} build --manifest-path crates/oxploy-otel-probe/Cargo.toml --target-dir "$target")
+            ;;
+    esac
     if [ -n "${OXPLOY_E2E_SSH:-}" ]; then
         # The runner's own settings travel with it, so a run over there is configured like one here.
         settings=" "
         quote="'"
-        for name in OXPLOY_E2E_WORK_ROOT OXPLOY_E2E_KEEP_WORK_DIR OXPLOY_E2E_IMAGE_DIND OXPLOY_E2E_IMAGE_POSTGRES OXPLOY_E2E_IMAGE_S3 OXPLOY_E2E_ADMIN_DIR OXPLOY_E2E_BIND; do
+        for name in OXPLOY_E2E_WORK_ROOT OXPLOY_E2E_KEEP_WORK_DIR OXPLOY_E2E_IMAGE_DIND OXPLOY_E2E_IMAGE_POSTGRES OXPLOY_E2E_IMAGE_S3 OXPLOY_E2E_ADMIN_DIR OXPLOY_E2E_BIND OXPLOY_E2E_PROXY OXPLOY_E2E_RUNTIME OXPLOY_E2E_SOAK_MINUTES; do
             if [ -n "${!name+x}" ]; then
                 case "${!name}" in *"$quote"*) echo "e2e: $name must not contain a single quote" >&2; exit 2 ;; esac
                 settings="$settings $name='${!name}'"
             fi
         done
         # Both binaries go to the same path over there, through a pipe: any ssh command prefix works, and no scp or rsync is needed.
-        for bin in "$OXPLOY_BIN" "$runner"; do
+        agent_bin="$(dirname "$OXPLOY_BIN")/oxploy-agent"
+        bins=("$OXPLOY_BIN" "$runner")
+        if [ -f "$agent_bin" ]; then bins+=("$agent_bin"); fi
+        if [ -f "$probe" ]; then bins+=("$probe"); fi
+        for bin in "${bins[@]}"; do
             dir="$(dirname "$bin")"
             $OXPLOY_E2E_SSH "mkdir -p '$dir' && cat > '$bin.new' && chmod +x '$bin.new' && mv -f '$bin.new' '$bin'" < "$bin"
         done
         if [ "$stack" = 1 ]; then
             dir="$(dirname "$OXPLOY_E2E_ADMIN_DIR")"
             name="$(basename "$OXPLOY_E2E_ADMIN_DIR")"
-            tar -C "$dir" -c "$name" | $OXPLOY_E2E_SSH "rm -rf '$OXPLOY_E2E_ADMIN_DIR' && mkdir -p '$dir' && tar -C '$dir' -x"
-            fifo_dir="$(mktemp -d)"
-            trap 'rm -rf "$fifo_dir"' EXIT
-            fifo="$fifo_dir/in"
-            mkfifo "$fifo"
-            exec 3<>"$fifo"
-            exec 4>"$fifo"
-            exec 5<"$fifo"
-            exec 3>&-
-            rm -rf "$fifo_dir"
-            stopped=0
-            feeder_pid=""
-            stop_remote() {
-                stopped=1
-                if [ -n "$feeder_pid" ]; then
-                    kill "$feeder_pid" 2>/dev/null || true
-                fi
-            }
-            trap stop_remote TERM INT
-            exec 6<&0
-            cat <&6 >&4 2>/dev/null 4>&- 5>&- 6<&- &
-            feeder_pid=$!
-            exec 4>&- 6<&-
-            if [ "$stopped" = 1 ]; then
-                kill "$feeder_pid" 2>/dev/null || true
-            fi
-            set -m
-            $OXPLOY_E2E_SSH "env$settings OXPLOY_BIN='$OXPLOY_BIN' '$runner' {{scenarios}}" <&5 5>&- &
-            ssh_pid=$!
-            set +m
-            exec 5>&-
-            status=0
-            while true; do
-                set +e
-                wait "$ssh_pid"
-                status=$?
-                set -e
-                if ! kill -0 "$ssh_pid" 2>/dev/null; then
-                    break
-                fi
-            done
-            kill "$feeder_pid" 2>/dev/null || true
-            wait "$feeder_pid" 2>/dev/null || true
-            exit "$status"
+            # The SPA is extracted beside its destination and moved into
+            # place only when whole: a remote that shares this filesystem
+            # would otherwise delete files while the local tar still reads
+            # them (`File removed before we read it`, and a half-made SPA).
+            incoming="$OXPLOY_E2E_ADMIN_DIR.incoming"
+            tar -C "$dir" -c "$name" | $OXPLOY_E2E_SSH "rm -rf '$incoming' && mkdir -p '$incoming' && tar -C '$incoming' -x && rm -rf '$OXPLOY_E2E_ADMIN_DIR' && mv '$incoming/$name' '$OXPLOY_E2E_ADMIN_DIR' && rmdir '$incoming'"
+            exec bash scripts/e2e-ssh-stack.sh "$runner" "$OXPLOY_BIN" "$settings" {{scenarios}}
         fi
         exec $OXPLOY_E2E_SSH "env$settings OXPLOY_BIN='$OXPLOY_BIN' '$runner' {{scenarios}}"
     fi

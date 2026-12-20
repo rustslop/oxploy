@@ -30,6 +30,7 @@ use bollard::models::{ContainerCreateBody, ContainerInspectResponse};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tracing::{instrument, warn};
+use utoipa::ToSchema;
 
 use crate::error::InfraError;
 use crate::server::ServerContext;
@@ -39,7 +40,7 @@ pub const CONTAINER_NAME: &str = "oxploy-telemetry";
 
 /// The image the collector runs from: the contrib distribution, which holds
 /// every receiver and exporter a provider needs.
-pub const IMAGE: &str = "ghcr.io/open-telemetry/opentelemetry-collector-contrib/opentelemetry-collector-contrib:0.131.0";
+pub const IMAGE: &str = "ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.131.0";
 
 /// Environment variable naming another image for the collector, as a
 /// stand-in on a test bed is: set and not blank, it replaces [`IMAGE`].
@@ -73,8 +74,9 @@ const ENC_PREFIX: &str = "enc:";
 const CONTAINER_LOGS_DIR: &str = "/var/lib/docker/containers";
 
 /// The kinds of backend a provider is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = TelemetryKind, rename_all = "snake_case")]
 pub enum Kind {
     /// Any backend that takes OTLP over HTTP: its logs and its metrics go to
     /// `/v1/logs` and `/v1/metrics` under the endpoint.
@@ -114,8 +116,9 @@ pub const KINDS: [Kind; 10] = [
 ];
 
 /// Which signals go to a kind of backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = TelemetrySignal, rename_all = "snake_case")]
 pub enum Signal {
     /// What the containers write.
     Logs,
@@ -189,8 +192,9 @@ const BETTERSTACK_FIELDS: [Field; 2] = [
 ];
 
 /// Whether a field of a kind of backend is needed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[schema(as = TelemetryNeeded, rename_all = "snake_case")]
 pub enum Needed {
     /// Always.
     Always,
@@ -203,7 +207,8 @@ pub enum Needed {
 }
 
 /// One field of the settings of a kind of backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = TelemetryField)]
 pub struct Field {
     /// The name of the field, as JSON spells it.
     pub name: &'static str,
@@ -299,7 +304,7 @@ impl Kind {
 }
 
 /// Any backend that takes OTLP over HTTP.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Otlp {
     /// Where OTLP/HTTP is taken, such as `https://backend.example.com:4318`.
@@ -310,7 +315,7 @@ pub struct Otlp {
 }
 
 /// Grafana Loki.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Loki {
     /// Base URL of Loki, such as `https://loki.example.com`.
@@ -327,7 +332,7 @@ pub struct Loki {
 }
 
 /// Prometheus remote write.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PrometheusRemoteWrite {
     /// The URL the backend takes remote write at.
@@ -344,8 +349,9 @@ pub struct PrometheusRemoteWrite {
 }
 
 /// New Relic.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = TelemetryNewRelic)]
 pub struct NewRelic {
     /// An INGEST license key.
     pub license_key: String,
@@ -355,7 +361,7 @@ pub struct NewRelic {
 }
 
 /// InfluxDB.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Influxdb {
     /// URL of InfluxDB, such as `https://eu-central-1.aws.cloud2.influxdata.com`.
@@ -369,7 +375,7 @@ pub struct Influxdb {
 }
 
 /// Datadog.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Datadog {
     /// The API key.
@@ -380,7 +386,7 @@ pub struct Datadog {
 }
 
 /// Amazon CloudWatch Logs.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AwsCloudwatch {
     /// Access key ID of an IAM user allowed to write the streams of the group.
@@ -400,7 +406,7 @@ pub struct AwsCloudwatch {
 }
 
 /// Splunk HTTP Event Collector.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SplunkHec {
     /// URL of the collector with its port, such as `https://splunk.example.com:8088`.
@@ -419,7 +425,7 @@ pub struct SplunkHec {
 }
 
 /// Elasticsearch and OpenSearch.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Elasticsearch {
     /// URL of the cluster, such as `https://elasticsearch.example.com:9200`.
@@ -439,7 +445,7 @@ pub struct Elasticsearch {
 }
 
 /// Better Stack.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Betterstack {
     /// Ingesting host; `telemetry.betterstack.com` when `None`.
@@ -478,7 +484,8 @@ hide_keys! {
 
 /// The settings of a provider, as they are saved on its row and as the
 /// collector sends from them.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[schema(as = TelemetrySettings)]
 pub enum Settings {
     /// OTLP/HTTP.
     Otlp(Otlp),
@@ -1006,19 +1013,19 @@ pub fn generate(
     }
 
     let mut receivers = json!({
-        "host_metrics": {
+        "hostmetrics": {
             "collection_interval": format!("{COLLECTION_INTERVAL_SECS}s"),
             "scrapers": { "cpu": {}, "memory": {}, "network": {}, "load": {} }
         },
-        "docker_stats": {
-            "endpoint": "unix:///var/run/docker.sock",
-            "collection_interval": format!("{COLLECTION_INTERVAL_SECS}s")
-        }
+        // No docker_stats receiver: the 0.131.0 receiver pins Docker
+        // API 1.25, which current daemons refuse (minimum 1.40), and a
+        // receiver that cannot start takes the whole collector down
+        // with it. Host metrics still forward; per-container metrics
+        // come from the panel's own sampler and the agent.
     });
     let mut pipelines = serde_json::Map::new();
     if !metrics.is_empty() {
-        pipelines
-            .insert("metrics".to_owned(), pipeline(&["host_metrics", "docker_stats"], &metrics));
+        pipelines.insert("metrics".to_owned(), pipeline(&["hostmetrics"], &metrics));
     }
     if !logs.is_empty() {
         receivers["filelog"] = json!({
@@ -1300,88 +1307,18 @@ fn config_value(name: &str) -> String {
     name.trim().chars().map(|c| if c.is_whitespace() || c.is_control() { '-' } else { c }).collect()
 }
 
-/// Write `value` as the YAML a config of the collector is: maps, strings and
-/// lists, each string as JSON writes it, which YAML takes as a quoted scalar.
+/// Write `value` as the YAML a config of the collector is.
+///
+/// The hand-written writer this replaced mis-indented lists of maps (the
+/// resource processor's attributes), which the collector refused at load:
+/// `did not find expected key`. serde_yaml writes the same JSON value as
+/// YAML the collector parses.
 fn to_yaml(value: &Value) -> String {
-    let mut out = String::new();
-    write_yaml(value, 0, &mut out);
-    out
-}
-
-fn quote(text: &str) -> String {
-    Value::String(text.to_owned()).to_string()
-}
-
-fn write_yaml(value: &Value, indent: usize, out: &mut String) {
-    let pad = "  ".repeat(indent);
-    match value {
-        Value::Object(map) if map.is_empty() => out.push_str("{}\n"),
-        Value::Object(map) => {
-            for (key, value) in map {
-                out.push_str(&pad);
-                out.push_str(&yaml_key(key));
-                out.push(':');
-                match value {
-                    Value::Object(inner) if !inner.is_empty() => {
-                        out.push('\n');
-                        write_yaml(value, indent + 1, out);
-                    }
-                    Value::Array(items) if !items.is_empty() => {
-                        out.push('\n');
-                        for item in items {
-                            let mut rendered = String::new();
-                            match item {
-                                Value::String(text) => rendered.push_str(&quote(text)),
-                                other => write_yaml(other, indent + 2, &mut rendered),
-                            }
-                            // The first line of an item stands after its dash.
-                            let child = "  ".repeat(indent + 2);
-                            let first = rendered.strip_prefix(&child).unwrap_or(&rendered);
-                            out.push_str(&"  ".repeat(indent + 1));
-                            out.push_str("- ");
-                            out.push_str(first);
-                        }
-                    }
-                    other => {
-                        out.push(' ');
-                        write_yaml(other, 0, out);
-                    }
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                out.push_str(&pad);
-                out.push_str("- ");
-                match item {
-                    Value::String(text) => {
-                        out.push_str(&quote(text));
-                        out.push('\n');
-                    }
-                    other => write_yaml(other, indent + 1, out),
-                }
-            }
-        }
-        Value::String(text) => {
-            out.push_str(&quote(text));
-            out.push('\n');
-        }
-        Value::Null => out.push_str("null\n"),
-        other => {
-            out.push_str(&other.to_string());
-            out.push('\n');
-        }
-    }
-}
-
-fn yaml_key(key: &str) -> String {
-    let plain = !key.is_empty()
-        && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-'));
-    if plain { key.to_owned() } else { quote(key) }
+    serde_yaml::to_string(value).unwrap_or_default()
 }
 
 /// The collector container of a server, as its Docker daemon describes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct CollectorContainer {
     /// Name of the container.
     pub name: String,
@@ -1400,7 +1337,8 @@ pub struct CollectorContainer {
 }
 
 /// What starting a collector came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = TelemetryStarted)]
 pub enum Started {
     /// No collector was there: this one was created.
     Created,
@@ -1409,7 +1347,8 @@ pub enum Started {
 }
 
 /// What stopping a collector came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[schema(as = TelemetryStopped)]
 pub enum Stopped {
     /// The container is gone, with the file of its config.
     Removed,
@@ -1519,6 +1458,9 @@ async fn create(
         .map(|(key, value)| (key.clone(), value.clone()))
         .chain([
             ("HOST_PROC".to_owned(), "/hostfs/proc".to_owned()),
+            // The docker_stats receiver's client defaults to API 1.25,
+            // which current daemons refuse (minimum 1.40): pin one they take.
+            ("DOCKER_API_VERSION".to_owned(), "1.44".to_owned()),
             ("HOST_SYS".to_owned(), "/hostfs/sys".to_owned()),
             ("HOST_ETC".to_owned(), "/hostfs/etc".to_owned()),
         ])

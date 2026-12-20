@@ -7,6 +7,7 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::error::DomainError;
 use crate::validate::validate_app_name;
@@ -353,7 +354,7 @@ impl fmt::Display for TransferPhase {
 }
 
 /// Checkpoint entry for one volume or bind mount copied during a transfer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CopiedVolumeRecord {
     /// `"volume"` for a Docker named volume, or `"bind"` for a host directory.
     pub kind: String,

@@ -15,6 +15,7 @@
 use std::fmt::Write as _;
 
 use tracing::instrument;
+use utoipa::ToSchema;
 
 use crate::error::InfraError;
 use crate::process::ProcessExecutor;
@@ -57,7 +58,7 @@ pub const KNOWN_DISTROS: &[&str] = &[
 ];
 
 /// Detected OS / package-manager profile of a remote host.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, ToSchema)]
 pub struct DistroProfile {
     /// `/etc/os-release` ID (lowercase), or `"unknown"`.
     pub id: String,
@@ -206,10 +207,13 @@ fn docker_install_script(distro: &DistroProfile) -> String {
 /// Docker installed through snap is looked for first, whatever the distro,
 /// since the installer of Docker would else see a `docker` command and do
 /// nothing: it is removed, and where it stays the script stops, as that
-/// Docker cannot run Swarm. The daemon is started by the init system that is
-/// running, or by hand where none is, as in a container, and the script waits
-/// until it answers. Run again on a server whose Docker answers, it changes
-/// nothing.
+/// Docker cannot run Swarm. A daemon that is not answering yet is given a
+/// minute to come up on its own (an entrypoint or init may have started it
+/// just before this script ran) before one is started by hand, which would
+/// fight it for the socket and data directory; the daemon is then started
+/// by the init system that is running, or by hand where none is, as in a
+/// container, and the script waits until it answers. Run again on a server
+/// whose Docker answers, it changes nothing.
 fn docker_script(distro: &DistroProfile) -> String {
     format!(
         r#"{ROOT_HEAD}
@@ -233,6 +237,23 @@ else
         echo "Docker could not be installed: install it as https://docs.docker.com/engine/install/ says and provision again" >&2
         exit 1
     fi
+fi
+if $SUDO_CMD docker info >/dev/null 2>&1; then
+    echo "Docker daemon is answering"
+else
+    # A daemon may already be coming up on its own -- a container
+    # entrypoint or init started it just before this script ran: give it
+    # a minute before starting one by hand, which would fight it for the
+    # socket and the data directory and can wedge the node (a swarm init
+    # that then hangs is how this was found on a Docker-in-Docker cloud
+    # stand-in, CLD-002).
+    echo "Waiting for the Docker daemon to answer..."
+    waited=0
+    while [ "$waited" -lt 60 ]; do
+        $SUDO_CMD docker info >/dev/null 2>&1 && break
+        waited=$((waited + 1))
+        sleep 1
+    done
 fi
 if $SUDO_CMD docker info >/dev/null 2>&1; then
     echo "Docker daemon is answering"
@@ -546,7 +567,7 @@ pub async fn provision_server_full(
 }
 
 /// Result of a server provisioning operation.
-#[derive(Debug, Clone, Default, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, ToSchema)]
 pub struct ProvisionResult {
     /// Whether Docker was installed.
     pub docker_installed: bool,
@@ -582,7 +603,7 @@ pub struct ProvisionResult {
 }
 
 /// Status of a single prerequisite check.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, ToSchema)]
 pub struct CheckStatus {
     /// Check name (e.g. `ssh`, `docker_version`, `directories`).
     pub name: String,
@@ -593,7 +614,7 @@ pub struct CheckStatus {
 }
 
 /// Report on server prerequisites.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, ToSchema)]
 pub struct PrerequisitesReport {
     /// Docker version string.
     pub docker_version: String,
@@ -786,7 +807,7 @@ async fn dir_exists<E: ProcessExecutor>(executor: &E, dir: &str) -> bool {
 /// Real checks executed over SSH (or locally for the web server): ufw,
 /// sshd password auth / root login, fail2ban, unattended-upgrades, and
 /// non-root sudo.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, ToSchema)]
 pub struct SecurityAuditReport {
     /// Whether ufw (or firewalld) is active.
     pub firewall_active: bool,
@@ -939,5 +960,196 @@ mod tests {
     fn oxploy_dirs_are_all_rooted() {
         assert!(OXPLOY_DIRS.iter().all(|d| d.starts_with("/etc/oxploy")));
         assert!(OXPLOY_DIRS.contains(&"/etc/oxploy/traefik/dynamic"));
+    }
+
+    /// A host with no Docker but every other prerequisite in place
+    /// (P11.S01, SRV-004): the docker check fails on its own, swarm and
+    /// network say they were not checked, and the rest still pass.
+    #[tokio::test]
+    async fn checks_on_a_host_without_docker_fail_only_the_docker_checks() {
+        use crate::process::ProcessOutput;
+        use std::path::Path;
+
+        struct NoDockerHost;
+        #[allow(clippy::unused_async_trait_impl)]
+        impl ProcessExecutor for NoDockerHost {
+            async fn exec(&self, command: &str) -> Result<ProcessOutput, crate::error::InfraError> {
+                let out = |exit_code, stdout: &str, stderr: &str| {
+                    Ok(ProcessOutput {
+                        exit_code,
+                        stdout: stdout.to_owned(),
+                        stderr: stderr.to_owned(),
+                    })
+                };
+                if command.contains("docker --version") {
+                    return out(0, "not installed", "");
+                }
+                if command.contains("docker info") {
+                    return out(1, "", "Cannot connect to the Docker daemon");
+                }
+                if command.contains("rclone version") {
+                    return out(0, "rclone v1.65.0", "");
+                }
+                if command.contains("nixpacks --version") {
+                    return out(0, "nixpacks 1.0.0", "");
+                }
+                if command.contains("bun --version") {
+                    return out(0, "absent", "");
+                }
+                if command.starts_with("test -d ") {
+                    return out(0, "", "");
+                }
+                if command.contains("sudo -n true") {
+                    return out(0, "", "");
+                }
+                if command.contains("id -nG") {
+                    return out(0, "root docker", "");
+                }
+                if command.contains("df -B1") {
+                    return out(0, "8589934592", "");
+                }
+                if command.contains("/proc/meminfo") {
+                    return out(0, "8388608", "");
+                }
+                out(1, "", "unexpected command")
+            }
+
+            async fn exec_in_dir(
+                &self,
+                command: &str,
+                _work_dir: &Path,
+            ) -> Result<ProcessOutput, crate::error::InfraError> {
+                self.exec(command).await
+            }
+        }
+
+        let report = check_prerequisites(&NoDockerHost).await.unwrap();
+        let by_name: std::collections::HashMap<&str, &CheckStatus> =
+            report.checks.iter().map(|check| (check.name.as_str(), check)).collect();
+        assert_eq!(
+            report.checks.iter().map(|check| check.name.as_str()).collect::<Vec<_>>(),
+            [
+                "docker_version",
+                "rclone",
+                "swarm",
+                "builders",
+                "directories",
+                "network",
+                "sudo",
+                "docker_group",
+                "disk",
+                "memory"
+            ]
+        );
+        let docker = by_name["docker_version"];
+        assert!(!docker.passed, "{}", docker.detail);
+        assert!(docker.detail.contains("not installed"), "{}", docker.detail);
+        for name in ["swarm", "network"] {
+            let check = by_name[name];
+            assert!(!check.passed, "{name}: {}", check.detail);
+            assert_eq!(check.detail, NOT_CHECKED_WITHOUT_DOCKER, "{name}");
+        }
+        for name in ["rclone", "builders", "directories", "sudo", "docker_group", "disk", "memory"]
+        {
+            let check = by_name[name];
+            assert!(check.passed, "{name} should pass on this host: {}", check.detail);
+        }
+        assert!(!report.swarm_active);
+    }
+
+    /// The six distros of P11.S02's matrix, at the level the scripts can be
+    /// checked without a machine of each: every one maps to its package
+    /// manager, its prerequisites script installs through that manager and
+    /// changes nothing where all is there, and its Docker install follows
+    /// that manager's branch.
+    #[test]
+    fn six_distro_matrix_scripts() {
+        let matrix = [
+            ("ubuntu", "apt"),
+            ("debian", "apt"),
+            ("fedora", "dnf"),
+            ("almalinux", "yum"),
+            ("rocky", "yum"),
+            ("alpine", "apk"),
+        ];
+        for (id, manager) in matrix {
+            let distro = detect_distro(id);
+            assert_eq!(distro.id, id, "{id}");
+            assert_eq!(distro.package_manager, manager, "{id}");
+            let script = prerequisites_script(manager);
+            assert!(
+                script.contains(&install_command(manager)),
+                "{id}: prerequisites must install through {manager}"
+            );
+            for (_, package) in PREREQUISITES {
+                assert!(script.contains(package), "{id}: script must name {package}");
+            }
+            assert!(script.contains("command -v"), "{id}: looks before it installs");
+            assert!(
+                script.contains("Prerequisites already installed"),
+                "{id}: running it again changes nothing"
+            );
+            let install = docker_install_script(&distro);
+            match manager {
+                "apk" => assert!(install.contains("apk add docker"), "{id}: {install}"),
+                "yum" => {
+                    assert!(install.contains("get.docker.com"), "{id}: {install}");
+                    assert!(
+                        install.contains("download.docker.com/linux/centos"),
+                        "{id}: {install}"
+                    );
+                }
+                "dnf" => {
+                    assert!(install.contains("get.docker.com"), "{id}: {install}");
+                    assert!(
+                        install.contains("download.docker.com/linux/fedora"),
+                        "{id}: {install}"
+                    );
+                }
+                _ => assert!(install.contains("get.docker.com"), "{id}: {install}"),
+            }
+        }
+    }
+
+    #[test]
+    fn docker_script_guards_snap_and_is_idempotent() {
+        for id in ["ubuntu", "debian", "fedora", "almalinux", "rocky", "alpine"] {
+            let script = docker_script(&detect_distro(id));
+            assert!(script.contains("snap remove docker"), "{id}: snap Docker is removed");
+            assert!(script.contains("Docker already installed"), "{id}: looks first");
+            assert!(script.contains("is answering"), "{id}: waits for the daemon");
+            assert!(
+                script.contains("Waiting for the Docker daemon to answer"),
+                "{id}: gives a daemon already starting a minute before starting one by hand"
+            );
+        }
+    }
+
+    #[test]
+    fn swarm_network_and_directories_scripts_are_idempotent() {
+        assert!(SWARM_INIT_SCRIPT.contains("Node already in a Swarm"));
+        assert!(SWARM_INIT_SCRIPT.contains("exit 1"));
+        assert!(NETWORK_SCRIPT.contains("already exists"));
+        assert!(NETWORK_SCRIPT.contains("Swarm worker"));
+        let dirs = directories_script();
+        for dir in OXPLOY_DIRS {
+            assert!(dirs.contains(dir), "directories script must make {dir}");
+        }
+    }
+
+    #[test]
+    fn build_server_releases_cover_the_three_builders() {
+        let names: Vec<&str> = BUILDER_RELEASES.iter().map(|release| release.0).collect();
+        assert_eq!(names, ["nixpacks", "railpack", "pack"]);
+        assert!(BUILDER_INSTALL_HEAD.contains("git-lfs is not installed"));
+        assert!(BUILDER_INSTALL_HEAD.contains("sha256sum -c"));
+        assert!(BUILDER_INSTALL_HEAD.contains("already installed"));
+        for release in &BUILDER_RELEASES {
+            assert!(!release.3.is_empty() && !release.4.is_empty(), "{}", release.0);
+            for sha in [release.5, release.6] {
+                assert_eq!(sha.len(), 64, "{}: sha256 of {}", release.0, release.3);
+                assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()), "{}: sha256", release.0);
+            }
+        }
     }
 }

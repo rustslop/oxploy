@@ -91,6 +91,26 @@ pub enum DatabaseKind {
     Mongo,
     /// LibSQL.
     Libsql,
+    /// KeyDB.
+    Keydb,
+    /// Dragonfly.
+    Dragonfly,
+    /// ClickHouse.
+    Clickhouse,
+    /// SQLite.
+    Sqlite,
+    /// Valkey.
+    Valkey,
+    /// PostGIS.
+    Postgis,
+    /// TimescaleDB.
+    Timescaledb,
+    /// RustFS.
+    Rustfs,
+    /// Cassandra.
+    Cassandra,
+    /// ScyllaDB.
+    Scylladb,
 }
 
 impl DatabaseKind {
@@ -104,6 +124,16 @@ impl DatabaseKind {
             Self::Mariadb => "mariadb",
             Self::Mongo => "mongo",
             Self::Libsql => "libsql",
+            Self::Keydb => "keydb",
+            Self::Dragonfly => "dragonfly",
+            Self::Clickhouse => "clickhouse",
+            Self::Sqlite => "sqlite",
+            Self::Valkey => "valkey",
+            Self::Postgis => "postgis",
+            Self::Timescaledb => "timescaledb",
+            Self::Rustfs => "rustfs",
+            Self::Cassandra => "cassandra",
+            Self::Scylladb => "scylla",
         }
     }
 }
@@ -127,6 +157,12 @@ pub struct CreateApplication {
     /// The image to run, for a Docker source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docker_image: Option<String>,
+    /// The server to build on, when it differs from the target server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub build_server_id: Option<String>,
+    /// The registry a build on another server is delivered through.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub registry_id: Option<String>,
 }
 
 /// `POST /applications/{id}/save-git-provider`.
@@ -182,6 +218,9 @@ pub struct CreateCompose {
     pub project_id: String,
     /// `raw` for compose text kept by Oxploy, `git` for a repository.
     pub compose_source_type: Option<String>,
+    /// The server to deploy on, when it is not the local one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
 }
 
 /// `PATCH /compose/{id}`.
@@ -212,6 +251,9 @@ pub struct CreateDatabase {
     pub database_root_password: Option<String>,
     /// The environment it belongs to.
     pub environment_id: String,
+    /// The server to deploy on, when it is not the local one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_id: Option<String>,
     /// LibSQL: `primary` (what an image starts by default) or `replica`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sqld_node: Option<String>,
@@ -224,13 +266,32 @@ pub struct CreateDatabase {
     /// LibSQL: the host port of the admin API, which listens on 5000 in the container.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_admin_port: Option<i32>,
+    /// Whether the server speaks TLS (P07.S03).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_ssl: Option<bool>,
+    /// What a client is told to ask of the connection: `require`, `verify-ca` or
+    /// `verify-full` (P07.S03).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssl_mode: Option<String>,
+    /// The engine's own configuration file (P07.S04).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<String>,
+    /// `[{ "filename": ..., "content": ... }]` (P07.S04).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub init_scripts: Option<Value>,
+    /// The image to run, when not the engine's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub docker_image: Option<String>,
 }
 
 /// `POST /destinations`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct CreateDestination {
     /// Name.
     pub name: String,
+    /// The store behind it: `bunny` for Bunny Storage (P08.S06).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     /// Access key.
     pub access_key: String,
     /// Secret key.
@@ -246,7 +307,7 @@ pub struct CreateDestination {
 }
 
 /// `POST /backups`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct CreateBackup {
     /// `postgres`, `mysql`, ...
     pub service_type: String,
@@ -260,6 +321,18 @@ pub struct CreateBackup {
     pub retention: Option<i32>,
     /// Where to store them.
     pub destination_id: Option<String>,
+    /// Keep a continuous WAL archive beside the dumps (Postgres, P08.S05).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wal_archiving: Option<bool>,
+    /// A second destination that gets a copy after the primary (P08.S04).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replica_destination_id: Option<String>,
+    /// The service inside a compose stack a backup is of (P08.S10).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_name: Option<String>,
+    /// CPU percentage the dump compression may use (P08.S03).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compression_cpu_percentage: Option<i32>,
 }
 
 /// `POST /servers`.
@@ -278,6 +351,9 @@ pub struct CreateServer {
     pub ssh_key_id: Option<String>,
     /// The organization that owns it.
     pub organization_id: String,
+    /// The jump server to tunnel SSH through, when this one sits behind it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jump_server_id: Option<String>,
 }
 
 /// `POST /ssh-keys/generate`: the server makes a key pair with `ssh-keygen`
@@ -411,15 +487,40 @@ pub struct Environment {
 }
 
 /// One deployment.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Deployment {
     /// Identifier.
-    #[serde(alias = "deploymentId")]
+    #[serde(default, alias = "deploymentId", alias = "id")]
     pub deployment_id: Option<String>,
     /// `running`, `done`, `error`, `cancelled`, ...
     pub status: Option<String>,
     /// When it was created.
     pub created_at: String,
+    /// Why it failed, when it did.
+    #[serde(default)]
+    pub error_message: Option<String>,
+    /// The deployment this one is one part of, on a multi-server deploy.
+    #[serde(default)]
+    pub parent_deployment_id: Option<String>,
+    /// This deployment's own status on each server it deployed to.
+    #[serde(default)]
+    pub servers: Vec<DeploymentPart>,
+}
+
+/// One server's part of a deployment (RUN-025).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DeploymentPart {
+    /// The part's own deployment id.
+    pub deployment_id: String,
+    /// The server it ran on, when named.
+    pub server_id: Option<String>,
+    /// How the server is named in answers.
+    pub server_name: String,
+    /// Its status.
+    pub status: Option<String>,
+    /// Why it failed, when it did.
+    #[serde(default)]
+    pub error_message: Option<String>,
 }
 
 /// `GET /backups/{id}/files`.
@@ -602,11 +703,30 @@ impl ApiClient {
         body: Option<String>,
         timeout: Duration,
     ) -> Result<Response, E2eError> {
+        self.send_with_headers(method, path, body, timeout, &[]).await
+    }
+
+    /// Send one request with extra headers (a step-up grant, a bearer key).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn send_with_headers(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<String>,
+        timeout: Duration,
+        headers: &[(&str, &str)],
+    ) -> Result<Response, E2eError> {
         let url =
             self.base.join(path).map_err(|error| E2eError::Other(format!("{path}: {error}")))?;
         let mut request = self.http.request(method, url).timeout(timeout);
         if let Some(cookie) = &self.cookie {
             request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
         if let Some(body) = body {
             request = request.header(CONTENT_TYPE, "application/json").body(body);
@@ -622,6 +742,65 @@ impl ApiClient {
         Ok(Response { status, body, set_cookie })
     }
 
+    /// Send one request with raw bytes and an explicit content type.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn send_bytes_with_headers(
+        &self,
+        method: Method,
+        path: &str,
+        body: Vec<u8>,
+        content_type: &str,
+        timeout: Duration,
+        headers: &[(&str, &str)],
+    ) -> Result<Response, E2eError> {
+        let url =
+            self.base.join(path).map_err(|error| E2eError::Other(format!("{path}: {error}")))?;
+        let mut request = self.http.request(method, url).timeout(timeout);
+        if let Some(cookie) = &self.cookie {
+            request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        request = request.header(CONTENT_TYPE, content_type).body(body);
+        let response = request.send().await?;
+        let status = response.status();
+        let set_cookie = response
+            .headers()
+            .get(SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = response.text().await?;
+        Ok(Response { status, body, set_cookie })
+    }
+
+    /// The `Cookie` header this client sends, for a WebSocket handshake the
+    /// session cookie authenticates the same way a request does.
+    #[must_use]
+    pub fn cookie_header(&self) -> Option<String> {
+        self.cookie.as_ref().map(|cookie| format!("{SESSION_COOKIE}={cookie}"))
+    }
+
+    /// The WebSocket URL for `path` at the server root (the `/ws/...` routes
+    /// live beside `/api/v1`, not under it), on this client's origin.
+    ///
+    /// # Errors
+    ///
+    /// When the origin cannot be turned into a WebSocket URL.
+    pub fn ws_url(&self, path: &str) -> Result<String, E2eError> {
+        let mut url = self.base.clone();
+        url.set_scheme(if url.scheme() == "https" { "wss" } else { "ws" })
+            .map_err(|()| E2eError::Other("the API origin has no host".to_owned()))?;
+        let (route, query) =
+            path.split_once('?').map_or((path, None), |(route, query)| (route, Some(query)));
+        url.set_path(route.trim_start_matches('/'));
+        url.set_query(query);
+        Ok(url.to_string())
+    }
+
     /// `GET path`.
     ///
     /// # Errors
@@ -631,6 +810,31 @@ impl ApiClient {
         self.send(Method::GET, path, None, DEFAULT_TIMEOUT).await
     }
 
+    /// `GET path` at the root of the server, not under the API's: the
+    /// Prometheus scrape at `/metrics` (P12.S03). The session cookie
+    /// travels as it does on every other request.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn get_root(&self, path: &str) -> Result<Response, E2eError> {
+        let url =
+            self.base.join(path).map_err(|error| E2eError::Other(format!("{path}: {error}")))?;
+        let mut request = self.http.request(Method::GET, url).timeout(DEFAULT_TIMEOUT);
+        if let Some(cookie) = &self.cookie {
+            request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        let set_cookie = response
+            .headers()
+            .get(SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = response.text().await?;
+        Ok(Response { status, body, set_cookie })
+    }
+
     /// `POST path` with a JSON body, to read a status the typed methods decode away.
     ///
     /// # Errors
@@ -638,6 +842,121 @@ impl ApiClient {
     /// When the server cannot be reached in time.
     pub async fn post(&self, path: &str, body: Value) -> Result<Response, E2eError> {
         self.send(Method::POST, path, Some(body.to_string()), DEFAULT_TIMEOUT).await
+    }
+
+    /// `POST path` with a JSON body, answered with the raw bytes: an export
+    /// archive is binary, and [`Response`] would read it as lossy text.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn post_bytes(&self, path: &str, body: Value) -> Result<Vec<u8>, E2eError> {
+        self.post_bytes_timeout(path, body, DEFAULT_TIMEOUT).await
+    }
+
+    /// [`ApiClient::post_bytes`] with a timeout of the caller's own.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn post_bytes_timeout(
+        &self,
+        path: &str,
+        body: Value,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, E2eError> {
+        let url =
+            self.base.join(path).map_err(|error| E2eError::Other(format!("{path}: {error}")))?;
+        let mut request = self.http.request(Method::POST, url).timeout(timeout);
+        if let Some(cookie) = &self.cookie {
+            request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        let response =
+            request.header(CONTENT_TYPE, "application/json").body(body.to_string()).send().await?;
+        let status = response.status();
+        let bytes = response.bytes().await?.to_vec();
+        if status.is_success() {
+            Ok(bytes)
+        } else {
+            Err(E2eError::Other(format!(
+                "{path} answered {status}: {}",
+                String::from_utf8_lossy(&bytes)
+            )))
+        }
+    }
+
+    /// `POST path` with one file field, the way the zip upload route takes
+    /// it: the body is assembled here, byte for byte, so no multipart
+    /// feature has to be enabled for one route.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn post_multipart_file(
+        &self,
+        path: &str,
+        filename: &str,
+        bytes: &[u8],
+    ) -> Result<Response, E2eError> {
+        let boundary = format!("----oxploy-e2e-{}", ulid::Ulid::new());
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/zip\r\n\r\n").as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let url =
+            self.base.join(path).map_err(|error| E2eError::Other(format!("{path}: {error}")))?;
+        let mut request = self
+            .http
+            .request(Method::POST, url)
+            .timeout(DEFAULT_TIMEOUT)
+            .header(CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+            .body(body);
+        if let Some(cookie) = &self.cookie {
+            request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        let set_cookie = response
+            .headers()
+            .get(SET_COOKIE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = response.text().await?;
+        Ok(Response { status, body, set_cookie })
+    }
+
+    /// `PUT path` with a JSON body.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn put(&self, path: &str, body: Value) -> Result<Response, E2eError> {
+        self.send(Method::PUT, path, Some(body.to_string()), DEFAULT_TIMEOUT).await
+    }
+
+    /// `DELETE path`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn delete(&self, path: &str) -> Result<Response, E2eError> {
+        self.send(Method::DELETE, path, None, DEFAULT_TIMEOUT).await
+    }
+
+    /// `DELETE path` with one extra header (the step-up grant, P14.S11).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn delete_with_header(
+        &self,
+        path: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<Response, E2eError> {
+        self.send_with_headers(Method::DELETE, path, None, DEFAULT_TIMEOUT, &[(name, value)]).await
     }
 
     async fn change(
@@ -1025,6 +1344,317 @@ impl ApiClient {
         .await
     }
 
+    /// `POST /{kind}/{id}/save-environment` with an extra environment text.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn save_database_environment(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        env: &str,
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/save-environment", kind.as_str()),
+            json!({ "env": env }),
+        )
+        .await
+    }
+
+    /// `POST /{kind}/{id}/update` with a JSON body a scenario builds itself.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn update_database(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        body: Value,
+    ) -> Result<Response, E2eError> {
+        self.change(Method::POST, &format!("{}/{id}/update", kind.as_str()), body).await
+    }
+
+    /// `POST /{kind}/{id}/flush`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn flush_database(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        confirm_flush: bool,
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/flush", kind.as_str()),
+            json!({ "confirm_flush": confirm_flush }),
+        )
+        .await
+    }
+
+    /// `POST /{kind}/{id}/save-connection`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn save_database_connection(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        external_port: i32,
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/save-connection", kind.as_str()),
+            json!({ "external_port": external_port }),
+        )
+        .await
+    }
+
+    /// `GET /{kind}/{id}/connection`, as JSON.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time, or does not answer JSON.
+    pub async fn database_connection(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+    ) -> Result<Value, E2eError> {
+        self.get_decoded(&format!("{}/{id}/connection", kind.as_str())).await
+    }
+
+    /// `GET /{kind}/{id}/ca`: the CA certificate, as the PEM text it is.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn database_ca(&self, kind: DatabaseKind, id: &str) -> Result<Response, E2eError> {
+        self.get(&format!("{}/{id}/ca", kind.as_str())).await
+    }
+
+    /// `POST /{kind}/{id}/import`: a dump uploaded as `multipart/form-data`.
+    ///
+    /// The dump travels in a field named `file`, and `overwrite` says whether it may replace
+    /// what the database holds (P07.S05).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn import_database(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        dump: &[u8],
+        overwrite: bool,
+    ) -> Result<Response, E2eError> {
+        self.import_at(&format!("{}/{id}/import", kind.as_str()), dump, overwrite).await
+    }
+
+    /// `POST /{kind}/{id}/databases/{database}/import`: a dump into one logical database
+    /// (P07.S07), as [`Self::import_database`] does into the database of the row.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn import_database_logical(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        database: &str,
+        dump: &[u8],
+        overwrite: bool,
+    ) -> Result<Response, E2eError> {
+        self.import_at(
+            &format!("{}/{id}/databases/{database}/import", kind.as_str()),
+            dump,
+            overwrite,
+        )
+        .await
+    }
+
+    /// One multipart import POST to `path`.
+    async fn import_at(
+        &self,
+        path: &str,
+        dump: &[u8],
+        overwrite: bool,
+    ) -> Result<Response, E2eError> {
+        let boundary = "----OxployE2eBoundary7MA4YWxkTrZu0gW";
+        let mut body: Vec<u8> = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; \
+                 filename=\"dump\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(dump);
+        body.extend_from_slice(
+            format!(
+                "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\n{}\r\n--{boundary}--\r\n",
+                if overwrite { "true" } else { "false" }
+            )
+            .as_bytes(),
+        );
+        let url =
+            self.base.join(path).map_err(|error| E2eError::Other(format!("{path}: {error}")))?;
+        let mut request = self
+            .http
+            .post(url)
+            .timeout(DEFAULT_TIMEOUT)
+            .header(CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+            .body(body);
+        if let Some(cookie) = &self.cookie {
+            request = request.header(COOKIE, format!("{SESSION_COOKIE}={cookie}"));
+        }
+        let response = request.send().await?;
+        let status = response.status();
+        let set_cookie = response
+            .headers()
+            .get("set-cookie")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body = response.text().await?;
+        Ok(Response { status, body, set_cookie })
+    }
+
+    /// `GET /tasks/{id}`: the status of one queued job (`queued`, `done`, ...).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time, or its answer has no `status`.
+    pub async fn task_status(&self, id: &str) -> Result<String, E2eError> {
+        let answer: Value = self.get_decoded(&format!("tasks/{id}")).await?;
+        answer
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| E2eError::Other("the task answer has no status".to_owned()))
+    }
+
+    /// `POST /tasks/{id}/cancel`.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn cancel_task(&self, id: &str) -> Result<Response, E2eError> {
+        self.change(Method::POST, &format!("tasks/{id}/cancel"), json!({})).await
+    }
+
+    /// `POST /{kind}/{id}/databases`: make one logical database (P07.S07).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn create_logical_database(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        name: &str,
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/databases", kind.as_str()),
+            json!({ "name": name }),
+        )
+        .await
+    }
+
+    /// `GET /{kind}/{id}/databases`: the logical databases of the server.
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn list_logical_databases(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+    ) -> Result<Response, E2eError> {
+        self.get(&format!("{}/{id}/databases", kind.as_str())).await
+    }
+
+    /// `POST /{kind}/{id}/databases/{name}/drop`: drop a logical database (P07.S07).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn drop_logical_database(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        name: &str,
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/databases/{name}/drop", kind.as_str()),
+            json!({ "confirm_drop": true }),
+        )
+        .await
+    }
+
+    /// `POST /{kind}/{id}/users`: make a user, let into `database` when it is named (P07.S07).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn create_database_user(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        username: &str,
+        password: &str,
+        database: Option<&str>,
+        privileges: &[&str],
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/users", kind.as_str()),
+            json!({
+                "username": username,
+                "password": password,
+                "database": database,
+                "privileges": privileges,
+            }),
+        )
+        .await
+    }
+
+    /// `POST /{kind}/{id}/users/{username}/drop`: drop a user (P07.S07).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn drop_database_user(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+        username: &str,
+    ) -> Result<Response, E2eError> {
+        self.change(
+            Method::POST,
+            &format!("{}/{id}/users/{username}/drop", kind.as_str()),
+            json!({ "confirm_drop": true }),
+        )
+        .await
+    }
+
+    /// `GET /{kind}/{id}/query-stats` (P07.S07).
+    ///
+    /// # Errors
+    ///
+    /// When the server cannot be reached in time.
+    pub async fn database_query_stats(
+        &self,
+        kind: DatabaseKind,
+        id: &str,
+    ) -> Result<Response, E2eError> {
+        self.get(&format!("{}/{id}/query-stats", kind.as_str())).await
+    }
     /// `POST /destinations`.
     ///
     /// # Errors
@@ -1558,6 +2188,7 @@ mod tests {
                     username: "root".to_owned(),
                     ssh_key_id: Some(key.id.clone()),
                     organization_id: "o1".to_owned(),
+                    jump_server_id: None,
                 },
             )
             .await
@@ -1575,6 +2206,7 @@ mod tests {
                 username: "root".to_owned(),
                 ssh_key_id: None,
                 organization_id: "o1".to_owned(),
+                jump_server_id: None,
             })
             .await
             .unwrap();
@@ -1834,6 +2466,9 @@ mod tests {
             deployment_id: Some(format!("d-{created_at}")),
             created_at: created_at.to_owned(),
             status: Some(status.to_owned()),
+            error_message: None,
+            parent_deployment_id: None,
+            servers: Vec::new(),
         };
         let deployments = [
             deployment("2026-11-23 10:00:00", "done"),

@@ -229,21 +229,19 @@
 						</div>
 					{:else}
 						<div class="rounded-xl border overflow-hidden mt-2">
-							<div class="grid grid-cols-[1fr_120px_80px_160px_120px] gap-4 px-5 py-3 border-b text-xs text-muted-foreground font-medium uppercase tracking-wider bg-muted/40">
+							<div class="grid grid-cols-[1fr_120px_80px_160px] gap-4 px-5 py-3 border-b text-xs text-muted-foreground font-medium uppercase tracking-wider bg-muted/40">
 								<span>Host</span>
 								<span>Path</span>
 								<span>Port</span>
 								<span>Certificate</span>
-								<span class="text-right">Created</span>
 							</div>
 							<div class="divide-y">
 								{#each domains.data as domain (domain.id)}
-									<div class="grid grid-cols-[1fr_120px_80px_160px_120px] gap-4 px-5 py-3.5 items-center hover:bg-muted/40 transition-colors">
+									<div class="grid grid-cols-[1fr_120px_80px_160px] gap-4 px-5 py-3.5 items-center hover:bg-muted/40 transition-colors">
 										<span class="text-sm font-medium truncate font-mono">{domain.host}</span>
 										<span class="text-xs text-muted-foreground">{domain.path ?? "/"}</span>
 										<span class="text-xs text-muted-foreground">{domain.port}</span>
 										<span class="text-xs text-muted-foreground">{domain.certificate_type ?? (domain.https ? "letsencrypt" : "none")}</span>
-										<span class="text-xs text-muted-foreground text-right">{formatDate(domain.created_at)}</span>
 									</div>
 								{/each}
 							</div>

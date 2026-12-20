@@ -375,3 +375,48 @@ mod network_const_tests {
         assert_eq!(OXPLOY_NETWORK, "oxploy-network");
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod merge_key_tests {
+    use super::{parse_compose, serialize_compose};
+    use crate::compose::validation::validate_compose;
+
+    fn image_of(yaml: &str, service: &str) -> Option<String> {
+        parse_compose(yaml).unwrap().services.unwrap().remove(service).and_then(|svc| svc.image)
+    }
+
+    #[test]
+    fn merge_key_service_keeps_the_anchor_image() {
+        let yaml = "x-base: &base\n  image: busybox:1.37\nservices:\n  web:\n    <<: *base\n";
+        assert_eq!(image_of(yaml, "web").as_deref(), Some("busybox:1.37"));
+        let spec = parse_compose(yaml).unwrap();
+        validate_compose(&spec).unwrap();
+        let written = serialize_compose(&spec).unwrap();
+        assert!(written.contains("busybox:1.37"), "{written}");
+        assert!(!written.contains("<<"), "{written}");
+    }
+
+    #[test]
+    fn merge_key_own_keys_win_and_anchors_chain() {
+        let yaml = "x-root: &root\n  image: alpine:3\n  restart: always\nx-base: &base\n  <<: *root\n  image: busybox:1.37\nservices:\n  web:\n    <<: *base\n    command: [\"sleep\", \"10\"]\n";
+        let spec = parse_compose(yaml).unwrap();
+        let web = &spec.services.as_ref().unwrap()["web"];
+        assert_eq!(web.image.as_deref(), Some("busybox:1.37"));
+        validate_compose(&spec).unwrap();
+    }
+
+    #[test]
+    fn merge_key_list_and_bad_merge_are_refused() {
+        let listed = "x-a: &a\n  image: busybox:1.37\nx-b: &b\n  restart: always\nservices:\n  web:\n    <<: [*a, *b]\n";
+        assert_eq!(image_of(listed, "web").as_deref(), Some("busybox:1.37"));
+        let bad = "services:\n  web:\n    <<: 42\n";
+        assert!(parse_compose(bad).is_err());
+    }
+
+    #[test]
+    fn merge_key_with_unquoted_version_parses() {
+        let yaml = "version: 3.8\nx-base: &base\n  image: busybox:1.37\nservices:\n  web:\n    <<: *base\n";
+        assert_eq!(image_of(yaml, "web").as_deref(), Some("busybox:1.37"));
+    }
+}

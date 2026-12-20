@@ -6,6 +6,7 @@
 	import {
 		CLOUD_PROVIDERS,
 		cloudProvidersApi,
+		organizationsApi,
 		sshKeysApi,
 		type CloudImage,
 		type CloudRegion,
@@ -28,6 +29,10 @@
 
 	const section = "flex flex-col gap-3 rounded-lg border p-4";
 	const alert = "text-sm text-destructive";
+
+	// A provider token, cloud-init script and server belong to the caller's organization.
+	const organizations = useQuery(() => organizationsApi.list());
+	const organizationId = $derived(organizations.data?.[0]?.id ?? "default");
 
 	// ── The tokens ───────────────────────────────────────────────────────
 
@@ -58,7 +63,7 @@
 				name: values.name.trim(),
 				provider: values.provider,
 				token: values.token,
-				organization_id: "default",
+				organization_id: organizationId,
 			}),
 		{
 			onSuccess: () => {
@@ -109,7 +114,7 @@
 	];
 	const createScriptMut = useMutation(
 		(values: ScriptValues) =>
-			cloudProvidersApi.createInitScript({ name: values.name.trim(), script: values.script, organization_id: "default" }),
+			cloudProvidersApi.createInitScript({ name: values.name.trim(), script: values.script, organization_id: organizationId }),
 		{
 			onSuccess: () => {
 				scriptValues = { ...emptyScript };
@@ -346,7 +351,7 @@
 				image: values.image,
 				ssh_key_id: values.ssh_key_id,
 				server_type: values.server_type,
-				organization_id: "default",
+				organization_id: organizationId,
 				runtime_target: values.runtime_target || null,
 				cloud_init_script_id: values.cloud_init_script_id || null,
 				port: values.port ?? null,

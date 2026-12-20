@@ -12,10 +12,53 @@ import sys
 ROUTERS_DIR = pathlib.Path("core/crates/oxploy-api/src/routers")
 
 # Allow-listed fire-and-forget spawns: (relative_path_from_repo_root, marker_substring_in_nearby_lines)
+#
+# Each entry is work that is not a deploy, backup, restore or another long
+# task with a job kind: a periodic background loop started at boot, a
+# best-effort notification, or a request-scoped call awaited under a
+# timeout. Everything else under routers/ goes through the durable queue
+# (JOB-002).
 ALLOW_LIST: list[tuple[str, str]] = [
+    # Best-effort PR comments after a webhook: never blocks the answer.
     (
         "core/crates/oxploy-api/src/routers/github.rs",
-        "post_pr_start_comment",
+        "post_pr_comments",
+    ),
+    # The self-update check loop, started once at boot.
+    (
+        "core/crates/oxploy-api/src/routers/update.rs",
+        "spawn_auto_update",
+    ),
+    # The daily proxy version check loop, started once at boot.
+    (
+        "core/crates/oxploy-api/src/routers/proxy_ops.rs",
+        "spawn_version_check",
+    ),
+    # The periodic image-update poller, started once at boot.
+    (
+        "core/crates/oxploy-api/src/routers/image_update.rs",
+        "spawn_poller",
+    ),
+    # Throttled version-mismatch notifications after an agent ingest:
+    # fire-and-forget so the ingest answer never waits on a channel.
+    (
+        "core/crates/oxploy-api/src/routers/agent.rs",
+        "notify_firing",
+    ),
+    (
+        "core/crates/oxploy-api/src/routers/agent.rs",
+        "notify_recovery",
+    ),
+    # DNS records to see to after a server address changed, off the
+    # request path when there are many domains.
+    (
+        "core/crates/oxploy-api/src/routers/managed_dns.rs",
+        "see_to_records",
+    ),
+    # An MCP call to the API itself, awaited under a call timeout.
+    (
+        "core/crates/oxploy-api/src/routers/mcp.rs",
+        "oneshot(request)",
     ),
 ]
 

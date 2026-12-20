@@ -233,7 +233,7 @@
 		{ label: "Platforms", value: (build) => build.platforms.join(", ") },
 		{ label: "Version", value: (build) => build.latestVersion },
 		{ label: "Image", value: (build) => build.latestImage, class: "font-mono text-xs" },
-		{ label: "Updated", value: (build) => when(build.updated_at) },
+		{ label: "Updated", value: (build) => when(build.updatedAt) },
 	];
 
 	type VersionRow = BuildVersion & { id: string };
@@ -346,8 +346,8 @@
 			...empty,
 			name: build.name,
 			description: build.description ?? "",
-			build_type: build.config.buildType,
-			source_type: build.config.sourceType,
+			build_type: build.config.buildType ?? "dockerfile",
+			source_type: build.config.sourceType ?? "git",
 			repository: build.config.repository ?? "",
 			branch: build.config.branch ?? "",
 			build_path: build.config.buildPath ?? "",
@@ -359,11 +359,11 @@
 			ssh_key_id: build.config.sshKeyId ?? "",
 			docker_build_stage: build.config.dockerBuildStage ?? "",
 			docker_context_path: build.config.dockerContextPath ?? "",
-			clean_cache: build.config.cleanCache,
-			is_debug_enabled: build.config.isDebugEnabled,
-			create_env_file: build.config.createEnvFile,
-			include_source_commit_in_build: build.config.includeSourceCommitInBuild,
-			inject_build_args_to_dockerfile: build.config.injectBuildArgsToDockerfile,
+			clean_cache: build.config.cleanCache ?? false,
+			is_debug_enabled: build.config.isDebugEnabled ?? false,
+			create_env_file: build.config.createEnvFile ?? false,
+			include_source_commit_in_build: build.config.includeSourceCommitInBuild ?? false,
+			inject_build_args_to_dockerfile: build.config.injectBuildArgsToDockerfile ?? false,
 			railpack_version: build.config.railpackVersion ?? "",
 			heroku_version: build.config.herokuVersion ?? "",
 			install_command: build.config.installCommand ?? "",
@@ -372,22 +372,22 @@
 			static_image: build.config.staticImage ?? "",
 			custom_nginx_configuration: build.config.customNginxConfiguration ?? "",
 			publish_directory: build.config.publishDirectory ?? "",
-			is_static_spa: build.config.isStaticSpa,
-			shallow_clone: build.config.shallowClone,
-			lfs: build.config.lfs,
-			submodules: build.config.submodules,
+			is_static_spa: build.config.isStaticSpa ?? false,
+			shallow_clone: build.config.shallowClone ?? false,
+			lfs: build.config.lfs ?? false,
+			submodules: build.config.submodules ?? false,
 			build_server_id: build.buildServerId ?? "",
 			builder_id: build.builderId ?? "",
 			registry_id: build.registryId ?? "",
 			image_name: build.imageName ?? "",
 			platforms: [...build.platforms],
-			version_major: build.tagRules.versionMajor,
-			version_minor: build.tagRules.versionMinor,
-			version_patch: build.tagRules.versionPatch,
-			auto_increment: build.tagRules.autoIncrement,
-			include_version_tags: build.tagRules.includeVersionTags,
-			include_latest_tag: build.tagRules.includeLatestTag,
-			include_commit_tag: build.tagRules.includeCommitTag,
+			version_major: build.tagRules.versionMajor ?? 0,
+			version_minor: build.tagRules.versionMinor ?? 0,
+			version_patch: build.tagRules.versionPatch ?? 0,
+			auto_increment: build.tagRules.autoIncrement ?? false,
+			include_version_tags: build.tagRules.includeVersionTags ?? false,
+			include_latest_tag: build.tagRules.includeLatestTag ?? false,
+			include_commit_tag: build.tagRules.includeCommitTag ?? false,
 			image_tag: build.tagRules.imageTag ?? "",
 		};
 	}
@@ -621,7 +621,7 @@
 				<NumberTile label="Builds" value={stats.data?.builds} detail={stats.data?.month} />
 				<NumberTile label="Failed" value={stats.data?.build_errors} />
 				<NumberTile label="Build time" value={stats.data ? seconds(stats.data.build_ms) : null} detail="The runs of the month together" />
-				<NumberTile label="Last run" value={stats.data ? seconds(stats.data.last_run_ms) : null} detail={stats.data?.last_run_at ? when(stats.data.last_run_at) : null} />
+				<NumberTile label="Last run" value={stats.data ? seconds(stats.data.last_run_ms ?? null) : null} detail={stats.data?.last_run_at ? when(stats.data.last_run_at) : null} />
 			</div>
 			{#if stats.error}
 				<p role="alert" class="text-sm text-destructive">{stats.error}</p>

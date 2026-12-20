@@ -15,14 +15,16 @@ use bollard::exec::{CreateExecOptions, StartExecResults};
 use bollard::models::{
     BuildInfo, ContainerCreateBody, ContainerSummaryStateEnum, EndpointSettings, HostConfig, Limit,
     NetworkCreateRequest, NetworkSettings, NetworkingConfig, PortBinding, ServiceSpec,
-    ServiceSpecMode, ServiceSpecModeReplicated, SwarmInitRequest, Task, TaskSpec,
-    TaskSpecContainerSpec, TaskState,
+    ServiceSpecMode, ServiceSpecModeReplicated, SwarmInitRequest, SwarmJoinRequest, Task, TaskSpec,
+    TaskSpecContainerSpec, TaskSpecContainerSpecConfigs, TaskSpecContainerSpecFile,
+    TaskSpecContainerSpecFile1, TaskSpecContainerSpecSecrets, TaskSpecPlacement, TaskState,
 };
 use bollard::query_parameters::{
     AttachContainerOptionsBuilder, BuildImageOptionsBuilder, CreateContainerOptionsBuilder,
-    CreateImageOptionsBuilder, InspectContainerOptions, ListContainersOptionsBuilder,
-    ListNetworksOptionsBuilder, ListServicesOptionsBuilder, ListTasksOptionsBuilder,
-    ListVolumesOptionsBuilder, LogsOptionsBuilder, RemoveContainerOptionsBuilder,
+    CreateImageOptionsBuilder, InspectContainerOptions, InspectNetworkOptions,
+    ListContainersOptionsBuilder, ListImagesOptionsBuilder, ListNetworksOptionsBuilder,
+    ListServicesOptionsBuilder, ListTasksOptionsBuilder, ListVolumesOptionsBuilder,
+    LogsOptionsBuilder, RemoveContainerOptionsBuilder, WaitContainerOptionsBuilder,
 };
 use futures_util::StreamExt;
 
@@ -133,6 +135,15 @@ pub struct Spec<'a> {
     /// ports are reached on that network alone. `None` is the daemon's
     /// default network.
     pub network: Option<&'a str>,
+    /// A fixed IPv4 address on that network, when the address itself
+    /// must be known before the container starts (an issuer URL
+    /// baked into its environment, say).
+    pub static_ip: Option<&'a str>,
+    /// Publish each of `ports` on the same host port number instead
+    /// of a free one: for a container inside the throwaway host that
+    /// the runner must reach through the host's own published port
+    /// for that number.
+    pub fixed_ports: bool,
 }
 
 /// A started throwaway container.
@@ -242,6 +253,26 @@ pub fn published_port(settings: &NetworkSettings, container_port: u16) -> Option
 /// When the image cannot be pulled, or the daemon cannot create or start the
 /// container, or it does not report its ports.
 pub async fn start(docker: &Docker, spec: &Spec<'_>) -> Result<Throwaway, E2eError> {
+    start_inner(docker, spec, None).await
+}
+
+/// Like [`start`], with the container's entrypoint replaced: for running
+/// the image's own binary directly (its entrypoint boots the panel, which
+/// is not what an updater container is for, P18.S07).
+pub async fn start_with_entrypoint(
+    docker: &Docker,
+    spec: &Spec<'_>,
+    entrypoint: &[&str],
+) -> Result<Throwaway, E2eError> {
+    start_inner(docker, spec, Some(entrypoint.iter().map(|part| (*part).to_owned()).collect()))
+        .await
+}
+
+async fn start_inner(
+    docker: &Docker,
+    spec: &Spec<'_>,
+    entrypoint: Option<Vec<String>>,
+) -> Result<Throwaway, E2eError> {
     ensure_image(docker, spec.image).await?;
     let name = format!("oxploy-e2e-{}-{}", spec.run_id, spec.role);
     // An empty host port lets the daemon pick a free one, so two runs never fight over a port.
@@ -253,15 +284,29 @@ pub async fn start(docker: &Docker, spec: &Spec<'_>) -> Result<Throwaway, E2eErr
                 format!("{port}/tcp"),
                 Some(vec![PortBinding {
                     host_ip: Some("127.0.0.1".to_owned()),
-                    host_port: Some(String::new()),
+                    host_port: Some(if spec.fixed_ports {
+                        port.to_string()
+                    } else {
+                        String::new()
+                    }),
                 }]),
             )
         })
         .collect();
     let networking_config = spec.network.map(|network| NetworkingConfig {
-        endpoints_config: Some(HashMap::from([(network.to_owned(), EndpointSettings::default())])),
+        endpoints_config: Some(HashMap::from([(
+            network.to_owned(),
+            EndpointSettings {
+                ipam_config: spec.static_ip.map(|ip| bollard::models::EndpointIpamConfig {
+                    ipv4_address: Some(ip.to_owned()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )])),
     });
     let config = ContainerCreateBody {
+        entrypoint,
         image: Some(spec.image.to_owned()),
         env: (!spec.env.is_empty()).then(|| spec.env.clone()),
         cmd: (!spec.cmd.is_empty()).then(|| spec.cmd.clone()),
@@ -289,6 +334,110 @@ pub async fn start(docker: &Docker, spec: &Spec<'_>) -> Result<Throwaway, E2eErr
         .collect();
     let address = spec.network.and_then(|network| network_address(settings, network));
     Ok(Throwaway { name, ports, address })
+}
+
+/// Create and start a tiny TCP forwarder on the inner Docker network with a
+/// network alias (`oxploy-panel` for the browser stack), forwarding port
+/// 3000 to the panel process running on the host.
+///
+/// # Errors
+///
+/// When the image cannot be pulled, or the daemon cannot create or start the
+/// container.
+pub async fn start_forwarder_on_network(
+    docker: &Docker,
+    run_id: &str,
+    role: &str,
+    image: &str,
+    network: &str,
+    alias: &str,
+    target: SocketAddr,
+) -> Result<Throwaway, E2eError> {
+    let mut last_error = None;
+    for attempt in 0..5 {
+        match ensure_image(docker, image).await {
+            Ok(()) => break,
+            Err(error) => {
+                last_error = Some(error);
+                if attempt < 4 {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                }
+            }
+        }
+    }
+    if let Some(error) = last_error
+        && docker.inspect_image(image).await.is_err()
+    {
+        return Err(error);
+    }
+    let name = format!("oxploy-e2e-{run_id}-{role}");
+    let config = ContainerCreateBody {
+        entrypoint: Some(vec!["socat".to_owned()]),
+        image: Some(image.to_owned()),
+        cmd: Some(vec![
+            "TCP-LISTEN:3000,reuseaddr,fork".to_owned(),
+            format!("TCP:{}:{}", target.ip(), target.port()),
+        ]),
+        labels: Some(HashMap::from([(RUN_LABEL.to_owned(), run_id.to_owned())])),
+        host_config: Some(HostConfig::default()),
+        networking_config: Some(NetworkingConfig {
+            endpoints_config: Some(HashMap::from([(
+                network.to_owned(),
+                EndpointSettings {
+                    aliases: Some(vec![alias.to_owned()]),
+                    ..EndpointSettings::default()
+                },
+            )])),
+        }),
+        ..ContainerCreateBody::default()
+    };
+    let options = CreateContainerOptionsBuilder::default().name(&name).build();
+    let created = docker.create_container(Some(options), config).await?;
+    docker
+        .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
+        .await?;
+    Ok(Throwaway { name, ports: HashMap::new(), address: None })
+}
+
+/// Create and start one throwaway container publishing one fixed host port.
+///
+/// For a container the server under test must reach from the host it runs on
+/// (a registry it logs into): the port is chosen by the caller, so the
+/// runner host can address it at the same number.
+///
+/// # Errors
+///
+/// When the image cannot be pulled, the port is taken, or the daemon cannot
+/// create or start the container.
+pub async fn start_fixed_port(
+    docker: &Docker,
+    run_id: &str,
+    role: &str,
+    image: &str,
+    host_port: u16,
+    container_port: u16,
+) -> Result<Throwaway, E2eError> {
+    ensure_image(docker, image).await?;
+    let name = format!("oxploy-e2e-{run_id}-{role}");
+    let bindings: HashMap<String, Option<Vec<PortBinding>>> = HashMap::from([(
+        format!("{container_port}/tcp"),
+        Some(vec![PortBinding {
+            host_ip: Some("127.0.0.1".to_owned()),
+            host_port: Some(host_port.to_string()),
+        }]),
+    )]);
+    let config = ContainerCreateBody {
+        image: Some(image.to_owned()),
+        labels: Some(HashMap::from([(RUN_LABEL.to_owned(), run_id.to_owned())])),
+        host_config: Some(HostConfig { port_bindings: Some(bindings), ..HostConfig::default() }),
+        ..ContainerCreateBody::default()
+    };
+    let options = CreateContainerOptionsBuilder::default().name(&name).build();
+    let created = docker.create_container(Some(options), config).await?;
+    docker
+        .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
+        .await?;
+    Ok(Throwaway { name, ports: HashMap::new(), address: None })
 }
 
 /// Node B's image on a daemon.
@@ -479,6 +628,66 @@ pub async fn run_once(
     run
 }
 
+/// Run a privileged one-off container and report whether it exited 0.
+///
+/// For registrations that must reach the kernel a daemon shares with
+/// its containers (binfmt registration is kernel-global).
+///
+/// # Errors
+///
+/// When the image cannot be pulled, or the container cannot run.
+pub async fn run_privileged_once(
+    docker: &Docker,
+    image: &str,
+    cmd: &[&str],
+) -> Result<(bool, String), E2eError> {
+    ensure_image(docker, image).await?;
+    let config = ContainerCreateBody {
+        image: Some(image.to_owned()),
+        cmd: Some(cmd.iter().map(|arg| (*arg).to_owned()).collect()),
+        host_config: Some(HostConfig { privileged: Some(true), ..HostConfig::default() }),
+        ..ContainerCreateBody::default()
+    };
+    let created = docker.create_container(None, config).await?;
+    let attached = docker
+        .attach_container(
+            &created.id,
+            Some(
+                AttachContainerOptionsBuilder::default()
+                    .stdout(true)
+                    .stderr(true)
+                    .stream(true)
+                    .logs(true)
+                    .build(),
+            ),
+        )
+        .await;
+    let run: Result<(i64, String), E2eError> = async {
+        let mut stream = attached?.output;
+        docker
+            .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
+            .await?;
+        let mut output = String::new();
+        while let Some(chunk) = stream.next().await {
+            output.push_str(&chunk?.to_string());
+        }
+        let options = WaitContainerOptionsBuilder::default().condition("not-running").build();
+        let mut wait_stream = docker.wait_container(&created.id, Some(options));
+        let exit_code = match wait_stream.next().await {
+            Some(Ok(resp)) => resp.status_code,
+            _ => -1,
+        };
+        Ok((exit_code, output))
+    }
+    .await;
+    let _ = docker
+        .remove_container(
+            &created.id,
+            Some(RemoveContainerOptionsBuilder::default().force(true).build()),
+        )
+        .await;
+    run.map(|(code, output)| (code == 0, output))
+}
 /// One task of a service, as `docker service ps` lists it.
 #[derive(Debug, Clone)]
 pub struct TaskLine {
@@ -633,6 +842,17 @@ pub async fn inventory(docker: &Docker) -> Result<Inventory, E2eError> {
     })
 }
 
+/// Every tag on the daemon's images.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn image_tags(docker: &Docker) -> Result<Vec<String>, E2eError> {
+    let images =
+        docker.list_images(Some(ListImagesOptionsBuilder::default().all(true).build())).await?;
+    Ok(images.into_iter().flat_map(|image| image.repo_tags).collect())
+}
+
 async fn tasks(docker: &Docker, service: &str) -> Result<Vec<bollard::models::Task>, E2eError> {
     let options = ListTasksOptionsBuilder::default()
         .filters(&HashMap::from([("service".to_owned(), vec![service.to_owned()])]))
@@ -777,12 +997,17 @@ pub async fn container_id(docker: &Docker, name: &str) -> Result<Option<String>,
     let options = ListContainersOptionsBuilder::default()
         .filters(&HashMap::from([("name".to_owned(), vec![name.to_owned()])]))
         .build();
-    Ok(docker
-        .list_containers(Some(options))
-        .await?
-        .into_iter()
-        .next()
-        .and_then(|container| container.id))
+    let listed = docker.list_containers(Some(options)).await?;
+    // An exact name wins over a container whose name merely contains it (`tls-libsql` over
+    // its TLS listener `tls-libsql-tls`), as `docker ps` callers mean the name they asked for.
+    let exact = format!("/{name}");
+    let picked = listed.iter().find(|container| {
+        container
+            .names
+            .as_ref()
+            .is_some_and(|names| names.iter().any(|candidate| candidate == &exact))
+    });
+    Ok(picked.or_else(|| listed.first()).and_then(|container| container.id.clone()))
 }
 
 /// What became of the containers whose name contains the name that was asked for.
@@ -807,11 +1032,19 @@ pub async fn container_exit(docker: &Docker, name: &str) -> Result<ContainerExit
         .all(true)
         .filters(&HashMap::from([("name".to_owned(), vec![name.to_owned()])]))
         .build();
-    let Some(container) = docker
-        .list_containers(Some(options))
-        .await?
-        .into_iter()
-        .find(|container| container.id.is_some())
+    let listed = docker.list_containers(Some(options)).await?;
+    let exact = format!("/{name}");
+    let position = listed
+        .iter()
+        .position(|container| {
+            container
+                .names
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|candidate| candidate == &exact))
+        })
+        .or_else(|| listed.iter().position(|container| container.id.is_some()));
+    let Some(container) =
+        position.and_then(|index| listed.into_iter().nth(index)).filter(|c| c.id.is_some())
     else {
         return Ok(ContainerExit::Missing);
     };
@@ -830,6 +1063,194 @@ pub async fn container_exit(docker: &Docker, name: &str) -> Result<ContainerExit
     let code = details.state.and_then(|state| state.exit_code).unwrap_or_default();
     let last = logs(docker, &id, 1).await.unwrap_or_default();
     Ok(ContainerExit::Stopped(code, last.trim().to_owned()))
+}
+
+/// What a check reads off one container: its state, resource limits and
+/// labels, from an inspect.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainerDetails {
+    /// Container id.
+    pub id: String,
+    /// Container name, without the leading slash.
+    pub name: String,
+    /// Inspect state status, lowercased: running, paused, exited, ...
+    pub status: String,
+    /// Whether it is running.
+    pub running: bool,
+    /// Whether it is paused.
+    pub paused: bool,
+    /// Exit code, when it stopped.
+    pub exit_code: i64,
+    /// How often Docker restarted it.
+    pub restart_count: i64,
+    /// CPU quota in NanoCPUs; 0 is unset.
+    pub nano_cpus: i64,
+    /// Hard memory limit in bytes; 0 is unset.
+    pub memory: i64,
+    /// Soft memory reservation in bytes; 0 is unset.
+    pub memory_reservation: i64,
+    /// Memory+swap limit in bytes.
+    pub memory_swap: i64,
+    /// CPU shares.
+    pub cpu_shares: i64,
+    /// Cpuset (CPU list the container is confined to).
+    pub cpuset_cpus: String,
+    /// OCI runtime set on the container.
+    pub runtime: String,
+    /// Whether it runs privileged.
+    pub privileged: bool,
+    /// Image it runs.
+    pub image: String,
+    /// Its labels.
+    pub labels: std::collections::HashMap<String, String>,
+    /// Names of the networks it is attached to.
+    pub networks: Vec<String>,
+    /// Network aliases it answers to, by network name.
+    pub aliases: std::collections::HashMap<String, Vec<String>>,
+    /// Its environment.
+    pub env: Vec<String>,
+}
+
+/// The Docker health of the container named `name`, as the daemon reports it (`healthy`,
+/// `unhealthy`, `starting`), or `None` where there is no such container or it carries no
+/// health check.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn container_health(docker: &Docker, name: &str) -> Result<Option<String>, E2eError> {
+    let Some(id) = container_id(docker, name).await? else {
+        return Ok(None);
+    };
+    let inspect = docker.inspect_container(&id, None::<InspectContainerOptions>).await?;
+    Ok(inspect
+        .state
+        .and_then(|state| state.health)
+        .and_then(|health| health.status)
+        .map(|status| format!("{status:?}").to_lowercase()))
+}
+
+/// The first running container whose name contains the name asked for,
+/// inspected; `None` when there is none.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn container_details(
+    docker: &Docker,
+    name: &str,
+) -> Result<Option<ContainerDetails>, E2eError> {
+    inspect_application_container(docker, name, false).await
+}
+
+/// Like container_details but stopped containers included.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn container_details_all(
+    docker: &Docker,
+    name: &str,
+) -> Result<Option<ContainerDetails>, E2eError> {
+    inspect_application_container(docker, name, true).await
+}
+
+async fn inspect_application_container(
+    docker: &Docker,
+    name: &str,
+    all: bool,
+) -> Result<Option<ContainerDetails>, E2eError> {
+    let mut builder = ListContainersOptionsBuilder::default()
+        .filters(&HashMap::from([("name".to_owned(), vec![name.to_owned()])]));
+    if all {
+        builder = builder.all(true);
+    }
+    let options = builder.build();
+    let listed = docker.list_containers(Some(options)).await?;
+    let exact = format!("/{name}");
+    let position = listed
+        .iter()
+        .position(|container| {
+            container
+                .names
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|candidate| candidate == &exact))
+        })
+        .or_else(|| listed.iter().position(|container| container.id.is_some()));
+    let Some(container) = position.and_then(|index| listed.into_iter().nth(index)) else {
+        return Ok(None);
+    };
+    let id = container.id.unwrap_or_default();
+    let details = docker.inspect_container(&id, None).await?;
+    let host = details.host_config.unwrap_or_default();
+    let state = details.state.unwrap_or_default();
+    let config = details.config.unwrap_or_default();
+    let mut networks = Vec::new();
+    let mut aliases = std::collections::HashMap::new();
+    if let Some(settings) = details.network_settings
+        && let Some(map) = settings.networks
+    {
+        for (network, endpoint) in map {
+            networks.push(network.clone());
+            if let Some(list) = endpoint.aliases {
+                aliases.insert(network, list);
+            }
+        }
+    }
+    networks.sort();
+    Ok(Some(ContainerDetails {
+        id,
+        name: details.name.unwrap_or_default().trim_start_matches('/').to_owned(),
+        status: state.status.map_or_else(String::new, |s| format!("{s:?}").to_lowercase()),
+        running: state.running.unwrap_or(false),
+        paused: state.paused.unwrap_or(false),
+        exit_code: state.exit_code.unwrap_or_default(),
+        restart_count: details.restart_count.unwrap_or_default(),
+        nano_cpus: host.nano_cpus.unwrap_or_default(),
+        memory: host.memory.unwrap_or_default(),
+        memory_reservation: host.memory_reservation.unwrap_or_default(),
+        memory_swap: host.memory_swap.unwrap_or_default(),
+        cpu_shares: host.cpu_shares.unwrap_or_default(),
+        cpuset_cpus: host.cpuset_cpus.unwrap_or_default(),
+        runtime: host.runtime.unwrap_or_default(),
+        privileged: host.privileged.unwrap_or(false),
+        image: config.image.unwrap_or_default(),
+        labels: config.labels.unwrap_or_default(),
+        networks,
+        aliases,
+        env: config.env.unwrap_or_default(),
+    }))
+}
+
+/// Kill a container by id or name, so the status poller has something to
+/// notice.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn kill_container(docker: &Docker, container: &str) -> Result<(), E2eError> {
+    docker
+        .kill_container(container, None::<bollard::query_parameters::KillContainerOptions>)
+        .await?;
+    Ok(())
+}
+
+/// Pause or unpause a container by id or name.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn set_container_paused(
+    docker: &Docker,
+    container: &str,
+    paused: bool,
+) -> Result<(), E2eError> {
+    if paused {
+        docker.pause_container(container).await?;
+    } else {
+        docker.unpause_container(container).await?;
+    }
+    Ok(())
 }
 
 /// The names of the containers of a run that are still on the daemon. The
@@ -872,12 +1293,42 @@ pub async fn leftover_networks(docker: &Docker, run_id: &str) -> Result<Vec<Stri
         .collect())
 }
 
+/// The test network's pinned subnet.
+///
+/// The host daemon's own default bridge commonly owns 172.18.0.0/16 — the
+/// address it would otherwise hand this network — and a container on that
+/// bridge then routes this subnet's addresses into the wrong bridge (node
+/// A's daemon could not reach a registry on the test network at all).
+/// 172.30.0.0/16 is outside every default allocation, so both daemons reach
+/// the network by IP directly.
+pub const TEST_NETWORK_SUBNET: &str = "172.30.0.0/16";
+
 /// Create the test network of a run, labelled like its containers.
 ///
 /// # Errors
 ///
 /// When the daemon cannot create the network.
 pub async fn create_network(docker: &Docker, name: &str, run_id: &str) -> Result<(), E2eError> {
+    let pinned = NetworkCreateRequest {
+        name: name.to_owned(),
+        driver: Some("bridge".to_owned()),
+        labels: Some(HashMap::from([(RUN_LABEL.to_owned(), run_id.to_owned())])),
+        ipam: Some(bollard::models::Ipam {
+            config: Some(vec![bollard::models::IpamConfig {
+                subnet: Some(TEST_NETWORK_SUBNET.to_owned()),
+                gateway: Some("172.30.0.1".to_owned()),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }),
+        ..NetworkCreateRequest::default()
+    };
+    if docker.create_network(pinned).await.is_ok() {
+        return Ok(());
+    }
+    // The pinned subnet is taken (a crashed run's network the teardown has
+    // not reached): fall back to a daemon-allocated subnet rather than fail
+    // every two-node scenario over one leftover.
     docker
         .create_network(NetworkCreateRequest {
             name: name.to_owned(),
@@ -989,6 +1440,278 @@ pub async fn create_service(docker: &Docker, name: &str, image: &str) -> Result<
     Ok(())
 }
 
+/// What a harness-made stack service takes: a secret and a config by
+/// (id, name), the stack namespace label, a placement constraint such as
+/// `node.id == <id>`, and the container's arguments.
+#[derive(Debug, Clone, Default)]
+pub struct StackServiceSpec<'a> {
+    /// The secret the container takes, by id and name, where it takes one.
+    pub secret: Option<(&'a str, &'a str)>,
+    /// The config the container takes, by id and name, where it takes one.
+    pub config: Option<(&'a str, &'a str)>,
+    /// The stack namespace value, where the service belongs to a stack.
+    pub stack: Option<&'a str>,
+    /// A placement constraint pinning the task to one node, where given.
+    pub constraint: Option<String>,
+    /// The container's arguments (the image's entrypoint takes them).
+    pub args: &'a [&'a str],
+}
+
+/// `docker service create` of a one-task service (P11.S13): what
+/// `docker stack deploy` would leave, asked of the daemon directly.
+///
+/// # Errors
+///
+/// When the daemon cannot create the service.
+pub async fn create_stack_service(
+    docker: &Docker,
+    name: &str,
+    image: &str,
+    spec: &StackServiceSpec<'_>,
+) -> Result<(), E2eError> {
+    let StackServiceSpec { secret, config, stack, constraint, args } = spec;
+    let secrets = secret.map(|(id, name)| {
+        vec![TaskSpecContainerSpecSecrets {
+            file: Some(TaskSpecContainerSpecFile {
+                name: Some(name.to_owned()),
+                uid: Some("0".to_owned()),
+                gid: Some("0".to_owned()),
+                mode: Some(0o444),
+            }),
+            secret_id: Some(id.to_owned()),
+            secret_name: Some(name.to_owned()),
+        }]
+    });
+    let configs = config.map(|(id, name)| {
+        vec![TaskSpecContainerSpecConfigs {
+            file: Some(TaskSpecContainerSpecFile1 {
+                name: Some(name.to_owned()),
+                uid: Some("0".to_owned()),
+                gid: Some("0".to_owned()),
+                mode: Some(0o444),
+            }),
+            runtime: None,
+            config_id: Some(id.to_owned()),
+            config_name: Some(name.to_owned()),
+        }]
+    });
+    let labels = stack
+        .map(|stack| HashMap::from([("com.docker.stack.namespace".to_owned(), stack.to_owned())]));
+    docker
+        .create_service(
+            ServiceSpec {
+                name: Some(name.to_owned()),
+                labels,
+                task_template: Some(TaskSpec {
+                    container_spec: Some(TaskSpecContainerSpec {
+                        image: Some(image.to_owned()),
+                        args: Some(args.iter().map(|arg| (*arg).to_owned()).collect()),
+                        secrets,
+                        configs,
+                        ..TaskSpecContainerSpec::default()
+                    }),
+                    placement: constraint.as_ref().map(|one| TaskSpecPlacement {
+                        constraints: Some(vec![one.clone()]),
+                        ..TaskSpecPlacement::default()
+                    }),
+                    ..TaskSpec::default()
+                }),
+                mode: Some(ServiceSpecMode {
+                    replicated: Some(ServiceSpecModeReplicated { replicas: Some(1) }),
+                    ..ServiceSpecMode::default()
+                }),
+                ..ServiceSpec::default()
+            },
+            None,
+        )
+        .await?;
+    Ok(())
+}
+
+/// This node's id in its Swarm, as `docker node inspect self` answers.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked, or is in no Swarm.
+pub async fn swarm_node_id(docker: &Docker) -> Result<String, E2eError> {
+    docker
+        .info()
+        .await?
+        .swarm
+        .and_then(|swarm| swarm.node_id)
+        .ok_or_else(|| E2eError::Other("the node has no id".to_owned()))
+}
+
+/// How many nodes a Swarm holds, as `docker node ls` counts them.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked.
+pub async fn swarm_node_count(docker: &Docker) -> Result<usize, E2eError> {
+    Ok(docker.list_nodes(None::<bollard::query_parameters::ListNodesOptions>).await?.len())
+}
+
+/// The Swarm join token of a manager daemon: the worker's unless `manager`.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked, or answers no token.
+pub async fn swarm_join_token(docker: &Docker, manager: bool) -> Result<String, E2eError> {
+    let swarm = docker.inspect_swarm().await?;
+    let tokens = swarm
+        .join_tokens
+        .ok_or_else(|| E2eError::Other("the Swarm answers no join tokens".to_owned()))?;
+    let token = if manager { tokens.manager } else { tokens.worker };
+    token.ok_or_else(|| E2eError::Other("the Swarm answers no such join token".to_owned()))
+}
+
+/// Join `docker` to the Swarm whose manager answers at `manager`
+/// (`<address>:2377`), as `docker swarm join` does.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked, or refuses the join.
+pub async fn join_swarm(docker: &Docker, manager: &str, token: &str) -> Result<(), E2eError> {
+    docker
+        .join_swarm(SwarmJoinRequest {
+            listen_addr: Some(format!("0.0.0.0:{SWARM_PORT}")),
+            remote_addrs: Some(vec![manager.to_owned()]),
+            join_token: Some(token.to_owned()),
+            advertise_addr: None,
+            data_path_addr: None,
+        })
+        .await?;
+    Ok(())
+}
+
+/// Whether a daemon holds `image`, as `docker image inspect` answers.
+///
+/// # Errors
+///
+/// When the daemon cannot be asked for any other reason.
+pub async fn image_present(docker: &Docker, image: &str) -> Result<bool, E2eError> {
+    match docker.inspect_image(image).await {
+        Ok(_) => Ok(true),
+        Err(error) if is_not_found(&error) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Tag `source` as `dest` (a `<registry>/<repo>:<tag>` reference) and push it
+/// with `username`/`password`, as `docker tag` and `docker push` do. The
+/// push stream's errors are the failure, said in the words Docker used.
+///
+/// # Errors
+///
+/// When the daemon cannot tag, or the push answers an error.
+pub async fn tag_and_push(
+    docker: &Docker,
+    source: &str,
+    dest: &str,
+    registry: &str,
+    username: &str,
+    password: &str,
+) -> Result<(), E2eError> {
+    let (repo, tag) = match dest.rsplit_once(':') {
+        Some((repo, tag)) if !tag.contains('/') => (repo.to_owned(), Some(tag.to_owned())),
+        _ => (dest.to_owned(), None),
+    };
+    docker
+        .tag_image(
+            source,
+            Some(bollard::query_parameters::TagImageOptions {
+                repo: Some(repo.clone()),
+                tag: tag.clone(),
+            }),
+        )
+        .await?;
+    let auth = Some(bollard::auth::DockerCredentials {
+        serveraddress: Some(registry.to_owned()),
+        username: Some(username.to_owned()),
+        password: Some(password.to_owned()),
+        ..Default::default()
+    });
+    let options = bollard::query_parameters::PushImageOptions { tag: tag.clone(), platform: None };
+    let mut stream = docker.push_image(&repo, Some(options), auth);
+    while let Some(event) = stream.next().await {
+        let info = event?;
+        if let Some(detail) = info.error_detail {
+            return Err(E2eError::Other(format!(
+                "pushing {dest} failed: {}",
+                detail.message.unwrap_or_else(|| "Docker gave no message".to_owned())
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Pull `image` with `username`/`password` against `registry`, as
+/// `docker pull` with a login does.
+///
+/// # Errors
+///
+/// When the pull cannot be finished, or Docker answers an error.
+pub async fn pull_with_auth(
+    docker: &Docker,
+    image: &str,
+    registry: &str,
+    username: &str,
+    password: &str,
+) -> Result<(), E2eError> {
+    let auth = Some(bollard::auth::DockerCredentials {
+        serveraddress: Some(registry.to_owned()),
+        username: Some(username.to_owned()),
+        password: Some(password.to_owned()),
+        ..Default::default()
+    });
+    let options = CreateImageOptionsBuilder::default().from_image(image).build();
+    let mut stream = docker.create_image(Some(options), None, auth);
+    while let Some(event) = stream.next().await {
+        let info = event?;
+        if let Some(detail) = info.error_detail {
+            return Err(E2eError::Other(format!(
+                "pulling {image} failed: {}",
+                detail.message.unwrap_or_else(|| "Docker gave no message".to_owned())
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Make a named volume on a daemon, as `docker volume create` does.
+///
+/// # Errors
+///
+/// When the daemon cannot make it.
+pub async fn create_volume(docker: &Docker, name: &str) -> Result<(), E2eError> {
+    docker
+        .create_volume(bollard::models::VolumeCreateRequest {
+            name: Some(name.to_owned()),
+            ..Default::default()
+        })
+        .await?;
+    Ok(())
+}
+
+/// Remove a named volume from a daemon, forcefully.
+///
+/// # Errors
+///
+/// When the daemon cannot remove it.
+pub async fn remove_volume(docker: &Docker, name: &str) -> Result<(), E2eError> {
+    docker
+        .remove_volume(
+            name,
+            Some(
+                bollard::query_parameters::RemoveVolumeOptionsBuilder::default()
+                    .force(true)
+                    .build(),
+            ),
+        )
+        .await?;
+    Ok(())
+}
+
 /// The daemon's own version, as `docker version --format '{{.Server.Version}}'` prints it.
 ///
 /// # Errors
@@ -996,6 +1719,66 @@ pub async fn create_service(docker: &Docker, name: &str, image: &str) -> Result<
 /// When the daemon cannot be asked.
 pub async fn daemon_version(docker: &Docker) -> Result<String, E2eError> {
     Ok(docker.version().await?.version.unwrap_or_default())
+}
+
+/// Start a throwaway registry (`registry:2`) on `docker`, published on all
+/// interfaces.
+///
+/// The gateway address of the host daemon's default bridge network: what a
+/// container inside a sibling container's daemon (the DinD host) reaches a
+/// service on the runner host at (`RegistryRef::gateway`, the OIDC issuer).
+///
+/// # Errors
+///
+/// When the daemon reports no bridge network, or one that names no gateway.
+pub async fn bridge_gateway(docker: &Docker) -> Result<String, E2eError> {
+    let networks =
+        docker.list_networks(Some(ListNetworksOptionsBuilder::default().build())).await?;
+    let bridge = networks.iter().find(|network| network.name.as_deref() == Some("bridge"));
+    let gateway = bridge
+        .and_then(|network| network.id.as_deref())
+        .ok_or_else(|| E2eError::Other("the host daemon reports no bridge network".to_owned()))?;
+    let inspected = docker.inspect_network(gateway, None::<InspectNetworkOptions>).await?;
+    inspected
+        .ipam
+        .and_then(|ipam| ipam.config)
+        .and_then(|configs| configs.into_iter().find_map(|config| config.gateway))
+        .ok_or_else(|| E2eError::Other("the bridge network names no gateway".to_owned()))
+}
+
+/// Says its published port and the default bridge's gateway address: the
+/// loopback port for a process on this host, the gateway for a daemon in
+/// a sibling container (the DinD host pushing to it).
+///
+/// # Errors
+///
+/// When the image cannot be pulled, the container cannot start, or the
+/// bridge gateway cannot be read.
+pub async fn start_registry(docker: &Docker, run_id: &str) -> Result<(u16, String), E2eError> {
+    ensure_image(docker, "registry:2").await?;
+    let name = format!("oxploy-e2e-{run_id}-registry");
+    let bindings: HashMap<String, Option<Vec<PortBinding>>> = HashMap::from([(
+        "5000/tcp".to_owned(),
+        Some(vec![PortBinding {
+            host_ip: Some("0.0.0.0".to_owned()),
+            host_port: Some(String::new()),
+        }]),
+    )]);
+    let config = ContainerCreateBody {
+        image: Some("registry:2".to_owned()),
+        labels: Some(HashMap::from([(RUN_LABEL.to_owned(), run_id.to_owned())])),
+        host_config: Some(HostConfig { port_bindings: Some(bindings), ..HostConfig::default() }),
+        ..ContainerCreateBody::default()
+    };
+    let options = CreateContainerOptionsBuilder::default().name(&name).build();
+    let created = docker.create_container(Some(options), config).await?;
+    docker
+        .start_container(&created.id, None::<bollard::query_parameters::StartContainerOptions>)
+        .await?;
+    let settings = network_settings(docker, &created.id).await?;
+    let port = published_port(&settings, 5000).map_or(0, |addr| addr.port());
+    let gateway_ip = bridge_gateway(docker).await?;
+    Ok((port, gateway_ip))
 }
 
 #[cfg(test)]

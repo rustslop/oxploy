@@ -11,9 +11,12 @@
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
 #     ghcr.io/hmziqrs/oxploy:<tag>
 #
-# Signing and SBOM generation run AFTER the push (signing a manifest that
-# was never pushed is meaningless), which is why the build pushes first and
-# the sign job consumes the pushed digest.
+# Each architecture builds on a native runner (the arm64 build under QEMU
+# emulation took over ninety minutes and was canceled at the job timeout,
+# run 49252722025), pushes by digest, and a merge job assembles the
+# multi-arch manifest the sign job consumes. Signing and SBOM generation
+# run AFTER the push (signing a manifest that was never pushed is
+# meaningless).
 
 name: release
 
@@ -47,18 +50,81 @@ jobs:
         run: python3 scripts/verify_image_pins.py
 
   build:
-    name: build and push (amd64 + arm64)
+    name: build and push (${{ matrix.platform }})
     needs: pins
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    outputs:
-      digest: ${{ steps.push.outputs.digest }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up QEMU (arm64 emulation)
-        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Push by digest only: the tag is applied by the merge job once both
+      # architectures exist, so a half-built release never shows a tag a
+      # reader could pull an incomplete manifest from.
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: core/Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+
+      - name: Export digest
+        run: |
+          mkdir -p "${RUNNER_TEMP}/digests"
+          digest="${{ steps.build.outputs.digest }}"
+          # The file name and the merge's `@sha256:` prefix both want the bare
+          # hex; writing the full `sha256:` value here doubled it on 2026-12-14.
+          echo "${digest#sha256:}" > "${RUNNER_TEMP}/digests/${digest#sha256:}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: merge multi-arch manifest
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.manifest.outputs.digest }}
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v4
+        with:
+          # Only the digest files: the buildx GHA caches are artifacts too,
+          # and downloading them here failed the merge on 2026-12-14.
+          pattern: digests-*
+          path: ${{ runner.temp }}/digests
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -79,25 +145,20 @@ jobs:
             type=ref,event=tag
             type=raw,value=latest
 
-      # Both architectures in ONE buildx invocation so the pushed manifest
-      # is a single multi-arch index and the digest signed below covers
-      # amd64 and arm64 together.
-      - name: Build and push
-        id: push
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: core/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Create manifest list and push
+        id: manifest
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          tags=$(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          digests=$(printf "${REGISTRY}/${IMAGE_NAME}@sha256:%s " $(cat digests-*/*))
+          docker buildx imagetools create ${tags} ${digests}
+          first_tag=$(jq -cr '.tags[0]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          digest="sha256:$(docker buildx imagetools inspect --raw "${first_tag}" | sha256sum | cut -d' ' -f1)"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
   sign:
     name: cosign sign + SBOM attestation
-    needs: build
+    needs: merge
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -116,7 +177,7 @@ jobs:
       - name: Resolve the pushed image reference
         id: ref
         run: |
-          echo "image=${REGISTRY}/${IMAGE_NAME,,}@${{ needs.build.outputs.digest }}" >> "$GITHUB_OUTPUT"
+          echo "image=${REGISTRY}/${IMAGE_NAME,,}@${{ needs.merge.outputs.digest }}" >> "$GITHUB_OUTPUT"
 
       - name: Sign the pushed manifest digest (keyless)
         env:

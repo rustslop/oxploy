@@ -47,7 +47,7 @@ use crate::routers::admin::{client_ip, create_full_session, record_auth_audit, u
 use crate::state::AppState;
 
 /// Response for a single SSO provider (secrets never included).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct SsoProviderResponse {
     pub id: String,
     /// Unique provider slug used in login/callback URLs.
@@ -106,7 +106,7 @@ impl SsoProviderResponse {
 }
 
 /// Request body for creating an SSO provider (either OIDC or SAML 2.0).
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateSsoProviderRequest {
     /// Unique slug ([a-z0-9-]) used in the login/callback URLs.
@@ -132,7 +132,7 @@ pub struct CreateSsoProviderRequest {
 }
 
 /// Request body for updating an SSO provider.
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateSsoProviderRequest {
     #[garde(url)]
@@ -205,7 +205,7 @@ fn build_saml_sp(
     path = "/sso/providers",
     operation_id = "sso_list_providers",
     tag = "sso",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = Vec<SsoProviderResponse>)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn list_providers(
@@ -226,8 +226,8 @@ pub async fn list_providers(
     path = "/sso/providers",
     operation_id = "sso_create_provider",
     tag = "sso",
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = CreateSsoProviderRequest,
+    responses((status = OK, body = SsoProviderResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn create_provider(
@@ -287,7 +287,7 @@ pub async fn create_provider(
     operation_id = "sso_get_provider",
     tag = "sso",
     params(("provider_id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = SsoProviderResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_provider(
@@ -310,8 +310,8 @@ pub async fn get_provider(
     operation_id = "sso_update_provider",
     tag = "sso",
     params(("provider_id" = String, Path)),
-    request_body = Object,
-    responses((status = OK, body = Object)),
+    request_body = UpdateSsoProviderRequest,
+    responses((status = OK, body = SsoProviderResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_provider(
@@ -1388,7 +1388,7 @@ pub async fn set_trusted_origins(
     path = "/sso/forward-auth",
     operation_id = "sso_get_forward_auth",
     tag = "sso",
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = crate::routers::forward_auth::ForwardAuthStatus)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn get_forward_auth(

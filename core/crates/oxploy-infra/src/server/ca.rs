@@ -42,6 +42,23 @@ use crate::error::InfraError;
 /// The common name of the CA of every server.
 pub const CA_COMMON_NAME: &str = "Oxploy CA Certificate";
 
+/// The `server_id` the CA of the local host is kept under (P07.S03).
+///
+/// The local host has no row in `server`, but its databases speak TLS like a remote server's
+/// do, so their certificates are issued by a CA of their own, kept under this id in
+/// `server_certificate`, which no remote server row takes.
+pub const LOCAL_SERVER_ID: &str = "local";
+
+/// The `server_id` a service's CA is looked up under: the local host's own id where the
+/// service is on no remote server, and its server's id where it is.
+#[must_use]
+pub fn ca_server_id(server_id: Option<&str>) -> String {
+    match server_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) if id != LOCAL_SERVER_ID => id.to_owned(),
+        _ => LOCAL_SERVER_ID.to_owned(),
+    }
+}
+
 /// How many days the CA of a server is valid.
 const CA_VALID_DAYS: i64 = 10 * 365;
 
@@ -544,4 +561,86 @@ fn instant(secs: i64) -> Result<TimeDateTimeWithTimeZone, InfraError> {
 /// The error of a certificate that could not be made, saying what was being done.
 fn making(what: &'static str) -> impl Fn(rcgen::Error) -> InfraError {
     move |e| InfraError::OperationFailed(format!("{what}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn openssl_verify(ca_pem: &str, leaf_pem: &str) -> bool {
+        let dir = std::env::temp_dir().join(format!("oxploy-ca-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let ca = dir.join("ca.pem");
+        let leaf = dir.join("leaf.pem");
+        std::fs::write(&ca, ca_pem).unwrap();
+        std::fs::write(&leaf, leaf_pem).unwrap();
+        let out = std::process::Command::new("openssl")
+            .args(["verify", "-CAfile"])
+            .arg(&ca)
+            .arg(&leaf)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(": OK")
+    }
+
+    #[test]
+    fn internal_ca_issued_certificate_verifies_against_its_ca() {
+        let ca = generate_ca().unwrap();
+        let names = vec!["db.internal".to_owned()];
+        let leaf = issue(&ca, "db.internal", &names).unwrap();
+        assert!(openssl_verify(&ca.certificate, &leaf.certificate));
+        let other = generate_ca().unwrap();
+        assert!(!openssl_verify(&other.certificate, &leaf.certificate));
+    }
+
+    #[test]
+    fn internal_ca_stores_nothing_without_a_data_key() {
+        assert!(stored_key(None).is_err());
+    }
+
+    #[tokio::test]
+    async fn internal_ca_rotate_reissues_every_certificate_under_the_new_ca() {
+        if oxploy_test_support::skip_without_database().await {
+            return;
+        }
+        let db = oxploy_test_support::db::create_test_db_core().await;
+        let user = crate::db::services::auth::create_user(&db, "ca-owner@example.com".into(), true)
+            .await
+            .unwrap();
+        let org = crate::db::services::core::create_organization(&db, "CA Org".into(), user.id)
+            .await
+            .unwrap();
+        let server = crate::db::services::core::create_server(
+            &db,
+            "ca-server".into(),
+            "203.0.113.7".into(),
+            22,
+            "root".into(),
+            "ca-server".into(),
+            org.id,
+        )
+        .await
+        .unwrap();
+        let key = b"0123456789abcdef0123456789abcdef";
+        let ca_row = ensure(&db, &server.server_id, Some(key)).await.unwrap();
+        assert!(ca_row.private_key.starts_with("enc:"));
+        let old_ca = pair_of(&ca_row, Some(key)).unwrap();
+        let subject = Subject {
+            kind: "database",
+            id: "db-1",
+            common_name: "db.internal",
+            names: &["db.internal".to_owned()],
+        };
+        let leaf_row = issue_for(&db, &server.server_id, &subject, Some(key)).await.unwrap();
+        let old_leaf = pair_of(&leaf_row, Some(key)).unwrap();
+        assert!(openssl_verify(&old_ca.certificate, &old_leaf.certificate));
+
+        let rotation = rotate(&db, &server.server_id, Some(key)).await.unwrap();
+        assert_eq!(rotation.reissued.len(), 1);
+        let new_ca_pair = pair_of(&rotation.ca, Some(key)).unwrap();
+        let new_leaf = pair_of(&rotation.reissued[0], Some(key)).unwrap();
+        assert!(openssl_verify(&new_ca_pair.certificate, &new_leaf.certificate));
+        assert!(!openssl_verify(&old_ca.certificate, &new_leaf.certificate));
+        assert!(rotation.reissued[0].private_key.starts_with("enc:"));
+    }
 }

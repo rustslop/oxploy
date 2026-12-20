@@ -1,12 +1,13 @@
 [package]
 name = "oxploy-traefik"
-version = "0.1.0"
+version = "0.1.4"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+utoipa = { version = "6", features = ["preserve_order"] }
 oxploy-domain = { path = "../oxploy-domain" }
 oxploy-proxy = { path = "../oxploy-proxy" }
 serde = { workspace = true }

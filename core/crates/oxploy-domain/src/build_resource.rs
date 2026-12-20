@@ -7,6 +7,7 @@
 //! are in `oxploy_jobs::build_resource`.
 
 use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
 use crate::BuildType;
 
@@ -17,7 +18,7 @@ pub const MAX_PLATFORMS: usize = 8;
 const MAX_VERSION_PART: i64 = 999_999;
 
 /// Where the files a build starts from come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BuildSourceType {
     /// A Dockerfile written on the build, built with no clone.
@@ -30,7 +31,7 @@ pub enum BuildSourceType {
 ///
 /// The builder options are those of an application's build. The Git options
 /// are the clone's: a shallow clone is the default.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct BuildSpec {
     /// Which builder runs the build.
@@ -139,7 +140,7 @@ impl Default for BuildSpec {
 /// Every version has its full tag, `1.2.3`: it is what a deployment that
 /// follows the build deploys. The switches say which rolling tags are pushed
 /// next to it, and `image_tag` is a postfix added to each of them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 pub struct TagRules {
     /// The major version.

@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
-use crate::routers::dns_provider::require_cloudflare;
+use crate::routers::dns_provider::{DnsRecord, DnsRecordResponse, require_cloudflare};
 use crate::state::AppState;
 use axum::{
     Json,
@@ -346,6 +346,23 @@ pub struct StoredRecord {
     pub references: u32,
 }
 
+/// One zone as a zone sync found it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SyncedDnsZone {
+    pub provider_zone_id: String,
+    pub name: String,
+    pub account_id: Option<String>,
+    pub account_name: Option<String>,
+}
+
+/// What a zone sync found and stored.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SyncDnsZonesResponse {
+    pub synced: usize,
+    pub zones_synced_at: String,
+    pub zones: Vec<SyncedDnsZone>,
+}
+
 /// The stored zones and tracked records of a provider.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ManagedDnsOverview {
@@ -412,14 +429,14 @@ pub(crate) async fn tracked_record_count(
     operation_id = "managed_dns_sync_dns_zones",
     tag = "managed_dns",
     params(("id" = String, Path)),
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = SyncDnsZonesResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn sync_dns_zones(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<SyncDnsZonesResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Settings)?;
     let provider = dns_provider::Entity::find_by_id(&id)
         .one(&state.db)
@@ -479,16 +496,20 @@ pub async fn sync_dns_zones(
     txn.commit().await?;
 
     tracing::info!(provider_id = %id, zones = zones.len(), "dns zones synced");
-    Ok(Json(serde_json::json!({
-        "synced": zones.len(),
-        "zones_synced_at": synced_at,
-        "zones": zones.iter().map(|zone| serde_json::json!({
-            "provider_zone_id": zone.id,
-            "name": zone.name,
-            "account_id": zone.account_id,
-            "account_name": zone.account_name,
-        })).collect::<Vec<_>>(),
-    })))
+    let synced_zones = zones
+        .iter()
+        .map(|zone| SyncedDnsZone {
+            provider_zone_id: zone.id.clone(),
+            name: zone.name.clone(),
+            account_id: zone.account_id.clone(),
+            account_name: zone.account_name.clone(),
+        })
+        .collect();
+    Ok(Json(SyncDnsZonesResponse {
+        synced: zones.len(),
+        zones_synced_at: synced_at,
+        zones: synced_zones,
+    }))
 }
 
 /// The zones a zone sync stored and the records Oxploy tracks for a provider.
@@ -571,7 +592,7 @@ pub struct UpdateRecordRequest {
     tag = "managed_dns",
     params(("id" = String, Path), ("record_id" = String, Path)),
     request_body = UpdateRecordRequest,
-    responses((status = OK, body = Object)),
+    responses((status = OK, body = DnsRecordResponse)),
     security(("sessionCookie" = []), ("bearerAuth" = [])),
 )]
 pub async fn update_dns_record(
@@ -579,7 +600,7 @@ pub async fn update_dns_record(
     State(state): State<AppState>,
     Path((id, record_id)): Path<(String, String)>,
     Json(body): Json<UpdateRecordRequest>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<Json<DnsRecordResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Settings)?;
     if body.zone_id.trim().is_empty() || record_id.trim().is_empty() {
         return Err(ApiError::BadRequest("zoneId and the record id are required".into()));
@@ -642,7 +663,9 @@ pub async fn update_dns_record(
         }
     }
 
-    Ok(Json(serde_json::json!({ "record": updated })))
+    let record = DnsRecord::from_cloudflare(&updated)
+        .ok_or_else(|| ApiError::Upstream("the DNS provider returned no record".into()))?;
+    Ok(Json(DnsRecordResponse { record }))
 }
 
 // ---------------------------------------------------------------------------
@@ -1642,18 +1665,41 @@ pub struct DomainConnectResponse {
     pub message: Option<String>,
 }
 
-/// The settings of Domain Connect, from the process environment.
-struct DomainConnectSettings {
+/// The settings of Domain Connect, from the process environment or from
+/// [`crate::state::AppState::set_domain_connect`] in tests.
+#[derive(Clone)]
+pub(crate) struct DomainConnectSettings {
     provider_id: String,
     service_id: String,
     key_id: String,
     private_key: String,
 }
 
+impl std::fmt::Debug for DomainConnectSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DomainConnectSettings")
+            .field("provider_id", &self.provider_id)
+            .field("service_id", &self.service_id)
+            .field("key_id", &self.key_id)
+            .field("private_key", &"<redacted>")
+            .finish()
+    }
+}
+
 impl DomainConnectSettings {
+    /// Settings with the default service and key ids.
+    pub(crate) fn new(provider_id: String, private_key: String) -> Self {
+        Self {
+            provider_id,
+            service_id: DEFAULT_DOMAIN_CONNECT_SERVICE.to_owned(),
+            key_id: DEFAULT_DOMAIN_CONNECT_KEY_ID.to_owned(),
+            private_key,
+        }
+    }
+
     /// `None` when Domain Connect is not configured, and the reason when it
     /// is set up wrong.
-    fn from_env() -> Option<Result<Self, String>> {
+    pub(crate) fn from_env() -> Option<Result<Self, String>> {
         let read = |name: &str| {
             std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
         };
@@ -1743,7 +1789,7 @@ pub async fn domain_connect_url(
         address: None,
         message: Some(message),
     };
-    let settings = match DomainConnectSettings::from_env() {
+    let settings = match state.domain_connect() {
         None => {
             return Ok(Json(unavailable(
                 "Domain Connect is not configured: set OXPLOY_DOMAIN_CONNECT_PROVIDER_ID and OXPLOY_DOMAIN_CONNECT_PRIVATE_KEY".to_owned(),
@@ -1792,5 +1838,86 @@ pub async fn domain_connect_url(
         host: Some(prefix),
         address: Some(address),
         message: None,
+    }))
+}
+
+/// Create or update a DKIM TXT record through a Cloudflare DNS provider (P24/SVC-001).
+///
+/// Finds the covering zone, then creates the TXT record when missing or patches it when the
+/// name already exists. This is used by app services email setup; it is best-effort from the
+/// caller's perspective but returns a clear error when the provider refuses.
+pub(crate) async fn ensure_dkim_txt_record(
+    state: &AppState,
+    provider_id: &str,
+    domain: &str,
+    selector: &str,
+    txt_value: &str,
+) -> Result<serde_json::Value, ApiError> {
+    let provider = dns_provider::Entity::find_by_id(provider_id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("dns provider {provider_id} not found")))?;
+    let token = require_cloudflare_api(&provider, state.encryption_key.as_deref())?;
+    let api = Cloudflare::new(state.dns_api_base(), token)?;
+    let zones = api.zones().await?;
+    let name = oxploy_domain::app_services::dkim_record_name(selector, domain);
+    let zone = zones
+        .iter()
+        .filter(|z| oxploy_domain::managed_dns::zone_covers(&z.name, &name))
+        .max_by_key(|z| z.name.len())
+        .ok_or_else(|| {
+            ApiError::BadRequest(format!(
+                "no DNS zone covering {name} was found for provider {provider_id}"
+            ))
+        })?;
+
+    // List existing TXT records for the exact name.
+    let (status, body) = api
+        .call(
+            reqwest::Method::GET,
+            &format!("/zones/{}/dns_records", zone.id),
+            &[("type", "TXT"), ("name", name.as_str())],
+            None,
+        )
+        .await?;
+    let result = Cloudflare::result(status, &body, "list dns records")?;
+    let existing_id = result
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|v| v.get("id"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+
+    if let Some(record_id) = existing_id {
+        let patch = serde_json::json!({
+            "type": "TXT",
+            "name": name,
+            "content": txt_value,
+            "ttl": 1,
+            "comment": "oxploy-dkim"
+        });
+        let (status, body) = api
+            .call(
+                reqwest::Method::PATCH,
+                &format!("/zones/{}/dns_records/{record_id}", zone.id),
+                &[],
+                Some(&patch),
+            )
+            .await?;
+        let _ = Cloudflare::result(status, &body, "update dkim record")?;
+        return Ok(serde_json::json!({
+            "action": "updated",
+            "provider_record_id": record_id,
+            "zone_id": zone.id,
+            "name": name,
+        }));
+    }
+
+    let created = api.create(&zone.id, "TXT", &name, txt_value, "oxploy-dkim").await?;
+    Ok(serde_json::json!({
+        "action": "created",
+        "provider_record_id": created.id,
+        "zone_id": zone.id,
+        "name": name,
     }))
 }

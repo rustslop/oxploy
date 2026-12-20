@@ -61,7 +61,7 @@ describe("schedulesApi (round 30)", () => {
 
 describe("networksApi", () => {
 	it("create POSTs driver/internal/attachable", async () => {
-		mockFetch.mockReturnValue(okJson({ id: "n1", name: "x", driver: "overlay", internal: false, attachable: true, organization_id: "default", server_id: null, created_at: "now" }));
+		mockFetch.mockReturnValue(okJson({ network_id: "n1", docker_id: null, name: "x", driver: "overlay", internal: false, attachable: true, organization_id: "default", server_id: null, created_at: "now" }));
 		await networksApi.create({ name: "x", driver: "overlay", attachable: true, organization_id: "default" });
 		expect(mockFetch.mock.calls[0][0]).toBe("/api/v1/networks");
 		expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({

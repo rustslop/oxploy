@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
+use utoipa::ToSchema;
 
 use crate::error::InfraError;
 use crate::process::{ProcessExecutor as _, ProcessOutput};
@@ -52,6 +53,19 @@ impl PackageManager {
             "sles" | "opensuse-leap" | "opensuse-tumbleweed" => Some(Self::Zypper),
             "arch" | "manjaro" | "manjaro-arm" | "endeavouros" => Some(Self::Pacman),
             "alpine" => Some(Self::Apk),
+            _ => None,
+        }
+    }
+
+    /// The manager from the name the check script prints.
+    #[must_use]
+    pub fn from_manager(name: &str) -> Option<Self> {
+        match name {
+            "apt" => Some(Self::Apt),
+            "dnf" => Some(Self::Dnf),
+            "zypper" => Some(Self::Zypper),
+            "pacman" => Some(Self::Pacman),
+            "apk" => Some(Self::Apk),
             _ => None,
         }
     }
@@ -97,7 +111,7 @@ esac
 "#;
 
 /// One package with an update waiting.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PendingUpdate {
     /// The name of the package, as it is given to update it.
     pub name: String,
@@ -111,7 +125,7 @@ pub struct PendingUpdate {
 }
 
 /// The updates a package manager of a server has waiting.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct PendingUpdates {
     /// Whether the server has a package manager this reads.
     pub supported: bool,
@@ -140,7 +154,7 @@ pub struct PendingUpdates {
 }
 
 /// What a server does about security updates on its own.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct AutomaticSecurityUpdates {
     /// Whether it can be configured on this server.
     pub supported: bool,
@@ -214,7 +228,7 @@ apt)
         n = $1; repo = ""
         if (index(n, "/") > 0) { repo = substr(n, index(n, "/") + 1); n = substr(n, 1, index(n, "/") - 1) }
         old = "?"
-        if (match($0, /upgradable from: [^]]]+/)) { old = substr($0, RSTART + 17, RLENGTH - 17); gsub(/^ +| +$/, "", old) }
+        if (match($0, /upgradable from: [^]]+/)) { old = substr($0, RSTART + 17, RLENGTH - 17); gsub(/^ +| +$/, "", old) }
         printf "%s\t%s\t%s\t%s\n", n, old, $2, (index(repo, "-security") > 0 ? "true" : "false")
     }'
     HELD=$(apt-mark showhold 2>/dev/null)
@@ -320,7 +334,7 @@ pub async fn check_updates(ctx: &ServerContext) -> Result<PendingUpdates, Securi
     let lines = |section: &str| -> Vec<String> {
         sections.get(section).into_iter().flatten().map(|line| line.trim().to_owned()).collect()
     };
-    let package_manager = first("manager").and_then(PackageManager::from_distro);
+    let package_manager = first("manager").and_then(PackageManager::from_manager);
     let error = first("error").filter(|e| !e.is_empty()).map(str::to_owned);
 
     let mut updates = Vec::new();
@@ -511,7 +525,7 @@ pub async fn automatic_security_updates(
     let flag = |section: &str| first(section) == Some("true");
     let time =
         |section: &str| first(section).filter(|line| is_time_of_day(line)).map(str::to_owned);
-    let manager = first("manager").and_then(PackageManager::from_distro);
+    let manager = first("manager").and_then(PackageManager::from_manager);
     Ok(match manager {
         Some(apt @ (PackageManager::Apt | PackageManager::Dnf)) => AutomaticSecurityUpdates {
             supported: true,
@@ -652,3 +666,86 @@ pub const REBOOT_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The time between two probes of a server that reboots.
 pub const REBOOT_PROBE_INTERVAL: Duration = Duration::from_secs(3);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_manager_follows_the_distro() {
+        for id in ["ubuntu", "debian", "linuxmint", "pop", "kali", "raspbian"] {
+            assert_eq!(PackageManager::from_distro(id), Some(PackageManager::Apt), "{id}");
+        }
+        for id in ["fedora", "almalinux", "rocky", "centos", "rhel", "ol", "amzn"] {
+            assert_eq!(PackageManager::from_distro(id), Some(PackageManager::Dnf), "{id}");
+        }
+        for id in ["sles", "opensuse-leap", "opensuse-tumbleweed"] {
+            assert_eq!(PackageManager::from_distro(id), Some(PackageManager::Zypper), "{id}");
+        }
+        for id in ["arch", "manjaro", "manjaro-arm", "endeavouros"] {
+            assert_eq!(PackageManager::from_distro(id), Some(PackageManager::Pacman), "{id}");
+        }
+        assert_eq!(PackageManager::from_distro("alpine"), Some(PackageManager::Apk));
+        assert_eq!(PackageManager::from_distro("nixos"), None);
+        assert_eq!(PackageManager::from_distro(""), None);
+        for (name, manager) in [
+            ("apt", PackageManager::Apt),
+            ("dnf", PackageManager::Dnf),
+            ("zypper", PackageManager::Zypper),
+            ("pacman", PackageManager::Pacman),
+            ("apk", PackageManager::Apk),
+        ] {
+            assert_eq!(PackageManager::from_manager(name), Some(manager), "{name}");
+        }
+        assert_eq!(PackageManager::from_manager("debian"), None);
+        assert_eq!(PackageManager::from_manager(""), None);
+        assert_eq!(PackageManager::Apt.as_str(), "apt");
+        assert_eq!(PackageManager::Dnf.as_str(), "dnf");
+        assert_eq!(PackageManager::Zypper.as_str(), "zypper");
+        assert_eq!(PackageManager::Pacman.as_str(), "pacman");
+        assert_eq!(PackageManager::Apk.as_str(), "apk");
+        assert!(!PackageManager::Pacman.updates_one_package());
+        assert!(PackageManager::Apt.updates_one_package());
+        assert!(PackageManager::Apt.has_automatic_security_updates());
+        assert!(PackageManager::Dnf.has_automatic_security_updates());
+        assert!(!PackageManager::Apk.has_automatic_security_updates());
+        assert!(!PackageManager::Zypper.has_automatic_security_updates());
+        assert!(!PackageManager::Pacman.has_automatic_security_updates());
+        for marker in ["PM=apt", "PM=dnf", "PM=zypper", "PM=pacman", "PM=apk"] {
+            assert!(READ_MANAGER.contains(marker), "READ_MANAGER must set {marker}");
+        }
+    }
+
+    #[test]
+    fn update_script_branches_per_manager() {
+        let apt_all = update_script(PackageManager::Apt, None);
+        assert!(apt_all.contains("apt-get"), "{apt_all}");
+        assert!(apt_all.contains("--force-confdef"), "{apt_all}");
+        let apt_one = update_script(PackageManager::Apt, Some("curl"));
+        assert!(apt_one.contains("install --only-upgrade 'curl'"), "{apt_one}");
+        assert!(update_script(PackageManager::Dnf, None).contains("dnf upgrade -y"));
+        assert!(update_script(PackageManager::Dnf, Some("curl")).contains("dnf upgrade -y 'curl'"));
+        assert!(
+            update_script(PackageManager::Zypper, None).contains("zypper --non-interactive update")
+        );
+        assert!(update_script(PackageManager::Pacman, None).contains("pacman -Syu --noconfirm"));
+        assert_eq!(update_script(PackageManager::Pacman, Some("curl")), "");
+        assert!(update_script(PackageManager::Apk, None).contains("apk upgrade"));
+        assert!(update_script(PackageManager::Apk, Some("curl")).contains("apk upgrade 'curl'"));
+    }
+
+    #[test]
+    fn validators() {
+        assert!(is_time_of_day("00:00"));
+        assert!(is_time_of_day("23:59"));
+        assert!(!is_time_of_day("24:00"));
+        assert!(!is_time_of_day("12:60"));
+        assert!(!is_time_of_day("1:00"));
+        assert!(!is_time_of_day("noon"));
+        assert!(is_package_name("curl"));
+        assert!(is_package_name("libfoo++1.2-3"));
+        assert!(!is_package_name(""));
+        assert!(!is_package_name("curl;rm -rf /"));
+        assert!(!is_package_name("curl && id"));
+        assert!(!is_package_name("$(id)"));
+    }
+}

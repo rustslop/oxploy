@@ -71,6 +71,10 @@
 | UI-050 | The connection read of a local database answers 400, so its Connection String card never renders | O | ✅ | Found live in the browser stack: the connection handler let the CA lookup fail the whole read for a database on the local host, which has no CA by construction, so the General tab showed no connection string at all, TLS on or off. The read now answers its URLs with no CA to offer in that case, and only the CA download itself refuses. Verified 2026-12-16 in CI (run [49685331171](https://github.com/hmziqagent/oxploy/actions/runs/49685331171), 61 passed in 5.3m): `databases.spec.ts` reloads the database page after the TLS redeploy and the General tab shows TLS: require with sslmode=require in the connection string, where the connection read before answered 400 for a local database, which is this row's acceptance. | — |
 | UI-051 | Dropping a granted database user fails in the server | O | ✅ | Found live in the browser stack: dropping a user made and granted from the Databases tab ran a bare DROP ROLE, which PostgreSQL refuses while the user holds grants or owned objects in any database, so the dialog stayed open with the server's refusal. The drop now runs DROP OWNED BY in every database of the server before the role goes, and the db_admin scenario drops its granted user the same way. Verified 2026-12-16 in CI (run [49685331171](https://github.com/hmziqagent/oxploy/actions/runs/49685331171), 61 passed in 5.3m): `databases.spec.ts` drops the granted user e2e_reader from the Databases tab behind its typed confirm and the dialog closes with the row gone, and the db_admin scenario drops its granted user the same way, which is this row's acceptance. | — |
 | UI-052 | Dropping a logical database fails in its terminate query | O | ✅ | Found live in the browser stack: dropping a logical database ran a separate session-ending SELECT and then DROP DATABASE, which failed in the server (exit code 3) with the dialog staying open. The drop now ends its sessions with WITH (FORCE) in the same statement, and the db_admin scenario drops its logical database the same way. Verified 2026-12-16 in CI (run [49685331171](https://github.com/hmziqagent/oxploy/actions/runs/49685331171), 61 passed in 5.3m): `databases.spec.ts` drops the logical database e2e_shop behind its typed confirm and the dialog closes with the row gone, and the db_admin scenario drops its logical database the same way, which is this row's acceptance. | — |
+| UI-053 | Finish the cross-project Services page | D | 🟡 | Implemented in `9cc1c8ed5`, not yet verified on a clean install. Tests: `admin/src/lib/__tests__/overview-services.test.ts`; the page was not opened in a browser. | P17.S36 |
+| UI-054 | Create an SSH key from the server form | D | 🟡 | Implemented in `4445bfee9`, not yet verified on a clean install. Type-checked only; the form was not used in a browser. | P17.S36 |
+| UI-055 | Confirm volume cleanup and system prune | D | 🟡 | Implemented in `4445bfee9`, not yet verified on a clean install. Tests: `a_cleanup_that_deletes_volumes_needs_confirm`. The dialogs were not used in a browser. | P17.S36 |
+| UI-056 | Hide health-check noise in Docker events | D | 🟡 | Implemented in `4445bfee9`, not yet verified on a clean install. Tests: `health_check_events_are_left_out_before_the_limit`. The page was not opened in a browser. | P17.S36 |
 
 ## Steps
 
@@ -365,3 +369,12 @@
 - **Verify:** `cd admin && bunx playwright test databases`
 - **Implemented:** 2026-12-15. Verified 2026-12-16 in CI run 49685331171 (browser tests job green): databases.spec.ts drops the logical database behind its typed confirm.
 - **Size:** S
+
+### P17.S36 — Services page and small operator fixes
+- **Features:** UI-053, UI-054, UI-055, UI-056
+- **Depends on:** P12.S28
+- **Do:** Build the page on the overview API with search, filters, linked rows and paging. Add a new-key button to the server form, a confirmation before cleanup, and a default-on filter for exec events applied before the limit.
+- **Acceptance:** Each behaviour is visible in the admin and covered by a check.
+- **Verify:** `cd admin && bun run check && bun run test`
+- **Size:** M
+- **Implemented:** 2026-12-25 (`9cc1c8ed5`, `4445bfee9`). Verification is deferred to the final pass (D-21).

@@ -756,6 +756,30 @@ impl Env {
         }
     }
 
+    fn pg_tools_dir(&self) -> PathBuf {
+        self.work_dir.join("pg-tools")
+    }
+
+    fn write_pg_tools(&self) -> Result<(), Failure> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = self.pg_tools_dir();
+        std::fs::create_dir_all(&dir)?;
+        for tool in ["pg_dump", "pg_restore"] {
+            let path = dir.join(tool);
+            std::fs::write(
+                &path,
+                format!(
+                    "#!/bin/sh\nexec docker -H '{}' exec -i -e PGPASSWORD oxploy-e2e-{}-postgres \
+                     {tool} -h 127.0.0.1 -U \"$PGUSER\" \"$@\"\n",
+                    self.options.docker_host, self.run_id
+                ),
+            )?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(())
+    }
+
     /// The fake Tailscale CLI the panel's delivery check runs.
     #[must_use]
     pub fn tailscale_fake_path(&self) -> PathBuf {
@@ -1304,7 +1328,7 @@ impl Env {
         let id = crate::docker::container_id(self.dd()?, name)
             .await?
             .ok_or_else(|| Failure::new(format!("no container named {name}")))?;
-        crate::docker::kill_container(self.host()?, &id).await?;
+        crate::docker::kill_container(self.dd()?, &id).await?;
         Ok(())
     }
 
@@ -1898,6 +1922,7 @@ impl Env {
         .await?;
         self.note_started(&postgres);
         self.postgres_port = Some(required_port(&postgres, POSTGRES_PORT)?.port());
+        self.write_pg_tools()?;
 
         let s3 = crate::docker::start(
             docker,
@@ -1963,7 +1988,12 @@ impl Env {
         // is the failure message, which is how the 2026-12-14 CI run failed
         // opaquely when Keycloak never came up.
         for _ in 0..150 {
-            if let Ok(reply) = self.http.get(format!("{base}/realms/master")).send().await
+            if let Ok(reply) = self
+                .http
+                .get(format!("{base}/realms/master"))
+                .timeout(Duration::from_secs(20))
+                .send()
+                .await
                 && reply.status().is_success()
             {
                 return Ok(base);
@@ -2548,6 +2578,7 @@ impl Env {
             // Local agent interfaces the delivery connector check probes (EDG-008).
             ("OXPLOY_TAILSCALE_BIN".to_owned(), self.tailscale_fake_path().display().to_string()),
             ("OXPLOY_NGROK_API_BASE".to_owned(), self.ngrok_url()),
+            ("OXPLOY_PG_BIN_DIR".to_owned(), self.pg_tools_dir().display().to_string()),
             ("OXPLOY_UPDATE_IMAGE_REPOSITORY".to_owned(), "ghcr.io/hmziqagent/oxploy".to_owned()),
             // A browser spec fake SMTP speaks plain (no STARTTLS): the panel is
             // opted in for the harness, as a deployment with a private relay would.

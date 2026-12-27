@@ -145,6 +145,9 @@ pub async fn create_project(
     auth.require_permission(Action::Create, ResourceType::Project)?;
     body.validate()?;
     let org_id = if let Some(id) = body.organization_id {
+        auth.require_org_match(&id, "organization")?;
+        id
+    } else if let Some(id) = auth.organization_id() {
         id
     } else {
         let orgs = oxploy_infra::db::services::core::find_all_organizations(&state.db).await?;
@@ -323,10 +326,7 @@ pub async fn duplicate_project(
     auth.require_permission(Action::Create, ResourceType::Project)?;
     body.validate()?;
 
-    // Verify the source project exists.
-    let source = oxploy_infra::db::services::core::find_project_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("project {id} not found")))?;
+    let source = super::ownership::project(&auth, &state.db, &id).await?;
 
     let new_project = oxploy_infra::db::services::core::duplicate_project(
         &state.db,
@@ -348,6 +348,18 @@ pub async fn duplicate_project(
 #[into_params(parameter_in = Query)]
 pub struct SearchProjectsQuery {
     pub q: String,
+}
+
+fn visible_to(
+    auth: &AuthUser,
+    projects: Vec<oxploy_infra::db::entities::project::Model>,
+) -> Vec<ProjectResponse> {
+    projects
+        .into_iter()
+        .filter(|p| auth.require_org_match(&p.organization_id, "project").is_ok())
+        .filter(|p| auth.can_access_project(&p.project_id))
+        .map(ProjectResponse::from)
+        .collect()
 }
 
 /// Search projects by name substring (case-insensitive).
@@ -376,7 +388,7 @@ pub async fn search_projects(
         .filter(oxploy_infra::db::entities::project::Column::Name.contains(&needle))
         .all(&state.db)
         .await?;
-    Ok(Json(items.into_iter().map(ProjectResponse::from).collect()))
+    Ok(Json(visible_to(&auth, items)))
 }
 
 /// Aggregate counts for the project home dashboard.
@@ -407,9 +419,7 @@ pub async fn project_home_stats(
     Path(id): Path<String>,
 ) -> Result<Json<ProjectHomeStats>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Project)?;
-    let project = oxploy_infra::db::services::core::find_project_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("project {id} not found")))?;
+    let project = super::ownership::project(&auth, &state.db, &id).await?;
 
     use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
@@ -419,15 +429,17 @@ pub async fn project_home_stats(
         .await?
         .into_iter()
         .map(|e| e.environment_id)
+        .filter(|id| auth.can_access_environment(id))
         .collect();
 
-    let applications = oxploy_infra::db::entities::application::Entity::find()
+    let mut applications = oxploy_infra::db::entities::application::Entity::find()
         .filter(
             oxploy_infra::db::entities::application::Column::EnvironmentId
                 .is_in(environments.clone()),
         )
         .all(&state.db)
         .await?;
+    applications.retain(|a| auth.can_access_service(&a.application_id));
 
     let app_ids: Vec<String> = applications.iter().map(|a| a.application_id.clone()).collect();
 
@@ -437,7 +449,9 @@ pub async fn project_home_stats(
         )
         .all(&state.db)
         .await?
-        .len();
+        .iter()
+        .filter(|c| auth.can_access_service(&c.compose_id))
+        .count();
 
     let domains = oxploy_infra::db::entities::domain::Entity::find()
         .filter(oxploy_infra::db::entities::domain::Column::ApplicationId.is_in(app_ids.clone()))
@@ -535,9 +549,8 @@ pub async fn list_projects_for_permissions(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<ProjectResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Project)?;
-    let _ = auth;
     let items = oxploy_infra::db::services::core::find_all_projects(&state.db).await?;
-    Ok(Json(items.into_iter().map(ProjectResponse::from).collect()))
+    Ok(Json(visible_to(&auth, items)))
 }
 
 #[cfg(test)]

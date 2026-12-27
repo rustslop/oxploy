@@ -87,8 +87,14 @@ pub(crate) async fn read(
         GitProviderType::Gitlab => "GitLab",
         GitProviderType::Gitea => "Gitea",
         GitProviderType::Bitbucket => "Bitbucket",
+        GitProviderType::Azure => "Azure DevOps",
     };
-    let segments = repository_of(host, &params.repo)?;
+    let segments = if provider.provider_type == GitProviderType::Azure {
+        let (project, repository) = super::azure::project_and_repository(&params.repo)?;
+        vec![project, repository]
+    } else {
+        repository_of(host, &params.repo)?
+    };
     let path = checked_path(&params.path)?;
     let branch = match params.branch.as_deref().filter(|branch| !branch.is_empty()) {
         Some(branch) => Some(checked_branch(branch)?),
@@ -106,6 +112,9 @@ pub(crate) async fn read(
         }
         GitProviderType::Bitbucket => {
             through_bitbucket(state, provider, segments[0], segments[1], path, branch).await
+        }
+        GitProviderType::Azure => {
+            through_azure(state, provider, segments[0], segments[1], path, branch).await
         }
     }?;
     Ok(RepositoryFileResponse {
@@ -305,6 +314,34 @@ async fn through_gitea(
     };
     let file =
         client.read_file(owner, repo, path, &branch).await.map_err(|e| refused("Gitea", e))?;
+    Ok((branch, file))
+}
+
+async fn through_azure(
+    state: &AppState,
+    provider: &GitProviderModel,
+    project: &str,
+    repo: &str,
+    path: &str,
+    branch: Option<&str>,
+) -> Result<(String, RepositoryFile), ApiError> {
+    let account = super::azure::account_of(state, provider).await?;
+    let client = super::azure::client_of(state, &account)?;
+    let branch = match branch {
+        Some(branch) => branch.to_owned(),
+        None => default_branch_of(
+            "Azure DevOps",
+            &format!("{project}/{repo}"),
+            client
+                .get_repository(project, repo)
+                .await
+                .map(|found| found.default_branch.unwrap_or_else(|| "main".to_owned())),
+        )?,
+    };
+    let file = client
+        .read_file(project, repo, path, &branch)
+        .await
+        .map_err(|e| refused("Azure DevOps", e))?;
     Ok((branch, file))
 }
 

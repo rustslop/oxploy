@@ -321,7 +321,7 @@ impl DockerClient {
     }
 
     /// Change the labels of a secret; its data cannot change.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn update_secret(
         &self,
         id: &str,
@@ -338,7 +338,7 @@ impl DockerClient {
     }
 
     /// The services whose container takes the secret `secret_id`.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn services_using_secret(&self, secret_id: &str) -> Result<Vec<Service>, InfraError> {
         let services = self.list_services(None).await?;
         Ok(services
@@ -504,7 +504,7 @@ impl DockerClient {
     }
 
     /// Change the labels of a config; its data cannot change.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn update_config(
         &self,
         id: &str,

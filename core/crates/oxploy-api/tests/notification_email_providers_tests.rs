@@ -114,6 +114,8 @@ fn notification_row(
         version_mismatch: off.clone(),
         weekly_digest: off,
         observability_alarm: Set(false),
+        security_alert: Set(false),
+        project_ids: Set(None),
         notification_type: Set(notification_type),
         created_at: Set("2026-12-11T00:00:00Z".to_owned()),
         updated_at: Set("2026-12-11T00:00:00Z".to_owned()),

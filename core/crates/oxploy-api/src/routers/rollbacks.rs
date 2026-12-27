@@ -12,7 +12,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
-use sea_orm::TransactionTrait;
+use sea_orm::{EntityTrait as _, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -71,6 +71,7 @@ pub async fn list_rollbacks(
     auth.require_permission(Action::Read, ResourceType::Application)?;
 
     if let Some(app_id) = params.application_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        super::ownership::application(&auth, &state.db, app_id, Action::Read).await?;
         let all =
             oxploy_infra::db::services::infra::find_rollbacks_by_application(&state.db, app_id)
                 .await?;
@@ -87,6 +88,7 @@ pub async fn list_rollbacks(
     }
 
     if let Some(dep_id) = params.deployment_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        super::ownership::deployment(&auth, &state.db, dep_id, Action::Read).await?;
         let all =
             oxploy_infra::db::services::infra::find_rollbacks_by_deployment(&state.db, dep_id)
                 .await?;
@@ -102,6 +104,21 @@ pub async fn list_rollbacks(
         return Ok(Json(PaginatedResponse::new(items, &params.pagination, total)));
     }
 
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
+    if !visible.unrestricted() {
+        let mine = visible_rollbacks(&auth, &state.db, &visible).await?;
+        let total = mine.len();
+        let offset = (params.pagination.page.saturating_sub(1))
+            .saturating_mul(params.pagination.limit() as usize);
+        let items: Vec<RollbackResponse> = mine
+            .into_iter()
+            .skip(offset)
+            .take(params.pagination.limit() as usize)
+            .map(RollbackResponse::from)
+            .collect();
+        return Ok(Json(PaginatedResponse::new(items, &params.pagination, total)));
+    }
+
     let result = oxploy_infra::db::services::infra::paginate::<
         oxploy_infra::db::entities::rollback::Entity,
     >(&state.db, params.pagination.page as u64, params.pagination.limit())
@@ -109,6 +126,47 @@ pub async fn list_rollbacks(
     let items: Vec<RollbackResponse> =
         result.data.into_iter().map(RollbackResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params.pagination, result.total as usize)))
+}
+
+async fn rollback_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<oxploy_infra::db::entities::rollback::Model, ApiError> {
+    let missing = || ApiError::NotFound(format!("rollback {id} not found"));
+    let row = oxploy_infra::db::services::infra::find_rollback_by_id(db, id)
+        .await?
+        .ok_or_else(missing)?;
+    super::ownership::deployment(auth, db, &row.deployment_id, action).await.map_err(|error| {
+        match error {
+            ApiError::NotFound(_) => missing(),
+            other => other,
+        }
+    })?;
+    Ok(row)
+}
+
+async fn visible_rollbacks(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    visible: &super::ownership::Visible,
+) -> Result<Vec<oxploy_infra::db::entities::rollback::Model>, ApiError> {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    let rows = oxploy_infra::db::services::infra::find_all_rollbacks(db).await?;
+    let ids: Vec<&str> = rows.iter().map(|row| row.deployment_id.as_str()).collect();
+    let deployments = oxploy_infra::db::entities::deployment::Entity::find()
+        .filter(oxploy_infra::db::entities::deployment::Column::DeploymentId.is_in(ids))
+        .all(db)
+        .await?;
+    let owners = super::ownership::DeploymentOwners::load(db, &deployments).await?;
+    let mine: std::collections::HashSet<&str> = deployments
+        .iter()
+        .filter(|row| owners.owner(row).visible(auth, visible))
+        .map(|row| row.deployment_id.as_str())
+        .collect();
+    Ok(rows.into_iter().filter(|row| mine.contains(row.deployment_id.as_str())).collect())
 }
 
 /// Request body for creating a rollback.
@@ -142,6 +200,13 @@ pub async fn create_rollback(
 ) -> Result<Json<RollbackResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
+    let recorded =
+        oxploy_infra::db::entities::deployment::Entity::find_by_id(body.deployment_id.clone())
+            .one(&state.db)
+            .await?;
+    if recorded.is_some() || !super::ownership::instance_wide(&auth) {
+        super::ownership::deployment(&auth, &state.db, &body.deployment_id, Action::Create).await?;
+    }
     let rollback = oxploy_infra::db::services::infra::create_rollback(
         &state.db,
         body.deployment_id,
@@ -171,9 +236,7 @@ pub async fn get_rollback(
     Path(id): Path<String>,
 ) -> Result<Json<RollbackResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let rollback = oxploy_infra::db::services::infra::find_rollback_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("rollback {id} not found")))?;
+    let rollback = rollback_for(&auth, &state.db, &id, Action::Read).await?;
     Ok(Json(RollbackResponse::from(rollback)))
 }
 
@@ -194,6 +257,7 @@ pub async fn delete_rollback(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
+    rollback_for(&auth, &state.db, &id, Action::Delete).await?;
     let tx = state.db.begin().await?;
     oxploy_infra::db::services::infra::clear_deployment_rollback_ref(&tx, &id).await?;
     let res = oxploy_infra::db::services::infra::delete_rollback_in(&tx, &id).await?;
@@ -226,9 +290,7 @@ pub async fn restore_rollback(
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
 
-    let rollback = oxploy_infra::db::services::infra::find_rollback_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("rollback {id} not found")))?;
+    let rollback = rollback_for(&auth, &state.db, &id, Action::Execute).await?;
 
     let image = rollback
         .image
@@ -264,9 +326,8 @@ pub async fn restore_rollback(
         })?,
     };
 
-    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &application_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("application {application_id} not found")))?;
+    let app =
+        super::ownership::application(&auth, &state.db, &application_id, Action::Execute).await?;
 
     let title = format!(
         "Rollback to v{} (image: {})",

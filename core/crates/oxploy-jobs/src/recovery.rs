@@ -909,6 +909,15 @@ pub async fn notify_failed(db: &DatabaseConnection, failed: &[job::Model]) {
         let Some((event, message)) = failure_notice(failed_job) else {
             continue;
         };
+        let message = match failed_job.payload.get("app_name").and_then(serde_json::Value::as_str) {
+            Some(app_name) if event != NotificationEvent::ServerBackup => message.service(app_name),
+            _ => message,
+        };
+        let message = match failed_job.payload.get("server_id").and_then(serde_json::Value::as_str)
+        {
+            Some(server_id) => message.server(server_id),
+            None => message,
+        };
         crate::notify_event(db, event, message).await;
     }
 }
@@ -1055,6 +1064,9 @@ pub async fn at_boot(db: &DatabaseConnection) -> Result<Found, QueueError> {
     // held, and what it stopped is started again before a worker claims a job.
     let volumes_let_go = let_go_stopped_volumes(db).await;
     fail_interrupted_post_deploy(db).await;
+    if let Err(e) = oxploy_infra::db::services::ai_gateway::fail_interrupted_runs(db).await {
+        warn!(error = %e, "the AI workflow runs left running could not be ended");
+    }
     Ok(Found { jobs, never_resumed, cloud_instances_terminated, volumes_let_go })
 }
 

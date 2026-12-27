@@ -287,7 +287,8 @@ impl ProxyWatchdog {
                 let recovered = notify_recovery(
                     db,
                     &alert_key,
-                    oxploy_notifications::fanout::proxy_recovered_message(name, &proxy_name),
+                    oxploy_notifications::fanout::proxy_recovered_message(name, &proxy_name)
+                        .server(key),
                 )
                 .await
                 .is_some_and(|outcome| outcome.was_sent());
@@ -300,7 +301,8 @@ impl ProxyWatchdog {
                             name,
                             &proxy_name,
                             restart_count,
-                        ),
+                        )
+                        .server(key),
                     )
                     .await;
                 }
@@ -335,7 +337,8 @@ impl ProxyWatchdog {
                         state.failures,
                         &reason,
                         restart_error.as_deref(),
-                    ),
+                    )
+                    .server(key),
                     ThrottlePolicy::default(),
                 )
                 .await;

@@ -584,28 +584,79 @@ async fn bitbucket_webhook_received(
     }
 
     let full_name = &event.repository;
-    // Bitbucket push changes carry the bare branch name in `new.name`.
-    let branch = event.r#ref.as_deref().unwrap_or("");
-
     if full_name.is_empty() {
         return Ok(Json(serde_json::json!({
             "status": "ignored",
             "message": "No repository info in payload",
         })));
     }
-
-    let Some((payload_owner, payload_repo)) = full_name.split_once('/') else {
+    if full_name.split_once('/').is_none() {
         return Ok(Json(serde_json::json!({
             "status": "ignored",
             "message": "Invalid repository format",
         })));
-    };
+    }
 
+    let changes = oxploy_providers::webhook::bitbucket_branch_changes(&event.raw_body);
+    if changes.is_empty() {
+        return Ok(Json(serde_json::json!({
+            "status": "ignored",
+            "message": "The push moved no branch",
+        })));
+    }
+    let mut answers = Vec::with_capacity(changes.len());
+    for change in &changes {
+        answers.push(deploy_branch_change(state, headers, body, &event, change).await);
+    }
+    merged_answer(answers)
+}
+
+fn merged_answer(
+    mut answers: Vec<Result<Json<serde_json::Value>, ApiError>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if answers.len() == 1
+        && let Some(only) = answers.pop()
+    {
+        return only;
+    }
+    let mut triggered = Vec::new();
+    let mut accepted = false;
+    let mut first_error = None;
+    for answer in answers {
+        match answer {
+            Ok(Json(value)) => {
+                accepted = true;
+                if let Some(apps) = value["triggered_applications"].as_array() {
+                    triggered.extend(apps.iter().cloned());
+                }
+            }
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    match first_error {
+        Some(error) if !accepted => Err(error),
+        _ => Ok(Json(serde_json::json!({
+            "status": if triggered.is_empty() { "ignored" } else { "triggered" },
+            "count": triggered.len(),
+            "triggered_applications": triggered,
+        }))),
+    }
+}
+
+async fn deploy_branch_change(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &[u8],
+    event: &oxploy_providers::webhook::WebhookEvent,
+    change: &oxploy_providers::webhook::BranchChange,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let full_name = &event.repository;
+    let branch = change.branch.as_str();
+    let (payload_owner, payload_repo) = full_name.split_once('/').unwrap_or_default();
     // Skip-ci keyword gate (task 2).
-    let commit_message = oxploy_providers::webhook::push_commit_message(
-        oxploy_providers::webhook::GitProvider::Bitbucket,
-        &event.raw_body,
-    );
+    let commit_message = change.message.clone();
     if oxploy_providers::webhook::has_skip_keyword(&commit_message) {
         return Ok(Json(serde_json::json!({
             "status": "skipped",
@@ -614,10 +665,7 @@ async fn bitbucket_webhook_received(
     }
 
     // Watch-path gating (task 3).
-    let changed_files = oxploy_providers::webhook::push_changed_files(
-        oxploy_providers::webhook::GitProvider::Bitbucket,
-        &event.raw_body,
-    );
+    let changed_files = change.files.clone();
 
     // The host the push came from (GIT-052), which an application's clone has
     // to go to. A push signed with the manual secret of an application that
@@ -639,7 +687,7 @@ async fn bitbucket_webhook_received(
         body,
         push,
         &commit_message,
-        &changed_files,
+        Some(&changed_files),
     )
     .await?;
     if let super::manual_webhook::Delivered::Answer(answer) = delivered {

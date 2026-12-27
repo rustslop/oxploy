@@ -406,7 +406,8 @@ pub async fn run_version_check(state: &AppState) -> Result<VersionCheckReport, A
                 &name,
                 &current.to_string(),
                 &recommended.to_string(),
-            ),
+            )
+            .server(&key),
         )
         .await;
         told.insert(key, pair);
@@ -435,7 +436,7 @@ pub async fn check_proxy_versions(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<VersionCheckReport>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     Ok(Json(run_version_check(&state).await?))
 }
 
@@ -516,6 +517,7 @@ pub async fn get_server_proxy_overview(
     Path(id): Path<String>,
 ) -> Result<Json<ProxyOverview>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let server_id = server_ref(&state, &id).await?;
     let proxy_type = proxy_sync::server_proxy_type(&state.db, server_id.as_deref()).await?;
     if proxy_type != ProxyType::Traefik {
@@ -663,7 +665,7 @@ pub async fn get_panel_port(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<PanelPortStatus>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let settings = find_web_server_settings(&state.db, "default").await?;
     let panel_host = settings
         .as_ref()
@@ -771,7 +773,7 @@ pub async fn set_panel_port(
     headers: HeaderMap,
     Json(body): Json<PanelPortRequest>,
 ) -> Result<(StatusCode, Json<PanelPortChange>), ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let inspect = own_container(&state).await?;
     let settings = find_web_server_settings(&state.db, "default").await?;
     let panel_host = settings

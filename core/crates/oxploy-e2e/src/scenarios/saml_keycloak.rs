@@ -323,12 +323,22 @@ async fn acs_post(
     Err(fail("ACS still rate-limited after backoff"))
 }
 
+async fn start_login(http: &reqwest::Client, jar: &mut Jar, api_base: &str) -> HResult<Value> {
+    let url = format!("{api_base}sso/keycloak/login");
+    let reply = send(http, jar, reqwest::Method::GET, &url, None, None).await?;
+    if reply.status != 200 {
+        return Err(fail(format!("saml login did not start: {} {}", reply.status, reply.body)));
+    }
+    serde_json::from_str(&reply.body).map_err(|e| fail(e.to_string()))
+}
+
 /// The scenario: a real Keycloak IdP signs this panel's user in.
 pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
     Box::pin(async move {
         let api = env.api()?;
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(180))
             .build()
             .map_err(|e| fail(e.to_string()))?;
         let mut kc_jar = Jar::default();
@@ -482,9 +492,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.eq("keycloak user created", &status, &201);
 
         env.section("Sign in through Keycloak");
-        let login = api.get("sso/keycloak/login").await?;
-        accepted("saml login started", &login)?;
-        let login_json: Value = login.decode()?;
+        let login_json = start_login(&http, &mut ox_jar, &env.api_base()).await?;
         let redirect_url =
             env.need("idp redirect url", login_json["redirect_url"].as_str().map(str::to_owned))?;
         let (saml_response, relay) = kc_saml_response(&http, &mut kc_jar, &redirect_url).await?;
@@ -511,9 +519,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let replay_reply = acs_post(&http, &mut ox_jar, &acs_url, &saml_response, &relay).await?;
         env.eq("the same response again is refused (replay)", &replay_reply.status, &400);
 
-        let login2 = api.get("sso/keycloak/login").await?;
-        accepted("second login started", &login2)?;
-        let second_login_json: Value = login2.decode()?;
+        let second_login_json = start_login(&http, &mut ox_jar, &env.api_base()).await?;
         let redirect2 = env.need(
             "second idp redirect",
             second_login_json["redirect_url"].as_str().map(str::to_owned),

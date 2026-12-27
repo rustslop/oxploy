@@ -220,7 +220,7 @@ pub async fn find_projects_by_organization(
 }
 
 /// Update optional fields on an existing project.
-#[instrument(skip(db), fields(project_id = %project_id))]
+#[instrument(skip_all, fields(project_id = %project_id))]
 pub async fn update_project(
     db: &DatabaseConnection,
     project_id: &str,
@@ -311,7 +311,7 @@ pub async fn find_environment_by_id(
 /// Creates a new environment with the given name, copying the description
 /// and environment variables from the source. The new environment is not
 /// marked as default.
-#[instrument(skip(db), fields(source_id = %source_environment_id, new_name = %name))]
+#[instrument(skip_all, fields(source_id = %source_environment_id, new_name = %name))]
 pub async fn duplicate_environment(
     db: &DatabaseConnection,
     source_environment_id: &str,
@@ -344,7 +344,7 @@ pub async fn duplicate_environment(
 /// from the source. A default "production" environment is created for the
 /// new project (mirroring `create_project` behavior). Environment variables
 /// from the source project are also copied.
-#[instrument(skip(db), fields(source_id = %source_project_id, new_name = %name))]
+#[instrument(skip_all, fields(source_id = %source_project_id, new_name = %name))]
 pub async fn duplicate_project(
     db: &DatabaseConnection,
     source_project_id: &str,
@@ -458,6 +458,10 @@ pub async fn create_application(
         bitbucket_owner: Set(None),
         bitbucket_branch: Set(None),
         bitbucket_build_path: Set(None),
+        azure_project: Set(None),
+        azure_repository: Set(None),
+        azure_branch: Set(None),
+        azure_build_path: Set(None),
         username: Set(None),
         password: Set(None),
         docker_image: Set(None),
@@ -500,6 +504,7 @@ pub async fn create_application(
         gitlab_id: Set(None),
         gitea_id: Set(None),
         bitbucket_id: Set(None),
+        azure_devops_id: Set(None),
         server_id: Set(None),
         network_id: Set(None),
         build_server_id: Set(None),
@@ -568,6 +573,7 @@ pub async fn create_application(
         manual_webhook_secret_gitlab: NotSet,
         manual_webhook_secret_gitea: NotSet,
         manual_webhook_secret_bitbucket: NotSet,
+        manual_webhook_secret_azure: NotSet,
         manual_webhook_secret_soft_serve: NotSet,
     };
 
@@ -721,6 +727,7 @@ pub async fn create_compose(
         app_name: Set(app_name),
         description: Set(None),
         env: Set(None),
+        magic_values: Set(None),
         compose_file: Set(compose_file),
         refresh_token: Set(None),
         source_type: Set(source_type),
@@ -738,6 +745,9 @@ pub async fn create_compose(
         bitbucket_repository_slug: Set(None),
         bitbucket_owner: Set(None),
         bitbucket_branch: Set(None),
+        azure_project: Set(None),
+        azure_repository: Set(None),
+        azure_branch: Set(None),
         gitea_repository: Set(None),
         gitea_owner: Set(None),
         gitea_branch: Set(None),
@@ -760,6 +770,7 @@ pub async fn create_compose(
         github_id: Set(None),
         gitlab_id: Set(None),
         bitbucket_id: Set(None),
+        azure_devops_id: Set(None),
         gitea_id: Set(None),
         server_id: Set(None),
         network_id: Set(None),
@@ -885,7 +896,7 @@ pub async fn find_service_database_by_id(
 /// naming it.
 ///
 /// A caller that gives a transaction gets the write inside it.
-#[instrument(skip(db, detected), fields(compose_id = %compose_id, service = %detected.service))]
+#[instrument(skip_all, fields(compose_id = %compose_id, service = %detected.service))]
 pub async fn upsert_service_database<C: ConnectionTrait>(
     db: &C,
     compose_id: &str,
@@ -1469,7 +1480,7 @@ pub async fn update_application_status(
 
 /// Search applications by query string across name, app_name, description, repository, owner, docker_image.
 /// Returns filtered results and total count.
-#[instrument(skip(db), fields(query = ?query))]
+#[instrument(skip_all, fields(query = ?query))]
 pub async fn search_applications(
     db: &DatabaseConnection,
     query: &str,
@@ -1510,7 +1521,7 @@ pub async fn search_applications(
     let items = application::Entity::find()
         .filter(condition)
         .order_by_desc(Column::CreatedAt)
-        .offset(page * per_page)
+        .offset(page.saturating_mul(per_page).min(i64::MAX.unsigned_abs()))
         .limit(per_page)
         .all(db)
         .await?;
@@ -1667,7 +1678,7 @@ fn schedule_target_columns(
 }
 
 /// Create a new schedule.
-#[instrument(skip(db), fields(schedule_name = %name))]
+#[instrument(skip_all, fields(schedule_name = %name))]
 pub async fn create_schedule(
     db: &DatabaseConnection,
     name: String,
@@ -1758,7 +1769,7 @@ pub async fn find_web_server_settings(
 }
 
 /// Update web server settings.
-#[instrument(skip(db))]
+#[instrument(skip_all)]
 pub async fn update_web_server_settings(
     db: &DatabaseConnection,
     active: web_server_settings::ActiveModel,
@@ -1818,7 +1829,7 @@ pub async fn clear_api_ip_allowlist(db: &DatabaseConnection) -> Result<usize, Db
 // ===========================================================================
 
 /// Create a new custom role for an organization.
-#[instrument(skip(db), fields(role_name = %name, org_id = %organization_id))]
+#[instrument(skip_all, fields(role_name = %name, org_id = %organization_id))]
 pub async fn create_custom_role(
     db: &DatabaseConnection,
     name: String,
@@ -1870,7 +1881,7 @@ pub async fn find_all_custom_roles(
 }
 
 /// Update an existing custom role's name, description, and/or permissions.
-#[instrument(skip(db), fields(role_id = %id))]
+#[instrument(skip_all, fields(role_id = %id))]
 pub async fn update_custom_role(
     db: &DatabaseConnection,
     id: &str,

@@ -509,6 +509,9 @@ pub(crate) async fn save(
     before: &[EnvVarRecord],
     inputs: &[EnvVarInput],
 ) -> Result<(Vec<EnvVarRecord>, Vec<AffectedApplication>), ApiError> {
+    let mut kept = inputs.to_vec();
+    env_var::keep_masked(&mut kept, before);
+    let inputs = kept.as_slice();
     let stored = store(state, resource, id, preview, inputs).await?;
     let Some(scope) = resource.shared() else {
         return Ok((stored, Vec::new()));

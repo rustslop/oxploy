@@ -308,6 +308,13 @@ pub async fn deploy_forward_auth(
     // (PRX-023): it exists, and its files are on this server.
     let certificate_id = body.certificate_id.and_then(proxy_sync::non_empty);
     if let Some(id) = certificate_id.as_deref() {
+        if let Some(certificate) =
+            oxploy_infra::db::entities::certificate::Entity::find_by_id(id.to_owned())
+                .one(&state.db)
+                .await?
+        {
+            crate::tenancy::require_org(&auth, Some(&certificate.organization_id), "certificate")?;
+        }
         require_certificate_on_server(&state.db, server_id.as_deref(), wire_type, id).await?;
     }
     let custom_cert_resolver = body
@@ -370,6 +377,10 @@ pub async fn deploy_forward_auth(
         .ok_or_else(|| {
             ApiError::NotFound(format!("SSO provider {} not found", body.provider_id.trim()))
         })?;
+    match provider.organization_id.as_deref() {
+        Some(owner) => crate::tenancy::require_org(&auth, Some(owner), "SSO provider")?,
+        None => crate::tenancy::require_operator(&auth, &state.db).await?,
+    }
     let oidc = sso::parse_oidc(&provider)?;
 
     let provider_id = Some(provider.provider_id.clone());

@@ -139,6 +139,25 @@ mod m20261216_000008_create_ai_gateway_sandboxes;
 mod m20261216_000009_create_app_services;
 mod m20261216_000010_add_edge_settings_fault_inject;
 mod m20261217_000001_add_app_service_email_dns_provider;
+mod m20261225_000001_add_mfa_requirement;
+mod m20261225_000002_add_sso_identity_index;
+mod m20261225_000003_add_user_email_case_uniqueness;
+mod m20261225_000010_create_volume_backup_execution;
+mod m20261225_000020_add_monitor_threshold_and_severity;
+mod m20261225_000030_log_cleanup_off_until_chosen;
+mod m20261225_000040_add_preview_sources;
+mod m20261225_000055_adopt_default_organization_rows;
+mod m20261225_000060_add_audit_context;
+mod m20261225_000061_add_api_key_limits;
+mod m20261225_000062_add_notification_projects_and_security;
+mod m20261225_000070_add_azure_enum_values;
+mod m20261225_000071_add_azure_devops;
+mod m20261225_000075_ai_gateway_limits;
+mod m20261225_000076_email_suppression;
+mod m20261225_000093_drop_backup_app_name_unique;
+mod m20261225_000097_keep_accounts_working;
+mod m20261225_000100_add_compose_magic_values;
+mod m20261225_000104_ai_usage_without_key;
 
 /// Ordered list of all migrations.
 pub struct Migrator;
@@ -279,6 +298,25 @@ impl MigratorTrait for Migrator {
             Box::new(m20261216_000009_create_app_services::Migration),
             Box::new(m20261216_000010_add_edge_settings_fault_inject::Migration),
             Box::new(m20261217_000001_add_app_service_email_dns_provider::Migration),
+            Box::new(m20261225_000001_add_mfa_requirement::Migration),
+            Box::new(m20261225_000002_add_sso_identity_index::Migration),
+            Box::new(m20261225_000003_add_user_email_case_uniqueness::Migration),
+            Box::new(m20261225_000010_create_volume_backup_execution::Migration),
+            Box::new(m20261225_000020_add_monitor_threshold_and_severity::Migration),
+            Box::new(m20261225_000030_log_cleanup_off_until_chosen::Migration),
+            Box::new(m20261225_000040_add_preview_sources::Migration),
+            Box::new(m20261225_000055_adopt_default_organization_rows::Migration),
+            Box::new(m20261225_000060_add_audit_context::Migration),
+            Box::new(m20261225_000061_add_api_key_limits::Migration),
+            Box::new(m20261225_000062_add_notification_projects_and_security::Migration),
+            Box::new(m20261225_000070_add_azure_enum_values::Migration),
+            Box::new(m20261225_000071_add_azure_devops::Migration),
+            Box::new(m20261225_000075_ai_gateway_limits::Migration),
+            Box::new(m20261225_000076_email_suppression::Migration),
+            Box::new(m20261225_000093_drop_backup_app_name_unique::Migration),
+            Box::new(m20261225_000097_keep_accounts_working::Migration),
+            Box::new(m20261225_000100_add_compose_magic_values::Migration),
+            Box::new(m20261225_000104_ai_usage_without_key::Migration),
         ]
     }
 }

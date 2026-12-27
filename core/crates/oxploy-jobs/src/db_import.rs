@@ -36,6 +36,7 @@ use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOr
 use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use tracing::{info, instrument, warn};
 
+use crate::cancel::CancelScope;
 use crate::job::{DatabaseImportJob, DatabaseImportResult, ImportSource};
 use crate::queue::{self, QueueError};
 use crate::{JobError, JobResult, secrets};
@@ -57,6 +58,8 @@ const SAID_CHARS: usize = 600;
 
 /// The directory of a ClickHouse container that `RESTORE ... FROM File` reads an archive from.
 const CLICKHOUSE_BACKUP_DIR: &str = "/var/lib/clickhouse/backups";
+
+const SESSION_END_RETRY: Duration = Duration::from_secs(1);
 
 /// What a user made in a PostgreSQL database: everything outside the schemas of the server.
 const POSTGRES_OBJECTS: &str = "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = \
@@ -82,9 +85,13 @@ const SQLITE_LIST: &str = "SELECT type || ' ' || name FROM sqlite_master WHERE t
 ///
 /// `s3` is the client of the destination an S3 source names, and `None` for an upload.
 ///
+/// A cancel ends the import while nothing is written yet. PostgreSQL also rolls back an import
+/// that is under way; the other engines cannot, so theirs is finished.
+///
 /// # Errors
 ///
-/// Returns [`JobError::NotFound`] when the database row is gone, [`JobError::RestoreFailed`]
+/// Returns [`JobError::Cancelled`] when the job was asked to stop and the database is as it was,
+/// [`JobError::NotFound`] when the database row is gone, [`JobError::RestoreFailed`]
 /// when the database holds something and the job does not say `overwrite`, when a tool ends
 /// with a code other than 0, or when nothing reached the database.
 #[instrument(skip_all, fields(
@@ -97,20 +104,29 @@ pub async fn run_database_import(
     db: &DatabaseConnection,
     s3: Option<&S3Service>,
     job: DatabaseImportJob,
+    cancel: &CancelScope,
 ) -> JobResult<DatabaseImportResult> {
     let log = Log { path: &job.log_path };
-    let outcome = import(db, s3, &job, &log).await;
+    let outcome = import(db, s3, &job, cancel, &log).await;
     if let ImportSource::Upload { path, .. } = &job.source {
         discard(path).await;
     }
     match outcome {
         Ok(bytes) => {
+            if cancel.is_stopped() {
+                log.say("The cancel came once the import was writing, so the import was finished")
+                    .await;
+            }
             log.say(&format!(
                 "Import completed: {bytes} bytes of the dump went into the {} database",
                 job.database_type.label()
             ))
             .await;
             Ok(DatabaseImportResult { database_id: job.database_id, bytes_imported: bytes })
+        }
+        Err(JobError::Cancelled) => {
+            log.say("Import cancelled: the database holds what it held before").await;
+            Err(JobError::Cancelled)
         }
         Err(e) => {
             log.say(&format!("Import failed: {e}")).await;
@@ -191,6 +207,7 @@ async fn import(
     db: &DatabaseConnection,
     s3: Option<&S3Service>,
     job: &DatabaseImportJob,
+    cancel: &CancelScope,
     log: &Log<'_>,
 ) -> JobResult<u64> {
     let engine = job.database_type;
@@ -248,7 +265,10 @@ async fn import(
 
     // Nothing is written while the database holds something the request did not say to replace.
     log.say(format!("Checking that {database} holds nothing")).await;
-    let held = count_objects(docker, engine, &container, &database, &credentials).await?;
+    let held = cancel
+        .until_stopped(count_objects(docker, engine, &container, &database, &credentials))
+        .await?;
+    cancel.check()?;
     if held > 0 {
         if !job.overwrite {
             return Err(JobError::RestoreFailed(format!(
@@ -292,6 +312,7 @@ async fn import(
         &credentials,
         reader,
         job.overwrite,
+        cancel,
         log,
     )
     .await?;
@@ -621,6 +642,7 @@ async fn import_dump(
     credentials: &Credentials,
     reader: Box<dyn AsyncRead + Unpin + Send>,
     overwrite: bool,
+    cancel: &CancelScope,
     log: &Log<'_>,
 ) -> JobResult<u64> {
     let mut reader = reader;
@@ -664,7 +686,14 @@ async fn import_dump(
                         .map(|part| (*part).to_owned()),
                 );
             }
-            (argv, postgres_env(&credentials.password))
+            let session = PostgresSession {
+                docker,
+                container,
+                database,
+                credentials,
+                name: format!("oxploy-import-{}", uuid::Uuid::new_v4().simple()),
+            };
+            return import_postgres(&session, &argv, reader, cancel, log).await;
         }
         Engine::Mysql | Engine::Mariadb => {
             // A dump can hold what only the superuser may run, so the client runs as root, and
@@ -747,6 +776,66 @@ async fn import_dump(
     let (output, bytes) = run_tool(docker, container, &refs, &env, reader, log).await?;
     succeeded(argv.first().map_or("the import tool", String::as_str), &output)?;
     Ok(bytes)
+}
+
+struct PostgresSession<'a> {
+    docker: &'a DockerClient,
+    container: &'a str,
+    database: &'a str,
+    credentials: &'a Credentials,
+    name: String,
+}
+
+impl PostgresSession<'_> {
+    async fn end(&self) {
+        let query = format!(
+            "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name \
+             = '{}'",
+            self.name
+        );
+        let ended =
+            postgres_query(self.docker, self.container, self.database, self.credentials, &query)
+                .await
+                .and_then(|output| parse_count(&output, Engine::Postgres));
+        if let Err(e) = ended {
+            warn!(container = self.container, error = %e, "the session of a cancelled import could not be ended yet");
+        }
+    }
+}
+
+async fn import_postgres(
+    session: &PostgresSession<'_>,
+    argv: &[String],
+    reader: Box<dyn AsyncRead + Unpin + Send>,
+    cancel: &CancelScope,
+    log: &Log<'_>,
+) -> JobResult<u64> {
+    let mut env = postgres_env(&session.credentials.password);
+    env.push(("PGAPPNAME", &session.name));
+    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let tool = run_tool(session.docker, session.container, &refs, &env, reader, log);
+    tokio::pin!(tool);
+    let ended = tokio::select! {
+        ended = &mut tool => ended,
+        () = cancel.stopped() => {
+            log.say("The import was cancelled: rolling it back").await;
+            loop {
+                session.end().await;
+                tokio::select! {
+                    ended = &mut tool => break ended,
+                    () = tokio::time::sleep(SESSION_END_RETRY) => {}
+                }
+            }
+        }
+    };
+    let imported = ended.and_then(|(output, bytes)| {
+        succeeded(argv.first().map_or("the import tool", String::as_str), &output)?;
+        Ok(bytes)
+    });
+    if imported.is_err() {
+        cancel.check()?;
+    }
+    imported
 }
 
 /// Import a ClickHouse `BACKUP` archive: the dump is written under the backups directory of the

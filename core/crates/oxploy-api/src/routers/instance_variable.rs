@@ -151,6 +151,7 @@ pub async fn list(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin_read()?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let variables = current(&state).await?.iter().map(response).collect::<Vec<_>>();
     Ok(Json(serde_json::json!({ "variables": variables })))
 }
@@ -171,7 +172,7 @@ pub async fn create(
     State(state): State<AppState>,
     Json(body): Json<CreateInstanceVariableRequest>,
 ) -> Result<(StatusCode, Json<InstanceVariableResponse>), ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let name = unique(&state, &body.name, None).await?;
     if body.secret && state.encryption_key.is_none() {
         return Err(ApiError::BadRequest(
@@ -202,7 +203,7 @@ pub async fn update(
     Path(id): Path<String>,
     Json(body): Json<UpdateInstanceVariableRequest>,
 ) -> Result<Json<InstanceVariableResponse>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let existing = instance_variable::by_id(&state.db, key(&state), &id)
         .await
         .map_err(unreadable)?
@@ -219,7 +220,8 @@ pub async fn update(
             "OXPLOY_DATA_KEY is not set, so a secret cannot be stored sealed".to_owned(),
         ));
     }
-    let change = InstanceVariableChange { name, value: body.value, is_secret: body.secret };
+    let value = body.value.filter(|value| value != SECRET_MASK);
+    let change = InstanceVariableChange { name, value, is_secret: body.secret };
     let record = instance_variable::change(&state.db, key(&state), &id, &change)
         .await
         .map_err(unreadable)?;
@@ -243,7 +245,7 @@ pub async fn delete(
     Path(id): Path<String>,
     Query(query): Query<DeleteQuery>,
 ) -> Result<StatusCode, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     if query.confirm != Some(true) {
         return Err(ApiError::BadRequest(
             "confirm must be true: a deploy of a resource that still refers to the variable fails \

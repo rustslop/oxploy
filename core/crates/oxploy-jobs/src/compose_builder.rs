@@ -1166,6 +1166,26 @@ fn network_is_used(spec: &ComposeSpecification, network: &str) -> bool {
     })
 }
 
+fn labels_as_sequence(labels: Option<serde_yaml::Value>) -> Vec<serde_yaml::Value> {
+    let scalar = |value: &serde_yaml::Value| match value {
+        serde_yaml::Value::String(text) => Some(text.clone()),
+        serde_yaml::Value::Bool(flag) => Some(flag.to_string()),
+        serde_yaml::Value::Number(number) => Some(number.to_string()),
+        serde_yaml::Value::Null => Some(String::new()),
+        _ => None,
+    };
+    match labels {
+        Some(serde_yaml::Value::Sequence(seq)) => seq,
+        Some(serde_yaml::Value::Mapping(map)) => map
+            .iter()
+            .filter_map(|(key, value)| {
+                Some(serde_yaml::Value::String(format!("{}={}", scalar(key)?, scalar(value)?)))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Inject Traefik domain labels (and network attachments) into a compose
 /// specification. Port of upstream `addDomainToCompose`.
 ///
@@ -1233,19 +1253,7 @@ pub fn add_domains_to_compose(
                 .deploy
                 .get_or_insert_with(|| serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
             if let Some(mapping) = deploy.as_mapping_mut() {
-                let mut labels = match mapping.remove("labels") {
-                    Some(serde_yaml::Value::Sequence(seq)) => seq,
-                    Some(serde_yaml::Value::Mapping(map)) => {
-                        // Normalize mapping form to sequence form.
-                        map.into_iter()
-                            .map(|(k, v)| match (k.as_str(), v.as_str()) {
-                                (Some(k), Some(v)) => serde_yaml::Value::String(format!("{k}={v}")),
-                                _ => serde_yaml::Value::String(String::new()),
-                            })
-                            .collect()
-                    }
-                    _ => Vec::new(),
-                };
+                let mut labels = labels_as_sequence(mapping.remove("labels"));
                 if !labels.iter().any(|v| v.as_str() == Some("traefik.enable=true")) {
                     labels.push(serde_yaml::Value::String("traefik.enable=true".to_owned()));
                 }
@@ -1261,9 +1269,8 @@ pub fn add_domains_to_compose(
                 );
             }
         } else {
-            let labels =
-                service.labels.get_or_insert_with(|| serde_yaml::Value::Sequence(Vec::new()));
-            if let serde_yaml::Value::Sequence(seq) = labels {
+            let mut seq = labels_as_sequence(service.labels.take());
+            {
                 if !seq.iter().any(|v| v.as_str() == Some("traefik.enable=true")) {
                     seq.push(serde_yaml::Value::String("traefik.enable=true".to_owned()));
                 }
@@ -1274,6 +1281,7 @@ pub fn add_domains_to_compose(
                     seq.insert(0, serde_yaml::Value::String(network_entry));
                 }
             }
+            service.labels = Some(serde_yaml::Value::Sequence(seq));
         }
 
         if !opts.isolated {
@@ -1652,6 +1660,25 @@ mod tests {
     // -------------------------------------------------------------------
     // add_domains_to_compose
     // -------------------------------------------------------------------
+
+    #[test]
+    fn mapping_labels_get_routing() {
+        let mut spec = parse(
+            "services:\n  web:\n    image: a\n    labels:\n      keep: yes-please\n      flag: true\n",
+        );
+        add_domains_to_compose(
+            &mut spec,
+            "app",
+            &[domain("a.example", "web", 1)],
+            &opts("docker-compose"),
+        )
+        .unwrap();
+        let yaml = serde_yaml::to_string(&spec).unwrap();
+        for expected in ["keep=yes-please", "flag=true", "traefik.enable=true", "Host(`a.example`)"]
+        {
+            assert!(yaml.contains(expected), "{expected}: {yaml}");
+        }
+    }
 
     #[test]
     fn injects_labels_and_network_for_compose_type() {

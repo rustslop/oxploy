@@ -37,6 +37,7 @@ const TEXT_FORMAT: &str = "text/plain; version=0.0.4; charset=utf-8";
 )]
 pub async fn metrics(auth: AuthUser, State(state): State<AppState>) -> Result<Response, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
 
     let counts = oxploy_jobs::queue::count_jobs_by_kind_and_status(&state.db).await?;
     state.metrics.set_job_counts(

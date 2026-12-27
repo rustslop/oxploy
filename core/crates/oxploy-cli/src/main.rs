@@ -14,6 +14,7 @@ mod login;
 mod migrate_secret;
 mod panel_port;
 mod recover_secrets;
+mod restore;
 mod serve;
 mod setup;
 mod setup_token;
@@ -57,6 +58,8 @@ enum Commands {
     /// Sign the CLI in to a panel: approve the request in a browser, and the
     /// key is saved under ~/.config/oxploy for the commands that use it (IAM-036).
     Login(login::LoginArgs),
+    /// Create an API key, optionally limited to projects and services.
+    CreateApiKey(everyday::CreateApiKeyArgs),
     /// List the resources the signed-in key may read (PLT-024).
     List(everyday::ListArgs),
     /// Queue the deploy of a resource, or of every resource of a tag (PLT-024).
@@ -184,6 +187,16 @@ enum Commands {
         )]
         database_url: String,
     },
+    /// Stop enforcing SSO sign-in, for an operator it has locked out.
+    DisableEnforcedSso {
+        /// Database URL.
+        #[arg(
+            long,
+            env = "DATABASE_URL",
+            default_value = "postgres://oxploy:oxploy@localhost:5432/oxploy"
+        )]
+        database_url: String,
+    },
     /// Wait for the database to become reachable (useful in Docker Compose startup).
     WaitForDb {
         /// Database URL.
@@ -223,6 +236,9 @@ enum Commands {
     /// which puts the previous panel back when the new one does not answer
     /// its health check (P16.S04).
     Update(update::UpdateArgs),
+    /// Restore the panel's database and data directory from a web-server
+    /// backup. The panel has to be stopped.
+    Restore(restore::RestoreArgs),
     /// Run health checks against the Oxploy infrastructure.
     Doctor {
         /// Data directory for Oxploy state.
@@ -286,6 +302,7 @@ async fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Commands::Login(args) => login::run(args).await,
+        Commands::CreateApiKey(args) => Box::pin(everyday::create_api_key(args)).await,
         Commands::List(args) => Box::pin(everyday::list(args)).await,
         Commands::Deploy(args) => Box::pin(everyday::deploy(args)).await,
         Commands::Logs(args) => Box::pin(everyday::logs(args)).await,
@@ -329,7 +346,13 @@ async fn run() -> anyhow::Result<()> {
             Ok(())
         }
         Commands::Setup { proxy, data_dir, database_url, advertise_addr } => {
-            setup::run(&proxy, &data_dir, database_url.as_deref(), advertise_addr.as_deref()).await
+            Box::pin(setup::run(
+                &proxy,
+                &data_dir,
+                database_url.as_deref(),
+                advertise_addr.as_deref(),
+            ))
+            .await
         }
         Commands::Config { markdown } => {
             if markdown {
@@ -346,6 +369,9 @@ async fn run() -> anyhow::Result<()> {
         Commands::ClearApiIpAllowlist { database_url } => {
             cmd_clear_api_ip_allowlist(&database_url).await
         }
+        Commands::DisableEnforcedSso { database_url } => {
+            cmd_disable_enforced_sso(&database_url).await
+        }
         Commands::MigrateSecret { old, new, database_url } => {
             migrate_secret::run(old.as_deref(), new.as_deref(), &database_url).await
         }
@@ -357,6 +383,7 @@ async fn run() -> anyhow::Result<()> {
         }
         Commands::Openapi { typescript, rust } => cmd_openapi(typescript, rust),
         Commands::Features(args) => features::run(args.json),
+        Commands::Restore(args) => Box::pin(restore::run(args)).await,
         Commands::Doctor { data_dir, database_url } => cmd_doctor(&data_dir, &database_url).await,
     }
 }
@@ -455,6 +482,45 @@ async fn find_instance_owner(
         .map_err(|e| anyhow::anyhow!("failed to look up instance owner: {e}"))
 }
 
+async fn cmd_disable_enforced_sso(database_url: &str) -> anyhow::Result<()> {
+    use oxploy_infra::db::entities::{audit_log, web_server_settings};
+    use sea_orm::{ActiveModelTrait, Database, EntityTrait, Set};
+
+    let db = Database::connect(database_url).await?;
+    let enforced = web_server_settings::Entity::find_by_id("default".to_owned())
+        .one(&db)
+        .await?
+        .filter(|settings| settings.enforce_sso);
+    let Some(settings) = enforced else {
+        println!("SSO sign-in is not enforced.");
+        return Ok(());
+    };
+    let mut active: web_server_settings::ActiveModel = settings.into();
+    active.enforce_sso = Set(false);
+    active.update(&db).await?;
+    println!("SSO sign-in is no longer enforced; password sign-in works again.");
+
+    let entry = audit_log::ActiveModel {
+        id: Set(ulid::Ulid::new().to_string()),
+        organization_id: Set(None),
+        user_id: Set(None),
+        user_email: Set("cli".to_owned()),
+        user_role: Set("system".to_owned()),
+        action: Set("cli.disable_enforced_sso".to_owned()),
+        resource_type: Set("settings".to_owned()),
+        resource_id: Set(Some("default".to_owned())),
+        resource_name: Set(None),
+        metadata: Set(None),
+        created_at: Set(chrono::Utc::now().naive_utc()),
+        ..Default::default()
+    };
+    if let Err(e) = entry.insert(&db).await {
+        tracing::warn!(error = %e, "could not record audit entry for disable-enforced-sso");
+    }
+
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // clear-api-ip-allowlist
 // ---------------------------------------------------------------------------
@@ -488,6 +554,7 @@ async fn cmd_clear_api_ip_allowlist(database_url: &str) -> anyhow::Result<()> {
         resource_name: Set(None),
         metadata: Set(Some(format!("cleared={cleared}"))),
         created_at: Set(chrono::Utc::now().naive_utc()),
+        ..Default::default()
     };
     if let Err(e) = entry.insert(&db).await {
         tracing::warn!(error = %e, "could not record audit entry for clear-api-ip-allowlist");
@@ -976,6 +1043,21 @@ mod tests {
     use oxploy_test_support::skip_without_database;
 
     // ---- CLI argument parsing: valid inputs --------------------------------
+
+    #[test]
+    fn parses_disable_enforced_sso() {
+        let cli = Cli::try_parse_from([
+            "oxploy",
+            "disable-enforced-sso",
+            "--database-url",
+            "postgres://u@h/db",
+        ])
+        .expect("should parse");
+        assert!(matches!(
+            cli.command,
+            Commands::DisableEnforcedSso { database_url } if database_url == "postgres://u@h/db"
+        ));
+    }
 
     #[test]
     fn parse_serve_with_defaults() {

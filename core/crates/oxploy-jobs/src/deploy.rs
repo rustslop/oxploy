@@ -59,19 +59,29 @@ use oxploy_infra::docker::DockerClient;
 use oxploy_infra::docker::registry_auth::registry_serves_image;
 use oxploy_infra::docker::swarm_service_name;
 use oxploy_infra::error::InfraError;
+use oxploy_infra::git::contain::{
+    contain_in_clone, make_private_dir, make_private_dir_on, read_contained, write_contained,
+    write_on_server,
+};
 use oxploy_infra::git::{
     CloneOptions, GitAuth, apply_patches, apply_patches_for_compose, clone_repo_with_options,
     clone_repository, same_http_host,
 };
 use oxploy_infra::process::ProcessExecutor;
-use oxploy_infra::server::{FileApi, ServerContext, build_and_target_servers_differ};
+use oxploy_infra::server::{ServerContext, build_and_target_servers_differ};
 use oxploy_providers::token_refresh::TokenError;
 
 use crate::build::{self, generate_image_tag_with_prefix};
 use crate::deploy_hooks::{run_post_deploy_hook, run_pre_deploy_hook};
 use crate::git_token::{self, TokenHost};
+use crate::image_labels::{enables_proxy, override_image_routes};
 use crate::job::{ComposeDeployJob, ComposeDeployResult, DeployJob, DeployResult};
+use crate::orphan::{clean_up_deleted_application, clean_up_deleted_compose};
+use crate::preview_data::{
+    preview_volume_name, preview_volume_options, remove_preview_data, without_host_ports,
+};
 use crate::proxy_routes;
+use crate::restart_policy::keep_compose_services_running;
 use crate::{JobError, JobResult};
 
 /// Optional registry auth configuration for pull/push operations.
@@ -180,6 +190,8 @@ pub(crate) async fn write_log_text(path: &Path, text: &str) {
     }
     if let Ok(mut file) = tokio::fs::OpenOptions::new().create(true).append(true).open(path).await {
         let _ = file.write_all(text.as_bytes()).await;
+        // why: a tokio file ends a write on another thread, and only a flush waits for it.
+        let _ = file.flush().await;
     }
 }
 
@@ -235,6 +247,8 @@ pub struct BuildContext {
     pub log_path: Option<String>,
     /// Optional registry authentication for pulling base images and pushing results.
     pub registry_auth: Option<RegistryAuth>,
+    /// The registries attached to the servers, for the images a build pulls.
+    pub base_image_registries: Vec<RegistryAuth>,
     /// Docker build context path relative to the repo root
     /// (apps-builds task 5, `dockerContextPath`).
     pub docker_context_path: Option<String>,
@@ -341,6 +355,7 @@ async fn run_application_deploy_logged(
     let is_preview = job.is_preview;
     let is_rollback = job.rollback_id.is_some();
     let deploy_server_id = job.server_id.clone();
+    let data_dir = job.data_dir.clone();
 
     // A job that is one server's part of a deploy to several servers
     // (RUN-025) says in the log they share what became of it here.
@@ -371,6 +386,15 @@ async fn run_application_deploy_logged(
         };
         append_log(&Some(path.clone()), &line).await;
     }
+
+    clean_up_deleted_application(
+        db,
+        &application_id,
+        deploy_server_id.as_deref(),
+        &app_name,
+        &data_dir,
+    )
+    .await;
 
     // Asked to stop before it replaced anything: nothing failed and nothing
     // was deployed. The job ends as `cancelled` and the deployment row
@@ -433,7 +457,8 @@ async fn run_application_deploy_logged(
             crate::notify_event(
                 db,
                 oxploy_notifications::NotificationEvent::AppDeploy,
-                oxploy_notifications::fanout::app_deploy_message(&app_name, Some(&res.image)),
+                oxploy_notifications::fanout::app_deploy_message(&app_name, Some(&res.image))
+                    .service(&application_id),
             )
             .await;
         }
@@ -444,7 +469,8 @@ async fn run_application_deploy_logged(
                 oxploy_notifications::fanout::app_build_error_message(
                     &app_name,
                     &crate::redact::text(&e.to_string()),
-                ),
+                )
+                .service(&application_id),
             )
             .await;
         }
@@ -825,6 +851,13 @@ async fn run_application_deploy_with_contexts(
     rollback_restore: Option<RollbackRestorePlan>,
     followed: Option<&crate::build_resource::FollowedVersion>,
 ) -> JobResult<DeployResult> {
+    let preview_app;
+    let app = if job.is_preview {
+        preview_app = without_host_ports(app);
+        &preview_app
+    } else {
+        app
+    };
     let docker = server_ctx.docker();
     let effective_build_ctx = build_server_ctx.unwrap_or(server_ctx);
     let source_type = job.source_type.as_str();
@@ -990,6 +1023,7 @@ async fn run_application_deploy_with_contexts(
                             gitlab: app.gitlab_id.as_deref(),
                             gitea: app.gitea_id.as_deref(),
                             bitbucket: app.bitbucket_id.as_deref(),
+                            azure: app.azure_devops_id.as_deref(),
                         },
                         cancel,
                     )
@@ -1032,6 +1066,11 @@ async fn run_application_deploy_with_contexts(
                     )
                 };
 
+                let mut base_image_registries = attached_registries.to_vec();
+                if let Some(build_server) = build_server_ctx {
+                    base_image_registries
+                        .extend(self::attached_registries(db, build_server.server_id()).await?);
+                }
                 let build_ctx = BuildContext {
                     build_type: effective_build_type,
                     app_name: job.app_name.clone(),
@@ -1046,6 +1085,7 @@ async fn run_application_deploy_with_contexts(
                     publish_directory: app.publish_directory.clone(),
                     log_path: Some(job.log_path.clone()),
                     registry_auth: registry_auth.cloned(),
+                    base_image_registries,
                     docker_context_path: effective_context_path,
                     is_static_spa: app.is_static_spa.unwrap_or(false),
                     clean_cache: app.clean_cache.unwrap_or(false)
@@ -1126,10 +1166,14 @@ async fn run_application_deploy_with_contexts(
                 )
                 .await?
             }
-            None => resolve_app_mounts(db, app, &job.data_dir, server_ctx).await?,
+            None => {
+                let preview = job.is_preview.then_some(job.app_name.as_str());
+                resolve_app_mounts(db, app, &job.data_dir, server_ctx, preview).await?
+            }
         }
     };
     let published_ports = match snapshot_ports {
+        _ if job.is_preview => Vec::new(),
         Some(ref recorded) => crate::rollback::endpoint_ports_from_snapshot(recorded),
         None => resolve_endpoint_ports(db, &job.application_id).await?,
     };
@@ -1417,6 +1461,9 @@ async fn run_compose_deploy_logged(
     let deployment_id = job.deployment_id.clone();
     let compose_id = job.compose_id.clone();
     let log_path = job.log_path.clone();
+    let server_id = job.server_id.clone();
+    let data_dir = job.data_dir.clone();
+    let is_stack = job.compose_type == "stack";
     let result = match refuse_local_deploy(
         db,
         job.server_id.as_deref(),
@@ -1427,6 +1474,9 @@ async fn run_compose_deploy_logged(
         Ok(()) => run_compose_deploy_inner(db, job, cancel).await,
         Err(error) => Err(error),
     };
+
+    clean_up_deleted_compose(db, &compose_id, server_id.as_deref(), &app_name, is_stack, &data_dir)
+        .await;
 
     // Asked to stop before it replaced anything: nothing failed and nothing
     // was deployed. The job ends as `cancelled` and the deployment row
@@ -1448,7 +1498,8 @@ async fn run_compose_deploy_logged(
             crate::notify_event(
                 db,
                 oxploy_notifications::NotificationEvent::AppDeploy,
-                oxploy_notifications::fanout::app_deploy_message(&app_name, None),
+                oxploy_notifications::fanout::app_deploy_message(&app_name, None)
+                    .service(&compose_id),
             )
             .await;
         }
@@ -1469,7 +1520,8 @@ async fn run_compose_deploy_logged(
                 oxploy_notifications::fanout::app_build_error_message(
                     &app_name,
                     &crate::redact::text(&e.to_string()),
-                ),
+                )
+                .service(&compose_id),
             )
             .await;
         }
@@ -1584,7 +1636,7 @@ async fn run_compose_deploy_inner(
     }
     for rel in &extra_files {
         crate::compose_builder::ensure_relative_path(rel)?;
-        let content = tokio::fs::read_to_string(compose_dir.join(rel)).await.map_err(|e| {
+        let content = read_contained(&compose_dir, rel).await.map_err(|e| {
             JobError::DeployFailed(format!(
                 "compose file {rel} cannot be read from the compose code directory: {e}. A \
                  repository must hold it, and a compose written in Oxploy needs it as a file \
@@ -1868,17 +1920,15 @@ async fn run_compose_deploy_inner(
         // Raw mode: the bytes that came in are the bytes that deploy.
         None => source_yaml.clone(),
     };
-    let compose_file_path = compose_dir.join(&compose_file_rel);
-    if let Some(parent) = compose_file_path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(JobError::Io)?;
-    }
-    tokio::fs::write(&compose_file_path, compose_yaml.as_bytes()).await.map_err(JobError::Io)?;
+    let entity_dir = compose_dir.parent().unwrap_or(&compose_dir).to_path_buf();
+    make_private_dir(&entity_dir).await?;
+    write_contained(&compose_dir, &compose_file_rel, compose_yaml.as_bytes(), 0o644).await?;
     materialize_compose_mounts(db, &job.compose_id, &compose_dir).await?;
 
+    let env_mode = env_file_mode(&compose_yaml);
     let env_file_rel = match env_file_content {
         Some(content) => {
-            let env_path = compose_dir.join(".env");
-            tokio::fs::write(&env_path, content.as_bytes()).await.map_err(JobError::Io)?;
+            write_contained(&compose_dir, ".env", content.as_bytes(), env_mode).await?;
             append_log(&Some(job.log_path.clone()), "Wrote .env file").await;
             Some(".env".to_owned())
         }
@@ -1892,7 +1942,8 @@ async fn run_compose_deploy_inner(
             &format!("Syncing compose files to remote server at {}", compose_dir.display()),
         )
         .await;
-        sync_dir_to_remote(&server_ctx, &compose_dir, &compose_dir).await?;
+        make_private_dir_on(&server_ctx, &entity_dir).await?;
+        sync_dir_to_remote(&server_ctx, &compose_dir, &compose_dir, env_mode).await?;
     }
 
     // 8. Isolated deployment network (task 6) or named deploy-target network (RUN-024):
@@ -2008,6 +2059,17 @@ async fn run_compose_deploy_inner(
 
     for args in invocations {
         run_docker_args(&server_ctx, &args, Some(&compose_dir), &job.log_path).await?;
+    }
+    if !is_stack {
+        let routed: Vec<&str> = domains.iter().map(|domain| domain.service_name.as_str()).collect();
+        keep_compose_services_running(
+            &server_ctx,
+            &job.app_name,
+            &compose_yaml,
+            &routed,
+            &job.log_path,
+        )
+        .await;
     }
 
     // Count services for the result. Raw mode did not parse the file, so the
@@ -2161,6 +2223,7 @@ pub(crate) fn build_compose_git_url(
             | SourceTypeCompose::Gitlab
             | SourceTypeCompose::Gitea
             | SourceTypeCompose::Bitbucket
+            | SourceTypeCompose::Azure
     );
     if of_a_host && let Some(url) = columns.repository.filter(|url| is_own_url(url)) {
         return Ok(url.to_owned());
@@ -2185,6 +2248,7 @@ pub(crate) fn build_compose_git_url(
             let repo = columns.repository.unwrap_or_default();
             Ok(format!("https://bitbucket.org/{owner}/{repo}.git"))
         }
+        SourceTypeCompose::Azure => Ok(String::new()),
         SourceTypeCompose::Gitea => {
             let owner = columns.owner.unwrap_or_default();
             let repo = columns.repository.unwrap_or_default();
@@ -2313,10 +2377,9 @@ async fn resolve_compose_source(
     // `composePath` is user-controlled: reject traversal before joining
     // (judge compose-templates round 10, finding 1).
     crate::compose_builder::ensure_relative_path(&rel)?;
-    let path = compose_dir.join(&rel);
-    let content = tokio::fs::read_to_string(&path)
+    let content = read_contained(compose_dir, &rel)
         .await
-        .map_err(|e| JobError::Io(std::io::Error::new(e.kind(), format!("{rel}: {e}"))))?;
+        .map_err(|e| JobError::DeployFailed(format!("{rel}: {e}")))?;
     Ok((content, rel))
 }
 
@@ -2481,13 +2544,8 @@ async fn materialize_compose_mounts(
             warn!(mount_id = %row.mount_id, file_path = %rel, "compose file mount path rejected (traversal), skipping");
             continue;
         }
-        let host_path = compose_dir.join(rel.trim_start_matches('/'));
-        if let Some(parent) = host_path.parent() {
-            tokio::fs::create_dir_all(parent).await.map_err(JobError::Io)?;
-        }
-        tokio::fs::write(&host_path, row.content.as_deref().unwrap_or_default())
-            .await
-            .map_err(JobError::Io)?;
+        let content = row.content.as_deref().unwrap_or_default();
+        write_contained(compose_dir, rel, content.as_bytes(), 0o644).await?;
     }
     Ok(())
 }
@@ -3379,6 +3437,8 @@ pub(crate) struct CloneAccounts<'a> {
     /// The Bitbucket account a `bitbucket` source is cloned with the
     /// credentials of.
     pub bitbucket: Option<&'a str>,
+    /// The Azure DevOps account an `azure` source is cloned with the token of.
+    pub azure: Option<&'a str>,
 }
 
 impl<'a> CloneAccounts<'a> {
@@ -3389,6 +3449,7 @@ impl<'a> CloneAccounts<'a> {
             "gitlab" => self.gitlab,
             "gitea" => self.gitea,
             "bitbucket" => self.bitbucket,
+            "azure" => self.azure,
             _ => None,
         }
     }
@@ -3486,6 +3547,9 @@ async fn clone_through_account(
 ) -> JobResult<CloneSource> {
     use oxploy_infra::db::entities::{bitbucket, gitea, gitlab};
 
+    if source_type == "azure" {
+        return azure_clone(db, account_id, built_url, owner, repository).await;
+    }
     let with = |repo_url: String, credentials: Option<(String, String)>| CloneSource {
         repo_url,
         credentials,
@@ -3545,6 +3609,55 @@ async fn clone_through_account(
     }
 }
 
+async fn azure_clone(
+    db: &DatabaseConnection,
+    account_id: Option<&str>,
+    built_url: &str,
+    owner: Option<&str>,
+    repository: Option<&str>,
+) -> JobResult<CloneSource> {
+    let account = match account_id.filter(|id| !id.is_empty()) {
+        Some(id) => {
+            oxploy_infra::db::entities::azure_devops::Entity::find_by_id(id.to_owned())
+                .one(db)
+                .await?
+        }
+        None => None,
+    };
+    let repository = repository.unwrap_or("");
+    let own = is_own_url(repository);
+    if !own && account.is_none() {
+        return Err(JobError::DeployFailed(
+            "an Azure DevOps source is cloned through its account, and it names none".to_owned(),
+        ));
+    }
+    let repo_url = match &account {
+        Some(account) if !own => oxploy_providers::azure::clone_url(
+            &account.organization_url,
+            owner.unwrap_or(""),
+            repository,
+        ),
+        _ => built_url.to_owned(),
+    };
+    let token = match &account {
+        Some(account) if same_http_host(&repo_url, &account.organization_url) => {
+            oxploy_infra::outbound::check_url(&account.organization_url).map_err(|why| {
+                JobError::DeployFailed(format!(
+                    "the Azure DevOps organization URL is refused: {why}"
+                ))
+            })?;
+            git_token::azure_token(None, account)
+                .map_err(|error| JobError::DeployFailed(error.to_string()))?
+        }
+        _ => None,
+    };
+    Ok(CloneSource {
+        repo_url,
+        credentials: token
+            .map(|token| (oxploy_providers::azure::CLONE_TOKEN_USER.to_owned(), token)),
+    })
+}
+
 /// Where the clone of a compose goes and what it carries, for its deploy and
 /// for the reading of its compose files.
 ///
@@ -3589,6 +3702,7 @@ pub(crate) async fn compose_clone_source(
         SourceTypeCompose::Gitlab => ("gitlab", compose.gitlab_id.as_deref()),
         SourceTypeCompose::Gitea => ("gitea", compose.gitea_id.as_deref()),
         SourceTypeCompose::Bitbucket => ("bitbucket", compose.bitbucket_id.as_deref()),
+        SourceTypeCompose::Azure => ("azure", compose.azure_devops_id.as_deref()),
         _ => ("", None),
     };
     let columns = compose_source_columns(compose);
@@ -3624,6 +3738,11 @@ pub fn compose_source_columns(
             non_empty(compose.bitbucket_repository_slug.as_deref())
                 .or_else(|| non_empty(compose.bitbucket_repository.as_deref())),
             non_empty(compose.bitbucket_branch.as_deref()),
+        ),
+        SourceTypeCompose::Azure => (
+            non_empty(compose.azure_project.as_deref()),
+            non_empty(compose.azure_repository.as_deref()),
+            non_empty(compose.azure_branch.as_deref()),
         ),
         _ => (None, None, None),
     };
@@ -3858,6 +3977,29 @@ fn resolve_network_attachments(
 // Mounts & published ports (apps-builds task 1)
 // ---------------------------------------------------------------------------
 
+async fn override_labels_of_image(
+    docker: &DockerClient,
+    image: &str,
+    labels: &mut HashMap<String, String>,
+    preview: bool,
+) {
+    if !preview {
+        return;
+    }
+    let image_labels = if enables_proxy(labels) {
+        match docker.inspect_image(image).await {
+            Ok(info) => info.config.and_then(|config| config.labels).unwrap_or_default(),
+            Err(e) => {
+                warn!(image, error = %e, "the labels of the image cannot be read");
+                HashMap::new()
+            }
+        }
+    } else {
+        HashMap::new()
+    };
+    override_image_routes(labels, &image_labels);
+}
+
 /// Convert a mount entity row into the pure [`MountSpec`] form.
 ///
 /// File mounts carry their `file_path` as the on-disk source once the
@@ -3931,6 +4073,7 @@ async fn resolve_app_mounts(
     app: &oxploy_infra::db::entities::application::Model,
     data_dir: &str,
     server_ctx: &ServerContext,
+    preview: Option<&str>,
 ) -> JobResult<Vec<Mount>> {
     use oxploy_domain::swarm::MountKind;
 
@@ -3943,6 +4086,8 @@ async fn resolve_app_mounts(
             continue;
         };
 
+        let own = preview.filter(|_| !row.share_with_previews);
+        let owner = own.unwrap_or(&app.app_name);
         let source = match spec.kind {
             MountKind::File => {
                 let rel = spec
@@ -3957,7 +4102,7 @@ async fn resolve_app_mounts(
                 // both user-controlled; route the whole host path through
                 // OxployPath::resolve, which rejects anything escaping
                 // /etc/oxploy (judge apps-builds round 7, finding 1).
-                let host_path = match file_mount_host_path(data_dir, &app.app_name, &rel) {
+                let host_path = match file_mount_host_path(data_dir, owner, &rel) {
                     Ok(path) => path,
                     Err(e) => {
                         warn!(
@@ -3970,30 +4115,23 @@ async fn resolve_app_mounts(
                         continue;
                     }
                 };
-                if let Some(parent) = host_path.parent() {
-                    if server_ctx.is_local() {
-                        tokio::fs::create_dir_all(parent).await.map_err(JobError::Io)?;
-                    } else {
-                        let cmd = format!("mkdir -p {}", shell_quote(&parent.to_string_lossy()));
-                        let out =
-                            server_ctx.executor().exec(&cmd).await.map_err(JobError::Infra)?;
-                        if !out.success() {
-                            return Err(JobError::DeployFailed(format!(
-                                "failed to create remote mount directory {}: {}",
-                                parent.display(),
-                                out.stderr
-                            )));
-                        }
-                    }
-                }
-                server_ctx
-                    .files()
-                    .write(&host_path, row.content.as_deref().unwrap_or_default().as_bytes())
-                    .await
-                    .map_err(JobError::Infra)?;
+                let entity_dir = Path::new(data_dir).join("applications").join(owner);
+                make_private_dir_on(server_ctx, &entity_dir).await?;
+                let mounts_root = entity_dir.join("mounts");
+                let content = row.content.as_deref().unwrap_or_default().as_bytes().to_vec();
+                write_on_server(
+                    server_ctx,
+                    &mounts_root,
+                    &[(rel.trim_start_matches('/').to_owned(), content, Some(0o644))],
+                )
+                .await?;
                 host_path.to_string_lossy().into_owned()
             }
-            MountKind::Bind | MountKind::Volume => spec.source.clone().unwrap_or_default(),
+            MountKind::Volume => {
+                let volume = spec.source.clone().unwrap_or_default();
+                own.map_or_else(|| volume.clone(), |preview| preview_volume_name(&volume, preview))
+            }
+            MountKind::Bind => spec.source.clone().unwrap_or_default(),
         };
 
         mounts.push(Mount {
@@ -4004,6 +4142,9 @@ async fn resolve_app_mounts(
                 MountKind::Volume => MountTypeEnum::VOLUME,
             }),
             read_only: Some(false),
+            volume_options: own
+                .filter(|_| matches!(spec.kind, MountKind::Volume))
+                .map(preview_volume_options),
             ..Default::default()
         });
     }
@@ -4120,14 +4261,9 @@ fn resolve_build_dir(clone_dir: &Path, build_path: Option<&str>) -> JobResult<Pa
     let Some(raw) = build_path else {
         return Ok(clone_dir.to_path_buf());
     };
-    let relative = Path::new(raw.trim_start_matches('/'));
-    if relative
-        .components()
-        .any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
-    {
-        return Err(JobError::Other(format!("build path must stay inside the repository: {raw}")));
-    }
-    let sub = clone_dir.join(relative);
+    let sub = contain_in_clone(clone_dir, clone_dir, raw).map_err(|_| {
+        JobError::Other(format!("build path must stay inside the repository: {raw}"))
+    })?;
     if sub.exists() {
         Ok(sub)
     } else {
@@ -4311,6 +4447,9 @@ async fn remove_undone_preview(
         if let Err(e) = ctx.docker().remove_image(image).await {
             warn!(image, error = %e, "failed to remove the image of a removed preview");
         }
+    }
+    if let Err(error) = remove_preview_data(server_ctx, &job.data_dir, &job.app_name).await {
+        warn!(%error, "failed to remove the data of a removed preview");
     }
 }
 
@@ -4589,7 +4728,7 @@ fn source_columns(job: &DeployJob) -> SourceColumns<'_> {
 /// and `bitbucket`. `None` for any other source, which reads the shared
 /// columns alone.
 fn of_host<'a>(source: &str, value: Option<&'a str>) -> Option<&'a str> {
-    matches!(source, "gitlab" | "gitea" | "bitbucket").then(|| non_empty(value)).flatten()
+    matches!(source, "gitlab" | "gitea" | "bitbucket" | "azure").then(|| non_empty(value)).flatten()
 }
 
 /// A value that holds something, with the blanks around it taken off.
@@ -4628,6 +4767,7 @@ fn build_git_url(job: &DeployJob) -> JobResult<String> {
         }
         "gitlab" => format!("https://gitlab.com/{owner}/{repo}.git"),
         "bitbucket" => format!("https://bitbucket.org/{owner}/{repo}.git"),
+        "azure" => String::new(),
         "gitea" => {
             let base = job
                 .gitea_url
@@ -5703,8 +5843,16 @@ async fn create_or_update_swarm_service(
         args: job.args.as_deref(),
         internal_port,
     };
-    let spec =
+    let mut spec =
         build_service_spec_with_options(app, mounts, ports, networks, &ctx, &validated_options);
+    if let Some(labels) = spec
+        .task_template
+        .as_mut()
+        .and_then(|task| task.container_spec.as_mut())
+        .and_then(|container| container.labels.as_mut())
+    {
+        override_labels_of_image(docker, image_tag, labels, job.is_preview).await;
+    }
 
     let hc_ref = spec
         .task_template
@@ -6756,7 +6904,7 @@ async fn deploy_standalone_container(
     crate::dns_check::log_to_deploy(db, server_ctx.server_id(), &job.log_path, &checked).await;
 
     let allow_privileged = load_allow_privileged_container_options(db).await;
-    let validated_options =
+    let mut validated_options =
         oxploy_domain::container_options::validate_container_options_for_runtime(
             RuntimeTarget::Standalone,
             &app_container_options(app),
@@ -6766,6 +6914,10 @@ async fn deploy_standalone_container(
             let joined = errs.into_iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; ");
             JobError::DeployFailed(format!("invalid standalone container options: {joined}"))
         })?;
+
+    if job.is_preview {
+        validated_options.run_options.network_mode.take_if(|mode| mode == "host");
+    }
 
     let body = build_standalone_container_body(
         app,
@@ -6779,6 +6931,10 @@ async fn deploy_standalone_container(
         &published_ports,
         &validated_options,
     );
+    let mut body = body;
+    if let Some(labels) = body.labels.as_mut() {
+        override_labels_of_image(docker, image_tag, labels, job.is_preview).await;
+    }
     let has_healthcheck = body.healthcheck.is_some();
     let readiness_timeout_secs = body.healthcheck.as_ref().map_or(
         oxploy_domain::health_check::MIN_DEPLOY_READINESS_TIMEOUT_SECS,
@@ -6937,7 +7093,7 @@ async fn deploy_standalone_container(
 /// concatenation. Custom compose commands reach this function only after
 /// [`crate::compose_builder::sanitize_command`] rejected shell metacharacters.
 #[instrument(skip(server_ctx, args, log_path), fields(args = args.join(" ")))]
-async fn run_docker_args(
+pub(crate) async fn run_docker_args(
     server_ctx: &ServerContext,
     args: &[String],
     cwd: Option<&std::path::Path>,
@@ -7036,47 +7192,62 @@ async fn sync_dir_to_remote(
     server_ctx: &ServerContext,
     local_dir: &Path,
     remote_dir: &Path,
+    env_mode: u32,
 ) -> JobResult<()> {
-    let mkdir_cmd = format!("mkdir -p {}", shell_quote(&remote_dir.to_string_lossy()));
-    let out = server_ctx.executor().exec(&mkdir_cmd).await.map_err(JobError::Infra)?;
-    if !out.success() {
-        return Err(JobError::DeployFailed(format!(
-            "failed to create remote directory {}: {}",
-            remote_dir.display(),
-            out.stderr
-        )));
-    }
-
-    let mut stack = vec![(local_dir.to_path_buf(), remote_dir.to_path_buf())];
-    while let Some((cur_local, cur_remote)) = stack.pop() {
-        let mut entries = tokio::fs::read_dir(&cur_local).await.map_err(JobError::Io)?;
+    let mut found = Vec::new();
+    let mut stack = vec![local_dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let mut entries = tokio::fs::read_dir(&current).await.map_err(JobError::Io)?;
         while let Some(entry) = entries.next_entry().await.map_err(JobError::Io)? {
-            let name = entry.file_name();
-            if name == ".git" {
+            if entry.file_name() == ".git" {
                 continue;
             }
-            let local_path = entry.path();
-            let remote_path = cur_remote.join(&name);
             let file_type = entry.file_type().await.map_err(JobError::Io)?;
             if file_type.is_dir() {
-                let cmd = format!("mkdir -p {}", shell_quote(&remote_path.to_string_lossy()));
-                let out = server_ctx.executor().exec(&cmd).await.map_err(JobError::Infra)?;
-                if !out.success() {
-                    return Err(JobError::DeployFailed(format!(
-                        "failed to create remote directory {}: {}",
-                        remote_path.display(),
-                        out.stderr
-                    )));
-                }
-                stack.push((local_path, remote_path));
-            } else if file_type.is_file() {
-                let data = tokio::fs::read(&local_path).await.map_err(JobError::Io)?;
-                server_ctx.files().write(&remote_path, &data).await.map_err(JobError::Infra)?;
+                stack.push(entry.path());
+            } else if file_type.is_file()
+                && let Ok(relative) = entry.path().strip_prefix(local_dir)
+                && let Some(relative) = relative.to_str()
+            {
+                found.push(relative.to_owned());
             }
         }
     }
 
+    for chunk in found.chunks(100) {
+        let mut files = Vec::with_capacity(chunk.len());
+        for relative in chunk {
+            let data = tokio::fs::read(local_dir.join(relative)).await.map_err(JobError::Io)?;
+            let mode = (relative == ".env").then_some(env_mode);
+            files.push((relative.clone(), data, mode));
+        }
+        write_on_server(server_ctx, remote_dir, &files).await?;
+    }
+
     Ok(())
+}
+
+fn env_file_mode(yaml: &str) -> u32 {
+    fn exposes_env(source: &str) -> bool {
+        let source = source.trim_start_matches("./").trim_end_matches('/');
+        matches!(source, ".env" | "" | ".")
+    }
+    let parsed = serde_yaml::from_str::<serde_json::Value>(yaml).ok();
+    let mounted = parsed
+        .as_ref()
+        .and_then(|value| value.get("services"))
+        .and_then(serde_json::Value::as_object)
+        .into_iter()
+        .flat_map(|services| services.values())
+        .filter_map(|service| service.get("volumes").and_then(serde_json::Value::as_array))
+        .flatten()
+        .any(|volume| match volume {
+            serde_json::Value::String(short) => {
+                short.split_once(':').is_some_and(|(source, _)| exposes_env(source))
+            }
+            long => long.get("source").and_then(serde_json::Value::as_str).is_some_and(exposes_env),
+        });
+    if mounted { 0o644 } else { 0o600 }
 }
 
 // ---------------------------------------------------------------------------
@@ -7638,6 +7809,7 @@ mod tests {
                 file_path: file_path.map(str::to_owned),
                 content: Some("cfg".to_owned()),
                 service_type: ServiceType::Application,
+                share_with_previews: false,
                 mount_path: "/app/data".to_owned(),
                 application_id: Some("app-1".to_owned()),
                 compose_id: None,
@@ -7802,8 +7974,12 @@ mod tests {
             bitbucket_repository: None,
             bitbucket_repository_slug: None,
             bitbucket_owner: None,
+            azure_project: None,
+            azure_repository: None,
+            azure_branch: None,
             bitbucket_branch: None,
             bitbucket_build_path: None,
+            azure_build_path: None,
             username: None,
             password: None,
             docker_image: None,
@@ -7846,6 +8022,7 @@ mod tests {
             gitlab_id: None,
             gitea_id: None,
             bitbucket_id: None,
+            azure_devops_id: None,
             server_id: None,
             network_id: None,
             build_server_id: None,
@@ -7909,6 +8086,7 @@ mod tests {
             manual_webhook_secret_gitlab: None,
             manual_webhook_secret_gitea: None,
             manual_webhook_secret_bitbucket: None,
+            manual_webhook_secret_azure: None,
             manual_webhook_secret_soft_serve: None,
         }
     }
@@ -8337,6 +8515,46 @@ mod tests {
             source.credentials,
             Some(("x-bitbucket-api-token-auth".to_owned(), "bb-api-token-s09".to_owned()))
         );
+
+        oxploy_infra::db::entities::azure_devops::ActiveModel {
+            azure_devops_id: Set("az-s09".to_owned()),
+            organization_url: Set(format!("{fake}/tfs/Coll")),
+            token: Set(Some("az-token-s09".to_owned())),
+            webhook_secret: Set(None),
+            git_provider_id: Set("gp-s09".to_owned()),
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        let source = clone_through_account(
+            &db,
+            "azure",
+            Some("az-s09"),
+            "",
+            Some("My Project"),
+            Some("api"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(source.repo_url, format!("{fake}/tfs/Coll/My%20Project/_git/api"));
+        assert_eq!(source.credentials, Some(("oxploy".to_owned(), "az-token-s09".to_owned())));
+
+        let source = clone_through_account(
+            &db,
+            "azure",
+            Some("az-s09"),
+            "https://elsewhere.example.com/x/_git/y",
+            Some("My Project"),
+            Some("https://elsewhere.example.com/x/_git/y"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(source.repo_url, "https://elsewhere.example.com/x/_git/y");
+        assert_eq!(source.credentials, None, "the token left its own host");
+
+        let refused =
+            clone_through_account(&db, "azure", None, "", Some("My Project"), Some("api")).await;
+        assert!(refused.is_err());
     }
 
     /// P10.S13 (GIT-029): a github job carrying github_host builds its clone
@@ -8419,6 +8637,7 @@ mod tests {
             ApplicationStatus, ComposeType, SourceTypeCompose,
         };
         oxploy_infra::db::entities::compose::Model {
+            magic_values: None,
             compose_id: "c_s18".to_string(),
             name: "S18 Compose".to_string(),
             app_name: "s18-compose".to_string(),
@@ -8440,6 +8659,9 @@ mod tests {
             bitbucket_repository: None,
             bitbucket_repository_slug: None,
             bitbucket_owner: None,
+            azure_project: None,
+            azure_repository: None,
+            azure_branch: None,
             bitbucket_branch: None,
             gitea_repository: None,
             gitea_owner: None,
@@ -8463,6 +8685,7 @@ mod tests {
             github_id: None,
             gitlab_id: None,
             bitbucket_id: None,
+            azure_devops_id: None,
             gitea_id: None,
             server_id: None,
             network_id: None,
@@ -8975,5 +9198,22 @@ mod auth_for_image_tests {
         // No registry serves the image: none.
         assert!(auth_for_image(None, &attached[..1], image).is_none());
         assert!(auth_for_image(None, &[], image).is_none());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod image_route_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_preview_overrides_the_routes_of_its_image() {
+        let docker = DockerClient::connect_without_daemon().unwrap();
+        let mut production = HashMap::from([("app".to_owned(), "x".to_owned())]);
+        override_labels_of_image(&docker, "img", &mut production, false).await;
+        assert!(!production.contains_key("traefik.enable"), "{production:?}");
+        let mut preview = production.clone();
+        override_labels_of_image(&docker, "img", &mut preview, true).await;
+        assert_eq!(preview.get("traefik.enable").map(String::as_str), Some("false"));
     }
 }

@@ -1372,7 +1372,6 @@ pub async fn s3_answers(http: &reqwest::Client, s3: &str) -> bool {
 /// verifies against the JWKS. The issuer string comes from
 /// `OIDC_ISSUER` so it can name the container.
 pub const FAKE_OIDC_PY: &str = r#"
-///
 import base64, json, os, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -1564,7 +1563,6 @@ pub async fn start_oidc_fake(env: &Env) -> Result<(String, std::net::SocketAddr)
 /// The fake `cloudflared` program: `tunnel run` starts a metrics
 /// listener on `TUNNEL_METRICS`, `tunnel ready` answers from it.
 pub const FAKE_CLOUDFLARED_SH: &str = r##"#!/bin/sh
-///
 METRICS="${TUNNEL_METRICS:-127.0.0.1:60123}"
 for a in "$@"; do
   case "$a" in *:*.*) METRICS="$a" ;; esac

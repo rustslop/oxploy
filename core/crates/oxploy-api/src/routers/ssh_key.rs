@@ -7,6 +7,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -75,7 +76,11 @@ pub async fn list_ssh_keys(
 ) -> Result<Json<PaginatedResponse<SshKeyResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::SshKey)?;
     let params = query.pagination();
-    if let Some(org_id) = query.organization_id {
+    let org_id = match query.organization_id {
+        Some(requested) => Some(tenancy::target_org(&auth, &state.db, Some(&requested)).await?),
+        None => auth.organization_id(),
+    };
+    if let Some(org_id) = org_id {
         let keys =
             oxploy_infra::db::services::infra::find_ssh_keys_by_organization(&state.db, &org_id)
                 .await?;
@@ -178,7 +183,7 @@ pub async fn create_ssh_key(
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty())
         .unwrap_or(derived_public_key);
-    let org_id = body.organization_id.unwrap_or_else(|| "default".to_string());
+    let org_id = tenancy::target_org(&auth, &state.db, body.organization_id.as_deref()).await?;
     let enc_private_key = crypto::encrypt_value(state.encryption_key.as_deref(), &body.private_key)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let key = oxploy_infra::db::services::infra::create_ssh_key(
@@ -227,6 +232,7 @@ pub async fn generate_ssh_key(
 ) -> Result<Json<SshKeyResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::SshKey)?;
     body.validate()?;
+    let org_id = tenancy::target_org(&auth, &state.db, body.organization_id.as_deref()).await?;
 
     let dir = tempfile::tempdir().map_err(|e| ApiError::Internal(format!("tempdir: {e}")))?;
     let key_path = dir.path().join("id_ed25519");
@@ -259,7 +265,7 @@ pub async fn generate_ssh_key(
         body.name,
         enc_private_key,
         public_key.trim().to_owned(),
-        body.organization_id.unwrap_or_else(|| "default".to_owned()),
+        org_id,
     )
     .await?;
 

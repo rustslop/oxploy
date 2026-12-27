@@ -62,6 +62,24 @@ impl ListPortsQuery {
 }
 
 /// List ports, optionally scoped by application.
+async fn port_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<oxploy_infra::db::entities::port::Model, ApiError> {
+    let missing = || ApiError::NotFound(format!("port {id} not found"));
+    let row =
+        oxploy_infra::db::services::infra::find_port_by_id(db, id).await?.ok_or_else(missing)?;
+    super::ownership::application(auth, db, &row.application_id, action).await.map_err(
+        |error| match error {
+            ApiError::NotFound(_) => missing(),
+            other => other,
+        },
+    )?;
+    Ok(row)
+}
+
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -79,11 +97,22 @@ pub async fn list_ports(
 ) -> Result<Json<PaginatedResponse<PortResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     let params = query.pagination();
+    if let Some(app_id) = query.application_id.as_deref() {
+        super::ownership::application(&auth, &state.db, app_id, Action::Read).await?;
+    }
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
     let rows = if let Some(app_id) = query.application_id {
         oxploy_infra::db::entities::port::Entity::find()
             .filter(oxploy_infra::db::entities::port::Column::ApplicationId.eq(app_id))
             .all(&state.db)
             .await?
+    } else if !visible.unrestricted() {
+        oxploy_infra::db::entities::port::Entity::find()
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .filter(|row| visible.service(&row.application_id))
+            .collect()
     } else {
         oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::port::Entity>(
             &state.db,
@@ -183,6 +212,8 @@ pub async fn create_port(
     let protocol = parse_protocol(body.protocol.as_deref().unwrap_or("tcp"))?;
     let publish_mode = parse_publish_mode(body.publish_mode.as_deref().unwrap_or("ingress"))?;
 
+    super::ownership::application(&auth, &state.db, &body.application_id, Action::Create).await?;
+
     let item = oxploy_infra::db::services::infra::create_port(
         &state.db,
         body.published_port,
@@ -212,9 +243,7 @@ pub async fn get_port(
     Path(id): Path<String>,
 ) -> Result<Json<PortResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let item = oxploy_infra::db::services::infra::find_port_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("port {id} not found")))?;
+    let item = port_for(&auth, &state.db, &id, Action::Read).await?;
     Ok(Json(PortResponse::from(item)))
 }
 
@@ -256,9 +285,7 @@ pub async fn update_port(
     auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
 
-    let existing = oxploy_infra::db::services::infra::find_port_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("port {id} not found")))?;
+    let existing = port_for(&auth, &state.db, &id, Action::Update).await?;
 
     let mut active: oxploy_infra::db::entities::port::ActiveModel = existing.into();
     if let Some(v) = body.published_port {
@@ -296,6 +323,7 @@ pub async fn delete_port(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
+    port_for(&auth, &state.db, &id, Action::Delete).await?;
     let res = oxploy_infra::db::services::infra::delete_port(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("port {id} not found")));

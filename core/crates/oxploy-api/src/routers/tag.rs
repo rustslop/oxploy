@@ -38,7 +38,7 @@ impl From<oxploy_infra::db::entities::tag::Model> for TagResponse {
 }
 
 /// List all tags, optionally filtered by organization.
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/tags",
@@ -54,6 +54,16 @@ pub async fn list_tags(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<TagResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    if let Some(org) = auth.organization_id() {
+        let mine: Vec<_> = oxploy_infra::db::services::infra::find_all_tags(&state.db)
+            .await?
+            .into_iter()
+            .filter(|tag| tag.organization_id == org)
+            .map(TagResponse::from)
+            .collect();
+        let total = mine.len();
+        return Ok(Json(PaginatedResponse::from_slice(mine, &params, total)));
+    }
     let result = oxploy_infra::db::services::infra::paginate::<
         oxploy_infra::db::entities::tag::Entity,
     >(&state.db, params.page as u64, params.limit())
@@ -63,6 +73,18 @@ pub async fn list_tags(
 }
 
 /// Request body for creating a tag.
+async fn tag_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+) -> Result<oxploy_infra::db::entities::tag::Model, ApiError> {
+    let tag = oxploy_infra::db::services::infra::find_tag_by_id(db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("tag {id} not found")))?;
+    auth.require_org_match(&tag.organization_id, &format!("tag {id}"))?;
+    Ok(tag)
+}
+
 #[derive(Debug, Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::ToSchema)]
@@ -76,7 +98,7 @@ pub struct CreateTagRequest {
 }
 
 /// Create a new tag.
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/tags",
@@ -93,18 +115,20 @@ pub async fn create_tag(
 ) -> Result<Json<TagResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
+    let organization_id =
+        crate::tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
     let created = oxploy_infra::db::services::infra::create_tag(
         &state.db,
         body.name,
         body.color,
-        body.organization_id,
+        organization_id,
     )
     .await?;
     Ok(Json(TagResponse::from(created)))
 }
 
 /// Delete a tag by ID.
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     delete,
     path = "/tags/{id}",
@@ -120,6 +144,7 @@ pub async fn delete_tag(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
+    tag_for(&auth, &state.db, &id).await?;
     let res = oxploy_infra::db::services::infra::delete_tag(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("tag {id} not found")));
@@ -128,7 +153,7 @@ pub async fn delete_tag(
 }
 
 /// Get a tag by ID.
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     get,
     path = "/tags/{id}",
@@ -144,9 +169,7 @@ pub async fn get_tag(
     Path(id): Path<String>,
 ) -> Result<Json<TagResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let tag = oxploy_infra::db::services::infra::find_tag_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("tag {id} not found")))?;
+    let tag = tag_for(&auth, &state.db, &id).await?;
     Ok(Json(TagResponse::from(tag)))
 }
 
@@ -162,7 +185,7 @@ pub struct UpdateTagRequest {
 }
 
 /// Rename a tag (proxy-domains task 10).
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     patch,
     path = "/tags/{id}",
@@ -181,9 +204,7 @@ pub async fn update_tag(
 ) -> Result<Json<TagResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
-    let existing = oxploy_infra::db::services::infra::find_tag_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("tag {id} not found")))?;
+    let existing = tag_for(&auth, &state.db, &id).await?;
 
     use sea_orm::ActiveModelTrait as _;
     let mut active: oxploy_infra::db::entities::tag::ActiveModel = existing.into();
@@ -206,7 +227,7 @@ pub struct BulkAssignTagRequest {
 }
 
 /// Assign a tag to many projects at once (proxy-domains task 10).
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/tags/{id}/bulk-assign",
@@ -226,6 +247,10 @@ pub async fn bulk_assign_tag(
     auth.require_permission(Action::Update, ResourceType::Application)?;
     if body.project_ids.is_empty() {
         return Err(ApiError::BadRequest("projectIds cannot be empty".into()));
+    }
+    tag_for(&auth, &state.db, &id).await?;
+    for project_id in &body.project_ids {
+        super::ownership::project(&auth, &state.db, project_id).await?;
     }
     let mut assigned = Vec::new();
     let mut failed = Vec::new();
@@ -261,7 +286,7 @@ pub struct AssignTagRequest {
 }
 
 /// Assign a tag to a project.
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/tags/{id}/assign",
@@ -280,6 +305,8 @@ pub async fn assign_tag(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     let project_id = body.project_id;
+    tag_for(&auth, &state.db, &id).await?;
+    super::ownership::project(&auth, &state.db, &project_id).await?;
     oxploy_infra::db::services::infra::assign_tag_to_project(
         &state.db,
         project_id.clone(),
@@ -302,7 +329,7 @@ pub struct UnassignTagRequest {
 }
 
 /// Unassign a tag from a project.
-#[instrument(skip(state))]
+#[instrument(skip_all)]
 #[utoipa::path(
     post,
     path = "/tags/{id}/unassign",
@@ -321,6 +348,8 @@ pub async fn unassign_tag(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     let project_id = body.project_id;
+    tag_for(&auth, &state.db, &id).await?;
+    super::ownership::project(&auth, &state.db, &project_id).await?;
     oxploy_infra::db::services::infra::unassign_tag_from_project(&state.db, &project_id, &id)
         .await?;
     Ok(Json(serde_json::json!({

@@ -7,8 +7,8 @@ pub mod swarm_resources;
 pub mod volume_files;
 
 pub use client::{
-    AttachedContainer, AttachedExec, ContainerResourceLimits, ContainerRunConfig, DockerClient,
-    ExecChunk, ExecOutput, ExecResult, is_conflict,
+    AttachedContainer, AttachedExec, ContainerHardening, ContainerResourceLimits,
+    ContainerRunConfig, DockerClient, ExecChunk, ExecOutput, ExecResult, is_conflict,
 };
 pub use swarm_resources::{
     NodeUpdate, Rotation, STACK_NAMESPACE_LABEL, Stack, StackRemoval, StackSummary,

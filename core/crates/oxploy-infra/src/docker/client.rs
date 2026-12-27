@@ -55,6 +55,23 @@ const VOLUME_HELPER_STDERR_LIMIT: usize = 65_536;
 /// Trivy JSON report must arrive entire, or the settings/report past the cut vanish.
 const EXEC_CAPTURE_LIMIT: usize = 8 << 20;
 
+fn window_options(
+    tail: Option<u64>,
+    since: Option<i64>,
+    until: Option<i64>,
+) -> bollard::query_parameters::LogsOptions {
+    let tail = tail.map_or_else(|| "all".to_owned(), |tail| tail.to_string());
+    let mut builder =
+        LogsOptionsBuilder::default().stdout(true).stderr(true).timestamps(true).tail(&tail);
+    if let Some(since) = since.and_then(|at| i32::try_from(at).ok()) {
+        builder = builder.since(since);
+    }
+    if let Some(until) = until.and_then(|at| i32::try_from(at).ok()) {
+        builder = builder.until(until);
+    }
+    builder.build()
+}
+
 async fn collect_log_tail<S>(stream: S, max_bytes: usize) -> Result<String, InfraError>
 where
     S: Stream<Item = Result<LogOutput, bollard::errors::Error>>,
@@ -122,6 +139,18 @@ pub struct ContainerRunConfig<'a> {
     pub resources: ContainerResourceLimits,
     /// Optional Docker health check, run inside the container.
     pub health_check: Option<bollard::models::HealthConfig>,
+}
+
+/// The limits on what a container's processes may do, on top of Docker's defaults.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainerHardening {
+    /// Whether no process may gain privileges it did not start with.
+    pub no_new_privileges: bool,
+    /// The most processes and threads the container may hold.
+    pub pids_limit: Option<i64>,
+    /// The capabilities the container keeps; all others are dropped. `None`
+    /// keeps Docker's default set.
+    pub only_capabilities: Option<Vec<String>>,
 }
 
 /// Releases a local SSH tunnel listener and signals active forwarding tasks
@@ -589,6 +618,30 @@ impl DockerClient {
         self.docker.logs(id, Some(builder.build()))
     }
 
+    /// Read a container's log lines, each with its timestamp in front.
+    /// `since` and `until` are UNIX timestamps and `tail` of `None` is every line.
+    #[instrument(skip(self))]
+    pub fn container_logs_window(
+        &self,
+        id: &str,
+        tail: Option<u64>,
+        since: Option<i64>,
+        until: Option<i64>,
+    ) -> impl Stream<Item = Result<LogOutput, bollard::errors::Error>> {
+        self.docker.logs(id, Some(window_options(tail, since, until)))
+    }
+
+    /// Read a Swarm service's log lines, each with its timestamp in front.
+    #[instrument(skip(self))]
+    pub fn service_logs_window(
+        &self,
+        service_id: &str,
+        tail: Option<u64>,
+        since: Option<i64>,
+    ) -> impl Stream<Item = Result<LogOutput, bollard::errors::Error>> {
+        self.docker.service_logs(service_id, Some(window_options(tail, since, None)))
+    }
+
     /// Fetch container logs WITHOUT follow semantics: the stream terminates
     /// after the last available log line, so a `.collect()` over it always
     /// resolves (fixarea-H: the follow variant never ends on quiet
@@ -715,6 +768,21 @@ impl DockerClient {
         &self,
         cfg: ContainerRunConfig<'_>,
     ) -> Result<String, InfraError> {
+        self.create_and_start_hardened(cfg, ContainerHardening::default()).await
+    }
+
+    /// [`create_and_start_configured`](Self::create_and_start_configured), with
+    /// the container's processes limited by `hardening`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InfraError::Docker`] when the daemon refuses the container.
+    #[instrument(skip(self, cfg, hardening))]
+    pub async fn create_and_start_hardened(
+        &self,
+        cfg: ContainerRunConfig<'_>,
+        hardening: ContainerHardening,
+    ) -> Result<String, InfraError> {
         let env_vec: Vec<String> = cfg.env.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
 
         let port_bindings_map = if cfg.port_bindings.is_empty() {
@@ -763,6 +831,12 @@ impl DockerClient {
             nano_cpus: cfg.resources.nano_cpus,
             memory: cfg.resources.memory_bytes,
             memory_reservation: cfg.resources.memory_reservation_bytes,
+            security_opt: hardening
+                .no_new_privileges
+                .then(|| vec!["no-new-privileges:true".to_owned()]),
+            pids_limit: hardening.pids_limit,
+            cap_drop: hardening.only_capabilities.as_ref().map(|_| vec!["ALL".to_owned()]),
+            cap_add: hardening.only_capabilities,
             ..Default::default()
         };
 
@@ -987,7 +1061,7 @@ impl DockerClient {
     /// Create an exec instance inside a container for interactive terminal use.
     ///
     /// Returns the exec ID that can be used with [`start_exec_tty`].
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn create_exec(
         &self,
         container_id: &str,
@@ -1005,7 +1079,7 @@ impl DockerClient {
     /// escapes (`\x1b[0;0mname\x1b[m`), corrupting parsed paths. Without a
     /// TTY stdout/stderr are demuxed cleanly. Only the interactive terminal
     /// (ws.rs) wants `tty: true` for raw keyboard/ANSI passthrough.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn create_exec_with_tty(
         &self,
         container_id: &str,
@@ -1158,7 +1232,7 @@ impl DockerClient {
     /// Find a running container matching a Docker label filter.
     ///
     /// Returns the first matching container's ID, or `None` if no match.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn find_container_by_label(
         &self,
         label_key: &str,
@@ -1203,7 +1277,7 @@ impl DockerClient {
 
     /// Every running container carrying the label `label_key=label_value`, as
     /// this daemon holds them: a Swarm task on another node is not among them.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn list_running_containers_by_label(
         &self,
         label_key: &str,
@@ -1231,7 +1305,7 @@ impl DockerClient {
     }
 
     /// List volume names matching a Docker label filter (`key=value`).
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn list_volumes_by_label(
         &self,
         label_key: &str,
@@ -1281,7 +1355,7 @@ impl DockerClient {
     /// Runs WITHOUT a TTY (J-23, run 6): TTY execs make tools like busybox
     /// `ls` emit ANSI-colorized output and merge stderr into the stdout
     /// stream, corrupting parsed filenames and exit-code handling.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn exec_in_container(
         &self,
         container_id: &str,
@@ -2192,7 +2266,7 @@ impl DockerClient {
     // ---------------------------------------------------------------------------
 
     /// Deploy a Docker Swarm service.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn create_service(
         &self,
         config: ServiceSpec,
@@ -2201,7 +2275,7 @@ impl DockerClient {
     }
 
     /// Deploy a Docker Swarm service with optional registry credentials.
-    #[instrument(skip(self, auth))]
+    #[instrument(skip_all)]
     pub async fn create_service_with_auth(
         &self,
         config: ServiceSpec,
@@ -2223,7 +2297,7 @@ impl DockerClient {
     ///
     /// `version` is the current service version index obtained from
     /// `inspect_service`. The Docker API rejects stale version numbers.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn update_service(
         &self,
         name: &str,
@@ -2239,7 +2313,7 @@ impl DockerClient {
     }
 
     /// Update a Swarm service with optional registry credentials.
-    #[instrument(skip(self, auth))]
+    #[instrument(skip_all)]
     pub async fn update_service_with_auth(
         &self,
         name: &str,
@@ -2463,6 +2537,36 @@ impl DockerClient {
     #[instrument(skip(self))]
     pub async fn start_container_by_name(&self, name: &str) -> Result<(), InfraError> {
         self.docker.start_container(name, None).await.map_err(InfraError::Docker)
+    }
+
+    /// Give a container the restart policy `unless-stopped`, leaving it as it
+    /// runs. Says whether the policy had to change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InfraError::Docker`] when the daemon cannot inspect or update it.
+    #[instrument(skip(self))]
+    pub async fn restart_unless_stopped(&self, name: &str) -> Result<bool, InfraError> {
+        use bollard::models::{ContainerUpdateBody, RestartPolicy, RestartPolicyNameEnum};
+
+        let policy = self
+            .inspect_container(name)
+            .await?
+            .host_config
+            .and_then(|host| host.restart_policy)
+            .and_then(|policy| policy.name);
+        if policy == Some(RestartPolicyNameEnum::UNLESS_STOPPED) {
+            return Ok(false);
+        }
+        let update = ContainerUpdateBody {
+            restart_policy: Some(RestartPolicy {
+                name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
+                maximum_retry_count: Some(0),
+            }),
+            ..Default::default()
+        };
+        self.docker.update_container(name, update).await.map_err(InfraError::Docker)?;
+        Ok(true)
     }
 
     /// Build a Docker image from a build context directory.
@@ -2872,7 +2976,7 @@ impl DockerClient {
     }
 
     /// Join a Docker Swarm cluster.
-    #[instrument(skip(self), fields(remote_address = %remote_address))]
+    #[instrument(skip_all, fields(remote_address = %remote_address))]
     pub async fn join_swarm(
         &self,
         remote_address: &str,
@@ -2998,6 +3102,7 @@ impl DockerClient {
         &self,
         since_secs: u64,
         limit: usize,
+        hide_health_checks: bool,
     ) -> Result<Vec<bollard::models::EventMessage>, InfraError> {
         use futures_util::StreamExt;
 
@@ -3014,6 +3119,7 @@ impl DockerClient {
         let mut events = Vec::new();
         while let Some(item) = stream.next().await {
             match item {
+                Ok(event) if hide_health_checks && is_health_check_event(&event) => {}
                 Ok(event) => {
                     if events.len() < limit {
                         events.push(event);
@@ -3046,7 +3152,7 @@ impl DockerClient {
     /// Create a Docker network with full driver/IPAM options.
     ///
     /// Maps to upstream network router create — task 12.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn create_network_full(
         &self,
         config: NetworkCreateRequest,
@@ -3262,6 +3368,13 @@ impl AttachedContainer {
     pub async fn cleanup(self) {
         let _ = self.docker.remove_container(&self.container_id, true).await;
     }
+}
+
+fn is_health_check_event(event: &bollard::models::EventMessage) -> bool {
+    event
+        .action
+        .as_deref()
+        .is_some_and(|action| action.starts_with("exec_") || action.starts_with("health_status"))
 }
 
 #[cfg(test)]

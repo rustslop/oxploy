@@ -73,6 +73,7 @@
 			{#if agent.data.last_push_at}Last push {new Date(agent.data.last_push_at * 1000).toLocaleString()}.{/if}
 			{#if agent.data.agent_version}Agent version {agent.data.agent_version}.{/if}
 		</p>
+		{#if agent.data.last_error}<p role="alert" class="text-sm text-destructive">Last send error: {agent.data.last_error}</p>{/if}
 		{#if agent.data.warning}<p role="alert" class="text-sm text-amber-600 dark:text-amber-400">{agent.data.warning}</p>{/if}
 		{#if agent.data.message}<p role="status" class="text-sm text-muted-foreground">{agent.data.message}</p>{/if}
 	{/if}

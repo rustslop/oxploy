@@ -36,7 +36,7 @@ use oxploy_infra::server::ServerContext;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-use super::database::{load, resource_type};
+use super::database::{load_for, resource_type};
 
 /// Which server writes the statements: PostgreSQL, or MySQL and MariaDB, which share a grammar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -572,7 +572,7 @@ pub async fn list_databases<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<LogicalDatabase>>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     Admin::open(&state, S::ENGINE, &item).await?.databases().await.map(Json)
 }
 
@@ -599,7 +599,7 @@ pub async fn create_database<S: EngineStore>(
     check_identifier("name", &body.name)?;
     let engine = S::ENGINE;
     let family = Family::of(engine)?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Create).await?;
     let admin = Admin::open(&state, engine, &item).await?;
     if admin.database_names().await?.contains(&body.name) {
         return Err(ApiError::Conflict(format!(
@@ -645,7 +645,7 @@ pub async fn drop_database<S: EngineStore>(
     check_identifier("name", &name)?;
     let engine = S::ENGINE;
     let family = Family::of(engine)?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Delete).await?;
     let admin = Admin::open(&state, engine, &item).await?;
     let names = admin.database_names().await?;
     if !names.contains(&name) {
@@ -678,7 +678,7 @@ pub async fn list_users<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<LogicalUser>>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     Admin::open(&state, S::ENGINE, &item).await?.users().await.map(Json)
 }
 
@@ -723,7 +723,7 @@ pub async fn create_user<S: EngineStore>(
     }
     let engine = S::ENGINE;
     let family = Family::of(engine)?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Create).await?;
     let admin = Admin::open(&state, engine, &item).await?;
     let databases = admin.database_names().await?;
     if admin.users().await?.iter().any(|user| user.name == body.username) {
@@ -788,7 +788,7 @@ pub async fn grant<S: EngineStore>(
     })?;
     let engine = S::ENGINE;
     let family = Family::of(engine)?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Update).await?;
     let admin = Admin::open(&state, engine, &item).await?;
     user_exists(&admin, &name).await?;
     let databases = admin.database_names().await?;
@@ -830,7 +830,7 @@ pub async fn drop_user<S: EngineStore>(
     check_identifier("name", &name)?;
     let engine = S::ENGINE;
     let family = Family::of(engine)?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Delete).await?;
     let admin = Admin::open(&state, engine, &item).await?;
     user_exists(&admin, &name).await?;
     if item.database_user.as_deref() == Some(name.as_str()) {
@@ -942,7 +942,7 @@ pub async fn query_stats<S: EngineStore>(
         )));
     }
     let limit = params.limit.unwrap_or(QUERY_STATS_LIMIT).clamp(1, QUERY_STATS_MAX);
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     let admin = Admin::open(&state, engine, &item).await?;
     let database = item.database_name.clone().unwrap_or_else(|| "postgres".to_owned());
     let installed = admin

@@ -29,6 +29,7 @@ use tracing::instrument;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use crate::tenancy;
 
 /// The shortest time without a push after which the readings of a server
 /// are not current, in seconds: three intervals of its agent at the default
@@ -193,6 +194,7 @@ pub async fn container_histories(
     Path(id): Path<String>,
 ) -> Result<Json<ContainerHistoryResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let server_id = history_server(&state, &id).await?;
     let containers = state.container_history.series(server_id).map_err(unreadable)?;
     let message = containers.is_empty().then(|| no_history_message(server_id));
@@ -224,6 +226,7 @@ pub async fn container_history(
     Query(query): Query<HistoryQuery>,
 ) -> Result<Json<ContainerHistoryOfResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let server_id = history_server(&state, &id).await?;
     let history = state
         .container_history
@@ -265,10 +268,16 @@ pub async fn fleet(
         .await?
         .iter()
         .filter(|server| !is_local_server_id(Some(&server.server_id)))
+        .filter(|server| {
+            tenancy::sees_org(&auth, Some(&server.organization_id))
+                && auth.can_access_server(&server.server_id)
+        })
         .map(|server| agent_server(server, state.agent_metrics.server(&server.server_id), now))
         .collect();
     servers.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.server_id.cmp(&b.server_id)));
-    servers.insert(0, local_server(&state).await);
+    if tenancy::is_operator(&auth, &state.db).await? {
+        servers.insert(0, local_server(&state).await);
+    }
     let totals = totals_of(&servers);
     Ok(Json(FleetResponse { servers, totals }))
 }

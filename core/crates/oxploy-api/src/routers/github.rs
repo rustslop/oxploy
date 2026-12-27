@@ -14,7 +14,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_domain::preview::ForkVerdict;
 use oxploy_infra::db::entities::application::Model as ApplicationModel;
 use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
-use oxploy_infra::db::entities::{gitea, github, gitlab};
+use oxploy_infra::db::entities::{azure_devops, gitea, github, gitlab};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -83,24 +83,27 @@ pub async fn list_github_installations(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<GithubProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::git_provider::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<GithubProviderResponse> = result
-        .data
-        .into_iter()
-        .filter(|p| {
-            matches!(p.provider_type, oxploy_infra::db::entities::enums::GitProviderType::Github)
-        })
-        .map(|p| GithubProviderResponse {
-            id: p.git_provider_id,
-            name: p.name,
-            provider_type: format!("{:?}", p.provider_type).to_lowercase(),
-            created_at: p.created_at,
-        })
-        .collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let organization_id = git_provider::caller_organization(&state.db, &auth).await;
+    let items: Vec<GithubProviderResponse> =
+        oxploy_infra::db::services::infra::find_all_git_providers(&state.db)
+            .await?
+            .into_iter()
+            .filter(|p| git_provider::may_use(&auth, p, &organization_id))
+            .filter(|p| {
+                matches!(
+                    p.provider_type,
+                    oxploy_infra::db::entities::enums::GitProviderType::Github
+                )
+            })
+            .map(|p| GithubProviderResponse {
+                id: p.git_provider_id,
+                name: p.name,
+                provider_type: format!("{:?}", p.provider_type).to_lowercase(),
+                created_at: p.created_at,
+            })
+            .collect();
+    let total = items.len();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for a GitHub webhook payload.
@@ -232,7 +235,7 @@ impl<'a> PullRequestWebhook<'a> {
 
     /// Whether a commit was pushed to it.
     pub(crate) fn opened_or_synchronized(&self) -> bool {
-        self.action == "opened" || self.action == "synchronize"
+        matches!(self.action, "opened" | "synchronize" | "reopened")
     }
 }
 
@@ -315,7 +318,7 @@ async fn github_webhook_received(
                     instance: instance.as_deref(),
                 },
                 &commit_message,
-                &changed_files,
+                Some(&changed_files),
             )
             .await?;
             if let super::manual_webhook::Delivered::Answer(answer) = delivered {
@@ -1318,6 +1321,11 @@ pub async fn list_repositories(
 
     let mut all_repos = Vec::new();
     for p in &providers {
+        match git_provider::provider_for_use(&state.db, &auth, &p.git_provider_id).await {
+            Ok(_) => {}
+            Err(ApiError::NotFound(_) | ApiError::Forbidden(_)) => continue,
+            Err(error) => return Err(error),
+        }
         let Ok(client) = installation_client(state.encryption_key.as_deref(), p) else {
             continue;
         };
@@ -1385,6 +1393,7 @@ pub(crate) enum RepositorySource<'a> {
     /// A `bitbucket` source: cloned from bitbucket.org whatever account it
     /// names, so its links need no account.
     Bitbucket,
+    Azure(Option<&'a str>),
     /// A `git` source, which clones the URL it names alone.
     Git,
     /// A source that clones no repository: `docker`, `drop` and `dockerfile`
@@ -1400,6 +1409,7 @@ impl<'a> From<&'a ApplicationModel> for RepositorySource<'a> {
             SourceType::Gitlab => Self::Gitlab(app.gitlab_id.as_deref()),
             SourceType::Gitea => Self::Gitea(app.gitea_id.as_deref()),
             SourceType::Bitbucket => Self::Bitbucket,
+            SourceType::Azure => Self::Azure(app.azure_devops_id.as_deref()),
             SourceType::Git => Self::Git,
             SourceType::Docker | SourceType::Drop | SourceType::Dockerfile => Self::NoRepository,
         }
@@ -1414,6 +1424,7 @@ impl<'a> From<&'a oxploy_infra::db::entities::compose::Model> for RepositorySour
             SourceTypeCompose::Gitlab => Self::Gitlab(compose.gitlab_id.as_deref()),
             SourceTypeCompose::Gitea => Self::Gitea(compose.gitea_id.as_deref()),
             SourceTypeCompose::Bitbucket => Self::Bitbucket,
+            SourceTypeCompose::Azure => Self::Azure(compose.azure_devops_id.as_deref()),
             SourceTypeCompose::Git => Self::Git,
             SourceTypeCompose::Raw => Self::NoRepository,
         }
@@ -1445,6 +1456,7 @@ pub(crate) struct SourceHosts {
     gitlab: HashMap<String, String>,
     /// The Gitea of each `gitea` account.
     gitea: HashMap<String, String>,
+    azure: HashMap<String, String>,
 }
 
 impl SourceHosts {
@@ -1457,12 +1469,13 @@ impl SourceHosts {
         db: &sea_orm::DatabaseConnection,
         sources: impl IntoIterator<Item = RepositorySource<'_>>,
     ) -> Result<Self, ApiError> {
-        let mut ids: [HashSet<String>; 3] = Default::default();
+        let mut ids: [HashSet<String>; 4] = Default::default();
         for source in sources {
             let (host, id) = match source {
                 RepositorySource::Github(id) => (0, id),
                 RepositorySource::Gitlab(id) => (1, id),
                 RepositorySource::Gitea(id) => (2, id),
+                RepositorySource::Azure(id) => (3, id),
                 _ => continue,
             };
             if let Some(id) = id.filter(|id| !id.is_empty()) {
@@ -1516,6 +1529,21 @@ impl SourceHosts {
                 })
                 .collect();
         }
+        if !ids[3].is_empty() {
+            let accounts = accounts_of::<azure_devops::Entity>(
+                db,
+                azure_devops::Column::AzureDevopsId,
+                std::mem::take(&mut ids[3]),
+                "Azure DevOps",
+            )
+            .await?;
+            hosts.azure = accounts
+                .into_iter()
+                .filter_map(|account| {
+                    Some((account.azure_devops_id, pages_of_instance(&account.organization_url)?))
+                })
+                .collect();
+        }
         Ok(hosts)
     }
 
@@ -1532,6 +1560,7 @@ impl SourceHosts {
             }
             RepositorySource::Gitea(id) => id.and_then(|id| self.gitea.get(id)).map(String::as_str),
             RepositorySource::Bitbucket => Some(BITBUCKET_PAGES),
+            RepositorySource::Azure(id) => id.and_then(|id| self.azure.get(id)).map(String::as_str),
             RepositorySource::Git | RepositorySource::NoRepository => None,
         }
     }
@@ -1643,6 +1672,13 @@ fn repo_url_of(
             .map(str::to_owned)
             .or_else(|| {
                 hosts.pages_of(source).and_then(|pages| repo_url_on(pages, owner, repository))
+            }),
+        RepositorySource::Azure(_) => repository
+            .filter(|repository| oxploy_jobs::deploy::is_own_url(repository))
+            .map(str::to_owned)
+            .or_else(|| {
+                let pages = hosts.pages_of(source)?;
+                Some(oxploy_providers::azure::clone_url(pages, owner?, repository?))
             }),
         RepositorySource::NoRepository => None,
     }

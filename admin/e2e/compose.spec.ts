@@ -46,9 +46,9 @@ test("a template deploys into a chosen environment with its edited value", async
 	await open(page, `dashboard/project/${project!.id}/environment/${envId}/templates`);
 	const search = page.getByLabel("Search templates");
 	await search.fill("meili");
-	await expect(page.getByText(/2 of 354 templates/)).toBeVisible({ timeout: 120_000 });
+	await expect(page.getByText(/2 of 377 templates/)).toBeVisible({ timeout: 120_000 });
 	await search.fill("no-such-template-xyz");
-	await expect(page.getByText(/0 of 354 templates/)).toBeVisible({ timeout: 60_000 });
+	await expect(page.getByText(/0 of 377 templates/)).toBeVisible({ timeout: 60_000 });
 
 	// A name with a space is refused before anything is made (UI-034).
 	const refused = await page.request.post(`${stack.url}/api/v1/compose/templates/deploy`, {
@@ -103,7 +103,7 @@ test("a template deploys into a chosen environment with its edited value", async
 		timeout: 30_000,
 	});
 	await page.getByLabel("Search templates").fill("meili");
-	await expect(page.getByText(/2 of 354 templates/)).toBeVisible({ timeout: 60_000 });
+	await expect(page.getByText(/2 of 377 templates/)).toBeVisible({ timeout: 60_000 });
 	// The bundled Meilisearch (the other match is the local catalog's blueprint
 	// of it): its row is the one whose Source reads Bundled.
 	await page

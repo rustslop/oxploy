@@ -6,12 +6,12 @@
 use chrono::Utc;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, DeleteResult,
-    EntityTrait, QueryFilter, QueryOrder, Set,
+    EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 use tracing::instrument;
 use ulid::Ulid;
 
-use crate::db::entities::{account, api_key, member, session, two_factor, user};
+use crate::db::entities::{account, api_key, member, organization, session, two_factor, user};
 
 // ---------------------------------------------------------------------------
 // User Service
@@ -100,7 +100,38 @@ pub async fn find_user_by_email(
     db: &DatabaseConnection,
     email: &str,
 ) -> Result<Option<user::Model>, DbErr> {
-    user::Entity::find().filter(user::Column::Email.eq(email)).one(db).await
+    if let Some(exact) = user::Entity::find().filter(user::Column::Email.eq(email)).one(db).await? {
+        return Ok(Some(exact));
+    }
+    let mut matches =
+        user::Entity::find().filter(email_matches(email)).limit(2).all(db).await?.into_iter();
+    Ok(match (matches.next(), matches.next()) {
+        (Some(only), None) => Some(only),
+        _ => None,
+    })
+}
+
+/// Whether an account other than `except_id` holds `email`, ignoring case.
+///
+/// # Errors
+///
+/// Returns a [`DbErr`] if the database query fails.
+#[instrument(skip_all)]
+pub async fn email_taken(
+    db: &impl ConnectionTrait,
+    email: &str,
+    except_id: Option<&str>,
+) -> Result<bool, DbErr> {
+    let mut query = user::Entity::find().filter(email_matches(email));
+    if let Some(id) = except_id {
+        query = query.filter(user::Column::Id.ne(id));
+    }
+    Ok(query.one(db).await?.is_some())
+}
+
+fn email_matches(email: &str) -> sea_orm::sea_query::SimpleExpr {
+    use sea_orm::sea_query::{Expr, Func};
+    Expr::expr(Func::lower(Expr::col(user::Column::Email))).eq(email.to_lowercase())
 }
 
 /// Count total users in the database.
@@ -336,6 +367,8 @@ pub async fn create_api_key(
         updated_at: Set(now),
         permissions: Set(None),
         metadata: Set(None),
+        limit_projects: Set(None),
+        limit_services: Set(None),
         scopes: Set(Some(serde_json::json!(["root"]))),
         legacy_root_warning: Set(false),
         expiration_warning_sent_at: Set(None),
@@ -626,14 +659,32 @@ pub async fn replace_backup_codes_if_unchanged(
 /// Falls back to `"default"` if no membership is found.
 #[instrument(skip_all)]
 pub async fn resolve_default_organization_id(db: &DatabaseConnection, user_id: &str) -> String {
-    member::Entity::find()
+    let own = member::Entity::find()
         .filter(member::Column::UserId.eq(user_id))
-        .filter(member::Column::IsDefault.eq(true))
+        .order_by_desc(member::Column::IsDefault)
+        .order_by_asc(member::Column::CreatedAt)
         .one(db)
         .await
         .ok()
         .flatten()
-        .map_or_else(|| "default".to_owned(), |m| m.organization_id)
+        .map(|m| m.organization_id);
+    match own {
+        Some(id) => id,
+        None => {
+            only_organization_id(db).await.ok().flatten().unwrap_or_else(|| "default".to_owned())
+        }
+    }
+}
+
+/// The organization of an instance that has exactly one.
+///
+/// # Errors
+///
+/// When the organizations cannot be read.
+pub async fn only_organization_id(db: &impl ConnectionTrait) -> Result<Option<String>, DbErr> {
+    let mut found = organization::Entity::find().limit(2).all(db).await?;
+    let first = found.pop();
+    Ok(first.filter(|_| found.is_empty()).map(|row| row.id))
 }
 
 /// Find any organization ID for a user (first membership found).

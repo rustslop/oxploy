@@ -13,6 +13,7 @@
 		observabilityApi,
 		projectsApi,
 		type ObsAlarm,
+		type ObsCronMonitor,
 		type ObsDashboard,
 		type ObsErrorGroup,
 		type ObsMonitor,
@@ -34,6 +35,7 @@
 	const errorsQuery = useQuery(() => observabilityApi.errors(projectId));
 	const analyticsQuery = useQuery(() => observabilityApi.analytics(projectId));
 	const monitorsQuery = useQuery(() => observabilityApi.monitors(projectId));
+	const cronQuery = useQuery(() => observabilityApi.cronMonitors(projectId));
 	const alarmsQuery = useQuery(() => observabilityApi.alarms(projectId));
 	const logsQuery = useQuery(() => observabilityApi.logs(projectId, logQuery));
 	const revenueQuery = useQuery(() => observabilityApi.revenue(projectId));
@@ -50,6 +52,7 @@
 			void errorsQuery.refetch();
 			void analyticsQuery.refetch();
 			void monitorsQuery.refetch();
+			void cronQuery.refetch();
 			void alarmsQuery.refetch();
 			void logsQuery.refetch();
 			void revenueQuery.refetch();
@@ -109,18 +112,42 @@
 
 	let monitorName = $state("");
 	let monitorUrl = $state("");
+	let monitorThreshold = $state(1);
 	const createMonitorMut = useMutation(
 		() =>
 			observabilityApi.createMonitor(projectId, {
 				name: monitorName.trim(),
 				url: monitorUrl.trim(),
 				interval_secs: 60,
+				failure_threshold: Number(monitorThreshold),
 			}),
 		{
 			onSuccess: () => {
 				monitorName = "";
 				monitorUrl = "";
 				monitorsQuery.refetch();
+			},
+			onError: (e) => (note = e),
+		},
+	);
+
+	let cronName = $state("");
+	let cronSlug = $state("");
+	let cronInterval = $state(3600);
+	let cronSeverity = $state("warning");
+	const createCronMut = useMutation(
+		() =>
+			observabilityApi.createCronMonitor(projectId, {
+				name: cronName.trim(),
+				slug: cronSlug.trim(),
+				expected_interval_secs: Number(cronInterval),
+				severity: cronSeverity,
+			}),
+		{
+			onSuccess: () => {
+				cronName = "";
+				cronSlug = "";
+				cronQuery.refetch();
 			},
 			onError: (e) => (note = e),
 		},
@@ -170,6 +197,13 @@
 		{ label: "URL", value: (r) => r.url, class: "font-mono text-xs" },
 		{ label: "Status", value: (r) => r.last_status },
 		{ label: "Code", value: (r) => r.last_status_code },
+		{ label: "Alarm after", value: (r) => r.failure_threshold },
+	];
+	const cronColumns: Column<ObsCronMonitor>[] = [
+		{ label: "Job", value: (r) => r.name },
+		{ label: "Check-in path", value: (r) => r.checkin_path, class: "font-mono text-xs" },
+		{ label: "Status", value: (r) => r.last_status },
+		{ label: "Severity", value: (r) => r.severity },
 	];
 	const alarmColumns: Column<ObsAlarm>[] = [
 		{ label: "Alarm", value: (r) => r.name },
@@ -213,7 +247,7 @@
 						{/each}
 					</select>
 				</div>
-				<Button variant="outline" size="sm" onclick={() => { settingsQuery.refetch(); tracesQuery.refetch(); errorsQuery.refetch(); analyticsQuery.refetch(); monitorsQuery.refetch(); alarmsQuery.refetch(); logsQuery.refetch(); revenueQuery.refetch(); dashboardsQuery.refetch(); }}>
+				<Button variant="outline" size="sm" onclick={() => { settingsQuery.refetch(); tracesQuery.refetch(); errorsQuery.refetch(); analyticsQuery.refetch(); monitorsQuery.refetch(); cronQuery.refetch(); alarmsQuery.refetch(); logsQuery.refetch(); revenueQuery.refetch(); dashboardsQuery.refetch(); }}>
 					Refresh
 				</Button>
 				{#if note}<span class="text-xs text-muted-foreground">{note}</span>{/if}
@@ -334,6 +368,10 @@
 						<Label for="obs-monitor-url">URL</Label>
 						<Input id="obs-monitor-url" class="w-72" placeholder="https://example.com/health" bind:value={monitorUrl} />
 					</div>
+					<div class="flex flex-col gap-1">
+						<Label for="obs-monitor-threshold">Failures before alarm</Label>
+						<Input id="obs-monitor-threshold" type="number" min="1" max="10" class="w-24" bind:value={monitorThreshold} />
+					</div>
 					<Button size="sm" onclick={() => createMonitorMut.mutate(undefined)} disabled={createMonitorMut.isPending || !monitorName || !monitorUrl}>
 						Add monitor
 					</Button>
@@ -352,6 +390,43 @@
 						</Button>
 					{/snippet}
 				</ResourceTable>
+			</section>
+
+			<section class="flex flex-col gap-2">
+				<h2 class="text-lg font-semibold">Cron monitors</h2>
+				<div class="flex flex-wrap items-end gap-3">
+					<div class="flex flex-col gap-1">
+						<Label for="obs-cron-name">Name</Label>
+						<Input id="obs-cron-name" bind:value={cronName} />
+					</div>
+					<div class="flex flex-col gap-1">
+						<Label for="obs-cron-slug">Slug</Label>
+						<Input id="obs-cron-slug" bind:value={cronSlug} />
+					</div>
+					<div class="flex flex-col gap-1">
+						<Label for="obs-cron-interval">Seconds between check-ins</Label>
+						<Input id="obs-cron-interval" type="number" min="1" class="w-32" bind:value={cronInterval} />
+					</div>
+					<div class="flex flex-col gap-1">
+						<Label for="obs-cron-severity">Alarm severity</Label>
+						<select id="obs-cron-severity" class={selectClass} bind:value={cronSeverity}>
+							<option value="info">Info</option>
+							<option value="warning">Warning</option>
+							<option value="error">Error</option>
+						</select>
+					</div>
+					<Button size="sm" onclick={() => createCronMut.mutate(undefined)} disabled={createCronMut.isPending || !cronName || !cronSlug}>
+						Add cron monitor
+					</Button>
+				</div>
+				<ResourceTable
+					columns={cronColumns}
+					rows={cronQuery.data?.cron_monitors ?? null}
+					loading={cronQuery.isLoading}
+					error={cronQuery.error}
+					emptyText="No cron monitors yet."
+					onRetry={() => cronQuery.refetch()}
+				/>
 			</section>
 
 			<section class="flex flex-col gap-2">

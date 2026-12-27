@@ -38,6 +38,7 @@ async fn regenerate_writes_preview_and_auth_routes_for_the_new_proxy() {
         domain_id: Set(None),
         created_at: Set("2026-12-14T00:00:00Z".to_owned()),
         expires_at: Set(None),
+        docker_tag: Set(None),
     }
     .insert(db)
     .await
@@ -103,16 +104,16 @@ async fn switch_stores_the_proxy_type_on_a_fresh_settings_row() {
         &cast.state,
         "POST",
         "/servers/local/proxy",
-        Some(&cast.owner1_token),
+        Some(&cast.platform_token),
         Some(&serde_json::json!({ "proxy_type": "caddy", "confirm": true }).to_string()),
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::OK, "{answer}");
     let (_, settings) =
-        common::call(&cast.state, "GET", "/settings", Some(&cast.owner1_token), None).await;
+        common::call(&cast.state, "GET", "/settings", Some(&cast.platform_token), None).await;
     // The stored choice is visible through the proxy status endpoint.
     let (_, proxy) =
-        common::call(&cast.state, "GET", "/servers/local/proxy", Some(&cast.owner1_token), None)
+        common::call(&cast.state, "GET", "/servers/local/proxy", Some(&cast.platform_token), None)
             .await;
     assert_eq!(
         proxy.get("proxy_type").and_then(serde_json::Value::as_str),
@@ -145,13 +146,13 @@ async fn patch_settings_refuses_custom_https_without_certificate_on_caddy() {
         &cast.state,
         "PATCH",
         "/settings",
-        Some(&cast.owner1_token),
+        Some(&cast.platform_token),
         Some(&serde_json::json!({ "https": true }).to_string()),
     )
     .await;
     assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     let (_, settings) =
-        common::call(&cast.state, "GET", "/settings", Some(&cast.owner1_token), None).await;
+        common::call(&cast.state, "GET", "/settings", Some(&cast.platform_token), None).await;
     assert_eq!(
         settings.get("https").and_then(serde_json::Value::as_bool),
         Some(false),

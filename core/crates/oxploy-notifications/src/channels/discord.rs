@@ -89,7 +89,7 @@ impl NotificationSender for DiscordSender {
 
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let body = response.text().await.unwrap_or_default();
+            let body = crate::channels::read_reply(response).await;
             return Err(NotificationError::http("discord", status, body));
         }
 

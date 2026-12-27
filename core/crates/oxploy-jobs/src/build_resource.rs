@@ -189,6 +189,7 @@ pub struct BuildVersion {
     pub commit: Option<String>,
     /// When the run ended.
     #[schema(value_type = Option<String>)]
+    #[serde(with = "time::serde::rfc3339::option")]
     pub finished_at: Option<OffsetDateTime>,
     /// How long the run took.
     pub duration_ms: i64,
@@ -232,6 +233,7 @@ pub struct BuildMonthlyStats {
     pub build_ms: i64,
     /// When the last of them started.
     #[schema(value_type = Option<String>)]
+    #[serde(with = "time::serde::rfc3339::option")]
     pub last_run_at: Option<OffsetDateTime>,
     /// How long that one took.
     pub last_run_ms: Option<i64>,
@@ -531,6 +533,7 @@ async fn build_run(
         publish_directory: run.spec.publish_directory.clone(),
         log_path: run.log.clone(),
         registry_auth: run.registry_auth.clone(),
+        base_image_registries: Vec::new(),
         docker_context_path: run.spec.docker_context_path.clone(),
         is_static_spa: run.spec.is_static_spa,
         clean_cache: run.spec.clean_cache,

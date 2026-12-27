@@ -5,6 +5,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -16,9 +17,6 @@ use oxploy_infra::db::entities::enums::NotificationType;
 use sea_orm::{ColumnTrait, EntityTrait, NotSet, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
-
-/// Default organization ID used when no explicit org is provided.
-const DEFAULT_ORG_ID: &str = "default";
 
 /// Shared bearer token enabling the public threshold receiver (defer #15).
 /// Fail-closed: while unset/empty, the receiver answers 503. There is
@@ -119,6 +117,10 @@ pub struct NotificationResponse {
     pub weekly_digest: bool,
     /// An application-observability alarm fired or resolved (APM-015).
     pub observability_alarm: bool,
+    /// A security event an administrator should know of (NTF-033).
+    pub security_alert: bool,
+    /// The projects the channel is limited to; `null` means all (NTF-034).
+    pub project_ids: Option<Vec<String>>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -157,6 +159,8 @@ impl From<oxploy_infra::db::entities::notification::Model> for NotificationRespo
             version_mismatch: m.version_mismatch,
             weekly_digest: m.weekly_digest,
             observability_alarm: m.observability_alarm,
+            security_alert: m.security_alert,
+            project_ids: m.project_ids.and_then(|v| serde_json::from_value(v).ok()),
             created_at: m.created_at.clone(),
             updated_at: m.updated_at,
         }
@@ -180,13 +184,24 @@ pub async fn list_notifications(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<NotificationResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::notification::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<NotificationResponse> =
-        result.data.into_iter().map(NotificationResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let mine: Vec<NotificationResponse> = own_notifications(&state, &auth)
+        .await?
+        .into_iter()
+        .map(NotificationResponse::from)
+        .collect();
+    let total = mine.len();
+    Ok(Json(PaginatedResponse::from_slice(mine, &params, total)))
+}
+
+async fn own_notifications(
+    state: &AppState,
+    auth: &AuthUser,
+) -> Result<Vec<oxploy_infra::db::entities::notification::Model>, ApiError> {
+    Ok(oxploy_infra::db::services::infra::find_all_notifications(&state.db)
+        .await?
+        .into_iter()
+        .filter(|n| tenancy::sees_org(auth, Some(&n.organization_id)))
+        .collect())
 }
 
 /// Request body for creating a notification.
@@ -323,6 +338,14 @@ pub struct CreateNotificationRequest {
     #[garde(skip)]
     /// An application-observability alarm fired or resolved (APM-015).
     pub observability_alarm: bool,
+    /// Security events (NTF-033). Off unless asked for.
+    #[serde(default)]
+    #[garde(skip)]
+    pub security_alert: bool,
+    /// Limit the channel to these projects of its organization. Left out or empty means all.
+    #[serde(default)]
+    #[garde(skip)]
+    pub project_ids: Option<Vec<String>>,
 }
 
 /// New channels get every event. A channel that silently receives nothing is a
@@ -389,6 +412,8 @@ pub struct EventFlags {
     pub weekly_digest: Option<bool>,
     /// An application-observability alarm fired or resolved (APM-015).
     pub observability_alarm: Option<bool>,
+    /// Security events (NTF-033).
+    pub security_alert: Option<bool>,
 }
 
 /// Apply the event choices a channel was created with.
@@ -479,7 +504,50 @@ async fn apply_event_flags(
     if let Some(v) = events.observability_alarm {
         active.observability_alarm = sea_orm::Set(v);
     }
+    if let Some(v) = events.security_alert {
+        active.security_alert = sea_orm::Set(v);
+    }
     Ok(sea_orm::ActiveModelTrait::update(active, &state.db).await?)
+}
+
+async fn channel_projects(
+    db: &sea_orm::DatabaseConnection,
+    organization_id: &str,
+    requested: Option<Vec<String>>,
+    stored: Option<&serde_json::Value>,
+) -> Result<Option<serde_json::Value>, ApiError> {
+    use oxploy_infra::db::entities::project;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let mut ids = requested.unwrap_or_default();
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let mut found = project::Entity::find()
+        .filter(project::Column::ProjectId.is_in(ids.clone()))
+        .all(db)
+        .await?;
+    let was_stored = |id: &String| {
+        stored
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|stored| stored.iter().any(|old| old.as_str() == Some(id)))
+    };
+    let unknown = ids
+        .iter()
+        .any(|id| !was_stored(id) && !found.iter().any(|project| project.project_id == *id));
+    if unknown || found.iter().any(|project| project.organization_id != organization_id) {
+        return Err(ApiError::Validation {
+            fields: std::iter::once((
+                "project_ids".to_owned(),
+                vec!["every project must belong to the channel's organization".to_owned()],
+            ))
+            .collect(),
+        });
+    }
+    found.sort_by(|a, b| a.project_id.cmp(&b.project_id));
+    let ids: Vec<String> = found.into_iter().map(|project| project.project_id).collect();
+    Ok(Some(serde_json::json!(ids)))
 }
 
 /// Parse a wire `notification_type` into its enum (J-21, run 6).
@@ -534,6 +602,7 @@ pub async fn create_notification(
     // the create-time event flags included (notifications-git task 8) —
     // replicates create_notification, which cannot take flags.
     use oxploy_infra::db::entities::notification;
+    let project_ids = channel_projects(&state.db, &org_id, body.project_ids, None).await?;
     let now = chrono::Utc::now().to_rfc3339();
     let notification = sea_orm::ActiveModelTrait::insert(
         notification::ActiveModel {
@@ -565,6 +634,8 @@ pub async fn create_notification(
             version_mismatch: Set(body.version_mismatch),
             weekly_digest: Set(body.weekly_digest),
             observability_alarm: Set(body.observability_alarm),
+            security_alert: Set(body.security_alert),
+            project_ids: Set(project_ids),
             notification_type: Set(notification_type),
             created_at: Set(now.clone()),
             updated_at: Set(now),
@@ -664,6 +735,10 @@ pub struct UpdateNotificationRequest {
     pub weekly_digest: Option<bool>,
     /// An application-observability alarm fired or resolved (APM-015).
     pub observability_alarm: Option<bool>,
+    /// Security events (NTF-033).
+    pub security_alert: Option<bool>,
+    /// Replace the projects the channel is limited to. An empty list means all.
+    pub project_ids: Option<Vec<String>>,
 }
 
 /// Update a notification by ID.
@@ -689,7 +764,17 @@ pub async fn update_notification(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("notification {id} not found")))?;
 
+    let organization_id = existing.organization_id.clone();
+    let stored = existing.project_ids.clone();
     let mut active: oxploy_infra::db::entities::notification::ActiveModel = existing.into();
+    if let Some(project_ids) = body.project_ids {
+        let kept =
+            channel_projects(&state.db, &organization_id, Some(project_ids), stored.as_ref());
+        active.project_ids = Set(kept.await?);
+    }
+    if let Some(security_alert) = body.security_alert {
+        active.security_alert = Set(security_alert);
+    }
     if let Some(name) = body.name {
         active.name = Set(name);
     }
@@ -844,13 +929,10 @@ async fn send_test_message(
     notification: &oxploy_infra::db::entities::notification::Model,
 ) -> Result<(), String> {
     let notification_type = format!("{:?}", notification.notification_type).to_lowercase();
-    let message = oxploy_notifications::types::NotificationMessage {
-        title: "Test Notification".into(),
-        body: format!("This is a test notification from Oxploy for channel '{notification_type}'."),
-        severity: oxploy_notifications::types::Severity::Info,
-        url: None,
-        fields: std::collections::BTreeMap::new(),
-    };
+    let message = oxploy_notifications::types::NotificationMessage::new(
+        "Test Notification",
+        format!("This is a test notification from Oxploy for channel '{notification_type}'."),
+    );
     oxploy_notifications::fanout::register_and_send(&state.db, notification, &message)
         .await
         .map_err(|e| e.to_string())
@@ -872,7 +954,7 @@ pub async fn test_all_notifications(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Notification)?;
-    let all = oxploy_infra::db::services::infra::find_all_notifications(&state.db).await?;
+    let all = own_notifications(&state, &auth).await?;
 
     let mut results = Vec::with_capacity(all.len());
     let mut sent = 0usize;
@@ -1026,13 +1108,15 @@ pub async fn receive_threshold_alert(
         &body.server_name,
         &body.metric,
     );
+    let reporting = reporting_server(&state.db, &body.server_name).await?;
     if body.value >= body.threshold {
-        let message = oxploy_notifications::fanout::server_threshold_message(
+        let mut message = oxploy_notifications::fanout::server_threshold_message(
             &body.server_name,
             &body.metric,
             body.value,
             body.threshold,
         );
+        message.server_id = reporting;
         let outcome = oxploy_notifications::throttle::dispatch_firing(
             &state.db,
             &key,
@@ -1049,12 +1133,13 @@ pub async fn receive_threshold_alert(
             "delivered": report.delivered,
         })))
     } else {
-        let recovery = oxploy_notifications::fanout::server_threshold_recovered_message(
+        let mut recovery = oxploy_notifications::fanout::server_threshold_recovered_message(
             &body.server_name,
             &body.metric,
             body.value,
             body.threshold,
         );
+        recovery.server_id = reporting;
         let outcome = oxploy_notifications::throttle::dispatch_recovery(&state.db, &key, &recovery)
             .await
             .map_err(|e| ApiError::Internal(format!("threshold recovery failed: {e}")))?;
@@ -1066,6 +1151,23 @@ pub async fn receive_threshold_alert(
             "delivered": report.delivered,
         })))
     }
+}
+
+async fn reporting_server(
+    db: &sea_orm::DatabaseConnection,
+    id_or_name: &str,
+) -> Result<Option<String>, ApiError> {
+    use oxploy_infra::db::entities::server;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    if let Some(found) = server::Entity::find_by_id(id_or_name).one(db).await? {
+        return Ok(Some(found.server_id));
+    }
+    let named = server::Entity::find().filter(server::Column::Name.eq(id_or_name)).all(db).await?;
+    Ok(match named.as_slice() {
+        [only] => Some(only.server_id.clone()),
+        _ => None,
+    })
 }
 
 /// List available notification channel types.
@@ -1148,12 +1250,11 @@ pub async fn get_email_providers(
 ) -> Result<Json<Vec<EmailProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
 
-    let mut notifications: Vec<_> =
-        oxploy_infra::db::services::infra::find_all_notifications(&state.db)
-            .await?
-            .into_iter()
-            .filter(|n| n.email_id.is_some() || n.resend_id.is_some())
-            .collect();
+    let mut notifications: Vec<_> = own_notifications(&state, &auth)
+        .await?
+        .into_iter()
+        .filter(|n| n.email_id.is_some() || n.resend_id.is_some())
+        .collect();
     notifications.sort_by(|a, b| {
         a.name.cmp(&b.name).then_with(|| a.notification_id.cmp(&b.notification_id))
     });
@@ -1556,7 +1657,7 @@ pub async fn create_slack(
         &state.db,
         body.name.clone(),
         NotificationType::Slack,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let slack =
@@ -1600,7 +1701,7 @@ pub async fn create_discord(
         &state.db,
         body.name.clone(),
         NotificationType::Discord,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let discord = oxploy_infra::db::services::infra::create_discord(
@@ -1662,7 +1763,7 @@ pub async fn create_telegram(
         &state.db,
         body.name.clone(),
         NotificationType::Telegram,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let telegram = oxploy_infra::db::services::infra::create_telegram(
@@ -1757,7 +1858,7 @@ pub async fn create_email(
         &state.db,
         body.name.clone(),
         NotificationType::Email,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let email = oxploy_infra::db::services::infra::create_email(
@@ -1811,7 +1912,7 @@ pub async fn create_resend(
         &state.db,
         body.name.clone(),
         NotificationType::Resend,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let resend = oxploy_infra::db::services::infra::create_resend(
@@ -1859,7 +1960,7 @@ pub async fn create_gotify(
         &state.db,
         body.name.clone(),
         NotificationType::Gotify,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let gotify = oxploy_infra::db::services::infra::create_gotify(
@@ -1908,7 +2009,7 @@ pub async fn create_ntfy(
         &state.db,
         body.name.clone(),
         NotificationType::Ntfy,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let ntfy = oxploy_infra::db::services::infra::create_ntfy(
@@ -1957,7 +2058,7 @@ pub async fn create_mattermost(
         &state.db,
         body.name.clone(),
         NotificationType::Mattermost,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let mattermost = oxploy_infra::db::services::infra::create_mattermost(
@@ -2005,7 +2106,7 @@ pub async fn create_custom(
         &state.db,
         body.name.clone(),
         NotificationType::Custom,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let custom = oxploy_infra::db::services::infra::create_custom_notification(
@@ -2052,7 +2153,7 @@ pub async fn create_lark(
         &state.db,
         body.name.clone(),
         NotificationType::Lark,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let lark = oxploy_infra::db::services::infra::create_lark(&state.db, body.webhook_url).await?;
@@ -2094,7 +2195,7 @@ pub async fn create_teams(
         &state.db,
         body.name.clone(),
         NotificationType::Teams,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let teams =
@@ -2137,7 +2238,7 @@ pub async fn create_pushover(
         &state.db,
         body.name.clone(),
         NotificationType::Pushover,
-        DEFAULT_ORG_ID.to_string(),
+        auth.resolve_organization_id(&state.db).await,
     )
     .await?;
     let pushover = oxploy_infra::db::services::infra::create_pushover(
@@ -2695,6 +2796,7 @@ pub async fn test_slack(
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
     match dispatcher.send_to(NotificationChannel::Slack, &notification.name, &message).await {
         Ok(()) => Ok(Json(
@@ -2743,6 +2845,7 @@ pub async fn test_discord(
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
     match dispatcher.send_to(NotificationChannel::Discord, &notification.name, &message).await {
         Ok(()) => Ok(Json(
@@ -2800,6 +2903,7 @@ pub async fn test_telegram(
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
     match dispatcher.send_to(NotificationChannel::Telegram, &notification.name, &message).await {
         Ok(()) => Ok(Json(
@@ -2862,6 +2966,7 @@ pub async fn test_email(
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
     match dispatcher.send_to(NotificationChannel::Email, &notification.name, &message).await {
         Ok(()) => Ok(Json(
@@ -2917,6 +3022,7 @@ pub async fn test_resend(
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
     match dispatcher.send_to(NotificationChannel::Resend, &notification.name, &message).await {
         Ok(()) => Ok(Json(
@@ -2970,6 +3076,7 @@ pub async fn test_gotify(
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
     match dispatcher.send_to(NotificationChannel::Gotify, &notification.name, &message).await {
         Ok(()) => Ok(Json(
@@ -3024,6 +3131,7 @@ pub async fn test_ntfy(
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
     match dispatcher.send_to(NotificationChannel::Ntfy, &notification.name, &message).await {
         Ok(()) => Ok(Json(
@@ -3077,6 +3185,7 @@ pub async fn test_mattermost(
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
     match dispatcher.send_to(NotificationChannel::Mattermost, &notification.name, &message).await {
         Ok(()) => Ok(Json(
@@ -3133,6 +3242,7 @@ pub async fn test_custom(
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
     match dispatcher.send_to(NotificationChannel::Webhook, &notification.name, &message).await {
         Ok(()) => Ok(Json(
@@ -3181,6 +3291,7 @@ pub async fn test_lark(
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
     match dispatcher.send_to(NotificationChannel::Lark, &notification.name, &message).await {
         Ok(()) => Ok(Json(
@@ -3229,6 +3340,7 @@ pub async fn test_teams(
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
     match dispatcher.send_to(NotificationChannel::Teams, &notification.name, &message).await {
         Ok(()) => Ok(Json(
@@ -3284,6 +3396,7 @@ pub async fn test_pushover(
         severity: oxploy_notifications::types::Severity::Info,
         url: None,
         fields: std::collections::BTreeMap::new(),
+        ..Default::default()
     };
     match dispatcher.send_to(NotificationChannel::Pushover, &notification.name, &message).await {
         Ok(()) => Ok(Json(
@@ -3366,6 +3479,8 @@ mod tests {
             version_mismatch: false,
             weekly_digest: false,
             observability_alarm: false,
+            security_alert: false,
+            project_ids: None,
             created_at: "2025-06-15T10:00:00Z".into(),
             updated_at: "2025-06-15T12:00:00Z".into(),
         };
@@ -3423,6 +3538,8 @@ mod tests {
             version_mismatch: false,
             weekly_digest: false,
             observability_alarm: false,
+            security_alert: false,
+            project_ids: None,
             created_at: "2025-01-01T00:00:00Z".into(),
             updated_at: "2025-01-01T00:00:00Z".into(),
         };

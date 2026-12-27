@@ -145,7 +145,7 @@ impl super::NotificationSender for LarkSender {
             .map_err(|e| NotificationError::send("lark", e.to_string()))?;
 
         let status = resp.status().as_u16();
-        let body = resp.text().await.unwrap_or_default();
+        let body = crate::channels::read_reply(resp).await;
         if !(200..300).contains(&status) {
             return Err(NotificationError::http("lark", status, body));
         }

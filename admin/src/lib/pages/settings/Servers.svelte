@@ -2,13 +2,14 @@
 	import { useQuery } from "$lib/api/use-query.svelte";
 	import { useMutation } from "$lib/api/use-mutation.svelte";
 	import { HardDriveDownload, Plus } from "lucide-svelte";
-	import { organizationsApi, serverSettingsApi, serversApi, sshKeysApi, type Server } from "$lib/api/client";
+	import { serverSettingsApi, serversApi, sshKeysApi, type Server, type SshKey } from "$lib/api/client";
 	import TerminalComponent from "$lib/components/Terminal.svelte";
 	import ResourceForm, { type Field } from "$lib/components/shared/ResourceForm.svelte";
 	import ResourceTable, { type Column } from "$lib/components/shared/ResourceTable.svelte";
 	import TypedConfirm from "$lib/components/shared/TypedConfirm.svelte";
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
+	import { Input } from "$lib/components/ui/input";
 	import {
 		Dialog,
 		DialogContent,
@@ -23,8 +24,7 @@
 	const LOCAL = "local";
 	const servers = useQuery(() => serversApi.list());
 	const sshKeys = useQuery(() => sshKeysApi.list());
-	const organizations = useQuery(() => organizationsApi.list());
-	const organizationId = $derived(organizations.data?.[0]?.id ?? "default");
+	const organizationId = "default";
 
 	const columns: Column<Server>[] = [
 		{ label: "Name", value: (row) => row.name },
@@ -56,6 +56,25 @@
 		{ kind: "text", name: "username", label: "Username", required: true },
 		{ kind: "select", name: "ssh_key_id", label: "SSH key", placeholder: "Default (password)", options: keyOptions },
 	]);
+
+	let newKeyName = $state("");
+	let newKey = $state<SshKey | null>(null);
+	const keyMut = useMutation(
+		(target: { name: string; select: (id: string) => void }) => sshKeysApi.generate({ name: target.name }),
+		{
+			onSuccess: (key, target) => {
+				newKey = key;
+				newKeyName = "";
+				target.select(key.id);
+				void sshKeys.refetch();
+			},
+		},
+	);
+	function resetNewKey() {
+		newKeyName = "";
+		newKey = null;
+		keyMut.reset();
+	}
 
 	let createOpen = $state(false);
 	let createValues = $state<ServerValues>({ ...emptyServer });
@@ -114,6 +133,7 @@
 			ssh_key_id: "",
 		};
 		editMut.reset();
+		resetNewKey();
 		editing = server;
 	}
 
@@ -158,6 +178,12 @@
 	let cleanupOpen = $state(false);
 	let cleanupLog = $state<string[]>([]);
 	let cleanupRunning = $state(false);
+	let confirming = $state<"volumes" | "prune" | null>(null);
+	function confirmedCleanup() {
+		const action = confirming;
+		confirming = null;
+		if (action) void runCleanup(action);
+	}
 	async function runCleanup(action: "images" | "volumes" | "builder" | "prune") {
 		cleanupRunning = true;
 		const label = { images: "Clean unused images", volumes: "Clean unused volumes", builder: "Clean docker builder", prune: "Docker system prune" }[action];
@@ -179,6 +205,32 @@
 	}
 </script>
 
+{#snippet keyMaker(select: (id: string) => void)}
+	<div class="flex flex-col gap-2">
+		{#if !sshKeys.isLoading && keyOptions.length === 0}
+			<p class="text-xs text-muted-foreground">No SSH key yet. Generate one here, or add your own on the SSH Keys page.</p>
+		{/if}
+		<div class="flex items-center gap-2">
+			<Input aria-label="Name of the new SSH key" placeholder="Name of a new SSH key" bind:value={newKeyName} />
+			<Button
+				variant="outline"
+				size="sm"
+				disabled={!newKeyName.trim() || keyMut.isPending}
+				onclick={() => keyMut.mutate({ name: newKeyName.trim(), select })}
+			>
+				{keyMut.isPending ? "Generating…" : "New key"}
+			</Button>
+		</div>
+		{#if keyMut.error}<p role="alert" class="text-sm text-destructive">{keyMut.error}</p>{/if}
+		{#if newKey}
+			<p role="status" class="text-xs text-muted-foreground">
+				{newKey.name} is selected. Add this public key to the server's authorized_keys:
+				<code class="block font-mono break-all select-all">{newKey.public_key}</code>
+			</p>
+		{/if}
+	</div>
+{/snippet}
+
 <div class="w-full">
 	<Card class="h-full bg-sidebar p-2.5 rounded-xl min-h-[85vh]">
 		<div class="rounded-xl bg-background shadow-md p-6 flex flex-col gap-6">
@@ -194,7 +246,7 @@
 						<HardDriveDownload class="size-4" />
 						Storage Cleanup
 					</Button>
-					<Button onclick={() => { createMut.reset(); createOpen = true; }}>
+					<Button onclick={() => { createMut.reset(); resetNewKey(); createOpen = true; }}>
 						<Plus class="size-4" />
 						Add Server
 					</Button>
@@ -274,6 +326,7 @@
 			<DialogTitle>Add Server</DialogTitle>
 			<DialogDescription>Connect a remote server over SSH.</DialogDescription>
 		</DialogHeader>
+		{@render keyMaker((id) => (createValues = { ...createValues, ssh_key_id: id }))}
 		<ResourceForm
 			fields={fields}
 			bind:values={createValues}
@@ -293,6 +346,7 @@
 			<DialogTitle>Edit {editing?.name}</DialogTitle>
 			<DialogDescription>The address and the user Oxploy reaches the server with.</DialogDescription>
 		</DialogHeader>
+		{@render keyMaker((id) => (editValues = { ...editValues, ssh_key_id: id }))}
 		{#if editing}
 			{@const server = editing}
 			<ResourceForm
@@ -342,6 +396,20 @@
 	{/snippet}
 </TypedConfirm>
 
+<TypedConfirm
+	open={confirming !== null}
+	title={confirming === "volumes" ? "Delete unused volumes?" : "Run a Docker system prune?"}
+	description={confirming === "volumes"
+		? "Every volume no container uses is deleted with its data."
+		: "Unused images, stopped containers, the build cache and every volume no container uses are deleted with their data."}
+	expected={confirming ?? ""}
+	confirmLabel="Delete"
+	onconfirm={confirmedCleanup}
+	onopenchange={(open) => {
+		if (!open) confirming = null;
+	}}
+/>
+
 {#if terminalServer}
 	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onclick={() => (terminalServer = null)}>
 		<div class="bg-background rounded-xl shadow-lg border w-[90vw] max-w-4xl h-[80vh] flex flex-col" onclick={(e) => e.stopPropagation()}>
@@ -366,9 +434,9 @@
 		</DialogHeader>
 		<div class="flex flex-col gap-2 py-2">
 			<Button variant="outline" size="sm" onclick={() => runCleanup("images")} disabled={cleanupRunning}>Clean unused images</Button>
-			<Button variant="outline" size="sm" onclick={() => runCleanup("volumes")} disabled={cleanupRunning}>Clean unused volumes</Button>
+			<Button variant="outline" size="sm" onclick={() => (confirming = "volumes")} disabled={cleanupRunning}>Clean unused volumes</Button>
 			<Button variant="outline" size="sm" onclick={() => runCleanup("builder")} disabled={cleanupRunning}>Clean docker builder cache</Button>
-			<Button variant="outline" size="sm" onclick={() => runCleanup("prune")} disabled={cleanupRunning}>Docker system prune</Button>
+			<Button variant="outline" size="sm" onclick={() => (confirming = "prune")} disabled={cleanupRunning}>Docker system prune</Button>
 			{#if cleanupLog.length}
 				<pre class="text-xs font-mono whitespace-pre-wrap rounded-lg border bg-muted/30 p-3 max-h-40 overflow-y-auto">{cleanupLog.join("\n")}</pre>
 			{/if}

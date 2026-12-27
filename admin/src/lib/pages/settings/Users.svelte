@@ -6,7 +6,7 @@
 	import { Input } from "$lib/components/ui/input";
 	import { Label } from "$lib/components/ui/label";
 	import { Plus, Search, Shield, ShieldCheck, Trash2, X } from "lucide-svelte";
-	import { adminUsersApi, usersApi, organizationsApi, ssoApi, type User, type Invitation } from "$lib/api/client";
+	import { adminUsersApi, usersApi, organizationsApi, ssoApi, type User, type Invitation, type SsoIdentity } from "$lib/api/client";
 	import OrgMembers from "$lib/components/shared/OrgMembers.svelte";
 	import CustomRoles from "$lib/components/shared/CustomRoles.svelte";
 	import ServiceUsers from "$lib/components/shared/ServiceUsers.svelte";
@@ -119,6 +119,19 @@
 	const forceResetMut = useMutation((id: string) => adminUsersApi.forcePasswordReset(id), {
 		onSuccess: () => (resetUser = null),
 	});
+	let signOutUser = $state<User | null>(null);
+	const signOutMut = useMutation((id: string) => adminUsersApi.signOut(id), {
+		onSuccess: () => (signOutUser = null),
+	});
+	let identityUser = $state<User | null>(null);
+	let identities = $state<SsoIdentity[]>([]);
+	const identitiesMut = useMutation((id: string) => adminUsersApi.ssoIdentities(id), {
+		onSuccess: (data) => (identities = data),
+	});
+	const unlinkMut = useMutation(
+		(arg: { id: string; identity: string }) => adminUsersApi.unlinkSsoIdentity(arg.id, arg.identity),
+		{ onSuccess: () => identityUser && identitiesMut.mutate(identityUser.id) },
+	);
 	let impersonateUser = $state<User | null>(null);
 	const impersonateMut = useMutation((id: string) => adminUsersApi.impersonate(id), {
 		onSuccess: () => window.location.reload(),
@@ -285,6 +298,23 @@
 				</div>
 			{/if}
 
+			{#if identityUser}
+				<div class="rounded-xl border bg-card p-6 flex flex-col gap-3 max-w-lg">
+					<h2 class="text-sm font-semibold">SSO identities of {identityUser.email}</h2>
+					<p class="text-sm text-muted-foreground">Unlinking also signs the user out everywhere.</p>
+					{#each identities as identity (identity.id)}
+						<div class="flex items-center justify-between gap-2 text-sm">
+							<span class="break-all">{identity.provider}, linked {new Date(identity.created_at).toLocaleDateString()}</span>
+							<Button variant="outline" size="xs" disabled={unlinkMut.isPending} onclick={() => unlinkMut.mutate({ id: identityUser!.id, identity: identity.id })}>Unlink</Button>
+						</div>
+					{:else}
+						<p class="text-sm text-muted-foreground">{identitiesMut.isPending ? "Loading..." : "No linked identity."}</p>
+					{/each}
+					{#if identitiesMut.error || unlinkMut.error}<p role="alert" class="text-sm text-destructive">{identitiesMut.error || unlinkMut.error}</p>{/if}
+					<Button variant="outline" class="w-fit" onclick={() => (identityUser = null)}>Close</Button>
+				</div>
+			{/if}
+
 			{#if banningUser}
 				<div class="rounded-xl border border-red-200 bg-card p-6 flex flex-col gap-4 max-w-lg">
 					<h2 class="text-sm font-semibold text-red-600">Ban {banningUser.first_name} {banningUser.last_name} ({banningUser.email})?</h2>
@@ -364,6 +394,8 @@
 											<Button variant="outline" size="xs" disabled={unbanMut.isPending} onclick={() => unbanMut.mutate(user.id)}>Unban</Button>
 											<Button variant="outline" size="xs" onclick={() => (resetUser = user)}>Force password reset</Button>
 											<Button variant="outline" size="xs" onclick={() => (impersonateUser = user)}>Impersonate</Button>
+											<Button variant="outline" size="xs" onclick={() => (signOutUser = user)}>Sign out everywhere</Button>
+											<Button variant="outline" size="xs" onclick={() => { identityUser = user; identities = []; identitiesMut.mutate(user.id); }}>SSO identities</Button>
 										<Button variant="ghost" size="sm" class="text-red-500 hover:text-red-600" onclick={() => { deletingUser = user; deleteError = ""; }}>
 											<Trash2 class="size-4" />
 										</Button>
@@ -412,6 +444,18 @@
 				error={forceResetMut.error}
 				onconfirm={() => resetUser && forceResetMut.mutate(resetUser.id)}
 				onopenchange={(open) => { if (!open) resetUser = null; }}
+			/>
+
+			<TypedConfirm
+				open={signOutUser !== null}
+				title="Sign this user out everywhere?"
+				description="Every session of the account ends, and so do the app access passes issued from them."
+				expected={signOutUser?.email ?? ""}
+				confirmLabel="Sign out everywhere"
+				pending={signOutMut.isPending}
+				error={signOutMut.error}
+				onconfirm={() => signOutUser && signOutMut.mutate(signOutUser.id)}
+				onopenchange={(open) => { if (!open) signOutUser = null; }}
 			/>
 
 			<TypedConfirm

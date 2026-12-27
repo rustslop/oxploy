@@ -3,6 +3,7 @@
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::routers::second_factor::{Secret, attempt_succeeded, begin_attempt, check_password};
 use crate::state::AppState;
 use axum::{Json, extract::State};
 use garde::Validate;
@@ -55,16 +56,22 @@ pub async fn step_up(
         let account = auth_service::find_credentials_account_by_user(&state.db, &user_id)
             .await?
             .ok_or(ApiError::Unauthorized)?;
-        account
-            .password
-            .is_some_and(|hash| oxploy_auth::verify_password(password, &hash).unwrap_or(false))
+        match account.password {
+            Some(hash) => check_password(&user_id, password, &hash)?,
+            None => false,
+        }
     } else if let Some(code) = body.code.as_deref() {
         let factor = auth_service::find_two_factor_by_user(&state.db, &user_id)
             .await?
             .ok_or(ApiError::Unauthorized)?;
         // Open the sealed TOTP seed first (legacy plaintext passes through).
-        crate::crypto::decrypt_value(state.encryption_key.as_deref(), &factor.secret)
-            .is_ok_and(|secret| oxploy_auth::verify_totp(&secret, code).unwrap_or(false))
+        begin_attempt(Secret::Code, &user_id)?;
+        let valid = crate::crypto::decrypt_value(state.encryption_key.as_deref(), &factor.secret)
+            .is_ok_and(|secret| oxploy_auth::verify_totp(&secret, code).unwrap_or(false));
+        if valid {
+            attempt_succeeded(Secret::Code, &user_id);
+        }
+        valid
     } else {
         return Err(ApiError::Forbidden(
             "send a password or a 2FA code to confirm with".to_owned(),
@@ -153,7 +160,7 @@ pub async fn set_step_up_settings(
     State(state): State<AppState>,
     Json(body): Json<StepUpToggleRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     body.validate()?;
 
     use oxploy_infra::db::entities::web_server_settings;

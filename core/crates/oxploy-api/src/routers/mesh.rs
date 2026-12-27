@@ -80,6 +80,7 @@ pub async fn status(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let row = mesh_row(&state).await?;
     let servers = server::Entity::find().all(&state.db).await?;
     let views: Vec<MeshServerView> = servers
@@ -141,6 +142,12 @@ pub async fn preflight(
     Json(body): Json<PreflightRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(
+        &auth,
+        &state.db,
+        body.server_id.as_deref().filter(|id| !id.trim().is_empty()),
+    )
+    .await?;
     let port = body.listen_port.unwrap_or(MESH_LISTEN_PORT);
     let targets: Vec<String> =
         match body.server_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -205,6 +212,7 @@ pub async fn enable(
     Json(body): Json<EnableMeshRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let row = mesh_row(&state).await?;
     let listen_port = body
         .listen_port
@@ -345,6 +353,7 @@ pub async fn disable(
     Json(body): Json<DisableMeshRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     if !body.confirm {
         return Err(refused(
             "confirm",
@@ -397,6 +406,7 @@ pub async fn service_dns_list(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let servers = server::Entity::find().all(&state.db).await?;
     let mesh_ip_of: std::collections::HashMap<String, String> = servers
         .iter()
@@ -459,6 +469,7 @@ pub async fn service_dns_apply(
     Json(body): Json<ApplyServiceDnsRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let server_row = find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;

@@ -66,6 +66,7 @@
 	async function fetchUser() {
 		try {
 			currentUser = await usersApi.me();
+			if (currentUser.mfa_enrollment_required) void push("/dashboard/settings/2fa");
 			void version.refetch();
 		} catch {
 			// If fetch fails (e.g. not logged in), redirect to login
@@ -75,6 +76,10 @@
 
 	$effect(() => {
 		fetchUser();
+	});
+
+	$effect(() => {
+		if (currentUser?.mfa_enrollment_required && router.location !== "/dashboard/settings/2fa") void fetchUser();
 	});
 
 	// ── Page title and active feature ───────────────────────────────────

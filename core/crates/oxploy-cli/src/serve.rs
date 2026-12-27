@@ -139,6 +139,7 @@ pub async fn run(args: ServeArgs) -> Result<()> {
         "Connecting to database"
     );
     let db = Database::connect(&args.database_url).await?;
+    oxploy_infra::instance_backup::set_panel_database_url(&args.database_url);
     tracing::info!("Database connected");
 
     // A fresh panel makes its setup token here and shows it once: only its

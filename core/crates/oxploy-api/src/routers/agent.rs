@@ -65,6 +65,9 @@ pub struct AgentStatus {
     pub container: Option<AgentContainer>,
     /// What did not go as asked.
     pub warning: Option<String>,
+    /// Why the agent's last batch did not reach the panel or was refused, as
+    /// its log says; `None` once the panel takes batches again.
+    pub last_error: Option<String>,
     /// The token the agent pushes with from now on. It is in the answer of
     /// an install, an upgrade or a rotation, this once, and nowhere after.
     pub token: Option<String>,
@@ -236,6 +239,7 @@ fn response_of(server: &server::Model) -> AgentStatus {
         agent_version: server.agent_version.clone(),
         container: None,
         warning: None,
+        last_error: None,
         token: None,
         message: None,
     }
@@ -262,6 +266,9 @@ async fn read_container(state: &AppState, server: &server::Model, response: &mut
         }
     };
     let read = agent::status(&ctx).await;
+    if matches!(read, Ok(Some(_))) {
+        response.last_error = crate::agent_errors::last_send_error(&ctx).await;
+    }
     ctx.close().await;
     match read {
         Ok(found) => response.container = found,
@@ -736,13 +743,14 @@ pub async fn ingest(
         tokio::spawn(async move {
             let key = oxploy_notifications::AlertKey::server(
                 oxploy_notifications::NotificationEvent::VersionMismatch,
-                server_id,
+                server_id.clone(),
             );
             let message = oxploy_notifications::version_mismatch_message(
                 &server_name,
                 panel_version,
                 &actual,
-            );
+            )
+            .server(server_id);
             oxploy_notifications::notify_firing(
                 &notify_db,
                 &key,
@@ -760,9 +768,10 @@ pub async fn ingest(
         tokio::spawn(async move {
             let key = oxploy_notifications::AlertKey::server(
                 oxploy_notifications::NotificationEvent::VersionMismatch,
-                server_id,
+                server_id.clone(),
             );
-            let message = oxploy_notifications::version_matched_message(&server_name, &matched);
+            let message = oxploy_notifications::version_matched_message(&server_name, &matched)
+                .server(server_id);
             oxploy_notifications::notify_recovery(&notify_db, &key, message).await;
         });
     }

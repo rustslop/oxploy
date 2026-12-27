@@ -1011,6 +1011,8 @@ async fn mint_scoped_token(
             metadata: Set(None),
             scopes: Set(Some(serde_json::json!(["read", "write", "deploy"]))),
             legacy_root_warning: Set(false),
+            limit_projects: Set(None),
+            limit_services: Set(None),
             expiration_warning_sent_at: Set(None),
         },
     )

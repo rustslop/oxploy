@@ -42,10 +42,8 @@ impl NotificationDispatcher {
     /// as the sender's HTTP error instead of a silent follow.
     #[must_use]
     pub fn new() -> Self {
-        let http_client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
+        let builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30));
+        let http_client = oxploy_infra::outbound::guarded_client(builder, 0)
             .unwrap_or_else(|_| reqwest::Client::new());
         Self { http_client, senders: HashMap::new() }
     }

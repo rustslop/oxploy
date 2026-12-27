@@ -134,12 +134,14 @@ pub enum NotificationEvent {
     /// monitor failing, a cron check-in late, or an error alert rule
     /// over threshold (APM-015, P23.S06).
     ObservabilityAlarm,
+    /// A security event an administrator should know of (NTF-033).
+    SecurityAlert,
 }
 
 impl NotificationEvent {
     /// Every event of the catalog, in the order a channel's settings list
     /// them.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::AppDeploy,
         Self::AppBuildError,
         Self::DatabaseBackup,
@@ -166,6 +168,7 @@ impl NotificationEvent {
         Self::VersionMismatch,
         Self::WeeklyDigest,
         Self::ObservabilityAlarm,
+        Self::SecurityAlert,
     ];
 
     /// The event that `name` names, as [`as_str`](Self::as_str) spells it.
@@ -174,6 +177,28 @@ impl NotificationEvent {
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|event| event.as_str() == name)
+    }
+
+    /// Whether the event concerns a service of a project, so that a channel
+    /// limited to projects only takes it when the project is known (NTF-034).
+    /// The weekly digest sums up every project.
+    #[must_use]
+    pub fn is_project_event(&self) -> bool {
+        matches!(
+            self,
+            Self::AppDeploy
+                | Self::AppBuildError
+                | Self::DatabaseBackup
+                | Self::VolumeBackup
+                | Self::BackupFailed
+                | Self::ContainerStatusChanged
+                | Self::RestartLimitReached
+                | Self::ImageUpdateAvailable
+                | Self::AppUnhealthy
+                | Self::ScheduledTask
+                | Self::ObservabilityAlarm
+                | Self::WeeklyDigest
+        )
     }
 
     /// Returns a human-readable label for the event.
@@ -206,6 +231,7 @@ impl NotificationEvent {
             Self::VersionMismatch => "Version Mismatch",
             Self::WeeklyDigest => "Weekly Digest",
             Self::ObservabilityAlarm => "Observability Alarm",
+            Self::SecurityAlert => "Security Alert",
         }
     }
 
@@ -239,6 +265,7 @@ impl NotificationEvent {
             Self::VersionMismatch => "version_mismatch",
             Self::WeeklyDigest => "weekly_digest",
             Self::ObservabilityAlarm => "observability_alarm",
+            Self::SecurityAlert => "security_alert",
         }
     }
 
@@ -342,7 +369,7 @@ impl std::fmt::Display for Severity {
 }
 
 /// A notification message to be dispatched.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NotificationMessage {
     /// Message title.
     pub title: String,
@@ -356,6 +383,23 @@ pub struct NotificationMessage {
     /// Optional extra fields (key-value pairs).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub fields: std::collections::BTreeMap<String, String>,
+    /// The service the message is about, which decides which channels limited
+    /// to projects take it. Never sent.
+    #[serde(skip)]
+    pub service_id: Option<String>,
+    /// The project the message is about, when the emitter has no service.
+    #[serde(skip)]
+    pub project_id: Option<String>,
+    /// When set, only the channels of these organizations take the message.
+    #[serde(skip)]
+    pub organization_ids: Option<Vec<String>>,
+    /// The server the message is about. Never sent.
+    #[serde(skip)]
+    pub server_id: Option<String>,
+    /// The organization that owns what the message is about, when it has
+    /// neither a project nor a server. Never sent.
+    #[serde(skip)]
+    pub owner_organization_id: Option<String>,
 }
 
 impl NotificationMessage {
@@ -367,7 +411,36 @@ impl NotificationMessage {
             severity: Severity::default(),
             url: None,
             fields: std::collections::BTreeMap::new(),
+            service_id: None,
+            project_id: None,
+            organization_ids: None,
+            server_id: None,
+            owner_organization_id: None,
         }
+    }
+
+    /// Name the service the message is about.
+    pub fn service(mut self, service_id: impl Into<String>) -> Self {
+        self.service_id = Some(service_id.into());
+        self
+    }
+
+    /// Name the project the message is about.
+    pub fn project(mut self, project_id: impl Into<String>) -> Self {
+        self.project_id = Some(project_id.into());
+        self
+    }
+
+    /// Name the server the message is about.
+    pub fn server(mut self, server_id: impl Into<String>) -> Self {
+        self.server_id = Some(server_id.into());
+        self
+    }
+
+    /// Name the organization that owns what the message is about.
+    pub fn organization(mut self, organization_id: impl Into<String>) -> Self {
+        self.owner_organization_id = Some(organization_id.into());
+        self
     }
 
     /// Set the severity.

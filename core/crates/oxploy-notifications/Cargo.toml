@@ -16,6 +16,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 lettre = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
 minijinja = { workspace = true }
 sea-orm = { workspace = true }
 time = { workspace = true }

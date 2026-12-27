@@ -8,6 +8,7 @@
 	import { Label } from "$lib/components/ui/label";
 	import { Separator } from "$lib/components/ui/separator";
 	import Passkeys from "$lib/components/shared/Passkeys.svelte";
+	import SsoLink from "$lib/components/shared/SsoLink.svelte";
 	import { accountDeletionApi, usersApi, authApi } from "$lib/api/client";
 	import TypedConfirm from "$lib/components/shared/TypedConfirm.svelte";
 
@@ -353,6 +354,8 @@
 					<div class="flex flex-col gap-3">
 						<Passkeys />
 					</div>
+
+					<SsoLink />
 
 					<Separator />
 					<div class="flex flex-col gap-3">

@@ -25,7 +25,6 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `dokploy:application.readLogs` | APP-007 |
 | `dokploy:application.deployNginxQuickstart` | APP-016 |
 | `dokploy:application.readTraefikConfig` `dokploy:application.updateTraefikConfig` | APP-017 |
-| `dokploy:application.readAppMonitoring` | APP-018 |
 | `dokploy:application.saveEnvironment` | REP-013 ENV-001 |
 | `dokploy:application.saveBuildType` | BLD-001 BLD-002 BLD-003 BLD-004 BLD-005 BLD-006 |
 | `dokploy:application.saveGithubProvider` `dokploy:application.saveGitlabProvider` `dokploy:application.saveBitbucketProvider` `dokploy:application.saveGiteaProvider` `dokploy:application.disconnectGitProvider` | SRC-003 |
@@ -120,7 +119,6 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `dokploy:notification.createSlack` `dokploy:notification.updateSlack` `dokploy:notification.testSlackConnection` `dokploy:notification.createTelegram` `dokploy:notification.updateTelegram` `dokploy:notification.testTelegramConnection` `dokploy:notification.createDiscord` `dokploy:notification.updateDiscord` `dokploy:notification.testDiscordConnection` `dokploy:notification.createEmail` `dokploy:notification.updateEmail` `dokploy:notification.testEmailConnection` `dokploy:notification.createResend` `dokploy:notification.updateResend` `dokploy:notification.testResendConnection` `dokploy:notification.createGotify` `dokploy:notification.updateGotify` `dokploy:notification.testGotifyConnection` `dokploy:notification.createNtfy` `dokploy:notification.updateNtfy` `dokploy:notification.testNtfyConnection` | NTF-001 |
 | `dokploy:notification.createMattermost` `dokploy:notification.updateMattermost` `dokploy:notification.testMattermostConnection` `dokploy:notification.createCustom` `dokploy:notification.updateCustom` `dokploy:notification.testCustomConnection` `dokploy:notification.createLark` `dokploy:notification.updateLark` `dokploy:notification.testLarkConnection` `dokploy:notification.createTeams` `dokploy:notification.updateTeams` `dokploy:notification.testTeamsConnection` `dokploy:notification.createPushover` `dokploy:notification.updatePushover` `dokploy:notification.testPushoverConnection` | NTF-002 |
 | `dokploy:notification.remove` `dokploy:notification.one` `dokploy:notification.all` | NTF-003 |
-| `dokploy:notification.receiveNotification` | NTF-025 |
 | `dokploy:notification.getEmailProviders` | NTF-023 |
 | `dokploy:organization.create` `dokploy:organization.all` `dokploy:organization.one` `dokploy:organization.update` `dokploy:organization.delete` `dokploy:organization.setDefault` `dokploy:organization.active` | IAM-005 |
 | `dokploy:organization.inviteMember` `dokploy:organization.allInvitations` `dokploy:organization.removeInvitation` | IAM-006 |
@@ -168,7 +166,6 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `dokploy:server.setupMonitoring` `dokploy:admin.setupMonitoring` | OBS-007 |
 | `dokploy:server.updateBuildsConcurrency` | JOB-004 |
 | `dokploy:server.publicIp` `dokploy:server.getServerTime` `dokploy:server.getDefaultCommand` | SRV-021 |
-| `dokploy:server.getServerMetrics` | OBS-006 |
 | `dokploy:sandbox.create` `dokploy:sandbox.exec` `dokploy:sandbox.kill` `dokploy:sandbox.list` `dokploy:sandbox.listFiles` `dokploy:sandbox.one` `dokploy:sandbox.readFile` `dokploy:sandbox.remove` `dokploy:sandbox.setTimeout` `dokploy:sandbox.templates` `dokploy:sandbox.writeFile` | AIX-004 |
 | `dokploy:settings.getWebServerSettings` `dokploy:settings.assignDomainServer` `dokploy:settings.saveSSHPrivateKey` `dokploy:settings.cleanSSHPrivateKey` `dokploy:settings.getIp` `dokploy:settings.updateServerIp` | PLT-018 |
 | `dokploy:settings.updateRemoteServersOnly` | SRV-024 |
@@ -176,7 +173,6 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `dokploy:settings.cleanAllDeploymentQueue` | JOB-009 |
 | `dokploy:settings.toggleDashboard` `dokploy:settings.haveTraefikDashboardPortEnabled` | PRX-004 |
 | `dokploy:settings.cleanUnusedImages` `dokploy:settings.cleanUnusedVolumes` `dokploy:settings.cleanStoppedContainers` `dokploy:settings.cleanDockerBuilder` `dokploy:settings.cleanDockerPrune` `dokploy:settings.cleanAll` | DCK-015 |
-| `dokploy:settings.cleanMonitoring` | OBS-012 |
 | `dokploy:settings.getDockerDiskUsage` | DCK-008 |
 | `dokploy:settings.updateDockerCleanup` | SRV-017 |
 | `dokploy:settings.updateBuildsConcurrency` | JOB-004 |
@@ -205,8 +201,6 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `dokploy:user.listPasskeys` | IAM-021 |
 | `dokploy:user.getBackups` | BAK-010 |
 | `dokploy:user.getServerMetrics` | OBS-006 |
-| `dokploy:user.getContainerMetrics` | OBS-009 |
-| `dokploy:user.getMetricsToken` | OBS-008 |
 | `dokploy:user.listSessions` `dokploy:user.revokeSession` | IAM-004 |
 | `dokploy:user.requestAccountDeletionCode` `dokploy:user.deleteAccount` `dokploy:user.deleteAccountByEmail` | IAM-022 |
 | `dokploy:user.getInvitations` `dokploy:user.sendInvitation` | IAM-006 |
@@ -218,6 +212,23 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `dokploy:ai.create` `dokploy:ai.update` `dokploy:ai.delete` `dokploy:ai.analyzeLogs` | PLT-014 |
 | `dokploy:ai.suggest` `dokploy:ai.deploy` | PLT-015 |
 | `dokploy:ai.saveCustomProviders` `dokploy:ai.getEnabledProviders` | PLT-016 |
+| `dokploy:admin.getAgentSettings` `dokploy:server.getAgentSettings` | OBS-007 OBS-008 |
+| `dokploy:server.getAgentMetrics` | OBS-006 |
+| `dokploy:server.getAgentContainerMetrics` `dokploy:server.getAgentLatestContainers` | OBS-009 |
+| `dokploy:server.getAgentSendError` | OBS-044 |
+| `dokploy:user.getMonitoringStatus` | OBS-007 |
+| `dokploy:user.listImpersonatableUsers` | N/A: a picker of users across tenants for Dokploy Cloud. Impersonation itself is IAM-023. |
+| `dokploy:application.saveAzureDevopsProvider` `dokploy:azure-devops.azureDevopsProviders` `dokploy:azure-devops.create` `dokploy:azure-devops.getBranches` `dokploy:azure-devops.getRepositories` `dokploy:azure-devops.one` `dokploy:azure-devops.testConnection` `dokploy:azure-devops.update` | GIT-077 |
+| `dokploy:git-provider.repositoryExclusions` `dokploy:git-provider.updateRepositoryExclusions` | OPT-020 |
+| `dokploy:mcp.settings` `dokploy:mcp.updateSettings` | PLT-017 |
+| `dokploy:mcp.client` `dokploy:mcp.connections` `dokploy:mcp.revokeConnection` | OPT-017 |
+| `dokploy:preview-deployment.create` | PRV-029 |
+| `dokploy:preview-deployment.deploy` | PRV-005 PRV-010 |
+| `dokploy:resource-limit-profile.all` `dokploy:resource-limit-profile.assign` `dokploy:resource-limit-profile.create` `dokploy:resource-limit-profile.forService` `dokploy:resource-limit-profile.remove` `dokploy:resource-limit-profile.servers` `dokploy:resource-limit-profile.setOverride` `dokploy:resource-limit-profile.update` | OPT-018 |
+| `dokploy:server.checkConnection` | SRV-004 |
+| `dokploy:settings.demo` | N/A: the read-only public demo mode of the vendor website. Oxploy runs no hosted demo. |
+| `dokploy:settings.pullUpdateImage` | PLT-003 |
+| `dokploy:settings.updateS3EnvAuth` | OPT-019 |
 
 ## Coolify API route groups
 
@@ -368,6 +379,7 @@ A `*` suffix matches a whole group. Pinned upstream versions are in [references]
 | `coolify:job:UpdateCoolifyJob` | PLT-003 |
 | `coolify:job:ValidateAndInstallServerJob` | SRV-003 SRV-004 |
 | `coolify:job:VolumeBackupJob` `coolify:job:VolumeBackupRecoveryJob` | BAK-009 |
+| `coolify:job:CloseServerDataDirectoryJob` | SRV-031 |
 
 ## Coolify models
 
@@ -644,6 +656,9 @@ Pier is AGPL-3.0, so these rows map features only. See [D-11](../decisions.md#lo
 | `pier:mod:scheduler` | OBS-021 |
 | `pier:mod:tasks` | JOB-017 |
 | `pier:mod:tls` | DOM-014 |
+| `pier:api:/system-backups` `pier:api:/system-backups/{name}/download` | BAK-008 |
+| `pier:api:/x/{name}` | N/A: a throwaway route inside a Pier unit test, not a feature. |
+| `pier:mod:updates` | SRV-010 SRV-011 PLT-003 |
 
 ## Temps crates and route groups
 
@@ -755,6 +770,12 @@ Temps is MIT or Apache-2.0, so its code may be reused with attribution. A crate 
 | `temps:crate:temps-webhooks` `temps:api:temps-webhooks:*` | NTF-002 NTF-031 |
 | `temps:crate:temps-workload` `temps:crate:temps-workload-docker` `temps:crate:temps-workload-env` `temps:crate:temps-workload-ingress` `temps:crate:temps-workload-node` `temps:crate:temps-workload-plane` `temps:crate:temps-workload-volumes` | MSH-006 |
 | `temps:crate:temps-workload-activator` | MSH-012 |
+| `temps:crate:temps-email-inbound` `temps:api:temps-email-inbound:email-inbound` `temps:api:temps-email-inbound:t` | OPT-021 |
+| `temps:crate:temps-image-automation` `temps:api:temps-image-automation:projects` | OPT-023 |
+| `temps:crate:temps-image-pins` | OPT-028 |
+| `temps:crate:temps-registry-logins` `temps:api:temps-registry-logins:registry-logins` | OPT-024 |
+| `temps:api:temps-notifications:security-notifications` | NTF-033 |
+| `temps:api:temps-service-access:vault-access-events` `temps:api:temps-service-access:vault-agent` | OPT-022 |
 
 ## Ployer routes and services
 

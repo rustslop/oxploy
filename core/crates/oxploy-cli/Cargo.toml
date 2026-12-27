@@ -43,7 +43,7 @@ rustls = { workspace = true }
 # serializer reqwest reads. Each is already in the tree.
 futures-util = { workspace = true }
 serde_urlencoded = "0.7"
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots", "rustls-tls-native-roots"] }
 rustix = { version = "1", default-features = false, features = ["std", "termios"] }
 
 [dev-dependencies]

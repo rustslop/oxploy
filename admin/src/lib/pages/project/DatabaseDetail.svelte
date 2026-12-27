@@ -31,6 +31,7 @@
 	import DatabaseBrowser from "./database/DatabaseBrowser.svelte";
 	import DatabaseBackups from "./database/DatabaseBackups.svelte";
 	import DatabaseImport from "./database/DatabaseImport.svelte";
+	import DeploymentLogs from "$lib/components/DeploymentLogs.svelte";
 
 	// One page for every engine (P17.S05). What an engine can do comes from
 	// `GET /database-engines`, so a database of an engine added since needs no page code.
@@ -442,6 +443,19 @@
 									{/if}
 								</p>
 							{/if}
+						</CardContent>
+					</Card>
+				{/if}
+
+				{#if db?.last_deployment_id}
+					<Card>
+						<CardHeader>
+							<CardTitle class="text-base">Latest deploy log</CardTitle>
+						</CardHeader>
+						<CardContent>
+							{#key db.last_deployment_id}
+								<DeploymentLogs deploymentId={db.last_deployment_id} />
+							{/key}
 						</CardContent>
 					</Card>
 				{/if}

@@ -818,7 +818,7 @@ fn id_of(container: &ContainerInspectResponse) -> Result<String, UpdateError> {
         .ok_or_else(|| UpdateError::Failed("the daemon said nothing about a container".to_owned()))
 }
 
-async fn database_container(
+pub(crate) async fn database_container(
     docker: &DockerClient,
     panel: &ContainerInspectResponse,
     host: &str,
@@ -904,7 +904,8 @@ async fn dump_database(
     let container = database_container(docker, panel, &database.host).await?;
     let id = id_of(&container)?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        crate::private_fs::create_dir_all(parent)?;
+        crate::private_fs::restrict_dir(parent)?;
     }
     let mut exec = docker
         .start_exec_output(
@@ -913,7 +914,7 @@ async fn dump_database(
             &[("PGPASSWORD", database.password.as_deref().unwrap_or(""))],
         )
         .await?;
-    let mut file = tokio::fs::File::create(path).await?;
+    let mut file = tokio::fs::File::from_std(crate::private_fs::create_file(path)?);
     while let Some(chunk) = exec.next_chunk().await? {
         if let ExecChunk::Stdout(bytes) = chunk {
             tokio::io::AsyncWriteExt::write_all(&mut file, &bytes).await?;

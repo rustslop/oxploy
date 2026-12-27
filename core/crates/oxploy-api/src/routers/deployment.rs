@@ -139,6 +139,54 @@ pub(crate) async fn with_parts(
     Ok(responses)
 }
 
+async fn visible_only(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    rows: Vec<oxploy_infra::db::entities::deployment::Model>,
+) -> Result<Vec<oxploy_infra::db::entities::deployment::Model>, ApiError> {
+    let visible = super::ownership::Visible::load(auth, db).await?;
+    if visible.unrestricted() {
+        return Ok(rows);
+    }
+    let owners = super::ownership::DeploymentOwners::load(db, &rows).await?;
+    Ok(rows.into_iter().filter(|row| owners.owner(row).visible(auth, &visible)).collect())
+}
+
+async fn visible_jobs(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    jobs: Vec<QueueJobResponse>,
+) -> Result<Vec<QueueJobResponse>, ApiError> {
+    use super::ownership::{DeploymentOwners, Owner};
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    let visible = super::ownership::Visible::load(auth, db).await?;
+    if visible.unrestricted() {
+        return Ok(jobs);
+    }
+    let ids: Vec<&str> = jobs.iter().filter_map(|job| job.deployment_id.as_deref()).collect();
+    let rows = oxploy_infra::db::entities::deployment::Entity::find()
+        .filter(oxploy_infra::db::entities::deployment::Column::DeploymentId.is_in(ids))
+        .all(db)
+        .await?;
+    let owners = DeploymentOwners::load(db, &rows).await?;
+    let by_id: std::collections::HashMap<&str, Owner> =
+        rows.iter().map(|row| (row.deployment_id.as_str(), owners.owner(row))).collect();
+    Ok(jobs
+        .into_iter()
+        .filter(|job| {
+            job.application_id
+                .as_ref()
+                .or(job.compose_id.as_ref())
+                .map(|id| Owner::Service(id.clone()))
+                .or_else(|| job.deployment_id.as_deref().and_then(|id| by_id.get(id).cloned()))
+                .or_else(|| job.server_id.clone().map(Owner::Server))
+                .unwrap_or(Owner::Platform)
+                .visible(auth, &visible)
+        })
+        .collect())
+}
+
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 #[into_params(parameter_in = Query)]
 pub struct ListDeploymentsQuery {
@@ -170,6 +218,7 @@ pub async fn list_deployments(
 ) -> Result<Json<PaginatedResponse<DeploymentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
     let deps = oxploy_infra::db::services::core::find_all_deployments(&state.db).await?;
+    let deps = visible_only(&auth, &state.db, deps).await?;
     let filtered: Vec<_> = deps
         .into_iter()
         .filter(|d| {
@@ -228,9 +277,7 @@ pub async fn get_deployment(
 ) -> Result<Json<DeploymentResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
     auth.require_capability(CapabilityResource::Deployment, Capability::Logs)?;
-    let dep = oxploy_infra::db::services::core::find_deployment_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;
+    let dep = super::ownership::deployment(&auth, &state.db, &id, Action::Read).await?;
     let mut responses = with_parts(&state.db, vec![DeploymentResponse::from(dep)]).await?;
     match responses.pop() {
         Some(response) => Ok(Json(response)),
@@ -255,6 +302,7 @@ pub async fn list_by_application(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    super::ownership::application(&auth, &state.db, &id, Action::Read).await?;
     let deps =
         oxploy_infra::db::services::core::find_deployments_by_application(&state.db, &id).await?;
     let responses =
@@ -279,6 +327,7 @@ pub async fn list_by_compose(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    super::ownership::compose(&auth, &state.db, &id, Action::Read).await?;
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
     let deps = oxploy_infra::db::entities::deployment::Entity::find()
         .filter(oxploy_infra::db::entities::deployment::Column::ComposeId.eq(id))
@@ -305,12 +354,14 @@ pub async fn list_by_server(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<DeploymentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    super::ownership::server(&auth, &state.db, &id).await?;
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
     let deps = oxploy_infra::db::entities::deployment::Entity::find()
         .filter(oxploy_infra::db::entities::deployment::Column::ServerId.eq(id))
         .all(&state.db)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to list deployments: {e}")))?;
+    let deps = visible_only(&auth, &state.db, deps).await?;
     Ok(Json(deps.into_iter().map(DeploymentResponse::from).collect()))
 }
 
@@ -331,14 +382,23 @@ pub async fn list_centralized(
     Query(params): Query<crate::pagination::PaginationParams>,
 ) -> Result<Json<PaginatedResponse<DeploymentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::deployment::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
+    let (rows, total) = if visible.unrestricted() {
+        let result = oxploy_infra::db::services::infra::paginate::<
+            oxploy_infra::db::entities::deployment::Entity,
+        >(&state.db, params.page as u64, params.limit())
+        .await?;
+        (result.data, result.total as usize)
+    } else {
+        let all = oxploy_infra::db::services::core::find_all_deployments(&state.db).await?;
+        let mine = visible_only(&auth, &state.db, all).await?;
+        let total = mine.len();
+        let offset = params.page.saturating_sub(1).saturating_mul(params.limit() as usize);
+        (mine.into_iter().skip(offset).take(params.limit() as usize).collect(), total)
+    };
     let items: Vec<DeploymentResponse> =
-        with_parts(&state.db, result.data.into_iter().map(DeploymentResponse::from).collect())
-            .await?;
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+        with_parts(&state.db, rows.into_iter().map(DeploymentResponse::from).collect()).await?;
+    Ok(Json(PaginatedResponse::new(items, &params, total)))
 }
 
 /// A query on the deployment queue listing.
@@ -570,6 +630,7 @@ pub async fn queue_list(
     });
     let jobs = oxploy_jobs::queue::list_jobs(&state.db, queue).await?;
     let items: Vec<QueueJobResponse> = jobs.into_iter().map(QueueJobResponse::from).collect();
+    let items = visible_jobs(&auth, &state.db, items).await?;
     let total = items.len();
     let params = crate::pagination::PaginationParams {
         page: query.page.unwrap_or(1).max(1),
@@ -604,6 +665,7 @@ pub async fn list_by_type(
         )));
     }
     let deps = oxploy_infra::db::services::core::find_all_deployments(&state.db).await?;
+    let deps = visible_only(&auth, &state.db, deps).await?;
 
     let filtered: Vec<DeploymentResponse> = deps
         .into_iter()
@@ -641,9 +703,7 @@ pub async fn kill_process(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Deployment)?;
-    let dep = oxploy_infra::db::services::core::find_deployment_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;
+    let dep = super::ownership::deployment(&auth, &state.db, &id, Action::Execute).await?;
 
     // With the parts of a deployment to several servers, whose jobs name the
     // parts (RUN-025): cancelling the deployment cancels it on every server.
@@ -691,6 +751,7 @@ pub async fn remove_deployment(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Deployment)?;
+    super::ownership::deployment(&auth, &state.db, &id, Action::Delete).await?;
     let removed = remove_record(&state.db, &id).await?;
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -715,9 +776,7 @@ pub async fn read_logs(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
-    let dep = oxploy_infra::db::services::core::find_deployment_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("deployment {id} not found")))?;
+    let dep = super::ownership::deployment(&auth, &state.db, &id, Action::Read).await?;
 
     let logs = tokio::fs::read_to_string(&dep.log_path).await.unwrap_or_else(|_| String::new());
 

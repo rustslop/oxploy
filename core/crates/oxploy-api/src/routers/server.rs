@@ -7,6 +7,7 @@ use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::routers::proxy_sync;
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -17,7 +18,7 @@ use oxploy_infra::db::entities::enums::ServerTypeEnum;
 use oxploy_infra::process::LocalExecutor;
 use oxploy_infra::server::ServerExecutor;
 use oxploy_infra::server::provision::CheckStatus;
-use sea_orm::Set;
+use sea_orm::{EntityTrait, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -133,13 +134,12 @@ pub async fn list_servers(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ServerResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::server::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
+    let servers = oxploy_infra::db::entities::server::Entity::find()
+        .order_by_asc(oxploy_infra::db::entities::server::Column::ServerId)
+        .all(&state.db)
+        .await?;
     let caller_org = auth.organization_id();
-    let items: Vec<ServerResponse> = result
-        .data
+    let items: Vec<ServerResponse> = servers
         .into_iter()
         .filter(|s| {
             caller_org.as_ref().is_none_or(|org| s.organization_id == *org)
@@ -259,6 +259,25 @@ pub(crate) fn validate_runtime_target(
     })
 }
 
+async fn require_own_links(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    ssh_key_id: Option<&str>,
+    jump_server_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if let Some(id) = ssh_key_id.filter(|id| !id.is_empty())
+        && let Some(key) = oxploy_infra::db::services::infra::find_ssh_key_by_id(db, id).await?
+    {
+        tenancy::require_org(auth, Some(&key.organization_id), "ssh key")?;
+    }
+    if let Some(id) = jump_server_id.filter(|id| !id.is_empty())
+        && let Some(jump) = oxploy_infra::db::services::core::find_server_by_id(db, id).await?
+    {
+        tenancy::require_org(auth, Some(&jump.organization_id), "server")?;
+    }
+    Ok(())
+}
+
 /// Create a new server.
 #[instrument(skip_all)]
 #[utoipa::path(
@@ -280,6 +299,11 @@ pub async fn create_server(
     validate_jump_server_id(&state.db, None, body.jump_server_id.as_deref()).await?;
     let runtime_target = validate_runtime_target(body.runtime_target.as_deref())?;
 
+    let organization_id =
+        tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
+    require_own_links(&auth, &state.db, body.ssh_key_id.as_deref(), body.jump_server_id.as_deref())
+        .await?;
+
     let server = oxploy_infra::db::services::core::create_server(
         &state.db,
         body.name.clone(),
@@ -287,7 +311,7 @@ pub async fn create_server(
         body.port.unwrap_or(22),
         body.username,
         body.name.clone(), // app_name defaults to name
-        body.organization_id,
+        organization_id,
     )
     .await?;
 
@@ -381,6 +405,8 @@ pub async fn update_server(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
 
+    require_own_links(&auth, &state.db, body.ssh_key_id.as_deref(), body.jump_server_id.as_deref())
+        .await?;
     validate_jump_server_id(&state.db, Some(&id), body.jump_server_id.as_deref()).await?;
     let runtime_target = validate_runtime_target(body.runtime_target.as_deref())?;
 
@@ -1140,7 +1166,14 @@ pub async fn count(
         .all(&state.db)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to count servers: {e}")))?;
-    Ok(Json(serde_json::json!({"count": all.len()})))
+    let count = all
+        .iter()
+        .filter(|s| {
+            tenancy::sees_org(&auth, Some(&s.organization_id))
+                && auth.can_access_server(&s.server_id)
+        })
+        .count();
+    Ok(Json(serde_json::json!({"count": count})))
 }
 
 /// The checks of a validation, in the order a report holds them, for a

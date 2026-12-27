@@ -11,11 +11,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::http::header::{COOKIE, SET_COOKIE};
 use garde::Validate;
-use oxploy_auth::{hash_password, verify_password};
+use oxploy_auth::hash_password;
 use oxploy_domain::permission_resolver::resolve_permissions;
 use oxploy_domain::permissions::{Action, ResourceType};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, Set,
     TransactionTrait, sea_query::Expr,
 };
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,10 @@ pub struct UserResponse {
     /// (DIV-23) — drives the "viewing as" banner in the admin SPA.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_impersonated: bool,
+    /// True only on the `/users/me` payload of a user who has to enrol a
+    /// second factor before anything else.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mfa_enrollment_required: bool,
 }
 
 impl From<oxploy_infra::db::entities::user::Model> for UserResponse {
@@ -53,6 +57,7 @@ impl From<oxploy_infra::db::entities::user::Model> for UserResponse {
             force_password_reset: m.force_password_reset,
             created_at: m.created_at_text,
             is_impersonated: false,
+            mfa_enrollment_required: false,
         }
     }
 }
@@ -76,7 +81,9 @@ pub async fn get_current_user(
     let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
         .await?
         .ok_or(ApiError::Unauthorized)?;
+    let must_enroll = crate::routers::second_factor::must_enroll(&state.db, &user).await?;
     let mut response = UserResponse::from(user);
+    response.mfa_enrollment_required = must_enroll;
 
     // Impersonation flag (DIV-23): resolve the caller's session and surface
     // `impersonated_by` so the FE can render the "viewing as" banner.
@@ -90,12 +97,25 @@ pub async fn get_current_user(
         && session.impersonated_by.is_some()
     {
         response.is_impersonated = true;
+        response.mfa_enrollment_required = false;
     }
 
     Ok(Json(response))
 }
 
-/// List all users.
+async fn require_visible_user(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+) -> Result<(), ApiError> {
+    match crate::tenancy::visible_users(auth, db).await? {
+        Some(ids) if !ids.contains(id) => Err(ApiError::NotFound(format!("user {id} not found"))),
+        _ => Ok(()),
+    }
+}
+
+/// List the users the caller may see: everyone for an instance administrator, else the members
+/// of the caller's organization.
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -112,6 +132,17 @@ pub async fn list_users(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<UserResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::User)?;
+    if let Some(ids) = crate::tenancy::visible_users(&auth, &state.db).await? {
+        use oxploy_infra::db::entities::user;
+        let users = user::Entity::find()
+            .filter(user::Column::Id.is_in(ids))
+            .order_by_asc(user::Column::Email)
+            .all(&state.db)
+            .await?;
+        let total = users.len();
+        let items = users.into_iter().map(UserResponse::from).collect();
+        return Ok(Json(PaginatedResponse::from_slice(items, &params, total)));
+    }
     let result = oxploy_infra::db::services::infra::paginate::<
         oxploy_infra::db::entities::user::Entity,
     >(&state.db, params.page as u64, params.limit())
@@ -157,26 +188,28 @@ pub async fn create_user(
 ) -> Result<Json<UserResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::User)?;
     body.validate()?;
-    if oxploy_infra::db::services::auth::find_user_by_email(&state.db, &body.email).await?.is_some()
-    {
+    if oxploy_infra::db::services::auth::email_taken(&state.db, &body.email, None).await? {
         return Err(ApiError::Conflict(format!("user {} already exists", body.email)));
     }
 
     let password_hash =
         hash_password(&body.password).map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let user = oxploy_infra::db::services::auth::create_user(&state.db, body.email, false).await?;
+    let txn = state.db.begin().await?;
+    let user = oxploy_infra::db::services::auth::create_user(&txn, body.email, false).await?;
 
     // Credentials account (provider "credentials", account_id = email — the
     // same shape the register flow creates).
     oxploy_infra::db::services::auth::create_account(
-        &state.db,
+        &txn,
         user.id.clone(),
         "credentials".to_owned(),
         user.email.clone(),
         Some(password_hash),
     )
     .await?;
+    join_organization_of(&auth, &txn, &user.id).await?;
+    txn.commit().await?;
 
     // Update name fields if provided.
     if body.first_name.is_some() || body.last_name.is_some() {
@@ -193,6 +226,21 @@ pub async fn create_user(
     }
 
     Ok(Json(UserResponse::from(user)))
+}
+
+async fn join_organization_of(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseTransaction,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    let organization_id = match auth.organization_id() {
+        Some(id) => Some(id),
+        None => oxploy_infra::db::services::auth::only_organization_id(db).await?,
+    };
+    if let Some(id) = organization_id {
+        super::organization::create_member_row_in_txn(db, &id, user_id, "member").await?;
+    }
+    Ok(())
 }
 
 /// Request body for creating a user with explicit credentials (admin-only, IAM-026).
@@ -238,10 +286,12 @@ pub async fn create_user_with_credentials(
     Json(body): Json<CreateUserWithCredentialsRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
     auth.require_admin()?;
+    if body.is_admin == Some(true) {
+        auth.require_platform_admin()?;
+    }
     body.validate()?;
 
-    if oxploy_infra::db::services::auth::find_user_by_email(&state.db, &body.email).await?.is_some()
-    {
+    if oxploy_infra::db::services::auth::email_taken(&state.db, &body.email, None).await? {
         return Err(ApiError::Conflict(format!("user {} already exists", body.email)));
     }
 
@@ -279,6 +329,9 @@ pub async fn create_user_with_credentials(
         Some(password_hash),
     )
     .await?;
+    if body.is_admin != Some(true) {
+        join_organization_of(&auth, &txn, &created.id).await?;
+    }
 
     txn.commit().await?;
 
@@ -316,6 +369,7 @@ pub async fn get_user(
     Path(id): Path<String>,
 ) -> Result<Json<UserResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::User)?;
+    require_visible_user(&auth, &state.db, &id).await?;
     let user = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
@@ -364,13 +418,16 @@ pub async fn update_user(
     Json(body): Json<UpdateUserRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::User)?;
-    if body.force_password_reset.is_some() {
-        auth.require_admin()?;
+    require_visible_user(&auth, &state.db, &id).await?;
+    if id != auth.user_id() || body.password.is_some() || body.force_password_reset.is_some() {
+        auth.require_platform_admin()?;
     }
+    check_email(body.email.as_deref())?;
     body.validate()?;
     let existing = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
+    require_free_email(&state.db, &existing, body.email.as_deref()).await?;
 
     if body.password.is_some()
         && oxploy_infra::db::services::groups::is_service_user(&state.db, &id).await?
@@ -397,7 +454,9 @@ pub async fn update_user(
         active.force_password_reset = Set(force_reset);
     }
 
-    let updated = oxploy_infra::db::services::auth::update_user(&state.db, &id, active).await?;
+    let updated = oxploy_infra::db::services::auth::update_user(&state.db, &id, active)
+        .await
+        .map_err(email_conflict)?;
 
     if body.force_password_reset == Some(true) {
         oxploy_infra::db::services::auth::revoke_user_sessions(&state.db, &id).await?;
@@ -452,6 +511,8 @@ pub async fn delete_user(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::User)?;
+    require_visible_user(&auth, &state.db, &id).await?;
+    auth.require_platform_admin()?;
     let target = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
@@ -475,6 +536,43 @@ pub async fn delete_user(
     .await;
 
     Ok(Json(serde_json::json!({"ok": true})))
+}
+
+#[derive(Validate)]
+struct EmailCheck<'a> {
+    #[garde(email, length(max = 255))]
+    email: &'a str,
+}
+
+fn check_email(email: Option<&str>) -> Result<(), ApiError> {
+    match email {
+        Some(email) if (EmailCheck { email }).validate().is_err() => {
+            Err(ApiError::BadRequest("invalid email address".into()))
+        }
+        _ => Ok(()),
+    }
+}
+
+async fn require_free_email(
+    db: &sea_orm::DatabaseConnection,
+    user: &oxploy_infra::db::entities::user::Model,
+    email: Option<&str>,
+) -> Result<(), ApiError> {
+    if let Some(email) = email
+        && !email.eq_ignore_ascii_case(&user.email)
+        && oxploy_infra::db::services::auth::email_taken(db, email, Some(&user.id)).await?
+    {
+        return Err(ApiError::Conflict("email is already in use".into()));
+    }
+    Ok(())
+}
+
+fn email_conflict(error: sea_orm::DbErr) -> ApiError {
+    if matches!(error.sql_err(), Some(sea_orm::SqlErr::UniqueConstraintViolation(_))) {
+        ApiError::Conflict("email is already in use".into())
+    } else {
+        error.into()
+    }
 }
 
 /// Request body for updating the current user's profile.
@@ -506,10 +604,12 @@ pub async fn update_profile(
     auth: AuthUser,
     Json(body): Json<UpdateProfileRequest>,
 ) -> Result<Json<UserResponse>, ApiError> {
+    check_email(body.email.as_deref())?;
     body.validate()?;
     let existing = oxploy_infra::db::services::auth::find_user_by_id(&state.db, &auth.user_id())
         .await?
         .ok_or(ApiError::Unauthorized)?;
+    require_free_email(&state.db, &existing, body.email.as_deref()).await?;
 
     let mut active: oxploy_infra::db::entities::user::ActiveModel = existing.into();
     if let Some(first_name) = body.first_name {
@@ -522,8 +622,9 @@ pub async fn update_profile(
         active.email = Set(email);
     }
 
-    let updated =
-        oxploy_infra::db::services::auth::update_user(&state.db, &auth.user_id(), active).await?;
+    let updated = oxploy_infra::db::services::auth::update_user(&state.db, &auth.user_id(), active)
+        .await
+        .map_err(email_conflict)?;
     Ok(Json(UserResponse::from(updated)))
 }
 
@@ -570,8 +671,11 @@ pub async fn change_password(
     .ok_or(ApiError::Unauthorized)?;
 
     let password_hash = account.password.clone().ok_or(ApiError::Unauthorized)?;
-    let valid = verify_password(&body.current_password, &password_hash)
-        .map_err(|_| ApiError::Unauthorized)?;
+    let valid = crate::routers::second_factor::check_password(
+        &auth.user_id(),
+        &body.current_password,
+        &password_hash,
+    )?;
     if !valid {
         return Err(ApiError::BadRequest("current password is incorrect".into()));
     }
@@ -1025,69 +1129,25 @@ pub async fn delete_own_account(
     ))
 }
 
-/// Send the account-deletion confirmation code via the first configured email
-/// channel (SMTP `email_notification` first, falling back to `resend`).
 async fn send_account_deletion_code_email(
     state: &AppState,
     to: &str,
     code: &str,
 ) -> Result<(), String> {
-    use oxploy_infra::db::entities::{email_notification, resend};
-    use oxploy_notifications::channels::NotificationSender;
-
-    let message = oxploy_notifications::types::NotificationMessage {
-        title: "Confirm Account Deletion".into(),
-        body: format!(
-            "Use this confirmation code to permanently delete your Oxploy account:\n\n{code}\n\nThis code expires in 15 minutes. If you did not request this, ignore this email."
-        ),
-        severity: oxploy_notifications::types::Severity::Warn,
-        url: None,
-        fields: std::collections::BTreeMap::new(),
-    };
-
-    if let Some(config) = email_notification::Entity::find()
-        .one(&state.db)
-        .await
-        .map_err(|e| format!("db lookup: {e}"))?
-    {
-        let sender = oxploy_notifications::channels::EmailSender::new(
-            oxploy_notifications::channels::EmailConfig {
-                smtp_server: config.smtp_server,
-                smtp_port: u16::try_from(config.smtp_port)
-                    .map_err(|_| "smtp port out of range 0-65535".to_string())?,
-                username: config.username,
-                // Sealed at rest (P15.S03); a row stored before reads as it is.
-                password: crate::crypto::decrypt_value(
-                    state.encryption_key.as_deref(),
-                    &config.password,
-                )
-                .map_err(|e| format!("email password: {e}"))?,
-                from_address: config.from_address,
-                to_addresses: vec![to.to_owned()],
-            },
-        )
-        .map_err(|e| format!("email sender: {e}"))?;
-        sender.send(&message).await.map_err(|e| format!("send: {e}"))?;
-        return Ok(());
-    }
-
-    if let Some(config) =
-        resend::Entity::find().one(&state.db).await.map_err(|e| format!("db lookup: {e}"))?
-    {
-        let sender = oxploy_notifications::channels::ResendSender::new(
-            reqwest::Client::new(),
-            // Sealed at rest (P15.S03); a row stored before reads as it is.
-            crate::crypto::decrypt_value(state.encryption_key.as_deref(), &config.api_key)
-                .map_err(|e| format!("resend api key: {e}"))?,
-            config.from_address,
-            vec![to.to_owned()],
-        );
-        sender.send(&message).await.map_err(|e| format!("resend send: {e}"))?;
-        return Ok(());
-    }
-
-    tracing::info!("no email notification channel configured — skipping account deletion email");
-    Ok(())
+    crate::account_mail::send(
+        state,
+        crate::account_mail::AccountMail {
+            to,
+            title: "Confirm Account Deletion",
+            body: format!(
+                "Use this confirmation code to permanently delete your Oxploy account:\n\n{code}\n\nThis code expires in 15 minutes. If you did not request this, ignore this email."
+            ),
+            severity: oxploy_notifications::types::Severity::Warn,
+            url: None,
+            organization_id: None,
+        },
+    )
+    .await
 }
 
 /// Resolve the caller's current session id from the cookie (best-effort).
@@ -1191,7 +1251,7 @@ pub async fn revoke_session(
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("session {id} not found")))?;
-    if target.user_id != auth.user_id() && !auth.is_admin() {
+    if target.user_id != auth.user_id() && !auth.is_platform_admin() {
         return Err(ApiError::Forbidden("cannot revoke another user's session".into()));
     }
     oxploy_infra::db::services::auth::revoke_session(&state.db, &target.id).await?;
@@ -1371,6 +1431,7 @@ mod tests {
             force_password_reset: false,
             created_at: "2025-06-15T10:00:00Z".into(),
             is_impersonated: false,
+            mfa_enrollment_required: false,
         };
         let json = serde_json::to_value(&resp).expect("serialize UserResponse");
         assert_eq!(json["id"], "01JABCDEF0123456789ABCDEF");
@@ -1396,6 +1457,7 @@ mod tests {
             force_password_reset: false,
             created_at: "2025-01-01T00:00:00Z".into(),
             is_impersonated: false,
+            mfa_enrollment_required: false,
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["is_admin"], false);
@@ -1418,6 +1480,7 @@ mod tests {
             force_password_reset: false,
             created_at: "2025-03-01T00:00:00Z".into(),
             is_impersonated: false,
+            mfa_enrollment_required: false,
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["first_name"], "");

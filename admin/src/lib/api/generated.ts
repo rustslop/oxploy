@@ -139,6 +139,10 @@ export interface components {
 			/** Stored server id whose daemon joins the local Swarm. */
 			"server_id": string;
 		};
+		"AddSuppressionBody": {
+			"detail"?: string;
+			"email": string;
+		};
 		"AdminSetupRequest": {
 			"email": string;
 			"name"?: string | null;
@@ -213,6 +217,8 @@ export interface components {
 			"container"?: components["schemas"]["AgentContainer"] | null;
 			/** Seconds between two readings of the agent. */
 			"interval_secs": number;
+			/** Why the agent's last batch did not reach the panel or was refused, as its log says; `None` once the panel takes batches again. */
+			"last_error"?: string | null;
 			/** When the agent last pushed a batch the panel took, in seconds since the epoch. */
 			"last_push_at"?: number | null;
 			/** What a request did. */
@@ -404,8 +410,12 @@ export interface components {
 			"id": string;
 			"name"?: string | null;
 			"prefix"?: string | null;
+			/** The projects the key is limited to; `null` on a key with no limit (IAM-044). */
+			"project_ids"?: string[] | null;
 			"rate_limit_enabled"?: boolean | null;
 			"scopes": components["schemas"]["TokenScope"][];
+			/** The services the key is limited to; `null` on a key with no limit. */
+			"service_ids"?: string[] | null;
 			"updated_at": string;
 			"warning"?: string | null;
 		};
@@ -444,6 +454,8 @@ export interface components {
 			"ses_access_key_id": string;
 			"ses_region": string;
 			"ses_secret_configured": boolean;
+			/** The SNS topic SES reports bounces and complaints to. */
+			"ses_sns_topic_arn": string;
 			"smtp_host": string;
 			"smtp_password_configured": boolean;
 			"smtp_port": number;
@@ -468,7 +480,13 @@ export interface components {
 		};
 		"ApplicationLogsResponse": {
 			"containerId"?: string | null;
+			/** The time of the oldest line read, as RFC 3339. */
+			"first_timestamp"?: string | null;
+			/** The time of the newest line read, as RFC 3339. */
+			"last_timestamp"?: string | null;
 			"logs": string;
+			/** Whether the range holds older lines than the ones returned. */
+			"truncated": boolean;
 		};
 		"ApplicationResponse": {
 			/** A prefix put on the path of every request before it reaches the app. */
@@ -656,13 +674,26 @@ export interface components {
 		};
 		"AuditLogResponse": {
 			"action": string;
+			"api_key_id"?: string | null;
+			"api_key_name"?: string | null;
+			/** `session`, `api_key`, `service_user`, `impersonation`, or how a sign-in was tried. */
+			"auth_method"?: string | null;
+			/** `[{"field", "old", "new"}]`, with secrets replaced. */
+			"changes"?: Record<string, unknown>[] | null;
 			"created_at": string;
 			"id": string;
+			/** The administrator acting as `user_id`. */
+			"impersonator_id"?: string | null;
+			"ip_address"?: string | null;
 			"metadata"?: string | null;
 			"organization_id"?: string | null;
+			/** `success`, `denied` or `failed`; `null` on entries older than outcomes. */
+			"outcome"?: string | null;
 			"resource_id"?: string | null;
 			"resource_name"?: string | null;
 			"resource_type": string;
+			"status_code"?: number | null;
+			"user_agent"?: string | null;
 			"user_email": string;
 			"user_id"?: string | null;
 			"user_role": string;
@@ -721,8 +752,32 @@ export interface components {
 			"timezone": string;
 			"updated_at": string;
 		};
+		"AzureBranchItem": {
+			/** Tip commit id. */
+			"commit_sha": string;
+			/** Branch name. */
+			"name": string;
+		};
+		"AzureProjectItem": {
+			/** Project id. */
+			"id": string;
+			/** Project name. */
+			"name": string;
+		};
+		"AzureRepositoryItem": {
+			/** Default branch. */
+			"default_branch"?: string | null;
+			/** `project/name`. */
+			"full_name": string;
+			/** Repository name. */
+			"name": string;
+			/** The project it is in. */
+			"project": string;
+		};
 		"BackupCodesRequest": {
-			"password": string;
+			/** Current TOTP code, for an account without a password. */
+			"code"?: string | null;
+			"password"?: string | null;
 		};
 		"BackupExecutionResponse": {
 			"backup_id": string;
@@ -1149,8 +1204,8 @@ export interface components {
 		"Challenge2faRequest": {
 			/** TOTP code or recovery code. */
 			"code": string;
-			/** User email (identifies which user to verify). */
-			"email": string;
+			/** User email. The sign-in the code completes is named by the cookie the first factor set; when given, the email has to be that user's. */
+			"email"?: string | null;
 		};
 		"ChangeResponse": components["schemas"]["TelemetryProviderResponse"] & ({ "reapplied": boolean; "warning"?: string | null });
 		"ChangeStatusRequest": {
@@ -1399,8 +1454,14 @@ export interface components {
 		};
 		"ComposeLogsResponse": {
 			"containerId"?: string | null;
+			/** The time of the oldest line read, as RFC 3339. */
+			"first_timestamp"?: string | null;
+			/** The time of the newest line read, as RFC 3339. */
+			"last_timestamp"?: string | null;
 			"logs": string;
 			"service"?: string | null;
+			/** Whether the range holds older lines than the ones returned. */
+			"truncated": boolean;
 		};
 		"ComposePolicyResponse": {
 			"project_id": string;
@@ -1632,10 +1693,14 @@ export interface components {
 		"CreateApiKeyRequest": {
 			"expires_in_days"?: number | null;
 			"name"?: string | null;
+			/** Limit the key to these projects, on top of its scopes. With `service_ids` left out or empty too, the key has no limit. */
+			"project_ids"?: string[] | null;
 			"rate_limit_max"?: number | null;
 			"rate_limit_time_window"?: number | null;
 			/** Token capability scopes (`read`, `read:sensitive`, `write`, `deploy`, `root`). Defaults to `["read"]` when omitted (IAM-012). */
 			"scopes"?: components["schemas"]["TokenScope"][] | null;
+			/** Limit the key to these services (applications, compose stacks, databases). */
+			"service_ids"?: string[] | null;
 		};
 		"CreateApiKeyResponse": {
 			"created_at": string;
@@ -1753,6 +1818,8 @@ export interface components {
 			/** Existing destination to back up to. When absent, inline S3 credentials below are used to create one (databases-backups task 2). */
 			"destination_id"?: string | null;
 			"endpoint"?: string | null;
+			/** For a web-server backup: put the data key into the archive too. */
+			"include_encryption_key"?: boolean | null;
 			/** Opaque driver metadata persisted on the backup row (task 11: compose-DB dump credentials travel here, encrypted client-side). */
 			"metadata"?: unknown;
 			"region"?: string | null;
@@ -1968,7 +2035,8 @@ export interface components {
 			"name": string;
 			"organization_id": string;
 			"provider_type": string;
-			"user_id": string;
+			/** Ignored: the provider belongs to the member who asks for it. */
+			"user_id"?: string | null;
 		};
 		"CreateGrantRequest": {
 			/** Lifetime in seconds, 60 to 31536000. None never expires. */
@@ -2016,6 +2084,8 @@ export interface components {
 		"CreateMonitorRequest": {
 			/** Status that counts as up; `0` means any below 400. */
 			"expected_status"?: number;
+			/** Failed checks in a row that open an outage, 1 to 10. */
+			"failure_threshold"?: number;
 			/** Seconds between checks (minimum 10). */
 			"interval_secs"?: number;
 			/** `GET` or `HEAD`. */
@@ -2044,6 +2114,8 @@ export interface components {
 			"postgres_id"?: string | null;
 			"redis_id"?: string | null;
 			"service_type": string;
+			/** Let previews use this volume or file itself, not a copy of their own. */
+			"share_with_previews"?: boolean;
 			"volume_name"?: string | null;
 		};
 		"CreateNetworkRequest": {
@@ -2083,6 +2155,8 @@ export interface components {
 			"notification_type": string;
 			/** An application-observability alarm fired or resolved (APM-015). */
 			"observability_alarm"?: boolean;
+			/** Limit the channel to these projects of its organization. Left out or empty means all. */
+			"project_ids"?: string[] | null;
 			/** The proxy of a server stopped answering and the watchdog restarted it (PRX-019). */
 			"proxy_down"?: boolean;
 			/** The proxy of a server runs an older version than the recommended one (PRX-011). */
@@ -2090,6 +2164,8 @@ export interface components {
 			"restart_limit_reached"?: boolean;
 			/** A scheduled task finished, well or badly (NTF-018). */
 			"scheduled_task"?: boolean;
+			/** Security events (NTF-033). Off unless asked for. */
+			"security_alert"?: boolean;
 			"server_backup"?: boolean;
 			"server_restart"?: boolean;
 			"server_threshold"?: boolean;
@@ -2181,6 +2257,14 @@ export interface components {
 			"pull_request_number": string;
 			"pull_request_title": string;
 			"pull_request_url": string;
+		};
+		"CreatePreviewRequest": {
+			/** The branch to build, for an application built from Git. */
+			"branch"?: string | null;
+			/** A commit of the branch to build instead of its head. */
+			"commit_sha"?: string | null;
+			/** The image tag to run, for a Docker application. */
+			"tag"?: string | null;
 		};
 		"CreateProcedureRequest": {
 			"description"?: string | null;
@@ -2424,6 +2508,7 @@ export interface components {
 			"budget_cents": number;
 			"name": string;
 			"tool_allowlist"?: string[] | null;
+			/** The application (application_id), the model (model), and for a workflow started by errors whether it may open pull requests without anyone asking (open_pr_on_error, off unless true). */
 			"trigger_config_json"?: unknown;
 			"trigger_kind": string;
 		};
@@ -2570,6 +2655,8 @@ export interface components {
 			"id": string;
 			/** The init scripts the image runs on the first start, where it runs any. */
 			"init_scripts"?: components["schemas"]["InitScript"][] | null;
+			/** The deployment that holds the log of the newest deploy, where one was queued. */
+			"last_deployment_id"?: string | null;
 			"memory_limit"?: string | null;
 			"memory_reservation"?: string | null;
 			"name": string;
@@ -2906,8 +2993,10 @@ export interface components {
 			"updated_at": string;
 		};
 		"Disable2faRequest": {
-			/** User password for verification. */
-			"password": string;
+			/** Current TOTP code, for an account without a password. */
+			"code"?: string | null;
+			/** User password for verification; an account without one leaves it out. */
+			"password"?: string | null;
 		};
 		"DisableMeshRequest": {
 			/** Has to be true: every mesh config is removed from every server. */
@@ -3300,8 +3389,10 @@ export interface components {
 			"s3_key"?: string | null;
 		};
 		"Enroll2faRequest": {
-			/** User password for verification. */
-			"password": string;
+			/** Current TOTP code, for an account without a password that already has a second factor. */
+			"code"?: string | null;
+			/** User password for verification; an account without one leaves it out. */
+			"password"?: string | null;
 		};
 		"Enroll2faResponse": {
 			/** QR code SVG as base64. */
@@ -3453,6 +3544,8 @@ export interface components {
 			"restart_limit_reached"?: boolean | null;
 			/** A scheduled task finished, well or badly (NTF-018). */
 			"scheduled_task"?: boolean | null;
+			/** Security events (NTF-033). */
+			"security_alert"?: boolean | null;
 			/** Panel backup finished. */
 			"server_backup"?: boolean | null;
 			/** Panel restarted. */
@@ -4439,6 +4532,8 @@ export interface components {
 		"LoginResponse": {
 			/** Whether the user must change their password before accessing other endpoints (IAM-027). */
 			"force_password_reset"?: boolean;
+			/** Whether a second factor has to be enrolled before anything else. */
+			"mfa_enrollment_required"?: boolean;
 			/** Whether 2FA is required. */
 			"mfa_required": boolean;
 		};
@@ -4610,6 +4705,15 @@ export interface components {
 			/** Associated user ID. */
 			"user_id": string;
 		};
+		"MfaRequirement": "off" | "admins" | "everyone";
+		"MfaSettingsRequest": {
+			/** Who has to hold a second factor. Who has to use a second factor. */
+			"requirement": components["schemas"]["MfaRequirement"];
+		};
+		"MfaSettingsResponse": {
+			/** Who has to use a second factor. */
+			"requirement": components["schemas"]["MfaRequirement"];
+		};
 		"MongoRunResponse": {
 			"access": string;
 			"duration_ms": number;
@@ -4628,6 +4732,8 @@ export interface components {
 			"enabled": boolean;
 			/** Status that counts as up; `0` means any below 400. */
 			"expected_status": number;
+			/** Failed checks in a row that open an outage. */
+			"failure_threshold": number;
 			/** The monitor row. */
 			"id": string;
 			/** Seconds between checks. */
@@ -4682,6 +4788,8 @@ export interface components {
 			"postgres_id"?: string | null;
 			"redis_id"?: string | null;
 			"service_type": string;
+			/** Whether previews use this volume or file itself, not a copy of their own. */
+			"share_with_previews": boolean;
 			"volume_name"?: string | null;
 		};
 		"MoveApplicationRequest": {
@@ -4793,6 +4901,8 @@ export interface components {
 			"notification_type": string;
 			/** An application-observability alarm fired or resolved (APM-015). */
 			"observability_alarm": boolean;
+			/** The projects the channel is limited to; `null` means all (NTF-034). */
+			"project_ids"?: string[] | null;
 			/** The proxy of a server stopped answering and the watchdog restarted it (PRX-019). */
 			"proxy_down": boolean;
 			/** The proxy of a server runs an older version than the recommended one (PRX-011). */
@@ -4801,6 +4911,8 @@ export interface components {
 			"restart_limit_reached": boolean;
 			/** A scheduled task finished, well or badly (NTF-018). */
 			"scheduled_task": boolean;
+			/** A security event an administrator should know of (NTF-033). */
+			"security_alert": boolean;
 			"server_backup": boolean;
 			"server_restart": boolean;
 			"server_threshold": boolean;
@@ -5112,7 +5224,7 @@ export interface components {
 		};
 		"PaginatedResponse_ApiKeyResponse": {
 			/** The items on this page. */
-			"data": ({ "created_at": string; "enabled"?: boolean | null; "expiration_warning_sent_at"?: string | null; "expires_at"?: string | null; "id": string; "name"?: string | null; "prefix"?: string | null; "rate_limit_enabled"?: boolean | null; "scopes": components["schemas"]["TokenScope"][]; "updated_at": string; "warning"?: string | null })[];
+			"data": ({ "created_at": string; "enabled"?: boolean | null; "expiration_warning_sent_at"?: string | null; "expires_at"?: string | null; "id": string; "name"?: string | null; "prefix"?: string | null; "project_ids"?: string[] | null; "rate_limit_enabled"?: boolean | null; "scopes": components["schemas"]["TokenScope"][]; "service_ids"?: string[] | null; "updated_at": string; "warning"?: string | null })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5136,7 +5248,7 @@ export interface components {
 		};
 		"PaginatedResponse_AuditLogResponse": {
 			/** The items on this page. */
-			"data": ({ "action": string; "created_at": string; "id": string; "metadata"?: string | null; "organization_id"?: string | null; "resource_id"?: string | null; "resource_name"?: string | null; "resource_type": string; "user_email": string; "user_id"?: string | null; "user_role": string })[];
+			"data": ({ "action": string; "api_key_id"?: string | null; "api_key_name"?: string | null; "auth_method"?: string | null; "changes"?: Record<string, unknown>[] | null; "created_at": string; "id": string; "impersonator_id"?: string | null; "ip_address"?: string | null; "metadata"?: string | null; "organization_id"?: string | null; "outcome"?: string | null; "resource_id"?: string | null; "resource_name"?: string | null; "resource_type": string; "status_code"?: number | null; "user_agent"?: string | null; "user_email": string; "user_id"?: string | null; "user_role": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5232,7 +5344,7 @@ export interface components {
 		};
 		"PaginatedResponse_DatabaseResponse": {
 			/** The items on this page. */
-			"data": ({ "app_name": string; "application_status": string; "args"?: unknown; "command"?: string | null; "config"?: string | null; "cpu_limit"?: string | null; "cpu_reservation"?: string | null; "created_at": string; "database_name"?: string | null; "database_user"?: string | null; "description"?: string | null; "docker_image": string; "enable_ssl": boolean; "environment_id": string; "id": string; "init_scripts"?: components["schemas"]["InitScript"][] | null; "memory_limit"?: string | null; "memory_reservation"?: string | null; "name": string; "network_id"?: string | null; "server_id"?: string | null; "ssl_mode": string })[];
+			"data": ({ "app_name": string; "application_status": string; "args"?: unknown; "command"?: string | null; "config"?: string | null; "cpu_limit"?: string | null; "cpu_reservation"?: string | null; "created_at": string; "database_name"?: string | null; "database_user"?: string | null; "description"?: string | null; "docker_image": string; "enable_ssl": boolean; "environment_id": string; "id": string; "init_scripts"?: components["schemas"]["InitScript"][] | null; "last_deployment_id"?: string | null; "memory_limit"?: string | null; "memory_reservation"?: string | null; "name": string; "network_id"?: string | null; "server_id"?: string | null; "ssl_mode": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5364,7 +5476,7 @@ export interface components {
 		};
 		"PaginatedResponse_MountResponse": {
 			/** The items on this page. */
-			"data": ({ "application_id"?: string | null; "compose_id"?: string | null; "content"?: string | null; "engine_database_id"?: string | null; "file_path"?: string | null; "host_path"?: string | null; "id": string; "libsql_id"?: string | null; "mariadb_id"?: string | null; "mongo_id"?: string | null; "mount_path": string; "mount_type": string; "mysql_id"?: string | null; "postgres_id"?: string | null; "redis_id"?: string | null; "service_type": string; "volume_name"?: string | null })[];
+			"data": ({ "application_id"?: string | null; "compose_id"?: string | null; "content"?: string | null; "engine_database_id"?: string | null; "file_path"?: string | null; "host_path"?: string | null; "id": string; "libsql_id"?: string | null; "mariadb_id"?: string | null; "mongo_id"?: string | null; "mount_path": string; "mount_type": string; "mysql_id"?: string | null; "postgres_id"?: string | null; "redis_id"?: string | null; "service_type": string; "share_with_previews": boolean; "volume_name"?: string | null })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5376,7 +5488,7 @@ export interface components {
 		};
 		"PaginatedResponse_NotificationResponse": {
 			/** The items on this page. */
-			"data": ({ "api_token_expiring": boolean; "app_build_error": boolean; "app_deploy": boolean; "app_unhealthy": boolean; "backup_failed": boolean; "certificate_expiring": boolean; "cloud_provision_failed": boolean; "container_status_changed": boolean; "created_at": string; "database_backup": boolean; "docker_cleanup": boolean; "high_disk_usage": boolean; "id": string; "image_update_available": boolean; "name": string; "notification_type": string; "observability_alarm": boolean; "proxy_down": boolean; "proxy_outdated": boolean; "restart_limit_reached": boolean; "scheduled_task": boolean; "server_backup": boolean; "server_restart": boolean; "server_threshold": boolean; "server_unreachable": boolean; "server_updates_pending": boolean; "service_id"?: string | null; "service_type"?: string | null; "swarm_unhealthy": boolean; "updated_at": string; "version_mismatch": boolean; "volume_backup": boolean; "weekly_digest": boolean })[];
+			"data": ({ "api_token_expiring": boolean; "app_build_error": boolean; "app_deploy": boolean; "app_unhealthy": boolean; "backup_failed": boolean; "certificate_expiring": boolean; "cloud_provision_failed": boolean; "container_status_changed": boolean; "created_at": string; "database_backup": boolean; "docker_cleanup": boolean; "high_disk_usage": boolean; "id": string; "image_update_available": boolean; "name": string; "notification_type": string; "observability_alarm": boolean; "project_ids"?: string[] | null; "proxy_down": boolean; "proxy_outdated": boolean; "restart_limit_reached": boolean; "scheduled_task": boolean; "security_alert": boolean; "server_backup": boolean; "server_restart": boolean; "server_threshold": boolean; "server_unreachable": boolean; "server_updates_pending": boolean; "service_id"?: string | null; "service_type"?: string | null; "swarm_unhealthy": boolean; "updated_at": string; "version_mismatch": boolean; "volume_backup": boolean; "weekly_digest": boolean })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5424,7 +5536,7 @@ export interface components {
 		};
 		"PaginatedResponse_PreviewDeploymentResponse": {
 			/** The items on this page. */
-			"data": { "app_name": string; "application_id": string; "branch": string; "created_at": string; "id": string; "pull_request_id": string; "pull_request_number": string; "pull_request_title": string; "pull_request_url": string; "status": string }[];
+			"data": ({ "app_name": string; "application_id": string; "branch": string; "created_at": string; "docker_tag"?: string | null; "id": string; "pull_request_id": string; "pull_request_number": string; "pull_request_title": string; "pull_request_url": string; "status": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5676,7 +5788,19 @@ export interface components {
 		};
 		"PaginatedResponse_UserResponse": {
 			/** The items on this page. */
-			"data": ({ "avatar_url"?: string | null; "created_at": string; "email": string; "first_name"?: string | null; "force_password_reset": boolean; "id": string; "is_admin": boolean; "is_impersonated"?: boolean; "last_name"?: string | null; "two_factor_enabled": boolean })[];
+			"data": ({ "avatar_url"?: string | null; "created_at": string; "email": string; "first_name"?: string | null; "force_password_reset": boolean; "id": string; "is_admin": boolean; "is_impersonated"?: boolean; "last_name"?: string | null; "mfa_enrollment_required"?: boolean; "two_factor_enabled": boolean })[];
+			/** Current page number. */
+			"page": number;
+			/** Items per page. */
+			"per_page": number;
+			/** Total item count. */
+			"total": number;
+			/** Total number of pages. */
+			"total_pages": number;
+		};
+		"PaginatedResponse_VolumeBackupExecutionResponse": {
+			/** The items on this page. */
+			"data": ({ "created_at": string; "deployment_id"?: string | null; "duration_ms": number; "error"?: string | null; "file_key"?: string | null; "finished_at"?: string | null; "job_id": string; "size_bytes"?: number | null; "started_at"?: string | null; "status": string; "volume_backup_id": string })[];
 			/** Current page number. */
 			"page": number;
 			/** Items per page. */
@@ -5979,6 +6103,8 @@ export interface components {
 			"application_id": string;
 			"branch": string;
 			"created_at": string;
+			/** The image tag of a preview made from a tag. */
+			"docker_tag"?: string | null;
 			"id": string;
 			"pull_request_id": string;
 			"pull_request_number": string;
@@ -6090,10 +6216,14 @@ export interface components {
 		"PromoteBundleRequest": {
 			/** Has to be true: the bundle is a signed export of this server. */
 			"confirm": boolean;
+			/** Encrypts the bundle, which holds the variables of the server's services. At least 12 characters; the importing panel asks for it. */
+			"password": string;
 		};
 		"PromoteImportRequest": {
 			/** The signed bundle from the exporting panel. */
 			"bundle": unknown;
+			/** The password the bundle was exported with. */
+			"password"?: string | null;
 		};
 		"ProtectedDomain": {
 			/** The application it routes to. */
@@ -6789,7 +6919,6 @@ export interface components {
 		};
 		"RunWorkflowRequest": {
 			"event"?: unknown;
-			"fake_git_url"?: string | null;
 			"requested_tool"?: string | null;
 		};
 		"SamlAcsForm": {
@@ -6855,6 +6984,22 @@ export interface components {
 		"SaveAiCustomProvidersRequest": {
 			"organization_id": string;
 			"providers": components["schemas"]["AiCustomProviderInput"][];
+		};
+		"SaveAzureProviderRequest": {
+			"azure_branch"?: string | null;
+			"azure_build_path"?: string | null;
+			/** The Azure DevOps account, as `GET /azure/{id}/account` names it. */
+			"azure_devops_id"?: string | null;
+			/** The project. */
+			"azure_project"?: string | null;
+			/** The repository of the project. */
+			"azure_repository"?: string | null;
+			"enable_submodules"?: boolean | null;
+			"git_commit_sha"?: string | null;
+			/** Git clone options. An empty `git_commit_sha` clears the pin. */
+			"git_lfs_enabled"?: boolean | null;
+			"git_shallow_clone_enabled"?: boolean | null;
+			"watch_paths"?: unknown;
 		};
 		"SaveBitbucketProviderRequest": {
 			"bitbucket_branch"?: string | null;
@@ -7556,6 +7701,13 @@ export interface components {
 			/** Whether `root` may log in. */
 			"permit_root_login": components["schemas"]["PermitRootLogin"];
 		};
+		"SsoIdentityResponse": {
+			"created_at": string;
+			/** Id of the link, to unlink it with. */
+			"id": string;
+			/** Which provider, as `oidc:<slug>`, `saml:<slug>` or a social provider. */
+			"provider": string;
+		};
 		"SsoOidcConfig": {
 			/** Authorization endpoint URL. */
 			"authorization_url": string;
@@ -7720,6 +7872,17 @@ export interface components {
 		"SuggestVariantsRequest": {
 			"ai_id"?: string | null;
 			"prompt"?: string;
+		};
+		"SuppressionResponse": {
+			"created_at": string;
+			"detail": string;
+			"email": string;
+			"id": string;
+			/** `bounce`, `complaint` or `manual`. */
+			"reason": string;
+		};
+		"SuppressionsResponse": {
+			"items": components["schemas"]["SuppressionResponse"][];
 		};
 		"SwarmNodeSummary": {
 			"availability"?: string | null;
@@ -8354,11 +8517,15 @@ export interface components {
 			/** Update expiration to `now + expires_in_days` (resets expiry warning flag). */
 			"expires_in_days"?: number | null;
 			"name"?: string | null;
+			/** Replace the projects the key is limited to. When both lists end up empty the key has no limit. */
+			"project_ids"?: string[] | null;
 			"rate_limit_enabled"?: boolean | null;
 			"rate_limit_max"?: number | null;
 			"rate_limit_time_window"?: number | null;
 			/** Replace the token's capability scopes (clears any legacy root warning). */
 			"scopes"?: components["schemas"]["TokenScope"][] | null;
+			/** Replace the services the key is limited to. */
+			"service_ids"?: string[] | null;
 		};
 		"UpdateApplicationRequest": {
 			"add_path_prefix"?: string | null;
@@ -8491,6 +8658,8 @@ export interface components {
 			"database"?: string | null;
 			"destination_id"?: string | null;
 			"enabled"?: boolean | null;
+			/** For a web-server backup: put the data key into the archive too. */
+			"include_encryption_key"?: boolean | null;
 			"keep_latest_count"?: number | null;
 			"prefix"?: string | null;
 			/** Optional second S3 destination that receives a copy after the primary upload (P08.S04, BAK-013). Pass an empty string to remove the replica. */
@@ -8541,6 +8710,11 @@ export interface components {
 		};
 		"UpdateComposeRequest": {
 			"auto_deploy"?: boolean | null;
+			"azure_branch"?: string | null;
+			/** The Azure DevOps account an `azure` compose clones with (GIT-077). */
+			"azure_devops_id"?: string | null;
+			"azure_project"?: string | null;
+			"azure_repository"?: string | null;
 			"branch"?: string | null;
 			/** Compose command that builds the images before the stack starts (CMP-012). Sanitized like the start command, here at save time. */
 			"build_command"?: string | null;
@@ -8686,6 +8860,7 @@ export interface components {
 			"isolated_deployments_volume"?: string | null;
 		};
 		"UpdateLogCleanupRequest": {
+			/** When the access log of this host is emptied, after traffic analytics read it. Empty turns the cleanup off. */
 			"cron_expression": string;
 		};
 		"UpdateMemberPermissionsRequest": {
@@ -8719,6 +8894,8 @@ export interface components {
 		"UpdateMonitorRequest": {
 			/** Whether checks run. */
 			"enabled"?: boolean | null;
+			/** Failed checks in a row that open an outage, 1 to 10. */
+			"failure_threshold"?: number | null;
 			/** Seconds between checks. */
 			"interval_secs"?: number | null;
 			/** New name. */
@@ -8731,6 +8908,7 @@ export interface components {
 			"file_path"?: string | null;
 			"host_path"?: string | null;
 			"mount_path"?: string | null;
+			"share_with_previews"?: boolean | null;
 			"volume_name"?: string | null;
 		};
 		"UpdateNodeRequest": {
@@ -8768,6 +8946,8 @@ export interface components {
 			"notification_type"?: string | null;
 			/** An application-observability alarm fired or resolved (APM-015). */
 			"observability_alarm"?: boolean | null;
+			/** Replace the projects the channel is limited to. An empty list means all. */
+			"project_ids"?: string[] | null;
 			/** The proxy of a server stopped answering and the watchdog restarted it (PRX-019). */
 			"proxy_down"?: boolean | null;
 			/** The proxy of a server runs an older version than the recommended one (PRX-011). */
@@ -8775,6 +8955,8 @@ export interface components {
 			"restart_limit_reached"?: boolean | null;
 			/** A scheduled task finished, well or badly (NTF-018). */
 			"scheduled_task"?: boolean | null;
+			/** Security events (NTF-033). */
+			"security_alert"?: boolean | null;
 			"server_backup"?: boolean | null;
 			"server_restart"?: boolean | null;
 			"server_threshold"?: boolean | null;
@@ -8946,6 +9128,8 @@ export interface components {
 			"blob_quota_bytes"?: number | null;
 			"blob_region"?: string | null;
 			"blob_secret_key"?: string | null;
+			/** Replace a DKIM record that Oxploy did not make. */
+			"dkim_overwrite"?: boolean | null;
 			"dkim_selector"?: string | null;
 			"email_dns_provider_id"?: string | null;
 			"email_domain"?: string | null;
@@ -8961,6 +9145,8 @@ export interface components {
 			"ses_access_key_id"?: string | null;
 			"ses_region"?: string | null;
 			"ses_secret_key"?: string | null;
+			/** Empty clears it. */
+			"ses_sns_topic_arn"?: string | null;
 			"smtp_host"?: string | null;
 			"smtp_password"?: string | null;
 			"smtp_port"?: number | null;
@@ -9218,13 +9404,19 @@ export interface components {
 			"name": string;
 		};
 		"UsageResponse": {
+			"cache_creation_tokens": number;
+			"cache_read_tokens": number;
 			"completion_tokens": number;
 			"cost_cents": number;
+			/** Exact cost in millionths of a dollar. */
+			"cost_micro_usd": number;
 			"created_at": string;
 			"endpoint": string;
 			"id": string;
 			"key_id": string;
 			"model": string;
+			/** `table`, `assumed`, `flat` or `estimated`. */
+			"price_source": string;
 			"prompt_tokens": number;
 			"status_code": number;
 			"total_tokens": number;
@@ -9240,6 +9432,8 @@ export interface components {
 			/** True only on the `/user/me` payload of an impersonation session (DIV-23) — drives the "viewing as" banner in the admin SPA. */
 			"is_impersonated"?: boolean;
 			"last_name"?: string | null;
+			/** True only on the `/users/me` payload of a user who has to enrol a second factor before anything else. */
+			"mfa_enrollment_required"?: boolean;
 			"two_factor_enabled": boolean;
 		};
 		"ValidateDomainResponse": {
@@ -9315,6 +9509,26 @@ export interface components {
 			"outdated": number;
 		};
 		"VersionStatus": "not_found" | "custom" | "unknown" | "outdated" | "up_to_date" | "newer";
+		"VolumeBackupExecutionResponse": {
+			"created_at": string;
+			/** The deployment whose log the run wrote. */
+			"deployment_id"?: string | null;
+			/** How long workers ran the job in total. */
+			"duration_ms": number;
+			/** Why the run failed, or why it was cancelled. */
+			"error"?: string | null;
+			/** The key of the file the run uploaded. */
+			"file_key"?: string | null;
+			"finished_at"?: string | null;
+			/** The job that ran the backup. */
+			"job_id": string;
+			/** How many bytes the run uploaded, once its upload ended. */
+			"size_bytes"?: number | null;
+			"started_at"?: string | null;
+			/** The state of the job. */
+			"status": string;
+			"volume_backup_id": string;
+		};
 		"VolumeBackupResponse": {
 			"app_name": string;
 			"application_id"?: string | null;
@@ -9644,6 +9858,9 @@ export const operations: Record<string, Operation> = {
 	"post /admin/users/{id}/ban": { request: "BanUserRequest", response: null },
 	"post /admin/users/{id}/force-password-reset": { request: null, response: null },
 	"post /admin/users/{id}/impersonate": { request: null, response: null },
+	"post /admin/users/{id}/sign-out": { request: null, response: null },
+	"get /admin/users/{id}/sso-identities": { request: null, response: "SsoIdentityResponse[]" },
+	"delete /admin/users/{id}/sso-identities/{identity_id}": { request: null, response: null },
 	"post /admin/users/{id}/unban": { request: null, response: null },
 	"get /agent-transport/connect": { request: null, response: null },
 	"post /agent-transport/enroll": { request: "EnrollRequest", response: null },
@@ -9652,6 +9869,8 @@ export const operations: Record<string, Operation> = {
 	"post /ai": { request: "CreateAiRequest", response: "AiResponse" },
 	"post /ai-gateway/v1/chat/completions": { request: null, response: null },
 	"post /ai-gateway/v1/embeddings": { request: null, response: null },
+	"post /ai-gateway/v1/messages": { request: null, response: null },
+	"post /ai-gateway/v1/messages/count_tokens": { request: null, response: null },
 	"post /ai-gateway/v1/responses": { request: null, response: null },
 	"post /ai/analyze-logs": { request: "AnalyzeLogsRequest", response: null },
 	"get /ai/custom-providers": { request: null, response: null },
@@ -9673,6 +9892,7 @@ export const operations: Record<string, Operation> = {
 	"get /api/openapi.json": { request: null, response: null },
 	"post /api/{sid}/envelope/": { request: null, response: null },
 	"post /api/{sid}/store/": { request: null, response: null },
+	"post /app-services/v1/ses/notifications": { request: null, response: null },
 	"get /app-services/v1/track/click/{token}": { request: null, response: null },
 	"get /app-services/v1/track/open/{token}": { request: null, response: null },
 	"get /app-services/v1/{project_id}/blob": { request: null, response: null },
@@ -9748,9 +9968,11 @@ export const operations: Record<string, Operation> = {
 	"post /applications/{id}/preview-deploy": { request: "PreviewDeployRequest", response: "PreviewDeployResponse" },
 	"delete /applications/{id}/preview-deploy/{preview_id}": { request: null, response: null },
 	"post /applications/{id}/preview-deploy/{preview_id}/redeploy": { request: null, response: null },
+	"post /applications/{id}/previews": { request: "CreatePreviewRequest", response: "PreviewDeployResponse" },
 	"post /applications/{id}/redeploy": { request: null, response: "ApplicationDeployResponse" },
 	"post /applications/{id}/refresh-token": { request: null, response: "RefreshTokenResponse" },
 	"post /applications/{id}/reload": { request: null, response: "ApplicationServersResponse" },
+	"post /applications/{id}/save-azure-provider": { request: "SaveAzureProviderRequest", response: "ApplicationResponse" },
 	"post /applications/{id}/save-bitbucket-provider": { request: "SaveBitbucketProviderRequest", response: "ApplicationResponse" },
 	"post /applications/{id}/save-build-type": { request: "SaveBuildTypeRequest", response: "ApplicationResponse" },
 	"post /applications/{id}/save-docker-provider": { request: "SaveDockerProviderRequest", response: "ApplicationResponse" },
@@ -9848,6 +10070,15 @@ export const operations: Record<string, Operation> = {
 	"get /automation/webhooks": { request: null, response: "PaginatedResponse_WebhookResponse" },
 	"post /automation/webhooks": { request: "CreateWebhookRequest", response: "WebhookResponse" },
 	"delete /automation/webhooks/{id}": { request: null, response: null },
+	"post /azure/webhook": { request: null, response: null },
+	"delete /azure/{id}/account": { request: null, response: null },
+	"get /azure/{id}/account": { request: null, response: null },
+	"patch /azure/{id}/account": { request: null, response: null },
+	"post /azure/{id}/account": { request: null, response: null },
+	"get /azure/{id}/branches": { request: null, response: "AzureBranchItem[]" },
+	"get /azure/{id}/file": { request: null, response: null },
+	"get /azure/{id}/projects": { request: null, response: "AzureProjectItem[]" },
+	"get /azure/{id}/repositories": { request: null, response: "AzureRepositoryItem[]" },
 	"get /backups": { request: null, response: "PaginatedResponse_BackupResponse" },
 	"post /backups": { request: "CreateBackupRequest", response: "BackupResponse" },
 	"delete /backups/{id}": { request: null, response: null },
@@ -10221,6 +10452,9 @@ export const operations: Record<string, Operation> = {
 	"get /edge/gate-return": { request: null, response: null },
 	"get /edge/gate-sign-out": { request: null, response: null },
 	"get /edge/signatures": { request: null, response: "SignaturesResponse" },
+	"get /email-suppressions": { request: null, response: "SuppressionsResponse" },
+	"post /email-suppressions": { request: "AddSuppressionBody", response: "SuppressionResponse" },
+	"delete /email-suppressions/{id}": { request: null, response: null },
 	"get /environments/search": { request: null, response: "EnvironmentResponse[]" },
 	"delete /environments/{id}": { request: null, response: null },
 	"patch /environments/{id}": { request: "UpdateEnvironmentRequest", response: "EnvironmentResponse" },
@@ -11250,6 +11484,8 @@ export const operations: Record<string, Operation> = {
 	"post /settings/log-cleanup": { request: "UpdateLogCleanupRequest", response: null },
 	"get /settings/mcp": { request: null, response: null },
 	"put /settings/mcp": { request: "McpWriteToggleRequest", response: null },
+	"get /settings/mfa": { request: null, response: "MfaSettingsResponse" },
+	"put /settings/mfa": { request: "MfaSettingsRequest", response: "MfaSettingsResponse" },
 	"get /settings/middleware-traefik-config": { request: null, response: null },
 	"post /settings/middleware-traefik-config": { request: null, response: null },
 	"get /settings/oauth": { request: null, response: "OAuthProviderSettingResponse[]" },
@@ -11566,6 +11802,7 @@ export const operations: Record<string, Operation> = {
 	"delete /volume-backups/{id}": { request: null, response: null },
 	"get /volume-backups/{id}": { request: null, response: "VolumeBackupResponse" },
 	"patch /volume-backups/{id}": { request: "UpdateVolumeBackupRequest", response: "VolumeBackupResponse" },
+	"get /volume-backups/{id}/executions": { request: null, response: "PaginatedResponse_VolumeBackupExecutionResponse" },
 	"post /volume-backups/{id}/restore-with-logs": { request: "RestoreVolumeBackupWithLogsRequest", response: "RestoreVolumeBackupWithLogsResponse" },
 	"post /volume-backups/{id}/run": { request: null, response: "RunVolumeBackupResponse" },
 	"get /webhook-deliveries": { request: null, response: null },

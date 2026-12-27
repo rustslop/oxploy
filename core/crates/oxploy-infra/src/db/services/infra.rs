@@ -15,12 +15,12 @@ use crate::db::entities::enums::{
     ShellType, SqldNode,
 };
 use crate::db::entities::{
-    ai, backup, bitbucket, certificate, custom_notification, deployment, destination, discord,
-    domain, email_notification, engine_database, git_provider, gitea, github, gitlab, gotify, lark,
-    libsql, mariadb, mattermost, mongo, mount, mysql, notification, ntfy, organization, patch,
-    port, postgres, preview_deployment, project_tag, pushover, redirect, redis, registry, resend,
-    resource_transfer, rollback, schedule, security, server_registry, slack, ssh_key, tag, teams,
-    telegram, volume_backup, web_server_settings,
+    ai, azure_devops, backup, bitbucket, certificate, custom_notification, deployment, destination,
+    discord, domain, email_notification, engine_database, git_provider, gitea, github, gitlab,
+    gotify, lark, libsql, mariadb, mattermost, mongo, mount, mysql, notification, ntfy,
+    organization, patch, port, postgres, preview_deployment, project_tag, pushover, redirect,
+    redis, registry, resend, resource_transfer, rollback, schedule, security, server_registry,
+    slack, ssh_key, tag, teams, telegram, volume_backup, web_server_settings,
 };
 
 fn generate_id() -> String {
@@ -40,6 +40,12 @@ pub struct PaginatedResult<T> {
     pub total: u64,
 }
 
+/// The rows before a 1-based page, held within what the database accepts as an offset.
+#[must_use]
+pub fn page_offset(page: u64, per_page: u64) -> u64 {
+    page.saturating_sub(1).saturating_mul(per_page).min(i64::MAX.unsigned_abs())
+}
+
 /// Apply pagination to a SeaORM query. Returns page items + total count.
 #[instrument(skip_all)]
 pub async fn paginate<E: EntityTrait>(
@@ -52,7 +58,7 @@ pub async fn paginate<E: EntityTrait>(
         .count(db)
         .await
         .map_err(|e| DbErr::Custom(format!("count failed: {e}")))?;
-    let data = E::find().offset(page.saturating_sub(1) * per_page).limit(per_page).all(db).await?;
+    let data = E::find().offset(page_offset(page, per_page)).limit(per_page).all(db).await?;
     Ok(PaginatedResult { data, total })
 }
 
@@ -60,7 +66,7 @@ pub async fn paginate<E: EntityTrait>(
 // Registry
 // ===========================================================================
 
-#[instrument(skip(db), fields(registry_name = %name))]
+#[instrument(skip_all, fields(registry_name = %name))]
 pub async fn create_registry(
     db: &DatabaseConnection,
     name: String,
@@ -158,7 +164,7 @@ pub async fn replace_server_registries(
 // SSH Key
 // ===========================================================================
 
-#[instrument(skip(db), fields(key_name = %name))]
+#[instrument(skip_all, fields(key_name = %name))]
 pub async fn create_ssh_key(
     db: &DatabaseConnection,
     name: String,
@@ -229,7 +235,7 @@ pub async fn delete_ssh_key(db: &DatabaseConnection, id: &str) -> Result<DeleteR
 // Destination (S3 backup target)
 // ===========================================================================
 
-#[instrument(skip(db), fields(dest_name = %name))]
+#[instrument(skip_all, fields(dest_name = %name))]
 pub async fn create_destination(
     db: &DatabaseConnection,
     name: String,
@@ -327,7 +333,7 @@ pub async fn create_backup(
         service_database_id: Set(None),
         user_id: Set(None),
         metadata: Set(None),
-        include_encryption_key: Set(true),
+        include_encryption_key: Set(false),
         wal_archiving: Set(false),
         replica_destination_id: Set(None),
         compression_cpu_percentage: Set(None),
@@ -369,7 +375,7 @@ pub async fn delete_backup(db: &DatabaseConnection, id: &str) -> Result<DeleteRe
 // Certificate
 // ===========================================================================
 
-#[instrument(skip(db), fields(cert_name = %name))]
+#[instrument(skip_all, fields(cert_name = %name))]
 pub async fn create_certificate(
     db: &DatabaseConnection,
     certificate_id: String,
@@ -580,6 +586,10 @@ pub async fn delete_git_provider<C: ConnectionTrait>(
             .filter(bitbucket::Column::GitProviderId.eq(id))
             .exec(db)
             .await?,
+        azure_devops::Entity::delete_many()
+            .filter(azure_devops::Column::GitProviderId.eq(id))
+            .exec(db)
+            .await?,
     ] {
         accounts += gone.rows_affected;
     }
@@ -627,6 +637,8 @@ pub async fn create_notification(
         version_mismatch: Set(false),
         weekly_digest: Set(false),
         observability_alarm: Set(false),
+        security_alert: Set(false),
+        project_ids: Set(None),
         notification_type: Set(notification_type),
         created_at: Set(now_rfc3339()),
         updated_at: Set(now_rfc3339()),
@@ -692,7 +704,7 @@ pub async fn delete_notification(db: &DatabaseConnection, id: &str) -> Result<De
 // Mount
 // ===========================================================================
 
-#[instrument(skip(db), fields(service_type = ?service_type))]
+#[instrument(skip_all, fields(service_type = ?service_type))]
 pub async fn create_mount(
     db: &DatabaseConnection,
     mount_type: MountType,
@@ -723,6 +735,7 @@ pub async fn create_mount(
         postgres_id: Set(None),
         redis_id: Set(None),
         engine_database_id: Set(None),
+        share_with_previews: Set(false),
     };
     model.insert(db).await
 }
@@ -763,6 +776,7 @@ pub struct MountCreateInput {
     pub volume_name: Option<String>,
     pub file_path: Option<String>,
     pub content: Option<String>,
+    pub share_with_previews: bool,
 }
 
 #[instrument(skip(db, input), fields(service_type = ?input.service_type))]
@@ -788,6 +802,7 @@ pub async fn create_mount_for_service(
         postgres_id: Set(input.postgres_id),
         redis_id: Set(input.redis_id),
         engine_database_id: Set(input.engine_database_id),
+        share_with_previews: Set(input.share_with_previews),
     };
     model.insert(db).await
 }
@@ -1174,7 +1189,7 @@ pub async fn delete_volume_backup(
 // Preview Deployment
 // ===========================================================================
 
-#[instrument(skip(db), fields(branch = %branch))]
+#[instrument(skip_all, fields(branch = %branch))]
 pub async fn create_preview_deployment<C: ConnectionTrait>(
     db: &C,
     branch: String,
@@ -1200,6 +1215,7 @@ pub async fn create_preview_deployment<C: ConnectionTrait>(
         domain_id: Set(None),
         created_at: Set(now_rfc3339()),
         expires_at: Set(None),
+        docker_tag: Set(None),
     };
     model.insert(db).await
 }
@@ -1218,10 +1234,7 @@ pub async fn create_preview_deployment<C: ConnectionTrait>(
 /// pull request besides its branch and its title is left as it is.
 ///
 /// A caller that gives a transaction gets the write inside it.
-#[instrument(
-    skip(db),
-    fields(application_id = %application_id, pull_request_number = %pull_request_number)
-)]
+#[instrument(skip_all, fields(application_id = %application_id, pull_request_number = %pull_request_number))]
 pub async fn upsert_preview_deployment<C: ConnectionTrait>(
     db: &C,
     branch: String,
@@ -1258,6 +1271,48 @@ pub async fn upsert_preview_deployment<C: ConnectionTrait>(
     }
     active.preview_status = Set(ApplicationStatus::Idle);
     active.update(db).await
+}
+
+/// Bring the preview of `branch`, or of the image tag `docker_tag`, that no
+/// pull request made to a new deploy, making it where there is none.
+#[instrument(skip(db), fields(application_id = %application_id))]
+pub async fn upsert_ref_preview<C: ConnectionTrait>(
+    db: &C,
+    application_id: &str,
+    branch: &str,
+    docker_tag: Option<&str>,
+    app_name: String,
+) -> Result<preview_deployment::Model, DbErr> {
+    let mut query = preview_deployment::Entity::find()
+        .filter(preview_deployment::Column::ApplicationId.eq(application_id))
+        .filter(preview_deployment::Column::PullRequestNumber.eq(""))
+        .filter(preview_deployment::Column::Branch.eq(branch));
+    query = match docker_tag {
+        Some(tag) => query.filter(preview_deployment::Column::DockerTag.eq(tag)),
+        None => query.filter(preview_deployment::Column::DockerTag.is_null()),
+    };
+    if let Some(existing) = query.one(db).await? {
+        let mut active: preview_deployment::ActiveModel = existing.into();
+        active.preview_status = Set(ApplicationStatus::Idle);
+        return active.update(db).await;
+    }
+    let model = preview_deployment::ActiveModel {
+        preview_deployment_id: Set(generate_id()),
+        branch: Set(branch.to_owned()),
+        pull_request_id: Set(String::new()),
+        pull_request_number: Set(String::new()),
+        pull_request_url: Set(String::new()),
+        pull_request_title: Set(docker_tag.unwrap_or(branch).to_owned()),
+        pull_request_comment_id: Set(String::new()),
+        preview_status: Set(ApplicationStatus::Idle),
+        app_name: Set(app_name),
+        application_id: Set(application_id.to_owned()),
+        domain_id: Set(None),
+        created_at: Set(now_rfc3339()),
+        expires_at: Set(None),
+        docker_tag: Set(docker_tag.map(str::to_owned)),
+    };
+    model.insert(db).await
 }
 
 #[instrument(skip(db), fields(preview_deployment_id = %id))]
@@ -1299,7 +1354,7 @@ pub async fn delete_preview_deployment(
 // Patch
 // ===========================================================================
 
-#[instrument(skip(db), fields(file_path = %file_path))]
+#[instrument(skip_all, fields(file_path = %file_path))]
 pub async fn create_patch(
     db: &DatabaseConnection,
     patch_type: crate::db::entities::enums::PatchType,
@@ -1394,7 +1449,7 @@ pub async fn delete_patch(db: &DatabaseConnection, id: &str) -> Result<DeleteRes
 // Schedule
 // ===========================================================================
 
-#[instrument(skip(db), fields(schedule_name = %name))]
+#[instrument(skip_all, fields(schedule_name = %name))]
 pub async fn create_schedule(
     db: &DatabaseConnection,
     name: String,
@@ -1506,6 +1561,7 @@ pub async fn create_web_server_settings(
         is_backup_before_update_enabled: Set(true),
         is_mcp_write_enabled: Set(false),
         trusted_origins: Set(None),
+        mfa_requirement: Set("off".to_owned()),
     };
     model.insert(db).await
 }
@@ -1537,7 +1593,7 @@ pub async fn update_web_server_settings(
 // Postgres
 // ===========================================================================
 
-#[instrument(skip(db), fields(postgres_name = %name))]
+#[instrument(skip_all, fields(postgres_name = %name))]
 pub async fn create_postgres(
     db: &DatabaseConnection,
     name: String,
@@ -1626,7 +1682,7 @@ pub async fn update_postgres_status(
     active.update(db).await
 }
 
-#[instrument(skip(db), fields(postgres_id = %id))]
+#[instrument(skip_all, fields(postgres_id = %id))]
 pub async fn update_postgres_env(
     db: &DatabaseConnection,
     id: &str,
@@ -1660,7 +1716,7 @@ pub async fn update_postgres_external_port(
 // MySQL
 // ===========================================================================
 
-#[instrument(skip(db), fields(mysql_name = %name))]
+#[instrument(skip_all, fields(mysql_name = %name))]
 pub async fn create_mysql(
     db: &DatabaseConnection,
     name: String,
@@ -1751,7 +1807,7 @@ pub async fn update_mysql_status(
     active.update(db).await
 }
 
-#[instrument(skip(db), fields(mysql_id = %id))]
+#[instrument(skip_all, fields(mysql_id = %id))]
 pub async fn update_mysql_env(
     db: &DatabaseConnection,
     id: &str,
@@ -1785,7 +1841,7 @@ pub async fn update_mysql_external_port(
 // MariaDB
 // ===========================================================================
 
-#[instrument(skip(db), fields(mariadb_name = %name))]
+#[instrument(skip_all, fields(mariadb_name = %name))]
 pub async fn create_mariadb(
     db: &DatabaseConnection,
     name: String,
@@ -1876,7 +1932,7 @@ pub async fn update_mariadb_status(
     active.update(db).await
 }
 
-#[instrument(skip(db), fields(mariadb_id = %id))]
+#[instrument(skip_all, fields(mariadb_id = %id))]
 pub async fn update_mariadb_env(
     db: &DatabaseConnection,
     id: &str,
@@ -1910,7 +1966,7 @@ pub async fn update_mariadb_external_port(
 // MongoDB
 // ===========================================================================
 
-#[instrument(skip(db), fields(mongo_name = %name))]
+#[instrument(skip_all, fields(mongo_name = %name))]
 pub async fn create_mongo(
     db: &DatabaseConnection,
     name: String,
@@ -1998,7 +2054,7 @@ pub async fn update_mongo_status(
     active.update(db).await
 }
 
-#[instrument(skip(db), fields(mongo_id = %id))]
+#[instrument(skip_all, fields(mongo_id = %id))]
 pub async fn update_mongo_env(
     db: &DatabaseConnection,
     id: &str,
@@ -2032,7 +2088,7 @@ pub async fn update_mongo_external_port(
 // Redis
 // ===========================================================================
 
-#[instrument(skip(db), fields(redis_name = %name))]
+#[instrument(skip_all, fields(redis_name = %name))]
 pub async fn create_redis(
     db: &DatabaseConnection,
     name: String,
@@ -2117,7 +2173,7 @@ pub async fn update_redis_status(
     active.update(db).await
 }
 
-#[instrument(skip(db), fields(redis_id = %id))]
+#[instrument(skip_all, fields(redis_id = %id))]
 pub async fn update_redis_env(
     db: &DatabaseConnection,
     id: &str,
@@ -2151,7 +2207,7 @@ pub async fn update_redis_external_port(
 // LibSQL
 // ===========================================================================
 
-#[instrument(skip(db), fields(libsql_name = %name))]
+#[instrument(skip_all, fields(libsql_name = %name))]
 pub async fn create_libsql(
     db: &DatabaseConnection,
     name: String,
@@ -2242,7 +2298,7 @@ pub async fn update_libsql_status(
     active.update(db).await
 }
 
-#[instrument(skip(db), fields(libsql_id = %id))]
+#[instrument(skip_all, fields(libsql_id = %id))]
 pub async fn update_libsql_env(
     db: &DatabaseConnection,
     id: &str,
@@ -2351,7 +2407,7 @@ pub async fn page_engine_databases(
     let total = query().count(db).await?;
     let data = query()
         .order_by_asc(engine_database::Column::CreatedAt)
-        .offset(page.saturating_sub(1) * per_page)
+        .offset(page_offset(page, per_page))
         .limit(per_page)
         .all(db)
         .await?;
@@ -2371,7 +2427,7 @@ pub async fn delete_engine_database(
 // ===========================================================================
 
 /// Create a new AI provider configuration.
-#[instrument(skip(db), fields(ai_name = %name, org_id = %organization_id))]
+#[instrument(skip_all, fields(ai_name = %name, org_id = %organization_id))]
 pub async fn create_ai(
     db: &DatabaseConnection,
     name: String,
@@ -2418,7 +2474,7 @@ pub async fn find_all_ais(db: &DatabaseConnection) -> Result<Vec<ai::Model>, DbE
 /// Update an AI provider configuration by primary key.
 ///
 /// Only fields wrapped in `Some(..)` are changed; `None` means "leave as-is".
-#[instrument(skip(db), fields(ai_id = %id))]
+#[instrument(skip_all, fields(ai_id = %id))]
 pub async fn update_ai(
     db: &DatabaseConnection,
     id: &str,
@@ -2664,7 +2720,7 @@ pub async fn find_projects_by_tag(
 
 // ---- Slack ----
 
-#[instrument(skip(db))]
+#[instrument(skip_all)]
 pub async fn create_slack(
     db: &DatabaseConnection,
     webhook_url: String,
@@ -2678,7 +2734,7 @@ pub async fn create_slack(
     model.insert(db).await
 }
 
-#[instrument(skip(db), fields(slack_id = %id))]
+#[instrument(skip_all, fields(slack_id = %id))]
 pub async fn update_slack(
     db: &DatabaseConnection,
     id: String,
@@ -2697,7 +2753,7 @@ pub async fn update_slack(
 
 // ---- Telegram ----
 
-#[instrument(skip(db))]
+#[instrument(skip_all)]
 pub async fn create_telegram(
     db: &DatabaseConnection,
     bot_token: String,
@@ -2715,7 +2771,7 @@ pub async fn create_telegram(
     model.insert(db).await
 }
 
-#[instrument(skip(db), fields(telegram_id = %id))]
+#[instrument(skip_all, fields(telegram_id = %id))]
 pub async fn update_telegram(
     db: &DatabaseConnection,
     id: String,
@@ -2738,7 +2794,7 @@ pub async fn update_telegram(
 
 // ---- Discord ----
 
-#[instrument(skip(db))]
+#[instrument(skip_all)]
 pub async fn create_discord(
     db: &DatabaseConnection,
     webhook_url: String,
@@ -2752,7 +2808,7 @@ pub async fn create_discord(
     model.insert(db).await
 }
 
-#[instrument(skip(db), fields(discord_id = %id))]
+#[instrument(skip_all, fields(discord_id = %id))]
 pub async fn update_discord(
     db: &DatabaseConnection,
     id: String,
@@ -2771,7 +2827,7 @@ pub async fn update_discord(
 
 // ---- Email (SMTP) ----
 
-#[instrument(skip(db))]
+#[instrument(skip_all)]
 pub async fn create_email(
     db: &DatabaseConnection,
     smtp_server: String,
@@ -2793,7 +2849,7 @@ pub async fn create_email(
     model.insert(db).await
 }
 
-#[instrument(skip(db), fields(email_id = %id))]
+#[instrument(skip_all, fields(email_id = %id))]
 pub async fn update_email(
     db: &DatabaseConnection,
     id: String,
@@ -2820,7 +2876,7 @@ pub async fn update_email(
 
 // ---- Resend ----
 
-#[instrument(skip(db))]
+#[instrument(skip_all)]
 pub async fn create_resend(
     db: &DatabaseConnection,
     api_key: String,
@@ -2836,7 +2892,7 @@ pub async fn create_resend(
     model.insert(db).await
 }
 
-#[instrument(skip(db), fields(resend_id = %id))]
+#[instrument(skip_all, fields(resend_id = %id))]
 pub async fn update_resend(
     db: &DatabaseConnection,
     id: String,
@@ -2857,7 +2913,7 @@ pub async fn update_resend(
 
 // ---- Gotify ----
 
-#[instrument(skip(db))]
+#[instrument(skip_all)]
 pub async fn create_gotify(
     db: &DatabaseConnection,
     server_url: String,
@@ -2875,7 +2931,7 @@ pub async fn create_gotify(
     model.insert(db).await
 }
 
-#[instrument(skip(db), fields(gotify_id = %id))]
+#[instrument(skip_all, fields(gotify_id = %id))]
 pub async fn update_gotify(
     db: &DatabaseConnection,
     id: String,
@@ -2898,7 +2954,7 @@ pub async fn update_gotify(
 
 // ---- Ntfy ----
 
-#[instrument(skip(db))]
+#[instrument(skip_all)]
 pub async fn create_ntfy(
     db: &DatabaseConnection,
     server_url: String,
@@ -2916,7 +2972,7 @@ pub async fn create_ntfy(
     model.insert(db).await
 }
 
-#[instrument(skip(db), fields(ntfy_id = %id))]
+#[instrument(skip_all, fields(ntfy_id = %id))]
 pub async fn update_ntfy(
     db: &DatabaseConnection,
     id: String,
@@ -2939,7 +2995,7 @@ pub async fn update_ntfy(
 
 // ---- Mattermost ----
 
-#[instrument(skip(db))]
+#[instrument(skip_all)]
 pub async fn create_mattermost(
     db: &DatabaseConnection,
     webhook_url: String,
@@ -2955,7 +3011,7 @@ pub async fn create_mattermost(
     model.insert(db).await
 }
 
-#[instrument(skip(db), fields(mattermost_id = %id))]
+#[instrument(skip_all, fields(mattermost_id = %id))]
 pub async fn update_mattermost(
     db: &DatabaseConnection,
     id: String,
@@ -2976,7 +3032,7 @@ pub async fn update_mattermost(
 
 // ---- Custom (webhook) ----
 
-#[instrument(skip(db))]
+#[instrument(skip_all)]
 pub async fn create_custom_notification(
     db: &DatabaseConnection,
     endpoint: String,
@@ -2990,7 +3046,7 @@ pub async fn create_custom_notification(
     model.insert(db).await
 }
 
-#[instrument(skip(db), fields(custom_id = %id))]
+#[instrument(skip_all, fields(custom_id = %id))]
 pub async fn update_custom_notification(
     db: &DatabaseConnection,
     id: String,
@@ -3009,7 +3065,7 @@ pub async fn update_custom_notification(
 
 // ---- Lark ----
 
-#[instrument(skip(db))]
+#[instrument(skip_all)]
 pub async fn create_lark(
     db: &DatabaseConnection,
     webhook_url: String,
@@ -3018,7 +3074,7 @@ pub async fn create_lark(
     model.insert(db).await
 }
 
-#[instrument(skip(db), fields(lark_id = %id))]
+#[instrument(skip_all, fields(lark_id = %id))]
 pub async fn update_lark(
     db: &DatabaseConnection,
     id: String,
@@ -3035,7 +3091,7 @@ pub async fn update_lark(
 
 // ---- Teams ----
 
-#[instrument(skip(db))]
+#[instrument(skip_all)]
 pub async fn create_teams(
     db: &DatabaseConnection,
     webhook_url: String,
@@ -3044,7 +3100,7 @@ pub async fn create_teams(
     model.insert(db).await
 }
 
-#[instrument(skip(db), fields(teams_id = %id))]
+#[instrument(skip_all, fields(teams_id = %id))]
 pub async fn update_teams(
     db: &DatabaseConnection,
     id: String,
@@ -3061,7 +3117,7 @@ pub async fn update_teams(
 
 // ---- Pushover ----
 
-#[instrument(skip(db))]
+#[instrument(skip_all)]
 pub async fn create_pushover(
     db: &DatabaseConnection,
     user_key: String,
@@ -3081,7 +3137,7 @@ pub async fn create_pushover(
     model.insert(db).await
 }
 
-#[instrument(skip(db), fields(pushover_id = %id))]
+#[instrument(skip_all, fields(pushover_id = %id))]
 pub async fn update_pushover(
     db: &DatabaseConnection,
     id: String,

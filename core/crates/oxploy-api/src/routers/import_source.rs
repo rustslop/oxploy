@@ -1160,12 +1160,12 @@ async fn create_app(
                 sort_order: None,
             })
             .collect();
-        let _ = env_vars::bulk_application(
+        let _ = Box::pin(env_vars::bulk_application(
             auth.clone(),
             State(state.clone()),
             Path(app_id.clone()),
             Json(env_vars::BulkRequest { variables, preview: false }),
-        )
+        ))
         .await?;
     }
     for domain in &app.domains {

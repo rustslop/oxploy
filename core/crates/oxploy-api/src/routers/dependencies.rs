@@ -73,6 +73,7 @@ pub struct AddDependencyRequest {
 /// A service as far as an edge needs it: its name, and the project it is in
 /// through its environment.
 struct Located {
+    environment_id: String,
     name: String,
     project_id: String,
 }
@@ -124,7 +125,7 @@ async fn locate(db: &DatabaseConnection, service: &ServiceRef) -> Result<Located
         }
     };
     let environment = find_environment_by_id(db, &environment_id).await?.ok_or_else(not_found)?;
-    Ok(Located { name, project_id: environment.project_id })
+    Ok(Located { name, environment_id, project_id: environment.project_id })
 }
 
 /// The project of the path, or 404.
@@ -139,10 +140,46 @@ fn rfc3339(at: sea_orm::prelude::DateTimeWithTimeZone) -> String {
     at.to_rfc3339()
 }
 
+struct Visible<'a> {
+    auth: &'a AuthUser,
+    environments: Option<std::collections::HashSet<String>>,
+}
+
+impl<'a> Visible<'a> {
+    async fn of(db: &DatabaseConnection, auth: &'a AuthUser) -> Result<Self, ApiError> {
+        Ok(Self { auth, environments: auth.allowed_environment_ids(db).await? })
+    }
+
+    fn allows(&self, environment_id: &str, service_id: &str) -> bool {
+        self.environments.as_ref().is_none_or(|set| set.contains(environment_id))
+            && self.auth.can_access_service(service_id)
+    }
+}
+
+async fn require_service(
+    db: &DatabaseConnection,
+    auth: &AuthUser,
+    service: &ServiceRef,
+    action: Action,
+) -> Result<(), ApiError> {
+    let located = locate(db, service).await?;
+    auth.require_env_and_service_access(
+        db,
+        &located.environment_id,
+        &service.service_id,
+        action,
+        "service",
+    )
+    .await
+}
+
 async fn responses(
+    auth: &AuthUser,
     db: &DatabaseConnection,
     rows: Vec<service_dependency::Model>,
 ) -> Result<Vec<DependencyResponse>, ApiError> {
+    let visible = Visible::of(db, auth).await?;
+    let mut hidden: std::collections::BTreeSet<ServiceRef> = std::collections::BTreeSet::new();
     let mut names: BTreeMap<ServiceRef, String> = BTreeMap::new();
     let parsed = |kind: &str, id: &str| -> Result<ServiceRef, ApiError> {
         let kind = ServiceKind::parse(kind).map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -155,7 +192,12 @@ async fn responses(
         ] {
             if let Entry::Vacant(entry) = names.entry(service) {
                 let name = match locate(db, entry.key()).await {
-                    Ok(located) => located.name,
+                    Ok(located) => {
+                        if !visible.allows(&located.environment_id, &entry.key().service_id) {
+                            hidden.insert(entry.key().clone());
+                        }
+                        located.name
+                    }
                     Err(ApiError::NotFound(_)) => String::new(),
                     Err(e) => return Err(e),
                 };
@@ -170,8 +212,16 @@ async fn responses(
             .cloned()
             .unwrap_or_default()
     };
+    let is_hidden = |kind: &str, id: &str| {
+        ServiceKind::parse(kind)
+            .is_ok_and(|kind| hidden.contains(&ServiceRef::new(kind, id.to_owned())))
+    };
     Ok(rows
         .into_iter()
+        .filter(|row| {
+            !is_hidden(&row.service_type, &row.service_id)
+                && !is_hidden(&row.depends_on_type, &row.depends_on_id)
+        })
         .map(|row| DependencyResponse {
             service_name: name_of(&row.service_type, &row.service_id),
             depends_on_name: name_of(&row.depends_on_type, &row.depends_on_id),
@@ -205,7 +255,7 @@ pub async fn list_project(
     auth.require_permission(Action::Read, ResourceType::Project)?;
     project_of(&state.db, &project_id).await?;
     let rows = find_project_dependencies(&state.db, &project_id).await?;
-    Ok(Json(responses(&state.db, rows).await?))
+    Ok(Json(responses(&auth, &state.db, rows).await?))
 }
 
 /// `GET /applications/{id}/dependencies`: every edge of the project the
@@ -229,7 +279,7 @@ pub async fn list_application(
     let service = ServiceRef::new(ServiceKind::Application, application_id);
     let located = locate(&state.db, &service).await?;
     let rows = find_project_dependencies(&state.db, &located.project_id).await?;
-    Ok(Json(responses(&state.db, rows).await?))
+    Ok(Json(responses(&auth, &state.db, rows).await?))
 }
 
 /// `GET /compose/{id}/dependencies`: every edge of the project the compose
@@ -253,7 +303,7 @@ pub async fn list_compose(
     let service = ServiceRef::new(ServiceKind::Compose, compose_id);
     let located = locate(&state.db, &service).await?;
     let rows = find_project_dependencies(&state.db, &located.project_id).await?;
-    Ok(Json(responses(&state.db, rows).await?))
+    Ok(Json(responses(&auth, &state.db, rows).await?))
 }
 
 /// The body of `POST /applications/{id}/dependencies` and
@@ -375,6 +425,8 @@ pub async fn add(
     project_of(&state.db, &project_id).await?;
     let service = ServiceRef::new(body.service_type, body.service_id);
     let depends_on = ServiceRef::new(body.depends_on_type, body.depends_on_id);
+    require_service(&state.db, &auth, &service, Action::Update).await?;
+    require_service(&state.db, &auth, &depends_on, Action::Read).await?;
     add_edge(&state.db, &project_id, service, depends_on).await
 }
 
@@ -401,6 +453,8 @@ pub async fn add_application(
     let service = ServiceRef::new(ServiceKind::Application, application_id);
     let located = locate(&state.db, &service).await?;
     let depends_on = ServiceRef::new(body.depends_on_type, body.depends_on_id);
+    require_service(&state.db, &auth, &service, Action::Update).await?;
+    require_service(&state.db, &auth, &depends_on, Action::Read).await?;
     add_edge(&state.db, &located.project_id, service, depends_on).await
 }
 
@@ -454,6 +508,8 @@ pub async fn add_compose(
     let service = ServiceRef::new(ServiceKind::Compose, compose_id);
     let located = locate(&state.db, &service).await?;
     let depends_on = ServiceRef::new(body.depends_on_type, body.depends_on_id);
+    require_service(&state.db, &auth, &service, Action::Update).await?;
+    require_service(&state.db, &auth, &depends_on, Action::Read).await?;
     add_edge(&state.db, &located.project_id, service, depends_on).await
 }
 

@@ -67,12 +67,10 @@ const CARGO_LOCK: &str = "core/Cargo.lock";
 /// lists them (P18.S09). The list may only change together with a written
 /// reason in deny.toml, a lockfile move, and this pin - never silently.
 /// Advisory database fetched 2026-12-11 for the P18.S09 proofs.
-const PINNED_DENY_IGNORES: [&str; 11] = [
+const PINNED_DENY_IGNORES: [&str; 9] = [
     "RUSTSEC-2026-0440",
     "RUSTSEC-2023-0089",
     "RUSTSEC-2024-0449",
-    "RUSTSEC-2026-0183",
-    "RUSTSEC-2026-0184",
     "RUSTSEC-2026-0543",
     "RUSTSEC-2026-0555",
     "RUSTSEC-2026-0387",

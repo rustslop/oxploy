@@ -7,8 +7,7 @@
 //! once, and a request nobody answers runs out.
 
 use crate::error::ApiError;
-use crate::extractors::AuthUser;
-use crate::routers::admin::client_ip;
+use crate::extractors::{AuthUser, ClientIp};
 use crate::routers::api_key::{
     CreateApiKeyRequest, TokenScopeSchema, issue_api_key, parse_requested_scopes,
 };
@@ -16,7 +15,6 @@ use crate::state::AppState;
 use axum::{
     Json,
     extract::{Query, State},
-    http::HeaderMap,
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, TokenScope, TokenScopes};
@@ -158,8 +156,8 @@ fn now() -> chrono::NaiveDateTime {
     responses((status = OK, body = CliStartResponse)),
 )]
 pub async fn start(
+    ClientIp(ip): ClientIp,
     State(state): State<AppState>,
-    headers: HeaderMap,
     Json(body): Json<CliStartRequest>,
 ) -> Result<Json<CliStartResponse>, ApiError> {
     body.validate()?;
@@ -197,7 +195,7 @@ pub async fn start(
         status: Set(PENDING.to_owned()),
         approved_by: Set(None),
         api_key_id: Set(None),
-        client_ip: Set(client_ip(&headers)),
+        client_ip: Set(ip.map(|ip| ip.to_string())),
         created_at: Set(made),
         expires_at: Set(made + chrono::TimeDelta::seconds(REQUEST_SECS)),
     }
@@ -314,6 +312,8 @@ async fn collect(
             rate_limit_time_window: None,
             expires_in_days: request.expires_in_days,
             scopes: Some(scopes),
+            project_ids: None,
+            service_ids: None,
         },
     )
     .await?;

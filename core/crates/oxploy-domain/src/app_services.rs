@@ -73,6 +73,8 @@ pub enum EmailStatus {
     Bounced,
     /// Sending failed.
     Failed,
+    /// Not sent: the address is on the suppression list.
+    Suppressed,
 }
 
 impl EmailStatus {
@@ -84,6 +86,7 @@ impl EmailStatus {
             "delivered" => Some(Self::Delivered),
             "bounced" => Some(Self::Bounced),
             "failed" => Some(Self::Failed),
+            "suppressed" => Some(Self::Suppressed),
             _ => None,
         }
     }
@@ -95,6 +98,7 @@ impl EmailStatus {
             Self::Delivered => "delivered",
             Self::Bounced => "bounced",
             Self::Failed => "failed",
+            Self::Suppressed => "suppressed",
         }
     }
 }
@@ -109,6 +113,8 @@ pub enum EmailEventKind {
     Delivered,
     /// Bounced.
     Bounced,
+    /// Not taken by the provider.
+    Failed,
     /// Recipient opened (tracking pixel).
     Opened,
     /// Recipient clicked a tracked link.
@@ -124,6 +130,7 @@ impl EmailEventKind {
             "sent" => Some(Self::Sent),
             "delivered" => Some(Self::Delivered),
             "bounced" => Some(Self::Bounced),
+            "failed" => Some(Self::Failed),
             "opened" => Some(Self::Opened),
             "clicked" => Some(Self::Clicked),
             "complaint" => Some(Self::Complaint),
@@ -136,6 +143,7 @@ impl EmailEventKind {
             Self::Sent => "sent",
             Self::Delivered => "delivered",
             Self::Bounced => "bounced",
+            Self::Failed => "failed",
             Self::Opened => "opened",
             Self::Clicked => "clicked",
             Self::Complaint => "complaint",

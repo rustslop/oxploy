@@ -28,9 +28,8 @@ use oxploy_infra::db::entities::compose;
 use oxploy_infra::db::entities::compose_service_database;
 use oxploy_infra::db::entities::enums::{BackupType, DatabaseType};
 use oxploy_infra::db::services::core::{
-    find_compose_by_id, find_service_databases_by_compose, upsert_service_database,
+    find_service_databases_by_compose, upsert_service_database,
 };
-use oxploy_infra::db::services::infra::find_destination_by_id;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
@@ -236,9 +235,7 @@ pub async fn list_service_databases(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<ServiceDatabaseResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
-    let compose = find_compose_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+    let compose = super::ownership::compose(&auth, &state.db, &id, Action::Read).await?;
 
     let detected = detect(&state, &compose).await?;
     let tx = state.db.begin().await?;
@@ -291,9 +288,7 @@ pub async fn schedule_service_database_backup(
     auth.require_permission(Action::Create, ResourceType::Backup)?;
     body.validate()?;
     super::compose::validate_service_name(&service)?;
-    let compose = find_compose_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+    let compose = super::ownership::compose(&auth, &state.db, &id, Action::Create).await?;
 
     let detected = detect(&state, &compose).await?;
     let database_service = detected
@@ -325,10 +320,7 @@ pub async fn schedule_service_database_backup(
     if let Err(message) = oxploy_jobs::scheduler::validate_cron_expression(&schedule) {
         return Err(ApiError::BadRequest(message));
     }
-    let destination =
-        find_destination_by_id(&state.db, &body.destination_id).await?.ok_or_else(|| {
-            ApiError::NotFound(format!("destination {} not found", body.destination_id))
-        })?;
+    let destination = super::ownership::destination(&auth, &state.db, &body.destination_id).await?;
 
     let tx = state.db.begin().await?;
     let password = match database_service.password.as_deref() {

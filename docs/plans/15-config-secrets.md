@@ -34,6 +34,11 @@
 | SEC-010 | Recover encrypted data after a changed master key | P | ✅ | `cargo test -p oxploy-cli key_recovery` passes on real Postgres: `key_recovery_reseals_old_key_rows_and_lists_unopened` proves an `env_var` row and an application `.env` blob line sealed with an older key open under the current key after recovery, a row sealed with an ungiven key is listed (`env_var id=… value -`) and left byte for byte, and a current-key row is untouched. | — |
 | SEC-011 | The rotation walks every sealed value | O | ✅ | `cargo test -p oxploy-cli migrate_secret_` passes on real Postgres: `migrate_secret_walk_rotates_uncovered_tables_and_rolls_back` proves `env_var`, `instance_variable`, `registry` and an application `.env` blob line rotate from the old key to the new with none still opening under the old, and a value the old key cannot open fails the whole rotation leaving every row unchanged. | — |
 | ENV-013 | A sealed value of a compose comes back as it was sealed | O | ✅ | `cargo test -p oxploy-api compose_env_seal` passes on real Postgres: a value with a space and one with a quote, added through `POST /compose/{id}/env-vars`, read back whole from the variable list and from `GET /compose/{id}/environment`, are sealed in the stored blob and the `env_var` rows, and a pre-P15.S08 blob sealing the encoded text still reads as the value. | — |
+| ENV-014 | Comments in .env.example are not read as values | O | 🟡 | Implemented in `ee7c5757b`, not yet verified on a clean install. Tests: `inline_comments_and_quotes_are_read_apart`. | P15.S10 |
+| ENV-015 | Saving a masked environment keeps the real values | O | 🟡 | Implemented in `c80fb6f6a`, not yet verified on a clean install. Tests: `a_masked_value_sent_back_keeps_the_stored_one`, `a_database_extra_variable_sent_as_the_mask_keeps_the_stored_one`. | P15.S10 |
+| ENV-016 | Environment names are validated and unique in a project | O | 🟡 | Implemented in `8e772b631`, not yet verified on a clean install. Tests: `an_environment_name_is_clean_and_unique_in_its_project`, `a_name_is_trimmed_and_holds_no_hidden_characters`. | P15.S10 |
+| SEC-012 | Delete BuildKit history after builds with secret build arguments | T | 🟡 | Implemented in `43a59445e`, not yet verified on a clean install. Tests: `a_build_with_secrets_is_named_and_its_record_is_found`. Dockerfile and static builds only; the other builders keep their history. | P15.S10 |
+| SEC-013 | Log masking leaves ordinary words readable | O | 🟡 | Implemented in `d381cc264`, not yet verified on a clean install. Unit test in `core/crates/oxploy-jobs/src/redact.rs`. | P15.S10 |
 
 ## Steps
 
@@ -112,3 +117,12 @@
 - **Acceptance:** After a rotation every sealed value opens under the new key and none under the old.
 - **Verify:** `cargo test -p oxploy-cli migrate_secret_`
 - **Size:** S
+
+### P15.S10 — Environment input and secret handling
+- **Features:** ENV-014, ENV-015, ENV-016, SEC-012, SEC-013
+- **Depends on:** —
+- **Do:** Parse inline comments, keep the stored value where the input equals the mask, validate environment names, delete the build history record after a build with a secret argument, and exempt common non-secret values from masking.
+- **Acceptance:** Each case has a test.
+- **Verify:** `cargo test -p oxploy-domain env`, `cargo test -p oxploy-api env_vars` and `cargo test -p oxploy-jobs redact`
+- **Size:** M
+- **Implemented:** 2026-12-25 (`ee7c5757b`, `c80fb6f6a`, `8e772b631`, `43a59445e`, `d381cc264`). Verification is deferred to the final pass (D-21).

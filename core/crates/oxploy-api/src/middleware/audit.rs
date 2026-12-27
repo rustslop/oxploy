@@ -1,163 +1,336 @@
-//! Audit-log middleware for Axum.
-//!
-//! Intercepts requests to `/api/v1/*` and writes an audit log entry after
-//! the handler completes. The write is fire-and-forget via `tokio::spawn`
-//! so it never blocks the response.
-//!
-//! Skipped endpoints:
-//! - Health checks (`/api/v1/health`, `/api/v1/settings/health`)
-//! - Public auth endpoints (login, register, forgot-password, reset-password)
-//! - WebSocket upgrade requests (any request with `Connection: Upgrade`)
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::Duration;
 
-use axum::extract::Request;
-use axum::http::{HeaderMap, Method};
+use axum::body::Body;
+use axum::extract::{MatchedPath, Request};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, Set};
+use oxploy_infra::db::entities::{audit_log, member, user};
+use oxploy_infra::db::services::auth as auth_service;
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use serde_json::{Map, Value};
+use tokio::sync::Semaphore;
 use ulid::Ulid;
 
-use crate::extractors::MaybeAuthUser;
+use crate::audit::{self, Entry, Trail, security, target::Target};
+use crate::extractors::{client_ip_from, peer_of};
 use crate::state::AppState;
-use oxploy_infra::db::entities::audit_log;
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
-/// Paths that should not be audit-logged.
 const SKIP_PATHS: &[&str] = &[
     "/api/v1/health",
     "/api/v1/settings/health",
     "/api/v1/settings/infrastructure-health",
-    "/api/v1/auth/login",
-    "/api/v1/auth/register",
-    "/api/v1/auth/forgot-password",
-    "/api/v1/auth/reset-password",
-    "/api/v1/auth/step-up",
     "/api/v1/auth/cli/start",
     "/api/v1/auth/cli/poll",
-    "/api/v1/auth/cli/approve",
-    "/api/v1/auth/cli/deny",
     "/api/v1/settings/version",
     "/api/v1/settings/stats",
     "/api/v1/settings/requests/active",
     "/api/v1/github/webhook",
 ];
 
-/// HTTP methods that are "read" actions -- only mutating actions are logged.
 const READ_METHODS: &[Method] = &[Method::GET, Method::HEAD, Method::OPTIONS];
 
-// ---------------------------------------------------------------------------
-// Middleware implementation
-// ---------------------------------------------------------------------------
+const BODY_LIMIT: usize = 256 * 1024;
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_millis(300);
+static WRITERS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(64)));
 
-/// Audit-log middleware that records mutating API operations.
-///
-/// Uses `from_fn_with_state` to access the database connection. Writes
-/// audit entries fire-and-forget via `tokio::spawn` to avoid blocking
-/// the response.
+struct Seen {
+    method: Method,
+    template: Vec<String>,
+    path: Vec<String>,
+    status: StatusCode,
+    ip: Option<String>,
+    user_agent: Option<String>,
+    secret_in_path: bool,
+    target: Option<Target>,
+    before: Option<Map<String, Value>>,
+    body: Option<Map<String, Value>>,
+}
+
+fn segments(path: &str) -> Vec<String> {
+    path.strip_prefix("/api/v1")
+        .unwrap_or(path)
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn borrowed(segments: &[String]) -> Vec<&str> {
+    segments.iter().map(String::as_str).collect()
+}
+
+fn sign_in_method(template: &[&str]) -> Option<&'static str> {
+    match template {
+        ["auth", "login"] => Some("password"),
+        ["auth", "2fa", "challenge"] => Some("second_factor"),
+        ["auth", "passkey", "login", "finish"] => Some("passkey"),
+        ["auth", "oauth", _, "callback"] => Some("oauth"),
+        ["sso", _, "callback" | "acs"] => Some("sso"),
+        _ => None,
+    }
+}
+
+async fn read_body(req: Request) -> (Request, Option<Map<String, Value>>) {
+    let small = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<usize>().ok())
+        .is_some_and(|length| length <= BODY_LIMIT);
+    let json = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("application/json"));
+    if !small || !json {
+        return (req, None);
+    }
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, BODY_LIMIT).await else {
+        return (Request::from_parts(parts, Body::empty()), None);
+    };
+    let fields = serde_json::from_slice(&bytes).ok();
+    (Request::from_parts(parts, Body::from(bytes)), fields)
+}
+
+async fn snapshot(db: &DatabaseConnection, target: Option<&Target>) -> Option<Map<String, Value>> {
+    tokio::time::timeout(SNAPSHOT_TIMEOUT, target?.load(db)).await.ok().flatten()
+}
+
+/// Record what mutating requests and sign-ins came to.
 pub async fn audit_middleware_with_state(
     axum::extract::State(state): axum::extract::State<AppState>,
-    MaybeAuthUser(maybe_auth): MaybeAuthUser,
     req: Request,
     next: Next,
 ) -> Response {
-    let method = req.method().clone();
     let path = req.uri().path().to_owned();
-    let headers = req.headers().clone();
-
-    // Skip WebSocket upgrade requests.
-    if is_ws_upgrade(&headers) {
+    if is_ws_upgrade(req.headers())
+        || !path.starts_with("/api/v1/")
+        || SKIP_PATHS.contains(&path.as_str())
+    {
         return next.run(req).await;
     }
+    let method = req.method().clone();
+    let matched = req.extensions().get::<MatchedPath>().map(|m| segments(m.as_str()));
+    let secret_in_path =
+        matched.as_ref().is_none_or(|t| t.iter().any(|s| s == "{token}" || s == "{refresh_token}"));
+    let routed = matched.is_some();
+    let template = matched.unwrap_or_default();
+    let path_segments = segments(&path);
+    let mutating = !READ_METHODS.contains(&method);
+    let watched = mutating || sign_in_method(&borrowed(&template)).is_some();
+    let ip = client_ip_from(peer_of(req.extensions()), req.headers()).map(|ip| ip.to_string());
+    let user_agent = user_agent(req.headers());
 
-    // Skip non-API paths.
-    if !path.starts_with("/api/v1/") {
-        return next.run(req).await;
-    }
+    let target = (mutating && !secret_in_path)
+        .then(|| audit::target::of_route(&borrowed(&template), &borrowed(&path_segments)))
+        .flatten();
+    let before = snapshot(&state.db, target.as_ref()).await;
+    let (req, body) = if mutating && routed { read_body(req).await } else { (req, None) };
 
-    // Skip health/public endpoints.
-    if SKIP_PATHS.iter().any(|skip| path == *skip) {
-        return next.run(req).await;
-    }
-
-    // Skip GET/HEAD/OPTIONS -- only audit mutating actions.
-    if READ_METHODS.contains(&method) {
-        return next.run(req).await;
-    }
-
-    // Run the handler and capture the response status.
-    let response = next.run(req).await;
-    let status = response.status();
-
-    // Only log successful (2xx) and client-error (4xx) requests.
-    // 5xx errors are already traced; logging them here would be noisy.
-    if status.is_server_error() {
+    let trail = Arc::new(Mutex::new(Trail::default()));
+    let response = audit::scope(trail.clone(), next.run(req)).await;
+    let trail = std::mem::take(&mut *trail.lock().unwrap_or_else(PoisonError::into_inner));
+    if trail.entries.is_empty() && !watched {
         return response;
     }
 
-    // Extract user info for the audit entry.
-    let (user_id, user_email, user_role) = match &maybe_auth {
-        Some(auth) => {
-            let role = match auth.member_role() {
-                oxploy_auth::MemberRole::Owner => "owner",
-                oxploy_auth::MemberRole::Admin => "admin",
-                oxploy_auth::MemberRole::Member => "member",
-            };
-            (
-                Some(auth.user_id()),
-                String::new(), // Email would need a DB lookup; we store the user_id instead.
-                role.to_owned(),
-            )
-        }
-        None => (None, String::from("anonymous"), String::from("none")),
+    let seen = Seen {
+        method,
+        template,
+        path: path_segments,
+        status: response.status(),
+        ip,
+        user_agent,
+        secret_in_path,
+        target,
+        before,
+        body,
     };
-
-    // Determine action and resource type from the request.
-    let action = method_to_action(&method);
-    let resource_type = path_to_resource_type(&path);
-    let resource_id = path_to_resource_id(&path);
-
-    // Build the audit log entry.
-    let entry = audit_log::ActiveModel {
-        id: Set(Ulid::new().to_string()),
-        organization_id: Set(None),
-        user_id: Set(user_id),
-        user_email: Set(user_email),
-        user_role: Set(user_role),
-        action: Set(action),
-        resource_type: Set(resource_type),
-        resource_id: Set(resource_id),
-        resource_name: Set(None),
-        metadata: Set(None),
-        created_at: Set(Utc::now().naive_utc()),
-    };
-
-    // Fire-and-forget DB write. Do NOT block the response.
-    let db = state.db.clone();
-    tokio::spawn(async move {
-        if let Err(e) = entry.insert(&db).await {
-            tracing::error!(error = %e, "failed to write audit log entry");
-        }
-    });
-
+    if let Ok(permit) = WRITERS.clone().try_acquire_owned() {
+        let db = state.db.clone();
+        tokio::spawn(async move {
+            write(&db, seen, trail).await;
+            drop(permit);
+        });
+    } else {
+        tracing::warn!(path, "audit log is behind; an entry was dropped");
+    }
     response
 }
 
-// ---------------------------------------------------------------------------
-// Wiring
-// ---------------------------------------------------------------------------
+fn user_agent(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.chars().take(512).collect())
+}
 
-// Apply the middleware with `axum::middleware::from_fn_with_state(state,
-// audit::audit_middleware_with_state)`; spelling the resulting layer type by
-// hand does not compile, so there is no wrapper here.
+fn outcome(status: StatusCode, denied: bool) -> &'static str {
+    if status.is_success() || status.is_redirection() {
+        "success"
+    } else if denied
+        || matches!(
+            status,
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+        )
+    {
+        "denied"
+    } else {
+        "failed"
+    }
+}
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+fn generic_entry(seen: &Seen, sign_in: bool) -> Entry {
+    let joined = format!("/api/v1/{}", seen.path.join("/"));
+    Entry {
+        action: if sign_in { "auth.login".to_owned() } else { method_to_action(&seen.method) },
+        resource_type: path_to_resource_type(&joined),
+        resource_id: path_to_resource_id(&joined).filter(|_| !seen.secret_in_path),
+        ..Entry::default()
+    }
+}
 
-/// Check if the request is a WebSocket upgrade.
+async fn changes_of(db: &DatabaseConnection, seen: &Seen) -> Vec<Value> {
+    if seen.method == Method::DELETE {
+        return Vec::new();
+    }
+    let after = snapshot(db, seen.target.as_ref()).await;
+    let changed = match (&seen.before, &after) {
+        (Some(before), Some(after)) => audit::diff(before, after),
+        _ => Vec::new(),
+    };
+    let replaces = matches!(seen.method, Method::PUT | Method::PATCH);
+    let elsewhere = seen.before.is_none() || seen.template.len() > 2;
+    match &seen.body {
+        Some(body) if changed.is_empty() && replaces && elsewhere => audit::from_body(body),
+        _ => changed,
+    }
+}
+
+async fn membership(db: &DatabaseConnection, user_id: &str) -> Option<String> {
+    member::Entity::find()
+        .filter(member::Column::UserId.eq(user_id))
+        .one(db)
+        .await
+        .ok()
+        .flatten()
+        .map(|m| m.organization_id)
+}
+
+async fn write(db: &DatabaseConnection, seen: Seen, trail: Trail) {
+    let template = borrowed(&seen.template);
+    let path = borrowed(&seen.path);
+    let sign_in = sign_in_method(&template);
+    let outcome = outcome(seen.status, trail.denied);
+    let mut entries = trail.entries;
+    if entries.is_empty() {
+        let mut entry = generic_entry(&seen, sign_in.is_some());
+        if sign_in.is_some() && outcome == "success" && trail.signed_in.is_none() {
+            entry.metadata = Some("second factor pending".to_owned());
+        }
+        entries.push(entry);
+    }
+    let changes = if outcome == "success" { changes_of(db, &seen).await } else { Vec::new() };
+    let name = seen
+        .before
+        .as_ref()
+        .and_then(|row| row.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let claimed = match (&trail.actor, &trail.claimed_email) {
+        (None, Some(email)) => auth_service::find_user_by_email(db, email).await.ok().flatten(),
+        _ => None,
+    };
+    let actor = trail.actor.unwrap_or_default();
+
+    for (index, entry) in entries.into_iter().enumerate() {
+        let signed_in = trail.signed_in.clone().filter(|_| index == 0);
+        let user_id = signed_in
+            .clone()
+            .or(entry.user_id)
+            .or_else(|| Some(actor.user_id.clone()).filter(|id| !id.is_empty()))
+            .or_else(|| claimed.as_ref().map(|u| u.id.clone()));
+        let mut email = entry.user_email;
+        let mut role = entry.user_role;
+        if role.is_empty() {
+            role = actor.role.clone().unwrap_or_default();
+        }
+        if (email.is_empty() || email == "anonymous" || role.is_empty())
+            && let Some(id) = &user_id
+            && let Ok(Some(found)) = user::Entity::find_by_id(id.clone()).one(db).await
+        {
+            email = found.email;
+            if role.is_empty() {
+                role = found.role;
+            }
+        }
+        if email.is_empty() {
+            email = trail.claimed_email.clone().unwrap_or_else(|| {
+                if user_id.is_none() { "anonymous".to_owned() } else { String::new() }
+            });
+        }
+        let mut organization_id = entry.organization_id.or_else(|| actor.organization_id.clone());
+        if organization_id.is_none()
+            && (sign_in.is_some() || entry.action.starts_with("auth."))
+            && let Some(id) = &user_id
+        {
+            organization_id = membership(db, id).await;
+        }
+        let auth_method = if actor.auth_method.is_empty() {
+            sign_in.unwrap_or("anonymous")
+        } else {
+            actor.auth_method
+        };
+        let changes = (index == 0 && !changes.is_empty()).then(|| Value::Array(changes.clone()));
+        let row = audit_log::Model {
+            id: Ulid::new().to_string(),
+            organization_id,
+            user_id,
+            user_email: email,
+            user_role: if role.is_empty() { "none".to_owned() } else { role },
+            action: entry.action,
+            resource_type: entry.resource_type,
+            resource_id: entry.resource_id,
+            resource_name: entry.resource_name.or_else(|| name.clone()),
+            metadata: entry.metadata,
+            created_at: Utc::now().naive_utc(),
+            outcome: Some(outcome.to_owned()),
+            status_code: Some(i32::from(seen.status.as_u16())),
+            ip_address: seen.ip.clone(),
+            user_agent: seen.user_agent.clone(),
+            auth_method: Some(auth_method.to_owned()),
+            api_key_id: actor.api_key_id.clone(),
+            api_key_name: actor.api_key_name.clone(),
+            impersonator_id: actor.impersonator_id.clone(),
+            changes,
+            sign_in: signed_in.is_some(),
+        };
+        let active: audit_log::ActiveModel = row.clone().into();
+        if let Err(e) = active.reset_all().insert(db).await {
+            tracing::error!(error = %e, "failed to write audit log entry");
+            continue;
+        }
+        security::observe(
+            db,
+            security::Observed {
+                template: &template,
+                path: &path,
+                row: &row,
+                body_role: seen
+                    .body
+                    .as_ref()
+                    .and_then(|body| body.get("role"))
+                    .and_then(Value::as_str),
+            },
+        )
+        .await;
+    }
+}
+
 pub(super) fn is_ws_upgrade(headers: &HeaderMap) -> bool {
     headers
         .get(http::header::CONNECTION)
@@ -165,7 +338,6 @@ pub(super) fn is_ws_upgrade(headers: &HeaderMap) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case("upgrade"))
 }
 
-/// Map an HTTP method to an audit action string.
 fn method_to_action(method: &Method) -> String {
     match *method {
         Method::POST => "create".to_owned(),
@@ -175,11 +347,6 @@ fn method_to_action(method: &Method) -> String {
     }
 }
 
-/// Extract the resource type from the URL path.
-///
-/// `/api/v1/applications` -> "Application"
-/// `/api/v1/applications/abc123/deploy` -> "Application"
-/// `/api/v1/settings/reload-server` -> "Settings"
 fn path_to_resource_type(path: &str) -> String {
     let rest = path.strip_prefix("/api/v1/").unwrap_or(path);
     let segment = rest.split('/').next().unwrap_or("unknown");
@@ -236,10 +403,6 @@ fn path_to_resource_type(path: &str) -> String {
     }
 }
 
-/// Convert a kebab-case or lowercase string to PascalCase.
-///
-/// `"my-resource"` -> `"MyResource"`
-/// `"server"` -> `"Server"`
 fn to_pascal_case(s: &str) -> String {
     let mut result = String::with_capacity(s.len());
     let mut capitalize_next = true;
@@ -258,16 +421,9 @@ fn to_pascal_case(s: &str) -> String {
     if result.is_empty() { String::from("Unknown") } else { result }
 }
 
-/// Extract the resource ID from the URL path.
-///
-/// `/api/v1/applications/abc123` -> Some("abc123")
-/// `/api/v1/applications/abc123/deploy` -> Some("abc123")
-/// `/api/v1/applications` -> None
 fn path_to_resource_id(path: &str) -> Option<String> {
     let rest = path.strip_prefix("/api/v1/")?;
     let segments: Vec<&str> = rest.split('/').collect();
-    // The second segment (index 1) is typically the resource ID.
-    // Skip if it looks like a sub-resource action (e.g., "deploy", "stop").
     segments.get(1).and_then(|id| {
         if id.is_empty() || matches!(*id, "search" | "count" | "export" | "templates") {
             None

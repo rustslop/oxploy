@@ -220,16 +220,18 @@ pub fn scan_compose(compose_yaml: &str) -> TemplateResult<MagicScan> {
             .into_iter()
             .chain(environment_entries(build_args));
         for (name, value) in entries {
-            let found = match parse_key(&name) {
-                Some((kind, var_name, port)) => {
-                    let path = match (&kind, value.as_deref()) {
-                        (MagicKind::Fqdn | MagicKind::Url, Some(path)) if path.starts_with('/') => {
-                            Some(path.to_owned())
-                        }
-                        // A value of its own is the file's answer, not a request.
-                        (_, Some(_)) => continue,
-                        _ => None,
-                    };
+            let asked = parse_key(&name).and_then(|(kind, var_name, port)| {
+                let path = match (&kind, value.as_deref()) {
+                    (MagicKind::Fqdn | MagicKind::Url, Some(path)) if path.starts_with('/') => {
+                        Some(path.to_owned())
+                    }
+                    (_, Some(_)) => return None,
+                    _ => None,
+                };
+                Some((kind, var_name, port, path))
+            });
+            let found = match asked {
+                Some((kind, var_name, port, path)) => {
                     vec![MagicVariable {
                         key: name,
                         kind,
@@ -248,13 +250,13 @@ pub fn scan_compose(compose_yaml: &str) -> TemplateResult<MagicScan> {
                     .filter_map(|reference| {
                         let (kind, var_name, port) = parse_key(&reference)?;
                         Some(MagicVariable {
+                            declared: reference == name,
                             key: reference,
                             kind,
                             service: service_name.to_owned(),
                             name: var_name,
                             port,
                             path: None,
-                            declared: false,
                         })
                     })
                     .collect(),
@@ -653,6 +655,15 @@ fn host_for(name: &str, ctx: &MagicContext<'_>) -> String {
         (true, false) => format!("{app_part}.{address}.sslip.io"),
         (true, true) => format!("{address}.sslip.io"),
     }
+}
+
+pub(crate) fn is_generated_host(name: &str, app_name: &str, host: &str) -> bool {
+    let marked = host_for(name, &MagicContext { app_name, server_ip: " " });
+    marked.split_once(' ').is_some_and(|(before, after)| {
+        host.strip_prefix(before)
+            .and_then(|rest| rest.strip_suffix(after))
+            .is_some_and(|address| !address.is_empty() && !address.contains('.'))
+    })
 }
 
 /// Make the value a variable asks for.

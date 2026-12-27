@@ -231,6 +231,27 @@ fn quoted(word: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[derive(Args, Debug)]
+pub struct CreateApiKeyArgs {
+    #[command(flatten)]
+    panel: PanelArgs,
+    #[arg(long)]
+    name: String,
+    /// `read`, `read:sensitive`, `write`, `deploy` or `root`; repeatable. `read` when none.
+    #[arg(long = "scope")]
+    scopes: Vec<String>,
+    /// Limit the key to this project, by its id; repeatable.
+    #[arg(long = "project")]
+    projects: Vec<String>,
+    /// Limit the key to this service, by its id; repeatable.
+    #[arg(long = "service")]
+    services: Vec<String>,
+    #[arg(long)]
+    expires_in_days: Option<i64>,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
 pub struct ListArgs {
     /// The panel to list, and the key that signs the request.
     #[command(flatten)]
@@ -250,6 +271,29 @@ pub struct ListArgs {
 }
 
 /// `oxploy list`: the resources the caller may read.
+pub async fn create_api_key(args: CreateApiKeyArgs) -> Result<()> {
+    let client = Client::signed_in(&args.panel)?;
+    let mut body = json!({
+        "name": args.name,
+        "project_ids": args.projects,
+        "service_ids": args.services,
+    });
+    if !args.scopes.is_empty() {
+        body["scopes"] = json!(args.scopes);
+    }
+    if let Some(days) = args.expires_in_days {
+        body["expires_in_days"] = json!(days);
+    }
+    let answer = client.post("/api/v1/api-keys", &body).await?;
+    if args.json {
+        return print_json(&answer);
+    }
+    let key = answer["key"].as_str().context("the panel answered no key")?;
+    println!("{key}");
+    eprintln!("The key is shown this once.");
+    Ok(())
+}
+
 pub async fn list(args: ListArgs) -> Result<()> {
     let client = Client::signed_in(&args.panel)?;
     let items: Vec<schemas::ResourceItem> = client
@@ -398,7 +442,12 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetApplicationsByIdLogs,
                     ops::GetApplicationsByIdLogsParams { id: id.to_owned() },
-                    ops::GetApplicationsByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetApplicationsByIdLogsQuery {
+                        tail,
+                        since: None,
+                        until: None,
+                        search: None,
+                    },
                     (),
                 )
                 .await?,
@@ -408,7 +457,12 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetComposeByIdLogs,
                     ops::GetComposeByIdLogsParams { id: id.to_owned() },
-                    ops::GetComposeByIdLogsQuery { service: args.service.clone() },
+                    ops::GetComposeByIdLogsQuery {
+                        service: args.service.clone(),
+                        tail,
+                        since: None,
+                        until: None,
+                    },
                     (),
                 )
                 .await?,
@@ -418,7 +472,7 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetPostgresByIdLogs,
                     ops::GetPostgresByIdLogsParams { id: id.to_owned() },
-                    ops::GetPostgresByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetPostgresByIdLogsQuery { tail, since: None, until: None, search: None },
                     (),
                 )
                 .await?
@@ -428,7 +482,7 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetMysqlByIdLogs,
                     ops::GetMysqlByIdLogsParams { id: id.to_owned() },
-                    ops::GetMysqlByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetMysqlByIdLogsQuery { tail, since: None, until: None, search: None },
                     (),
                 )
                 .await?
@@ -438,7 +492,7 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetMariadbByIdLogs,
                     ops::GetMariadbByIdLogsParams { id: id.to_owned() },
-                    ops::GetMariadbByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetMariadbByIdLogsQuery { tail, since: None, until: None, search: None },
                     (),
                 )
                 .await?
@@ -448,7 +502,7 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetMongoByIdLogs,
                     ops::GetMongoByIdLogsParams { id: id.to_owned() },
-                    ops::GetMongoByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetMongoByIdLogsQuery { tail, since: None, until: None, search: None },
                     (),
                 )
                 .await?
@@ -458,7 +512,7 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetRedisByIdLogs,
                     ops::GetRedisByIdLogsParams { id: id.to_owned() },
-                    ops::GetRedisByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetRedisByIdLogsQuery { tail, since: None, until: None, search: None },
                     (),
                 )
                 .await?
@@ -468,7 +522,7 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetLibsqlByIdLogs,
                     ops::GetLibsqlByIdLogsParams { id: id.to_owned() },
-                    ops::GetLibsqlByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetLibsqlByIdLogsQuery { tail, since: None, until: None, search: None },
                     (),
                 )
                 .await?
@@ -478,7 +532,7 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetKeydbByIdLogs,
                     ops::GetKeydbByIdLogsParams { id: id.to_owned() },
-                    ops::GetKeydbByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetKeydbByIdLogsQuery { tail, since: None, until: None, search: None },
                     (),
                 )
                 .await?
@@ -488,7 +542,7 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetDragonflyByIdLogs,
                     ops::GetDragonflyByIdLogsParams { id: id.to_owned() },
-                    ops::GetDragonflyByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetDragonflyByIdLogsQuery { tail, since: None, until: None, search: None },
                     (),
                 )
                 .await?
@@ -498,7 +552,12 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetClickhouseByIdLogs,
                     ops::GetClickhouseByIdLogsParams { id: id.to_owned() },
-                    ops::GetClickhouseByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetClickhouseByIdLogsQuery {
+                        tail,
+                        since: None,
+                        until: None,
+                        search: None,
+                    },
                     (),
                 )
                 .await?
@@ -508,7 +567,7 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetSqliteByIdLogs,
                     ops::GetSqliteByIdLogsParams { id: id.to_owned() },
-                    ops::GetSqliteByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetSqliteByIdLogsQuery { tail, since: None, until: None, search: None },
                     (),
                 )
                 .await?
@@ -518,7 +577,7 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetValkeyByIdLogs,
                     ops::GetValkeyByIdLogsParams { id: id.to_owned() },
-                    ops::GetValkeyByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetValkeyByIdLogsQuery { tail, since: None, until: None, search: None },
                     (),
                 )
                 .await?
@@ -528,7 +587,7 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetPostgisByIdLogs,
                     ops::GetPostgisByIdLogsParams { id: id.to_owned() },
-                    ops::GetPostgisByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetPostgisByIdLogsQuery { tail, since: None, until: None, search: None },
                     (),
                 )
                 .await?
@@ -538,7 +597,12 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetTimescaledbByIdLogs,
                     ops::GetTimescaledbByIdLogsParams { id: id.to_owned() },
-                    ops::GetTimescaledbByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetTimescaledbByIdLogsQuery {
+                        tail,
+                        since: None,
+                        until: None,
+                        search: None,
+                    },
                     (),
                 )
                 .await?
@@ -548,7 +612,7 @@ pub async fn logs(args: LogsArgs) -> Result<()> {
                 .call(
                     ops::GetRustfsByIdLogs,
                     ops::GetRustfsByIdLogsParams { id: id.to_owned() },
-                    ops::GetRustfsByIdLogsQuery { tail, since: None, search: None },
+                    ops::GetRustfsByIdLogsQuery { tail, since: None, until: None, search: None },
                     (),
                 )
                 .await?

@@ -89,7 +89,7 @@ pub async fn mark_destination_unusable(
 ) -> bool {
     let outcome = record_destination_unusable(db, destination_id, reason).await;
     match outcome {
-        Ok(Some(dest_name)) => {
+        Ok(Some((dest_name, organization_id))) => {
             warn!(
                 destination_id,
                 destination_name = %dest_name,
@@ -99,7 +99,7 @@ pub async fn mark_destination_unusable(
             crate::notify_event(
                 db,
                 NotificationEvent::BackupFailed,
-                destination_unusable_message(&dest_name, reason),
+                destination_unusable_message(&dest_name, reason).organization(organization_id),
             )
             .await;
             true
@@ -123,7 +123,7 @@ async fn record_destination_unusable(
     db: &DatabaseConnection,
     destination_id: &str,
     reason: &str,
-) -> Result<Option<String>, sea_orm::DbErr> {
+) -> Result<Option<(String, String)>, sea_orm::DbErr> {
     let tx = db.begin().await?;
     let Some(existing) = destination::Entity::find_by_id(destination_id.to_owned())
         .lock(LockType::Update)
@@ -137,6 +137,7 @@ async fn record_destination_unusable(
     let now = OffsetDateTime::now_utc();
     let should_alert = existing.alert_sent_at.is_none();
     let name = existing.name.clone();
+    let organization_id = existing.organization_id.clone();
     let unusable_since = existing.unusable_since.unwrap_or(now);
 
     let mut active: destination::ActiveModel = existing.into();
@@ -150,7 +151,7 @@ async fn record_destination_unusable(
     active.update(&tx).await?;
     tx.commit().await?;
 
-    Ok(should_alert.then_some(name))
+    Ok(should_alert.then_some((name, organization_id)))
 }
 
 /// Mark `destination_id` usable after a successful backup upload or
@@ -516,7 +517,8 @@ async fn check_database_backups(
                 crate::notify_event(
                     db,
                     NotificationEvent::BackupFailed,
-                    backup_missing_message(&row.app_name, &expected_within, last_str.as_deref()),
+                    backup_missing_message(&row.app_name, &expected_within, last_str.as_deref())
+                        .service(&row.app_name),
                 )
                 .await;
                 report.alerted += 1;
@@ -637,7 +639,8 @@ async fn check_volume_backups(
                 crate::notify_event(
                     db,
                     NotificationEvent::BackupFailed,
-                    backup_missing_message(label, &expected_within, last_str.as_deref()),
+                    backup_missing_message(label, &expected_within, last_str.as_deref())
+                        .service(&row.app_name),
                 )
                 .await;
                 report.alerted += 1;

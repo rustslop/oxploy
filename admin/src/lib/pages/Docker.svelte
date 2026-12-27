@@ -33,7 +33,8 @@
 	const networks = useQuery(() => dockerApi.networks());
 	const volumes = useQuery(() => dockerApi.volumes());
 	// plan task 5 — Events / Disk Usage / Health tabs
-	const events = useQuery(() => dockerApi.events(300, 200), 15_000);
+	let hideHealthChecks = $state(true);
+	const events = useQuery(() => dockerApi.events(300, 200, hideHealthChecks), 15_000);
 	const diskUsage = useQuery(() => dockerApi.diskUsage());
 	const health = useQuery(() => dockerApi.health(), 30_000);
 
@@ -527,6 +528,15 @@
 					{/if}
 
 				{:else if activeTab === "events"}
+					<label class="flex items-center gap-2 mb-3 text-sm">
+						<input
+							type="checkbox"
+							class="accent-primary"
+							bind:checked={hideHealthChecks}
+							onchange={() => void events.refetch()}
+						/>
+						Hide health checks
+					</label>
 					{#if events.isLoading}
 						<div class="animate-pulse flex flex-col gap-2">
 							{#each Array(6) as _}

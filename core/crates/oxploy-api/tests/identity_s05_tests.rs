@@ -66,31 +66,33 @@ async fn configure(s: &AppState, platform: &str, provider: &str, base: &str) {
 
 /// Drive authorize -> callback for one provider; returns the callback status.
 async fn callback_flow(s: &AppState, provider: &str) -> (StatusCode, Value) {
-    let authorize = expect(
-        s,
-        "GET",
-        &format!("/auth/oauth/{provider}"),
-        "platform-token",
-        None,
-        StatusCode::OK,
-    )
-    .await;
-    // Session token is not needed for authorize without ?link; the platform
-    // token above would 401-free pass anyway. Parse the signed state.
+    let authorize = axum::http::Request::builder()
+        .uri(format!("/auth/oauth/{provider}"))
+        .header("x-forwarded-for", "127.0.0.1")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(router(s), authorize).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK, "authorize {provider}");
+    let flow = response.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap();
+    let flow = flow.to_owned();
+    let bytes = axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    let authorize: Value = serde_json::from_slice(&bytes).unwrap();
     let url = authorize["redirect_url"].as_str().expect("redirect url").to_owned();
     let state = url
         .split_once('?')
         .and_then(|(_, q)| q.split('&').find_map(|p| p.strip_prefix("state=")))
         .expect("state in authorize url")
         .to_owned();
-    call(
-        s,
-        "GET",
-        &format!("/auth/oauth/{provider}/callback?code=fake-code&state={state}"),
-        None,
-        None,
-    )
-    .await
+    let callback = axum::http::Request::builder()
+        .uri(format!("/auth/oauth/{provider}/callback?code=fake-code&state={state}"))
+        .header("x-forwarded-for", "127.0.0.1")
+        .header("cookie", flow)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(router(s), callback).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
 // ------------------------------------------------------------------ P14.S05

@@ -192,6 +192,54 @@ async fn find(state: &AppState, id: &str) -> Result<build::Model, ApiError> {
     find_build_by_id(&state.db, id).await?.ok_or_else(|| not_found(id))
 }
 
+async fn find_for(
+    auth: &AuthUser,
+    state: &AppState,
+    id: &str,
+    action: Action,
+) -> Result<build::Model, ApiError> {
+    let row = find(state, id).await?;
+    crate::routers::ownership::environment(auth, &state.db, &row.environment_id, action)
+        .await
+        .map_err(|error| match error {
+            ApiError::NotFound(_) => not_found(id),
+            other => other,
+        })?;
+    Ok(row)
+}
+
+async fn require_targets(
+    auth: &AuthUser,
+    state: &AppState,
+    build_server_id: Option<&str>,
+    builder_id: Option<&str>,
+    registry_id: Option<&str>,
+) -> Result<(), ApiError> {
+    crate::tenancy::require_named_server(auth, &state.db, build_server_id).await?;
+    crate::tenancy::require_registry(auth, &state.db, registry_id).await?;
+    if let Some(id) = builder_id.map(str::trim).filter(|id| !id.is_empty())
+        && let Some(builder) = find_builder_by_id(&state.db, id).await?
+    {
+        crate::routers::builder::require_builder(auth, &state.db, &builder).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn require_usable(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    build_id: Option<&str>,
+) -> Result<(), ApiError> {
+    if let Some(id) = build_id
+        && let Some(row) = find_build_by_id(db, id).await?
+    {
+        crate::routers::ownership::environment(auth, db, &row.environment_id, Action::Read)
+            .await
+            .map_err(|_| not_found(id))?;
+    }
+    Ok(())
+}
+
 fn platforms_or_422(raw: &[String]) -> Result<Vec<String>, ApiError> {
     parse_platforms(raw).map_err(|e| field_validation_error("platforms", e.0))
 }
@@ -302,7 +350,20 @@ pub async fn list_builds(
         query.environment_id.as_deref().map(str::trim).filter(|id| !id.is_empty()),
     )
     .await?;
-    Ok(Json(rows.into_iter().map(BuildResponse::from).collect()))
+    let mut visible = Vec::new();
+    for row in rows {
+        let environment = crate::routers::ownership::environment(
+            &auth,
+            &state.db,
+            &row.environment_id,
+            Action::Read,
+        )
+        .await;
+        if environment.is_ok() {
+            visible.push(BuildResponse::from(row));
+        }
+    }
+    Ok(Json(visible))
 }
 
 /// `POST /builds`: make a build.
@@ -332,7 +393,22 @@ pub async fn create_build(
             format!("environment {} not found", body.environment_id.trim()),
         ));
     }
+    crate::routers::ownership::environment(
+        &auth,
+        &state.db,
+        body.environment_id.trim(),
+        Action::Create,
+    )
+    .await?;
     let registry_id = body.registry_id.and_then(non_empty);
+    require_targets(
+        &auth,
+        &state,
+        body.build_server_id.as_deref(),
+        body.builder_id.as_deref(),
+        registry_id.as_deref(),
+    )
+    .await?;
     registry_exists(&state, registry_id.as_deref()).await?;
     let platforms = platforms_or_422(&body.platforms)?;
     let builder_id = body.builder_id.and_then(non_empty);
@@ -407,7 +483,7 @@ pub async fn get_build(
     Path(id): Path<String>,
 ) -> Result<Json<BuildResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    Ok(BuildResponse::from(find(&state, &id).await?).into())
+    Ok(BuildResponse::from(find_for(&auth, &state, &id, Action::Read).await?).into())
 }
 
 /// `PATCH /builds/{id}`: change a build.
@@ -433,7 +509,7 @@ pub async fn update_build(
     Json(body): Json<UpdateBuildRequest>,
 ) -> Result<Json<BuildResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
-    let row = find(&state, &id).await?;
+    let row = find_for(&auth, &state, &id, Action::Update).await?;
 
     let registry_id = body
         .registry_id
@@ -458,6 +534,14 @@ pub async fn update_build(
     let builder_id = body
         .builder_id
         .map_or_else(|| row.builder_id.clone(), |builder_id| builder_id.and_then(non_empty));
+    require_targets(
+        &auth,
+        &state,
+        build_server_id.as_deref().filter(|id| Some(*id) != row.build_server_id.as_deref()),
+        builder_id.as_deref().filter(|id| Some(*id) != row.builder_id.as_deref()),
+        registry_id.as_deref().filter(|id| Some(*id) != row.registry_id.as_deref()),
+    )
+    .await?;
     builder_check(&state, build_server_id.as_deref(), builder_id.as_deref(), registry_id.is_some())
         .await?;
     check(&BuildDefinition {
@@ -540,7 +624,7 @@ pub async fn delete_build(
     Path(id): Path<String>,
 ) -> Result<Json<BuildDeleteResponse>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
-    let row = find(&state, &id).await?;
+    let row = find_for(&auth, &state, &id, Action::Delete).await?;
     if let Some(active) =
         build_resource::active_run(&state.db, &row.build_id).await.map_err(job_error)?
     {
@@ -580,7 +664,7 @@ pub async fn deploy_build(
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<BuildDeployResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
-    let row = find(&state, &id).await?;
+    let row = find_for(&auth, &state, &id, Action::Execute).await?;
     if let Some(active) =
         build_resource::active_run(&state.db, &row.build_id).await.map_err(job_error)?
     {
@@ -625,7 +709,7 @@ pub async fn list_versions(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<BuildVersion>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    find(&state, &id).await?;
+    find_for(&auth, &state, &id, Action::Read).await?;
     Ok(Json(build_resource::versions(&state.db, &id).await.map_err(job_error)?))
 }
 
@@ -648,7 +732,7 @@ pub async fn monthly_stats(
     Query(query): Query<StatsQuery>,
 ) -> Result<Json<BuildMonthlyStats>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    find(&state, &id).await?;
+    find_for(&auth, &state, &id, Action::Read).await?;
     let (year, month) = if let Some(month) = query.month.map(|month| month.trim().to_owned()) {
         month_bounds(&month)?
     } else {
@@ -687,7 +771,7 @@ pub async fn read_run_logs(
     Path((id, job_id)): Path<(String, String)>,
 ) -> Result<Json<BuildRunLogsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    find(&state, &id).await?;
+    find_for(&auth, &state, &id, Action::Read).await?;
     let path = build_resource::run_log_path_of(&state.db, &id, &job_id).await.map_err(job_error)?;
     let logs = tokio::fs::read_to_string(&path).await.unwrap_or_default();
     Ok(Json(BuildRunLogsResponse { logs, log_path: path }))

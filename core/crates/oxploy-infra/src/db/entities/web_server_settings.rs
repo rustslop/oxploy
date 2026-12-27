@@ -96,6 +96,8 @@ pub struct Model {
     /// JSONB array of the origins a browser may write from next to the
     /// panel's own addresses (IAM-040, P14.S12). `None` or empty: none.
     pub trusted_origins: Option<Json>,
+    /// Who must hold a second factor: `off`, `admins` or `everyone` (IAM-042).
+    pub mfa_requirement: String,
 }
 
 /// This table relates to no other entity.

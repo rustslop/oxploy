@@ -23,6 +23,7 @@
 | EDG-007 | Delivery profiles: choose how traffic reaches each domain | T | ✅ | Implemented in `137f3126`/`fd9f4820`: per-domain `direct`/`tunnel`/`connector` with a working check (DNS resolution, tunnel configured, custom upstream probe); tunnel refuses with 422 until the server tunnel is enabled. Proven live: `just e2e delivery_profiles` (CI 49888561094, tip `90131dd7`) — switching direct↔connector keeps the domain serving. DNS is not re-pointed by the switch (operator-owned record, same as DNS-008, by design). | — |
 | EDG-008 | Ingress connectors beyond Cloudflare Tunnel | T | 🟡 | Implemented probes 2026-12-18 (with EDG-007): Tailscale runs `tailscale funnel status` on the target server through `ServerContext` and reports `ok`, `not_configured` or `warning` with the reason; ngrok reads the target server's local agent API (`OXPLOY_NGROK_API_BASE`, default `http://127.0.0.1:4040/api/tunnels`) and parses running tunnels, no tunnels, unreachable, invalid JSON and missing curl/wget. Verified on a Debian 13 testbed: `delivery_profiles` PASS 33/0 (log sha256 4a92330a487248100d72e70a706f72fb5841f656cf77cf2f01b11f219edf8723) — both connectors report `ok` for active local agents and `not_configured` when absent instead of `unchecked`; direct↔connector switches keep the domain serving and the asset cache checks pass. Honest external gap: live vendor cloud integration with a real Tailscale Funnel or ngrok agent on an external host is not proven on this VPS; local stand-ins prove the panel-side probe/parse/status path, not a real vendor account/agent. | P25.S04 |
 | EDG-009 | Asset cache per project | T | ✅ | Implemented in `137f3126`/`fd9f4820`: per-project cache switch and TTL, purge endpoint, purge-on-deploy bumping `cache_version`, and the panel cache handler `/api/v1/edge/cache` (per-project+version+host+URI in-memory cache, `X-Oxploy-Cache: HIT/MISS/BYPASS`, edge decision first, loop-safe origin fetch). Verified 2026-12-17 on native Docker CI: `delivery_profiles` PASS 29/0 in workflow run 50006167109 (`verify/p25d` at de944d16): a Traefik static-asset request reaches the app with `X-Oxploy-Cache-Version` and returns `X-Oxploy-Cache: MISS`; the second request is a cached `HIT` with the same stored body; manual purge bumps `cache_version` and the next request is a `MISS`; a redeploy bumps it again and the next request is a `MISS`. Fixes on the same branch: Traefik v3 rule uses separate `Method(GET)` and `Method(HEAD)` matchers and `HeaderRegexp`; the cache handler recovers the original asset path from the replacePath `X-Replaced-Path` header; origin fetch sends cache version headers. | — |
+| EDG-010 | Access-gate logins end with sign-out, ban or removal | T | 🟡 | Implemented in `f8341fd48`, not yet verified on a clean install. Tests: `the_gate_cookie_ends_with_the_panel_session`. Ban, removal and idle expiry have no test. | P25.S05 |
 
 ## Steps
 
@@ -61,3 +62,12 @@
 - **Verify:** `just e2e delivery_profiles`
 - **Implemented:** 2026-12-16 in `c2d5ab70`..`7ba26d8f`. Verification (the Verify command above) is dispatched in CI; rows stay 🟡 until it passes.
 - **Size:** L
+
+### P25.S05 — Revocable access-gate sessions
+- **Features:** EDG-010
+- **Depends on:** P25.S03
+- **Do:** Check the user and session behind the gate cookie, or keep it short and renewable.
+- **Acceptance:** After sign-out or a ban the next request is refused.
+- **Verify:** `cargo test -p oxploy-api gate`
+- **Size:** S
+- **Implemented:** 2026-12-25 (`f8341fd48`). Verification is deferred to the final pass (D-21).

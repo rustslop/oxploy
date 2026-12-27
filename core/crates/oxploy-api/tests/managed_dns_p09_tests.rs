@@ -198,12 +198,12 @@ async fn fixture() -> Fixture {
     let mut state = cast.state.clone();
     state.set_dns_api_base(&base);
     // A settings row with a public server address exists after a GET.
-    let _ = call(&state, "GET", "/settings", Some(&cast.owner1_token), None).await;
+    let _ = call(&state, "GET", "/settings", Some(&cast.platform_token), None).await;
     let (_, patched) = call(
         &state,
         "PATCH",
         "/settings",
-        Some(&cast.owner1_token),
+        Some("platform-token"),
         Some(&json!({ "server_ip": "1.2.3.4" }).to_string()),
     )
     .await;
@@ -319,7 +319,7 @@ async fn managed_dns_panel_record_follows_the_server_address() {
         &fx.state,
         "PATCH",
         "/settings",
-        Some(&fx.token),
+        Some("platform-token"),
         Some(&json!({ "host": "panel.example.com" }).to_string()),
     )
     .await;
@@ -336,7 +336,7 @@ async fn managed_dns_panel_record_follows_the_server_address() {
         &fx.state,
         "PATCH",
         "/settings",
-        Some(&fx.token),
+        Some("platform-token"),
         Some(&json!({ "server_ip": "1.2.3.5" }).to_string()),
     )
     .await;
@@ -355,7 +355,7 @@ async fn managed_dns_panel_record_follows_the_server_address() {
         &fx.state,
         "PATCH",
         "/settings",
-        Some(&fx.token),
+        Some("platform-token"),
         Some(&json!({ "server_ip": "2606:4700:4700::1111" }).to_string()),
     )
     .await;
@@ -387,7 +387,7 @@ async fn managed_dns_saved_domains_follow_the_server_address() {
         &fx.state,
         "POST",
         "/settings/server-ip",
-        Some(&fx.token),
+        Some("platform-token"),
         Some(&json!({ "server_ip": "1.2.3.9" }).to_string()),
     )
     .await;
@@ -478,7 +478,7 @@ async fn managed_dns_a_pass_begun_for_a_stale_address_never_puts_the_record_back
         &fx.state,
         "PATCH",
         "/settings",
-        Some(&fx.token),
+        Some("platform-token"),
         Some(&json!({ "host": "panel.example.com" }).to_string()),
     )
     .await;
@@ -490,26 +490,24 @@ async fn managed_dns_a_pass_begun_for_a_stale_address_never_puts_the_record_back
     let hold = Arc::new(tokio::sync::Notify::new());
     *fx.fake.hold_list.lock().unwrap() = Some(hold.clone());
     let state1 = fx.state.clone();
-    let token1 = fx.token.clone();
     let first = tokio::spawn(async move {
         call(
             &state1,
             "PATCH",
             "/settings",
-            Some(&token1),
+            Some("platform-token"),
             Some(&json!({ "server_ip": "1.2.3.20" }).to_string()),
         )
         .await
     });
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     let state2 = fx.state.clone();
-    let token2 = fx.token.clone();
     let second = tokio::spawn(async move {
         call(
             &state2,
             "PATCH",
             "/settings",
-            Some(&token2),
+            Some("platform-token"),
             Some(&json!({ "server_ip": "1.2.3.30" }).to_string()),
         )
         .await

@@ -365,7 +365,7 @@ impl SshClient {
     }
 
     /// Execute a command on the remote server.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn execute_command(&self, command: &str) -> Result<CommandOutput, InfraError> {
         let mut channel =
             self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
@@ -409,7 +409,7 @@ impl SshClient {
     }
 
     /// Start a remote command and return a streaming handle over its stdout/stderr.
-    #[instrument(skip(self))]
+    #[instrument(skip_all)]
     pub async fn start_command_stream(&self, command: &str) -> Result<SshStreamExec, InfraError> {
         let channel =
             self.handle.channel_open_session().await.map_err(|e| InfraError::Ssh(Box::new(e)))?;
@@ -424,7 +424,7 @@ impl SshClient {
 
     /// Execute a remote command, streaming `reader` into its stdin without
     /// buffering the whole payload in memory.
-    #[instrument(skip(self, reader))]
+    #[instrument(skip_all)]
     pub async fn execute_command_with_stdin_stream<R>(
         &self,
         command: &str,
@@ -439,7 +439,7 @@ impl SshClient {
     /// [`Self::execute_command_with_stdin_stream`], which also hands `tap` each chunk the command
     /// writes as it arrives, so that a log can be read while the command still runs. What
     /// comes back is the same.
-    #[instrument(skip(self, reader, tap))]
+    #[instrument(skip_all)]
     pub async fn execute_command_with_stdin_stream_tapping<R, F>(
         &self,
         command: &str,

@@ -35,7 +35,7 @@ use oxploy_infra::server::ServerContext;
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-use super::database::{load, resource_type};
+use super::database::{load_for, resource_type};
 use super::db_browser::{LogInput, log_query};
 
 /// The outer bound on one editor execution, backing the 15-second rule.
@@ -210,7 +210,7 @@ async fn open_mongo<S: EngineStore>(
     action: Action,
 ) -> Result<(DatabaseRecord, MongoClient), ApiError> {
     auth.require_permission(action, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, id).await?;
+    let item = load_for::<S>(auth, &state.db, id, action).await?;
     let client = MongoClient::open(state, S::ENGINE, &item).await?;
     Ok((item, client))
 }
@@ -403,7 +403,7 @@ pub async fn run_mongo<S: EngineStore>(
     Path(id): Path<String>,
     Json(body): Json<MongoRunRequest>,
 ) -> Result<Json<MongoRunResponse>, ApiError> {
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     let database = checked_mongo_database(body.database.as_deref())?;
     let script = body.script.trim();
     if script.is_empty() || script.chars().count() > 100_000 {
@@ -412,7 +412,10 @@ pub async fn run_mongo<S: EngineStore>(
     let writes = mongo_writes(script);
     let needed = if writes { Action::Update } else { Action::Read };
     let started = Instant::now();
-    if let Err(error) = auth.require_permission(needed, resource_type(S::ENGINE)) {
+    if let Err(error) = auth
+        .require_permission(needed, resource_type(S::ENGINE))
+        .and_then(|()| auth.require_environment_access(&item.environment_id, needed))
+    {
         log_best_effort(
             &state,
             log_entry(
@@ -586,7 +589,7 @@ async fn open_redis<S: EngineStore>(
     action: Action,
 ) -> Result<(DatabaseRecord, RedisClient), ApiError> {
     auth.require_permission(action, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, id).await?;
+    let item = load_for::<S>(auth, &state.db, id, action).await?;
     let client = RedisClient::open(state, S::ENGINE, &item).await?;
     Ok((item, client))
 }
@@ -854,7 +857,7 @@ pub async fn run_redis_command<S: EngineStore>(
     Path(id): Path<String>,
     Json(body): Json<RedisRunRequest>,
 ) -> Result<Json<RedisRunResponse>, ApiError> {
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     let words = parse_command(body.command.trim())
         .map_err(|error| ApiError::BadRequest(format!("the command could not be read: {error}")))?;
     if words.is_empty() {
@@ -890,7 +893,10 @@ pub async fn run_redis_command<S: EngineStore>(
     }
     let writes = access_kind == RedisAccess::Write;
     let needed = if writes { Action::Update } else { Action::Read };
-    if let Err(error) = auth.require_permission(needed, resource_type(S::ENGINE)) {
+    if let Err(error) = auth
+        .require_permission(needed, resource_type(S::ENGINE))
+        .and_then(|()| auth.require_environment_access(&item.environment_id, needed))
+    {
         log_best_effort(
             &state,
             log_entry(

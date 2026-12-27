@@ -7,11 +7,13 @@
 //! expiry window via an atomic `expiration_warning_sent_at` update.
 
 use chrono::{Duration, NaiveDateTime, Utc};
-use oxploy_infra::db::entities::{api_key, user};
+use oxploy_infra::db::entities::{api_key, member, user};
 use oxploy_notifications::NotificationEvent;
 use oxploy_notifications::fanout::api_token_expiring_message;
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{
+    ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder,
+};
 use serde::Serialize;
 use tracing::{info, instrument};
 
@@ -26,6 +28,19 @@ pub const SHORT_LIVED_WARNING_HOURS: i64 = 24;
 
 /// Hourly 6-field cron schedule for the API token expiry warning sweep.
 pub const TOKEN_EXPIRY_CHECK_CRON: &str = "0 0 * * * *";
+
+async fn organization_of_key_owner(
+    db: &DatabaseConnection,
+    user_id: &str,
+) -> Result<Option<String>, DbErr> {
+    Ok(member::Entity::find()
+        .filter(member::Column::UserId.eq(user_id))
+        .order_by_desc(member::Column::IsDefault)
+        .order_by_asc(member::Column::CreatedAt)
+        .one(db)
+        .await?
+        .map(|membership| membership.organization_id))
+}
 
 /// Summary of one API token expiration warning sweep.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -149,6 +164,10 @@ pub async fn check_api_token_expiry_at(
         let days_left = u32::try_from(remaining_secs / 86_400).unwrap_or(u32::MAX);
 
         let message = api_token_expiring_message(token_label, &expires_rfc3339, days_left);
+        let message = match organization_of_key_owner(db, &token.reference_id).await? {
+            Some(organization_id) => message.organization(organization_id),
+            None => message,
+        };
         crate::notify_event(db, NotificationEvent::ApiTokenExpiring, message).await;
         report.warned += 1;
     }

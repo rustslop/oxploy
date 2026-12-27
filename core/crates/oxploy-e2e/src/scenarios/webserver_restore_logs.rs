@@ -22,6 +22,8 @@ const BUCKET: &str = "e2e-webserver";
 /// The file in the data directory the restore must bring back.
 const MARKER: &str = "webserver-marker.txt";
 
+const FILLER_BYTES: usize = 64 * 1024 * 1024;
+
 /// Create a web-server backup, run it, and wait until its file is listed.
 ///
 /// # Errors
@@ -61,6 +63,8 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let destination = s3_destination(env, &api, "s3", BUCKET, None).await?;
         let marker = env.work_dir().join("data").join(MARKER);
         std::fs::write(&marker, "marker-42\n").map_err(Failure::from)?;
+        std::fs::write(env.work_dir().join("data").join("filler.bin"), vec![7_u8; FILLER_BYTES])
+            .map_err(Failure::from)?;
 
         env.section("Back up the web server");
         let backup = backed_up(env, &api, &destination).await?;
@@ -68,6 +72,13 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         env.is("the marker is deleted before the restore", !marker.exists(), || {
             String::from("the marker is still there")
         });
+
+        let archived = api.backup_files(&backup).await?;
+        env.is(
+            "the archive holds the panel's database",
+            archived.files.iter().all(|file| !file.to_string().contains("files-only")),
+            || format!("{:?}", archived.files),
+        );
 
         env.section("Restore it, reading the log while it runs");
         let response = api.post(&format!("backups/{backup}/restore/webserver"), json!({})).await?;
@@ -104,6 +115,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             log.contains("Extracting the archive") && log.contains("tar"),
             || format!("the log was: {log}"),
         );
+        sizes.push(log.len());
         let grew = sizes.windows(2).any(|pair| pair[1] > pair[0]);
         env.is("the log grew while the restore ran", grew, || {
             format!("the sampled sizes were {sizes:?}")

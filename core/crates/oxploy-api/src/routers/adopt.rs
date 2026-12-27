@@ -105,6 +105,9 @@ pub async fn adopt_container(
     Json(body): Json<AdoptContainerRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
+    crate::tenancy::require_host(&auth, &state.db, body.server_id.as_deref()).await?;
+    crate::tenancy::require_registry(&auth, &state.db, body.registry_id.as_deref()).await?;
+    crate::tenancy::require_project(&auth, &state.db, &body.project_id).await?;
     body.validate()?;
 
     let container_id = body.container_id.trim().to_owned();
@@ -165,6 +168,8 @@ pub async fn adopt_container(
     };
 
     let name = body.name.clone().unwrap_or_else(|| container_name.clone());
+    crate::tenancy::require_target_environment(&auth, &state.db, &environment_id, Action::Create)
+        .await?;
     let app = core::create_application(&state.db, name.clone(), name, environment_id).await?;
 
     let mut skipped = Vec::new();

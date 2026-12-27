@@ -9,6 +9,53 @@ one. The upgrade path from a published release is still being proven — the
 plan's P16.S04 and P18.S07 say exactly what has run — so treat a version
 change as a change to a system you can restore.
 
+## Changes to check before this upgrade
+
+The release that carries the [December 2026 batch](../status/upstream-2026-12.md)
+changes how some things behave:
+
+**Access**
+
+- With two or more organizations, an organization admin no longer reaches
+  settings of the whole instance. The instance operator does.
+- An API key limited to projects or services gets `404` everywhere else.
+- A host name used by another organization is refused with `409`.
+- Everyone signs in to the access gate again, and an existing account is linked
+  to single sign-on only under stricter rules. `oxploy disable-enforced-sso`
+  lets you back in when single sign-on is enforced and broken.
+- `X-Forwarded-For` counts only when it comes from a private address.
+
+**Backups and data**
+
+- Back up every PostgreSQL 18 database first. One made before this release may
+  start empty after a redeploy; this was not tested.
+- Web-server backups hold the panel's database. A file whose name ends in
+  `_files-only` does not.
+- New web-server backups leave out the encryption key by default. Keep a copy of the key: a
+  restore on a new host needs it. Existing schedules keep their setting.
+- A volume restore needs about three times the size of the volume in free space.
+- A cleanup that deletes volumes needs `?confirm=true` in the API.
+- Cancelling an import into a PostgreSQL database rolls it back.
+- A promotion export needs a password.
+
+**Deploys**
+
+- A preview gets its own empty volumes and no published ports.
+- Database containers start again after a reboot of their server.
+- Deleting a database keeps its record when its server cannot be reached.
+
+**API and alerts**
+
+- Tasks and build versions give their times as ISO text. They were lists of
+  numbers.
+- An AI gateway key is limited to 60 requests a minute unless you set another
+  limit, and answers `429` above it.
+- `/health` can say `degraded` while the panel answers.
+- AI workflows that start on an error now call the model provider, at most ten
+  times a day each. Turn off the ones you do not want to pay for.
+- Links in tracked mail need the panel's domain or `OXPLOY_ADMIN_URL`.
+- A channel limited to a project no longer gets events that belong to none.
+
 ## From the panel
 
 **Settings → Updates** shows the version the panel runs, checks for a newer

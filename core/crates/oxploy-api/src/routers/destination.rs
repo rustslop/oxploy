@@ -12,6 +12,7 @@ use axum::{
 };
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -80,6 +81,18 @@ pub async fn list_destinations(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<DestinationResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Destination)?;
+    if let Some(org) = auth.organization_id() {
+        let mine: Vec<DestinationResponse> =
+            oxploy_infra::db::entities::destination::Entity::find()
+                .filter(oxploy_infra::db::entities::destination::Column::OrganizationId.eq(org))
+                .all(&state.db)
+                .await?
+                .into_iter()
+                .map(DestinationResponse::from)
+                .collect();
+        let total = mine.len();
+        return Ok(Json(PaginatedResponse::from_slice(mine, &params, total)));
+    }
     let result = oxploy_infra::db::services::infra::paginate::<
         oxploy_infra::db::entities::destination::Entity,
     >(&state.db, params.page as u64, params.limit())
@@ -155,6 +168,8 @@ pub async fn create_destination(
 ) -> Result<Json<DestinationResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Destination)?;
     body.validate()?;
+    let organization_id =
+        crate::tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
     check_bunny(body.provider.as_deref(), &body.region, &body.endpoint)?;
     let enc_access_key = crypto::encrypt_value(state.encryption_key.as_deref(), &body.access_key)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -169,7 +184,7 @@ pub async fn create_destination(
         body.bucket,
         body.region,
         body.endpoint,
-        body.organization_id,
+        organization_id,
     )
     .await?;
 
@@ -206,9 +221,7 @@ pub async fn get_destination(
     Path(id): Path<String>,
 ) -> Result<Json<DestinationResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Destination)?;
-    let destination = oxploy_infra::db::services::infra::find_destination_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("destination {id} not found")))?;
+    let destination = super::ownership::destination(&auth, &state.db, &id).await?;
     Ok(Json(DestinationResponse::from(destination)))
 }
 
@@ -252,9 +265,7 @@ pub async fn update_destination(
     Json(body): Json<UpdateDestinationRequest>,
 ) -> Result<Json<DestinationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Destination)?;
-    let existing = oxploy_infra::db::services::infra::find_destination_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("destination {id} not found")))?;
+    let existing = super::ownership::destination(&auth, &state.db, &id).await?;
 
     // The destination as it would be saved: a Bunny Storage one with no endpoint is reached
     // through the S3 endpoint of its region, so the region has to have one.
@@ -392,6 +403,7 @@ pub async fn delete_destination(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Destination)?;
+    super::ownership::destination(&auth, &state.db, &id).await?;
     let res = oxploy_infra::db::services::infra::delete_destination(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("destination {id} not found")));
@@ -419,9 +431,7 @@ pub async fn test_destination(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Destination)?;
-    let destination = oxploy_infra::db::services::infra::find_destination_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("destination {id} not found")))?;
+    let destination = super::ownership::destination(&auth, &state.db, &id).await?;
 
     let access_key =
         crypto::decrypt_value(state.encryption_key.as_deref(), &destination.access_key)

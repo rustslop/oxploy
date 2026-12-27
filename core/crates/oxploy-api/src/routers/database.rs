@@ -18,6 +18,7 @@
 use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::log_window::{LogRange, read_window};
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use axum::response::IntoResponse as _;
@@ -124,6 +125,9 @@ pub struct DatabaseResponse {
     pub memory_limit: Option<String>,
     pub memory_reservation: Option<String>,
     pub created_at: String,
+    /// The deployment that holds the log of the newest deploy, where one was queued.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_deployment_id: Option<String>,
 }
 
 /// `row` of `engine` as the API returns it.
@@ -151,7 +155,26 @@ fn response(engine: Engine, row: DatabaseRecord) -> DatabaseResponse {
         memory_limit: row.memory_limit,
         memory_reservation: row.memory_reservation,
         created_at: row.created_at,
+        last_deployment_id: None,
     }
+}
+
+async fn last_deployment_id(
+    db: &sea_orm::DatabaseConnection,
+    engine: Engine,
+    id: &str,
+) -> Result<Option<String>, ApiError> {
+    use oxploy_infra::db::entities::deployment;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+
+    let latest = deployment::Entity::find()
+        .filter(
+            deployment::Column::LogPath.like(format!("%/deployments/{}-{id}/%.log", engine.slug())),
+        )
+        .order_by_desc(deployment::Column::LogPath)
+        .one(db)
+        .await?;
+    Ok(latest.map(|row| row.deployment_id))
 }
 
 /// The answer of `GET /{engine}` and `GET /{engine}/search`.
@@ -165,6 +188,15 @@ pub(crate) async fn load<S: EngineStore>(
     id: &str,
 ) -> Result<DatabaseRecord, ApiError> {
     S::find(db, id).await?.ok_or_else(|| missing::<S>(id))
+}
+
+pub(crate) async fn load_for<S: EngineStore>(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<DatabaseRecord, ApiError> {
+    super::ownership::database(auth, db, S::ENGINE, id, action).await
 }
 
 /// The routes every engine has. The router that mounts them is at `/`, under the engine's slug.
@@ -213,9 +245,28 @@ pub async fn list<S: EngineStore>(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<DatabaseResponse>>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
-    let (rows, total) = S::load_page(&state.db, params.page as u64, params.limit()).await?;
-    let items = rows.iter().map(|row| response(S::ENGINE, S::to_record(row))).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, total as usize)))
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
+    let (items, total) = if visible.unrestricted() {
+        let (rows, total) = S::load_page(&state.db, params.page as u64, params.limit()).await?;
+        (rows.iter().map(|row| response(S::ENGINE, S::to_record(row))).collect(), total as usize)
+    } else {
+        let all: Vec<DatabaseRecord> = S::load_all(&state.db)
+            .await?
+            .iter()
+            .map(S::to_record)
+            .filter(|row| visible.service(&row.id))
+            .collect();
+        let total = all.len();
+        let offset = params.page.saturating_sub(1).saturating_mul(params.limit() as usize);
+        let items = all
+            .into_iter()
+            .skip(offset)
+            .take(params.limit() as usize)
+            .map(|row| response(S::ENGINE, row))
+            .collect();
+        (items, total)
+    };
+    Ok(Json(PaginatedResponse::new(items, &params, total)))
 }
 
 /// The body of `POST /{engine}`. Each engine takes the fields its row has room for, and the
@@ -533,6 +584,7 @@ pub async fn create<S: EngineStore>(
     body.validate()?;
     let engine = S::ENGINE;
     check_create_fields(engine, &body)?;
+    super::ownership::environment(&auth, &state.db, &body.environment_id, Action::Create).await?;
     checked_tls(&state, engine, body.enable_ssl, body.ssl_mode.as_deref())?;
     let (resolved_server_id, resolved_network_id) =
         super::network::resolve_and_validate_target_network(
@@ -542,6 +594,9 @@ pub async fn create<S: EngineStore>(
             body.network_id.as_deref(),
         )
         .await?;
+    if let Some(server_id) = resolved_server_id.as_deref() {
+        super::ownership::server(&auth, &state.db, server_id).await?;
+    }
     let encrypt = |secret: &str| crypto::encrypt_value(state.encryption_key.as_deref(), secret);
     let (node, replica) = match body.sqld_node.as_deref() {
         Some(raw) => {
@@ -560,6 +615,12 @@ pub async fn create<S: EngineStore>(
         .transpose()?
         .flatten();
 
+    if oxploy_domain::validate::is_panel_container(&body.app_name) {
+        return Err(super::field_validation_error(
+            "app_name",
+            format!("{} is a container of Oxploy itself: choose another name", body.app_name),
+        ));
+    }
     let password =
         encrypt(&body.database_password).map_err(|e| ApiError::Internal(e.to_string()))?;
     let root_password = match body.database_root_password.as_deref() {
@@ -665,8 +726,9 @@ pub async fn search<S: EngineStore>(
     Query(params): Query<SearchParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
     let all = S::load_all(&state.db).await?;
-    let records = all.iter().map(S::to_record);
+    let records = all.iter().map(S::to_record).filter(|row| visible.service(&row.id));
     let items: Vec<DatabaseResponse> = records
         .filter(|row| {
             params.q.as_deref().is_none_or(|q| row.name.contains(q) || row.app_name.contains(q))
@@ -694,8 +756,10 @@ pub async fn get_database<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<Json<DatabaseResponse>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
-    Ok(Json(response(S::ENGINE, item)))
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
+    let mut database = response(S::ENGINE, item);
+    database.last_deployment_id = last_deployment_id(&state.db, S::ENGINE, &database.id).await?;
+    Ok(Json(database))
 }
 
 /// `DELETE /{engine}/{id}`: remove the container, then the row.
@@ -721,15 +785,15 @@ pub async fn delete<S: EngineStore>(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, resource_type(S::ENGINE))?;
     // A missing row is a 404, as every delete of a row is.
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Delete).await?;
     crate::routers::remove_engine_container(
-        &state.db,
+        &state,
         S::ENGINE,
         item.server_id.as_deref(),
         &item.app_name,
         &state.config.data_dir,
     )
-    .await;
+    .await?;
     S::delete(&state.db, &id).await?;
     if let Err(e) = oxploy_jobs::db_import::cancel_waiting_for(&state.db, &id).await {
         tracing::warn!(
@@ -762,9 +826,10 @@ pub(crate) async fn enqueue_deploy(
     )
     .await?;
     let log_path = format!(
-        "{}/deployments/{slug}-{}/log",
+        "{}/deployments/{slug}-{}/{}.log",
         state.config.data_dir.trim_end_matches('/'),
-        item.id
+        item.id,
+        ulid::Ulid::new()
     );
     let tx = state.db.begin().await?;
     let deployment = oxploy_infra::db::services::core::create_deployment(
@@ -844,6 +909,7 @@ pub async fn deploy<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
+    load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
     enqueue_for::<S>(&state, &id, crate::routers::actor_of(&auth)).await
 }
 
@@ -902,7 +968,7 @@ pub async fn major_upgrade<S: EngineStore>(
             ),
         ));
     }
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
     enqueue_deploy(
         &state,
         S::ENGINE,
@@ -943,10 +1009,16 @@ async fn start_database(
     item: &DatabaseRecord,
 ) -> Result<(), ApiError> {
     ctx.docker().start_container_by_name(&item.app_name).await?;
-    if let Some(listener) = tls_listener(engine, item)
-        && let Err(e) = ctx.docker().start_container_by_name(&listener).await
-    {
-        tracing::debug!(container = %listener, error = %e, "the TLS listener of the database was not started");
+    oxploy_jobs::db_restart::keep_running(ctx.docker(), &item.app_name).await;
+    if let Some(listener) = tls_listener(engine, item) {
+        match ctx.docker().start_container_by_name(&listener).await {
+            Ok(()) => {
+                oxploy_jobs::db_restart::keep_running(ctx.docker(), &listener).await;
+            }
+            Err(e) => {
+                tracing::debug!(container = %listener, error = %e, "the TLS listener of the database was not started");
+            }
+        }
     }
     Ok(())
 }
@@ -968,7 +1040,7 @@ pub async fn stop<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
     stop_database(&ctx, S::ENGINE, &item).await?;
     S::edit(&state.db, &id, |row| row.set_status(ApplicationStatus::Idle))
@@ -996,7 +1068,7 @@ pub async fn start<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
     start_database(&ctx, S::ENGINE, &item).await?;
     S::edit(&state.db, &id, |row| row.set_status(ApplicationStatus::Done))
@@ -1084,6 +1156,7 @@ pub async fn save_environment<S: EngineStore>(
     Json(body): Json<SaveEnvironmentRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Update).await?;
     checked_extra_env(S::ENGINE, body.env.as_deref())?;
     // Every extra value is sealed before the store writes it (P15.S03); the
     // deploy opens them again (`oxploy_jobs::db_deploy`). With no data key
@@ -1092,7 +1165,15 @@ pub async fn save_environment<S: EngineStore>(
     let env = body
         .env
         .as_deref()
-        .map(|env| oxploy_infra::db::services::env_var::seal_extra_env_text(env_key, env))
+        .map(|env| {
+            oxploy_infra::db::services::env_var::seal_extra_env_text(env_key, env).map(|sealed| {
+                oxploy_infra::db::services::env_var::keep_masked_lines(
+                    &sealed,
+                    env,
+                    item.env.as_deref(),
+                )
+            })
+        })
         .transpose()?;
     S::edit(&state.db, &id, |row| row.set_env(env)).await?.ok_or_else(|| missing::<S>(&id))?;
     Ok(Json(serde_json::json!({"status": "ok", "message": "Environment variables saved"})))
@@ -1125,6 +1206,7 @@ pub async fn save_connection<S: EngineStore>(
     Json(body): Json<SaveConnectionRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    load_for::<S>(&auth, &state.db, &id, Action::Update).await?;
     // The port has to be in range and free of every application's published ports (upstream
     // postgres.ts:195-227).
     if let Some(port) = body.external_port
@@ -1152,10 +1234,11 @@ pub async fn save_connection<S: EngineStore>(
             return Err(ApiError::BadRequest(format!("port {port} is already in use")));
         }
     }
+    let published = load::<S>(&state.db, &id).await?.external_port;
     S::edit(&state.db, &id, |row| row.set_external_port(body.external_port))
         .await?
         .ok_or_else(|| missing::<S>(&id))?;
-    if body.external_port.is_some() {
+    if body.external_port.is_some() || published.is_some() {
         let _ = enqueue_for::<S>(&state, &id, crate::routers::actor_of(&auth)).await?;
     }
     Ok(Json(serde_json::json!({"status": "ok", "message": "Connection settings saved"})))
@@ -1323,6 +1406,41 @@ async fn stage_import(
     })
 }
 
+async fn require_visible_key(
+    auth: &AuthUser,
+    state: &AppState,
+    destination_id: &str,
+    s3_key: &str,
+) -> Result<(), ApiError> {
+    if crate::tenancy::is_operator(auth, &state.db).await? {
+        return Ok(());
+    }
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let visible = super::ownership::Visible::load(auth, &state.db).await?;
+    let rows = oxploy_infra::db::entities::backup::Entity::find()
+        .filter(oxploy_infra::db::entities::backup::Column::DestinationId.eq(destination_id))
+        .all(&state.db)
+        .await?;
+    let of_the_instance = rows.iter().any(|row| {
+        row.database_type == oxploy_infra::db::entities::enums::DatabaseType::WebServer
+            && super::backup::confined_key(row, s3_key.to_owned()).is_ok()
+    });
+    if of_the_instance {
+        return Err(ApiError::NotFound(format!("the object {s3_key} is not a database dump")));
+    }
+    if crate::tenancy::is_unrestricted(auth) {
+        return Ok(());
+    }
+    let named = rows.iter().any(|row| {
+        super::ownership::backup_owner(row).visible(auth, &visible)
+            && super::backup::confined_key(row, s3_key.to_owned()).is_ok()
+    });
+    if named {
+        return Ok(());
+    }
+    Err(ApiError::NotFound(format!("the object {s3_key} is not a file of a backup you can see")))
+}
+
 /// Refuse an S3 source the import could not read: a destination that is gone, an object that is
 /// not there, or one larger than [`IMPORT_MAX_BYTES`].
 async fn check_s3_object(
@@ -1447,8 +1565,8 @@ pub async fn import<S: EngineStore>(
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
     let engine = S::ENGINE;
     refuse_without_dump_tool(engine)?;
-    let item = load::<S>(&state.db, &id).await?;
-    let (source, overwrite) = import_body(&state, request).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
+    let (source, overwrite) = import_body(&auth, &state, request).await?;
     import_into(&state, engine, item, source, overwrite, None, crate::routers::actor_of(&auth))
         .await
 }
@@ -1480,8 +1598,8 @@ pub async fn import_logical<S: EngineStore>(
     refuse_without_dump_tool(engine)?;
     super::database_admin::Family::of(engine)?;
     super::database_admin::check_identifier("database", &database)?;
-    let item = load::<S>(&state.db, &id).await?;
-    let (source, overwrite) = import_body(&state, request).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
+    let (source, overwrite) = import_body(&auth, &state, request).await?;
     import_into(
         &state,
         engine,
@@ -1508,6 +1626,7 @@ fn refuse_without_dump_tool(engine: Engine) -> Result<(), ApiError> {
 /// Read the body of an import: the multipart upload, staged under the data directory, or the
 /// JSON that names an S3 object, which is checked to be there.
 async fn import_body(
+    auth: &AuthUser,
     state: &AppState,
     request: axum::extract::Request,
 ) -> Result<(ImportSource, bool), ApiError> {
@@ -1529,6 +1648,8 @@ async fn import_body(
         .await
         .map_err(|rejection| ApiError::BadRequest(format!("invalid JSON body: {rejection}")))?;
     body.validate()?;
+    super::ownership::destination(auth, &state.db, &body.destination_id).await?;
+    require_visible_key(auth, state, &body.destination_id, &body.s3_key).await?;
     check_s3_object(state, &body.destination_id, &body.s3_key).await?;
     Ok((
         ImportSource::S3 { destination_id: body.destination_id, s3_key: body.s3_key },
@@ -1633,7 +1754,7 @@ pub async fn flush<S: EngineStore>(
                 .to_owned(),
         ));
     }
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Delete).await?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
     let result = ctx.docker().exec_in_container(&item.app_name, "sh", line).await?;
     // The client ends with 0 on an error too, such as a refused password, so its word counts.
@@ -1680,6 +1801,7 @@ pub async fn change_status<S: EngineStore>(
     Json(body): Json<ChangeStatusRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    load_for::<S>(&auth, &state.db, &id, Action::Update).await?;
     let status = match body.application_status.as_str() {
         "idle" => ApplicationStatus::Idle,
         "running" => ApplicationStatus::Running,
@@ -1714,7 +1836,7 @@ pub async fn stats<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     use futures::StreamExt;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
     let mut stream = ctx.docker().stats(&item.app_name);
@@ -1879,6 +2001,7 @@ fn password_command(
                  </{user}>\n  </users>\n</clickhouse>\n",
                 user = user(),
             );
+            let client = format!("<config><password><![CDATA[{password}]]></password></config>\n");
             // Reload, then prove the new password is the one the server now takes: a reload
             // asked for while the server is busy can be coalesced away, and the change would
             // otherwise report success for a password nobody can log in with.
@@ -1886,8 +2009,10 @@ fn password_command(
                 "cat > /etc/clickhouse-server/users.d/default-user.xml <<'OXEOF'\n{xml}OXEOF\n\
                  for i in 1 2 3 4 5 6 7 8 9 10; do \
                  kill -HUP 1; \
-                 clickhouse-client --user {} --password {} --query 'SELECT 1' >/dev/null 2>&1 && exit 0; \
-                 sleep 1; done; exit 1",
+                 clickhouse-client --user {} --password {} --query 'SELECT 1' >/dev/null 2>&1 && {{ i=done; break; }}; \
+                 sleep 1; done; [ $i = done ] || exit 1\n\
+                 umask 077; mkdir -p /etc/clickhouse-client/config.d\n\
+                 cat > /etc/clickhouse-client/config.d/oxploy-probe.xml <<'OXEOF'\n{client}OXEOF\nexit 0",
                 super::sh_quote(&user()),
                 super::sh_quote(new_password)
             ))
@@ -1999,8 +2124,27 @@ pub async fn change_password<S: EngineStore>(
     Json(body): Json<ChangePasswordRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    let existing = load_for::<S>(&auth, &state.db, &id, Action::Update).await?;
+    unaffected_by_disconnect(apply_password::<S>(state, id, existing, body)).await
+}
+
+/// Run `work` to its end even when the client that asked for it goes away: a handler's future
+/// is dropped with its connection, and work half done must not be left there.
+async fn unaffected_by_disconnect<T: Send + 'static>(
+    work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(tracing::Instrument::in_current_span(work))
+        .await
+        .map_err(|e| ApiError::Internal(format!("the work of the request did not finish: {e}")))?
+}
+
+async fn apply_password<S: EngineStore>(
+    state: AppState,
+    id: String,
+    existing: DatabaseRecord,
+    body: ChangePasswordRequest,
+) -> Result<Json<serde_json::Value>, ApiError> {
     let engine = S::ENGINE;
-    let existing = load::<S>(&state.db, &id).await?;
     let container = existing.app_name.clone();
     let decrypt = |secret: &str| {
         crypto::decrypt_value(state.encryption_key.as_deref(), secret)
@@ -2107,11 +2251,15 @@ pub async fn rebuild<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
-    let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
-    let _ = ctx.docker().stop_container(&item.app_name, Some(5)).await;
-    let _ = ctx.docker().remove_container(&item.app_name, true).await;
-    deploy::<S>(auth, State(state), Path(id)).await
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
+    let actor = crate::routers::actor_of(&auth);
+    unaffected_by_disconnect(async move {
+        let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
+        let _ = ctx.docker().stop_container(&item.app_name, Some(5)).await;
+        crate::routers::remove_container_if_present(ctx.docker(), &item.app_name).await?;
+        enqueue_for::<S>(&state, &id, actor).await
+    })
+    .await
 }
 
 /// `POST /{engine}/{id}/reload`: stop the container and start it again.
@@ -2131,7 +2279,7 @@ pub async fn reload<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Execute).await?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
     stop_database(&ctx, S::ENGINE, &item).await?;
     start_database(&ctx, S::ENGINE, &item).await?;
@@ -2145,8 +2293,10 @@ pub struct ReadLogsParams {
     /// How many lines at most.
     #[serde(default = "default_tail")]
     pub tail: u64,
-    /// Only lines emitted after this UNIX timestamp.
-    pub since: Option<i64>,
+    /// Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`.
+    pub since: Option<String>,
+    /// Only lines at or before this time, in the same forms as `since`.
+    pub until: Option<String>,
     /// A case-insensitive substring only matching lines have.
     pub search: Option<String>,
 }
@@ -2173,21 +2323,18 @@ pub async fn read_logs<S: EngineStore>(
     Query(params): Query<ReadLogsParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
+    let range = LogRange::parse(params.tail, params.since.as_deref(), params.until.as_deref())?;
     let ctx = ServerContext::resolve(&state.db, item.server_id.as_deref()).await?;
-    let log_stream = ctx.docker().container_logs_once(&item.app_name, params.tail, params.since);
-    use futures::StreamExt;
-    let logs: Vec<String> = log_stream
-        .filter_map(|item| async move {
-            match item {
-                Ok(lo) => Some(lo.to_string()),
-                Err(_) => None,
-            }
-        })
-        .take(500)
-        .collect()
-        .await;
-    let mut logs = logs.join("");
+    let stream = ctx.docker().container_logs_window(
+        &item.app_name,
+        range.docker_tail(),
+        range.since_secs(),
+        range.until_secs(),
+    );
+    let (window, _) = read_window(stream, range).await;
+    ctx.close().await;
+    let mut logs = window.lines.join("");
     if let Some(term) = params.search.as_deref().filter(|t| !t.is_empty()) {
         let lower = term.to_lowercase();
         logs = logs
@@ -2196,7 +2343,12 @@ pub async fn read_logs<S: EngineStore>(
             .collect::<Vec<_>>()
             .join("\n");
     }
-    Ok(Json(serde_json::json!({ "logs": logs })))
+    Ok(Json(serde_json::json!({
+        "logs": logs,
+        "truncated": window.truncated,
+        "first_timestamp": window.first_timestamp,
+        "last_timestamp": window.last_timestamp,
+    })))
 }
 
 /// The body of `POST /{engine}/{id}/move`.
@@ -2225,6 +2377,9 @@ pub async fn move_database<S: EngineStore>(
     Json(body): Json<MoveDatabaseRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, resource_type(S::ENGINE))?;
+    load_for::<S>(&auth, &state.db, &id, Action::Update).await?;
+    super::ownership::environment(&auth, &state.db, &body.target_environment_id, Action::Create)
+        .await?;
     S::edit(&state.db, &id, |row| row.set_environment_id(body.target_environment_id))
         .await?
         .ok_or_else(|| missing::<S>(&id))?;
@@ -2356,7 +2511,7 @@ pub async fn update<S: EngineStore>(
     let engine = S::ENGINE;
     check_update_fields(engine, &body)?;
     checked_tls(&state, engine, body.enable_ssl, body.ssl_mode.as_deref())?;
-    let existing = load::<S>(&state.db, &id).await?;
+    let existing = load_for::<S>(&auth, &state.db, &id, Action::Update).await?;
     super::require_attach_to_server(
         &auth,
         body.server_id.as_deref(),
@@ -2367,6 +2522,11 @@ pub async fn update<S: EngineStore>(
         Some(opt) => opt.as_deref(),
         None => existing.network_id.as_deref(),
     };
+    if let Some(server_id) = body.server_id.as_deref().map(str::trim).filter(|id| !id.is_empty())
+        && existing.server_id.as_deref() != Some(server_id)
+    {
+        super::ownership::server(&auth, &state.db, server_id).await?;
+    }
     let (resolved_server_id, resolved_network_id) =
         super::network::resolve_and_validate_target_network(
             &state.db,
@@ -2543,7 +2703,7 @@ pub async fn download_ca<S: EngineStore>(
     Path(id): Path<String>,
 ) -> Result<axum::response::Response, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     let ca = database_ca(&state, &item).await?;
 
     let mut headers = axum::http::HeaderMap::new();
@@ -2635,7 +2795,7 @@ pub async fn connection<S: EngineStore>(
 ) -> Result<Json<DatabaseConnectionResponse>, ApiError> {
     auth.require_permission(Action::Read, resource_type(S::ENGINE))?;
     let engine = S::ENGINE;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     let sensitive = auth.can_read_sensitive();
     let password = if sensitive {
         crate::crypto::decrypt_value(state.encryption_key.as_deref(), &item.database_password)
@@ -2807,6 +2967,24 @@ pub async fn describe_engines(_auth: AuthUser) -> Result<Json<Vec<EngineDescript
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn work_goes_on_after_the_request_is_dropped() {
+        let (started, has_started) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let (finished, has_finished) = tokio::sync::oneshot::channel();
+        let request = tokio::spawn(unaffected_by_disconnect(async move {
+            let _ = started.send(());
+            let _ = released.await;
+            let _ = finished.send(());
+            Ok(())
+        }));
+        has_started.await.expect("the work started");
+        request.abort();
+        assert!(request.await.is_err_and(|e| e.is_cancelled()));
+        let _ = release.send(());
+        has_finished.await.expect("the work finished");
+    }
 
     // ---------- J-19: change_password ALTER SQL (user resolution + escaping) ----------
 

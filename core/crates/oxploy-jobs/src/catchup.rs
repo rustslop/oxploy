@@ -308,6 +308,7 @@ pub async fn catch_up(
                     db,
                     NotificationEvent::ServerRestart,
                     &format!("scheduled command \"{name}\""),
+                    key,
                     entry,
                     due,
                     now,
@@ -325,6 +326,7 @@ pub async fn catch_up(
                     db,
                     NotificationEvent::DockerCleanup,
                     &format!("nightly Docker cleanup of server \"{server_id}\""),
+                    key,
                     entry,
                     due,
                     now,
@@ -342,6 +344,7 @@ fn tell_of_missed_run(
     db: &DatabaseConnection,
     event: NotificationEvent,
     what: &str,
+    key: &str,
     entry: &CronEntry,
     due: DateTime<chrono_tz::Tz>,
     now: DateTime<Utc>,
@@ -349,7 +352,16 @@ fn tell_of_missed_run(
     let next = crate::timezone::next_run_in_timezone(entry.cron(), due.timezone(), now);
     let notice = missed_run_notice(event, what, due, next);
     let task_db = db.clone();
+    let key = key.to_owned();
+    let cleaned = match entry {
+        CronEntry::Cleanup { server_id } => Some(server_id.clone()),
+        _ => None,
+    };
     tokio::spawn(async move {
+        let notice = match cleaned {
+            Some(server_id) => notice.server(server_id),
+            None => crate::schedule_history::attributed(&task_db, notice, &key).await,
+        };
         crate::notify_event(&task_db, event, notice).await;
     });
 }

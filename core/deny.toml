@@ -43,8 +43,6 @@ ignore = [
     { id = "RUSTSEC-2026-0440", reason = "astral-tokio-tar is unmaintained but is testcontainers 0.27.3's tar layer, a test-only dependency of oxploy-test-support; its vulnerability advisory RUSTSEC-2026-0145 was fixed by updating to 0.6.4" },
     { id = "RUSTSEC-2023-0089", reason = "atomic-polyfill is unmaintained (folded into core long ago); transitive via heapless <- postcard <- phonenumber's build script, no fixed release exists" },
     { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is unmaintained; it is serde_yaml's backend and serde_yaml 0.9 is itself deprecated. Oxploy-api uses it directly; replacing it is a code change tracked as a follow-up" },
-    { id = "RUSTSEC-2026-0183", reason = "git2 Remote::list() UB; neither place that uses git2 (oxploy-infra/src/git/operations.rs, and the E2E sample repository in oxploy-e2e/src/git.rs) ever calls it (verified by grep)" },
-    { id = "RUSTSEC-2026-0184", reason = "git2 blame-hunk Signature UB; oxploy never uses git2's blame API (verified by grep)" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no patched release (D-23, P18.S09); it is the date/time type across the workspace and the time crate that replaces it has no time-zone database. Informational advisory, no CVE; revisit at the quarterly toolchain update" },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz is unmaintained with no patched release (D-23, P18.S09); the stale-tzdata risk is recorded in D-23. No maintained drop-in replacement exists (jiff is a different API); revisit at the quarterly toolchain update" },
     # Vulnerability-class advisories: no fixed version reachable (P18.S09

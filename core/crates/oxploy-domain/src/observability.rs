@@ -630,40 +630,6 @@ pub fn is_valid_slug(slug: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
 }
 
-/// Validate a URL Oxploy will dial for an uptime check: http/https, a
-/// host, no credentials, and no literal metadata/link-local/unspecified/
-/// multicast host. The same refuses the notification guard makes.
-pub fn validate_outbound_url(raw: &str) -> Result<(), String> {
-    use std::net::IpAddr;
-    let url = raw.trim();
-    let (scheme, rest) = url.split_once("://").ok_or_else(|| "it is not a URL".to_owned())?;
-    if !matches!(scheme, "http" | "https") {
-        return Err("only http and https URLs can be checked".to_owned());
-    }
-    if rest.contains('@') {
-        return Err("the URL must not carry credentials".to_owned());
-    }
-    let host = rest.split(['/', '?', '#', ':']).next().unwrap_or_default();
-    if host.is_empty() {
-        return Err("it names no host".to_owned());
-    }
-    if host.eq_ignore_ascii_case("metadata.google.internal") {
-        return Err("it points at a metadata address".to_owned());
-    }
-    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        let refused = match ip {
-            IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4.is_multicast(),
-            IpAddr::V6(v6) => {
-                v6.is_unspecified() || v6.is_multicast() || (v6.segments()[0] & 0xffc0) == 0xfe80
-            }
-        };
-        if refused {
-            return Err("it points at a link-local, metadata or unspecified address".to_owned());
-        }
-    }
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // OTLP/JSON decoding
 // ---------------------------------------------------------------------------
@@ -1336,13 +1302,9 @@ mod tests {
     }
 
     #[test]
-    fn genai_and_url_rules() {
+    fn genai_spans_are_told_apart() {
         assert!(is_genai_span(&vec![("gen_ai.system".into(), json!("openai"))]));
         assert!(!is_genai_span(&vec![("http.method".into(), json!("GET"))]));
-        assert!(validate_outbound_url("https://example.com/health").is_ok());
-        assert!(validate_outbound_url("http://169.254.169.254/latest/meta-data").is_err());
-        assert!(validate_outbound_url("file:///etc/passwd").is_err());
-        assert!(validate_outbound_url("https://user:pass@example.com/").is_err());
     }
 
     #[test]

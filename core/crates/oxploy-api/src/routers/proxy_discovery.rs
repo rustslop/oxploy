@@ -282,6 +282,7 @@ pub async fn discover_routers(
     Query(query): Query<DiscoveryQuery>,
 ) -> Result<Json<DiscoveryResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let server_id = server_ref(&state, &id).await?;
     let (container, routers) = list_routers(&state, server_id.as_deref(), &query).await?;
     Ok(Json(describe(&state.db, server_id.as_deref(), &container, routers).await?))
@@ -398,6 +399,12 @@ pub async fn import_routers(
     Json(body): Json<ImportRoutersRequest>,
 ) -> Result<Json<ImportRoutersResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Domain)?;
+    if let Some(id) = body.application_id.as_deref() {
+        crate::routers::ownership::application(&auth, &state.db, id, Action::Update).await?;
+    }
+    if let Some(id) = body.compose_id.as_deref() {
+        crate::routers::ownership::compose(&auth, &state.db, id, Action::Update).await?;
+    }
     if !body.confirm {
         return Err(ApiError::BadRequest(
             "confirm must be true: importing routers adds their hosts to the live routes of the application at once".to_owned(),

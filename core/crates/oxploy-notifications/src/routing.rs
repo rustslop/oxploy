@@ -493,7 +493,7 @@ pub async fn coverage_report(
 
 fn route_matches_event(route: &notification_route::Model, event: NotificationEvent) -> bool {
     if route.match_all_events {
-        return true;
+        return event != NotificationEvent::SecurityAlert;
     }
     parse_events_json(&route.events).iter().any(|name| name == event.as_str())
 }

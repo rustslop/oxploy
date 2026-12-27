@@ -60,6 +60,26 @@ ALLOW_LIST: list[tuple[str, str]] = [
         "core/crates/oxploy-api/src/routers/mcp.rs",
         "oneshot(request)",
     ),
+    # why: axum drops a handler with its connection, which would leave a database password half changed.
+    (
+        "core/crates/oxploy-api/src/routers/database.rs",
+        "in_current_span(work)",
+    ),
+    # why: axum drops a handler with its connection, which would leave a provider call the caller hung up on uncharged.
+    (
+        "core/crates/oxploy-api/src/routers/ai_gateway_proxy.rs",
+        "exchange(call, request, fallback, answer)",
+    ),
+    # why: a model provider charges for every call, so a run the queue tried again would be paid for twice and could open a second pull request.
+    (
+        "core/crates/oxploy-api/src/routers/agent_run.rs",
+        "self.work()",
+    ),
+    # Starts the runs above after an error was taken in: the intake never waits for them.
+    (
+        "core/crates/oxploy-api/src/routers/ai_agents.rs",
+        "run_error_workflows(&state",
+    ),
 ]
 
 

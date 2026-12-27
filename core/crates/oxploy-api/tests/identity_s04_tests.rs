@@ -41,6 +41,8 @@ async fn insert_scoped_key(
         metadata: Set(None),
         scopes: Set(Some(json!(scopes))),
         legacy_root_warning: Set(false),
+        limit_projects: Set(None),
+        limit_services: Set(None),
         expiration_warning_sent_at: Set(None),
     }
     .insert(db)
@@ -212,6 +214,8 @@ async fn token_scopes_read_deploy_masking_and_owner_ceiling() {
         metadata: Set(None),
         scopes: Set(None),
         legacy_root_warning: Set(true),
+        limit_projects: Set(None),
+        limit_services: Set(None),
         expiration_warning_sent_at: Set(None),
     }
     .insert(&s.db)

@@ -18,6 +18,9 @@
 | SVC-004 | Blob store API | T | ✅ | Per-project token isolation for blob upload/get/list/delete proven by `just e2e kv_blob` (CI 49824006012, feat/p24 @ 606af146) using S3-compatible storage. | — |
 | SVC-005 | Feature flags | T | ✅ | Boolean/percentage flag evaluation, stable percentage rollout per subject, flag change visible on next snapshot poll proven by `just e2e flags_sdk` (CI 49824006012, feat/p24 @ 606af146). | — |
 | SVC-006 | SDKs for these services | T | ✅ | In-repo `@oxploy/app-services` package (`sdk/`, TS+JS+types+metadata, no new deps) covering analytics/errors/KV/blob/email/flags; real SDK smoke (`sdk/smoke.mjs`, node/bun) passes against real panel in `just e2e flags_sdk` (CI 49950703087 job 153961608153, verify/p24c @ c22dcd22: PASS 20/0/0). Gap: not published to external npm registry. | — |
+| SVC-007 | SES bounce and complaint intake with a suppression list | T | 🟡 | Implemented in `39642b682`, not yet verified on a clean install. Tests: `core/crates/oxploy-api/tests/email_intake_tests.rs`; no real SES event was received. | P24.S04 |
+| SVC-008 | SMTP and SES sends have an overall timeout | O | 🟡 | Implemented in `130705b31`, not yet verified on a clean install. Tests: `a_server_that_never_answers_does_not_hold_the_send`. The SES client has no timeout test. | P24.S04 |
+| SVC-009 | Click tracking redirects only for a known link | O | 🟡 | Implemented in `e3e8203b9`, not yet verified on a clean install. Tests: `a_click_redirects_only_to_a_link_of_the_message`. | P24.S04 |
 
 ## Steps
 
@@ -44,3 +47,12 @@
 - **Acceptance:** A flag change reaches a client within its polling period. A percentage rollout is stable for one user. The SDK's calls pass in E2E against a real panel.
 - **Verify:** `just e2e flags_sdk`
 - **Size:** L
+
+### P24.S04 — Bounce intake and send safety
+- **Features:** SVC-007, SVC-008, SVC-009
+- **Depends on:** P24.S01
+- **Do:** Receive signed SNS notifications, record them on the message and suppress hard bounces and complaints. Put a deadline on every send. Redirect only for a valid token and a target that was in the message.
+- **Acceptance:** A bounced address is not sent to again, and an unknown token does not redirect.
+- **Verify:** `cargo test -p oxploy-api app_services`
+- **Size:** M
+- **Implemented:** 2026-12-25 (`39642b682`, `130705b31`, `e3e8203b9`). Verification is deferred to the final pass (D-21).

@@ -25,6 +25,7 @@ use oxploy_infra::db::entities::{
     obs_dashboard, obs_request_log, obs_settings, otel_log, otel_metric, otel_span, project,
     revenue_event, session_replay, status_incident, status_page, traffic_rollup, uptime_monitor,
 };
+use oxploy_infra::outbound;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, EntityTrait, ModelTrait, QueryFilter, QueryOrder, QuerySelect,
     Set,
@@ -303,19 +304,6 @@ pub(crate) async fn charge_budget(
     active.ingest_bytes_month = Set(row.ingest_bytes_month.saturating_add(incoming));
     active.updated_at = Set(now());
     Ok(active.update(&state.db).await?)
-}
-
-/// The visitor address as the nearest proxy names it, for hashing.
-pub(crate) fn client_ip(headers: &HeaderMap) -> String {
-    for name in ["x-forwarded-for", "x-real-ip"] {
-        if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
-            let first = v.split(',').next().unwrap_or_default().trim();
-            if !first.is_empty() {
-                return first.to_owned();
-            }
-        }
-    }
-    String::from("unknown")
 }
 
 pub(crate) fn attrs_value(attrs: &obs::Attrs) -> Value {
@@ -1199,6 +1187,13 @@ pub async fn create_error_rule(
     if body.window_secs < 60 {
         return Err(refused("window_secs", "must be at least 60".to_owned()));
     }
+    if let Some(group_id) = body.group_id.as_deref().filter(|id| !id.is_empty()) {
+        error_group::Entity::find_by_id(group_id.to_owned())
+            .one(&state.db)
+            .await?
+            .filter(|group| group.settings_id == settings.id)
+            .ok_or_else(|| ApiError::NotFound("error group not found".to_owned()))?;
+    }
     let row = error_alert_rule::ActiveModel {
         id: Set(new_id()),
         settings_id: Set(settings.id.clone()),
@@ -1574,6 +1569,8 @@ pub struct MonitorResponse {
     pub last_latency_ms: Option<i32>,
     /// How many checks failed in a row.
     pub consecutive_failures: i32,
+    /// Failed checks in a row that open an outage.
+    pub failure_threshold: i32,
     /// When it was last checked.
     pub last_checked_at: Option<String>,
     /// When it was made.
@@ -1603,6 +1600,7 @@ fn monitor_view(m: &uptime_monitor::Model) -> MonitorResponse {
         last_status_code: m.last_status_code,
         last_latency_ms: m.last_latency_ms,
         consecutive_failures: m.consecutive_failures,
+        failure_threshold: m.failure_threshold,
         last_checked_at: m.last_checked_at.map(ts),
         created_at: ts(m.created_at),
         updated_at: ts(m.updated_at),
@@ -1647,6 +1645,21 @@ pub struct CreateMonitorRequest {
     /// Seconds a check may take.
     #[serde(default = "ten")]
     pub timeout_secs: i32,
+    /// Failed checks in a row that open an outage, 1 to 10.
+    #[serde(default = "one")]
+    pub failure_threshold: i32,
+}
+
+fn one() -> i32 {
+    1
+}
+
+fn check_threshold(threshold: i32) -> Result<i32, ApiError> {
+    if (1..=10).contains(&threshold) {
+        Ok(threshold)
+    } else {
+        Err(refused("failure_threshold", "must be 1 to 10".to_owned()))
+    }
 }
 
 fn sixty() -> i32 {
@@ -1671,8 +1684,8 @@ pub async fn create_monitor(
     if name.is_empty() || name.chars().count() > 100 {
         return Err(refused("name", "must be 1 to 100 characters".to_owned()));
     }
-    if let Err(why) = obs::validate_outbound_url(&body.url) {
-        return Err(refused("url", why));
+    if let Err(why) = outbound::check_url(&body.url) {
+        return Err(refused("url", why.to_string()));
     }
     let method = body.method.clone().unwrap_or_else(|| "GET".to_owned()).to_ascii_uppercase();
     if !matches!(method.as_str(), "GET" | "HEAD") {
@@ -1695,6 +1708,7 @@ pub async fn create_monitor(
         last_status_code: Set(None),
         last_latency_ms: Set(None),
         consecutive_failures: Set(0),
+        failure_threshold: Set(check_threshold(body.failure_threshold)?),
         created_at: Set(at),
         updated_at: Set(at),
     }
@@ -1715,6 +1729,8 @@ pub struct UpdateMonitorRequest {
     pub enabled: Option<bool>,
     /// Seconds between checks.
     pub interval_secs: Option<i32>,
+    /// Failed checks in a row that open an outage, 1 to 10.
+    pub failure_threshold: Option<i32>,
 }
 
 async fn monitor_of(
@@ -1732,6 +1748,17 @@ async fn monitor_of(
     Ok(row)
 }
 
+async fn require_own_monitors(
+    state: &AppState,
+    settings: &obs_settings::Model,
+    ids: &[String],
+) -> Result<(), ApiError> {
+    for id in ids {
+        monitor_of(state, settings, id).await?;
+    }
+    Ok(())
+}
+
 /// `PATCH /projects/{id}/observability/monitors/{mid}`.
 #[instrument(skip_all)]
 #[utoipa::path(patch, path = "/projects/{id}/observability/monitors/{mid}", operation_id = "observability_update_monitor", tag = "observability", params(("id" = String, Path), ("mid" = String, Path)), request_body = UpdateMonitorRequest, responses((status = 200, body = MonitorResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
@@ -1745,9 +1772,9 @@ pub async fn update_monitor(
     let settings = require_settings(&state, &proj).await?;
     let row = monitor_of(&state, &settings, &mid).await?;
     if let Some(url) = &body.url
-        && let Err(why) = obs::validate_outbound_url(url)
+        && let Err(why) = outbound::check_url(url)
     {
-        return Err(refused("url", why));
+        return Err(refused("url", why.to_string()));
     }
     let mut active: uptime_monitor::ActiveModel = row.into();
     if let Some(v) = body.name {
@@ -1761,6 +1788,9 @@ pub async fn update_monitor(
     }
     if let Some(v) = body.interval_secs {
         active.interval_secs = Set(v.max(10));
+    }
+    if let Some(v) = body.failure_threshold {
+        active.failure_threshold = Set(check_threshold(v)?);
     }
     active.updated_at = Set(now());
     let saved = active.update(&state.db).await?;
@@ -1811,6 +1841,7 @@ fn cron_view(c: &cron_monitor::Model) -> Value {
         "grace_secs": c.grace_secs, "enabled": c.enabled,
         "last_checkin_at": ts_opt(c.last_checkin_at),
         "last_status": c.last_status,
+        "severity": c.severity,
         "checkin_path": format!("/api/v1/ingest/{}/cron/{}", c.settings_id, c.slug),
         "created_at": ts(c.created_at), "updated_at": ts(c.updated_at),
     })
@@ -1847,6 +1878,13 @@ pub struct CreateCronMonitorRequest {
     /// Seconds of grace after the interval.
     #[serde(default)]
     pub grace_secs: i64,
+    /// The severity of the alarm a missed check-in opens: `info`, `warning` or `error`.
+    #[serde(default = "warning")]
+    pub severity: String,
+}
+
+fn warning() -> String {
+    "warning".to_owned()
 }
 
 /// `POST /projects/{id}/observability/cron-monitors`.
@@ -1866,6 +1904,9 @@ pub async fn create_cron_monitor(
     if body.expected_interval_secs < 1 {
         return Err(refused("expected_interval_secs", "must be at least 1".to_owned()));
     }
+    if !matches!(body.severity.as_str(), "info" | "warning" | "error") {
+        return Err(refused("severity", "must be info, warning or error".to_owned()));
+    }
     let at = now();
     let row = cron_monitor::ActiveModel {
         id: Set(new_id()),
@@ -1878,6 +1919,7 @@ pub async fn create_cron_monitor(
         enabled: Set(true),
         last_checkin_at: Set(None),
         last_status: Set("never".to_owned()),
+        severity: Set(body.severity),
         created_at: Set(at),
         updated_at: Set(at),
     }
@@ -2064,6 +2106,17 @@ pub struct CreatePageRequest {
     pub published: bool,
 }
 
+async fn refuse_taken_host(
+    state: &AppState,
+    host: &str,
+    project: &oxploy_infra::db::entities::project::Model,
+) -> Result<(), ApiError> {
+    match oxploy_jobs::host_claim::host_taken(&state.db, host, &project.organization_id).await? {
+        Some(taken) => Err(ApiError::Conflict(taken.to_string())),
+        None => Ok(()),
+    }
+}
+
 /// `POST /projects/{id}/observability/status-pages`.
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/observability/status-pages", operation_id = "observability_create_status_page", tag = "observability", params(("id" = String, Path)), request_body = Object, responses((status = 200, body = Object)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
@@ -2075,6 +2128,7 @@ pub async fn create_status_page(
 ) -> Result<Json<Value>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Create).await?;
     let settings = require_settings(&state, &proj).await?;
+    require_own_monitors(&state, &settings, &body.monitor_ids).await?;
     if !obs::is_valid_slug(&body.slug) {
         return Err(refused("slug", "must be 1 to 64 letters, digits, '-' or '_'".to_owned()));
     }
@@ -2084,6 +2138,9 @@ pub async fn create_status_page(
         .as_deref()
         .map(oxploy_domain::managed_dns::normalize_host)
         .filter(|s| !s.is_empty());
+    if let Some(host) = domain.as_deref() {
+        refuse_taken_host(&state, host, &proj).await?;
+    }
     let row = status_page::ActiveModel {
         id: Set(new_id()),
         settings_id: Set(settings.id.clone()),
@@ -2153,6 +2210,7 @@ pub(crate) async fn public_status_value(
     } else {
         uptime_monitor::Entity::find()
             .filter(uptime_monitor::Column::Id.is_in(monitor_ids.clone()))
+            .filter(uptime_monitor::Column::SettingsId.eq(page.settings_id.clone()))
             .all(&state.db)
             .await?
     };
@@ -2224,6 +2282,9 @@ pub async fn update_status_page(
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let settings = require_settings(&state, &proj).await?;
     let row = page_of(&state, &settings, &pid).await?;
+    if let Some(ids) = &body.monitor_ids {
+        require_own_monitors(&state, &settings, ids).await?;
+    }
     let mut active: status_page::ActiveModel = row.into();
     if let Some(v) = body.title {
         active.title = Set(v);
@@ -2234,6 +2295,7 @@ pub async fn update_status_page(
     let domain_changed = body.domain.is_some();
     if let Some(v) = body.domain {
         let v = oxploy_domain::managed_dns::normalize_host(&v);
+        refuse_taken_host(&state, &v, &proj).await?;
         active.domain = Set(if v.is_empty() { None } else { Some(v) });
     }
     let published_changed = body.published.is_some();

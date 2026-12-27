@@ -7,6 +7,7 @@ use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::routers::proxy_sync;
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -73,7 +74,11 @@ pub async fn list_certificates(
 ) -> Result<Json<PaginatedResponse<CertificateResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Certificate)?;
     let params = query.pagination();
-    if let Some(org_id) = query.organization_id {
+    let org_id = match query.organization_id {
+        Some(requested) => Some(tenancy::target_org(&auth, &state.db, Some(&requested)).await?),
+        None => auth.organization_id(),
+    };
+    if let Some(org_id) = org_id {
         let certs = oxploy_infra::db::services::infra::find_certificates_by_organization(
             &state.db, &org_id,
         )
@@ -243,6 +248,12 @@ pub async fn upload_certificate(
         return Err(ApiError::BadRequest("name is required".into()));
     }
 
+    let organization_id =
+        tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
+    if let Some(server_id) = tenancy::named_server(body.server_id.as_deref()) {
+        tenancy::require_server(&auth, &state.db, server_id).await?;
+    }
+
     let cert_id = ulid::Ulid::new().to_string();
     let dir = proxy_sync::write_certificate_files(
         &state.db,
@@ -274,7 +285,7 @@ pub async fn upload_certificate(
         encrypted_chain,
         encrypted_key,
         dir.display().to_string(),
-        body.organization_id,
+        organization_id,
         body.server_id,
     )
     .await?;

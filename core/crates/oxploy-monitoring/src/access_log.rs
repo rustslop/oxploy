@@ -485,7 +485,7 @@ pub fn paginate_entries(
         }
     }
 
-    let start = page_index * page_size;
+    let start = page_index.saturating_mul(page_size);
     let data = if start < total_count {
         entries.into_iter().skip(start).take(page_size).collect()
     } else {

@@ -669,6 +669,14 @@ pub async fn deploy_template(
     };
 
     // Build the schema for helper resolution
+    crate::tenancy::require_project(&auth, &state.db, &body.project_id).await?;
+    let row = oxploy_infra::db::services::core::find_environment_by_id(&state.db, &environment_id)
+        .await?;
+    if row.is_none_or(|row| row.project_id != body.project_id) {
+        return Err(ApiError::NotFound("environment not found".to_owned()));
+    }
+    crate::tenancy::require_target_environment(&auth, &state.db, &environment_id, Action::Create)
+        .await?;
     let schema = oxploy_templates::helpers::Schema {
         server_ip: "127.0.0.1".to_owned(),
         project_name: name.clone(),

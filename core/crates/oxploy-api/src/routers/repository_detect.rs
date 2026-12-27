@@ -357,6 +357,27 @@ async fn through_provider(
                 .map_err(|e| not_found(e, &owner, &repository))?;
             ProviderRepository { public: !repo.private, default_branch: repo.main_branch }
         }
+        GitProviderType::Azure => {
+            let account = super::azure::account_of(state, &provider).await?;
+            let under = oxploy_providers::azure::repository_key(&account.organization_url);
+            let named = oxploy_providers::azure::repository_key(url.as_str());
+            let (project, name) = under
+                .zip(named)
+                .and_then(|(under, named)| {
+                    let rest = named.strip_prefix(&format!("{under}/"))?;
+                    let (project, name) = rest.split_once("/_git/")?;
+                    Some((project.to_owned(), name.to_owned()))
+                })
+                .ok_or_else(|| elsewhere("the organization of the Azure DevOps account"))?;
+            let found = super::azure::client_of(state, &account)?
+                .get_repository(&project, &name)
+                .await
+                .map_err(|e| not_found(e, &project, &name))?;
+            ProviderRepository {
+                public: false,
+                default_branch: found.default_branch.unwrap_or_else(|| "main".to_owned()),
+            }
+        }
     };
     Ok(repository)
 }

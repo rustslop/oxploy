@@ -43,6 +43,12 @@ pub const RUNTIME_ENV_VARS: &[(&str, &[RuntimeEnvVar])] = &[
                               `oxploy migrate-secret` (state.rs, backup.rs, sso.rs)",
             },
             RuntimeEnvVar {
+                name: "OXPLOY_PG_BIN_DIR",
+                default: "unset (the database's container, else PATH)",
+                description: "Directory of `pg_dump` and `pg_restore` for the backup and `oxploy restore` \\
+                              of the panel's database",
+            },
+            RuntimeEnvVar {
                 name: "OXPLOY_API_URL",
                 default: "unset (panel admin URL with a loopback host rewritten to \
                           host.docker.internal)",

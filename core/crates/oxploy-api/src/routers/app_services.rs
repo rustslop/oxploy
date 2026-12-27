@@ -134,6 +134,7 @@ async fn get_or_create_settings(
         dkim_public_key_b64: Set(String::new()),
         email_dns_provider_id: Set(None),
         tracking_enabled: Set(false),
+        ses_sns_topic_arn: Set(String::new()),
         created_at: Set(at),
         updated_at: Set(at),
     }
@@ -182,6 +183,8 @@ pub struct AppServiceSettingsResponse {
     pub dkim_private_key_configured: bool,
     pub email_dns_provider_id: Option<String>,
     pub tracking_enabled: bool,
+    /// The SNS topic SES reports bounces and complaints to.
+    pub ses_sns_topic_arn: String,
     /// The DNS record made for DKIM, when this request made one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dkim_dns_record: Option<Value>,
@@ -230,6 +233,7 @@ fn settings_view(
         dkim_private_key_configured: !row.dkim_private_key_encrypted.is_empty(),
         email_dns_provider_id: row.email_dns_provider_id.clone(),
         tracking_enabled: row.tracking_enabled,
+        ses_sns_topic_arn: row.ses_sns_topic_arn.clone(),
         dkim_dns_record: None,
         created_at: ts(row.created_at),
         updated_at: ts(row.updated_at),
@@ -393,6 +397,10 @@ pub struct UpdateSettingsBody {
     pub dkim_selector: Option<String>,
     pub email_dns_provider_id: Option<Option<String>>,
     pub tracking_enabled: Option<bool>,
+    /// Empty clears it.
+    pub ses_sns_topic_arn: Option<String>,
+    /// Replace a DKIM record that Oxploy did not make.
+    pub dkim_overwrite: Option<bool>,
     pub rotate_token: Option<bool>,
 }
 
@@ -531,6 +539,13 @@ pub async fn update_settings(
     if let Some(v) = body.tracking_enabled {
         active.tracking_enabled = Set(v);
     }
+    if let Some(v) = body.ses_sns_topic_arn {
+        let topic = v.trim().to_owned();
+        if !topic.is_empty() && !is_sns_topic_arn(&topic) {
+            return Err(refused("ses_sns_topic_arn", "not the ARN of an SNS topic".into()));
+        }
+        active.ses_sns_topic_arn = Set(topic);
+    }
 
     let fresh_token = if body.rotate_token == Some(true) {
         let token = svc::new_service_token();
@@ -540,28 +555,36 @@ pub async fn update_settings(
         None
     };
     active.updated_at = Set(now());
-    let row = active.update(&state.db).await?;
 
-    // Auto-create/update DKIM DNS TXT record via P09 when a provider is linked and DKIM is configured.
-    let dns_record = if provider_link_touched
-        && let Some(provider_id) = row.email_dns_provider_id.as_deref()
-        && !row.email_domain.is_empty()
-        && !row.dkim_selector.is_empty()
-        && !row.dkim_public_key_b64.is_empty()
-    {
-        let dns_value = svc::dkim_txt_value(&row.dkim_public_key_b64);
-        Some(
-            crate::routers::managed_dns::ensure_dkim_txt_record(
-                &state,
-                provider_id,
-                &row.email_domain,
-                &row.dkim_selector,
-                &dns_value,
+    let domain = active.email_domain.as_ref().clone();
+    let selector = active.dkim_selector.as_ref().clone();
+    let public_key = active.dkim_public_key_b64.as_ref().clone();
+    let dns_value = svc::dkim_txt_value(&public_key);
+    let plan = match active.email_dns_provider_id.as_ref() {
+        Some(provider_id)
+            if provider_link_touched
+                && !domain.is_empty()
+                && !selector.is_empty()
+                && !public_key.is_empty() =>
+        {
+            Some(
+                crate::routers::managed_dns::plan_dkim_txt_record(
+                    &state,
+                    provider_id,
+                    &domain,
+                    &selector,
+                    Some(&dns_value),
+                    body.dkim_overwrite == Some(true),
+                )
+                .await?,
             )
-            .await?,
-        )
-    } else {
-        None
+        }
+        _ => None,
+    };
+    let row = active.update(&state.db).await?;
+    let dns_record = match plan {
+        Some(plan) => Some(plan.apply(&dns_value).await?),
+        None => None,
     };
 
     let mut view = settings_view(&row, fresh_token.as_deref());
@@ -582,13 +605,20 @@ pub struct DkimGenerateResponse {
     pub settings: AppServiceSettingsResponse,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct DkimQuery {
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
 /// POST /projects/{id}/services/email/dkim/generate
 #[instrument(skip_all)]
-#[utoipa::path(post, path = "/projects/{id}/services/email/dkim/generate", operation_id = "app_services_generate_dkim", tag = "app-services", params(("id" = String, Path)), responses((status = 200, body = DkimGenerateResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
+#[utoipa::path(post, path = "/projects/{id}/services/email/dkim/generate", operation_id = "app_services_generate_dkim", tag = "app-services", params(("id" = String, Path), ("overwrite" = Option<bool>, Query, description = "Replace a record that Oxploy did not make")), responses((status = 200, body = DkimGenerateResponse), (status = 409)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
 pub async fn generate_dkim(
     auth: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(query): Query<DkimQuery>,
 ) -> Result<Json<DkimGenerateResponse>, ApiError> {
     let proj = project_for(&auth, &state, &id, Action::Update).await?;
     let row = require_settings(&state, &proj).await?;
@@ -613,6 +643,20 @@ pub async fn generate_dkim(
     let dns_name =
         if domain.is_empty() { String::new() } else { svc::dkim_record_name(&selector, &domain) };
     let dns_value = svc::dkim_txt_value(&public_b64);
+    let plan = match dns_provider_id.as_deref() {
+        Some(provider_id) if !domain.is_empty() => Some(
+            crate::routers::managed_dns::plan_dkim_txt_record(
+                &state,
+                provider_id,
+                &domain,
+                &selector,
+                None,
+                query.overwrite,
+            )
+            .await?,
+        ),
+        _ => None,
+    };
     let mut active = row.into_active_model();
     active.dkim_private_key_encrypted = Set(encrypt_secret(&state, &private_pem)?);
     active.dkim_public_key_b64 = Set(public_b64.clone());
@@ -622,21 +666,9 @@ pub async fn generate_dkim(
     active.updated_at = Set(now());
     let row = active.update(&state.db).await?;
 
-    let dns_record = if domain.is_empty() {
-        None
-    } else if let Some(provider_id) = dns_provider_id.as_deref() {
-        Some(
-            crate::routers::managed_dns::ensure_dkim_txt_record(
-                &state,
-                provider_id,
-                &domain,
-                &selector,
-                &dns_value,
-            )
-            .await?,
-        )
-    } else {
-        None
+    let dns_record = match plan {
+        Some(plan) => Some(plan.apply(&dns_value).await?),
+        None => None,
     };
 
     Ok(Json(DkimGenerateResponse {
@@ -649,31 +681,46 @@ pub async fn generate_dkim(
     }))
 }
 
+// why: SES replaces Message-ID and Date, so a signature over them fails at the receiver.
+const DKIM_SIGNED_HEADERS: [&str; 5] = ["from", "to", "subject", "mime-version", "content-type"];
+
 fn sign_dkim(
     private_key_pem: &str,
     selector: &str,
     domain: &str,
-    from: &str,
-    to: &str,
-    subject: &str,
-    body_text: &str,
+    message: &[u8],
 ) -> Result<String, ApiError> {
     let key = RsaPrivateKey::from_pkcs8_pem(private_key_pem)
         .map_err(|e| ApiError::Internal(format!("dkim key parse failed: {e}")))?;
-    let body_hash = svc::dkim_body_hash_base64(body_text);
-    let signed_headers = "from:to:subject";
-    let dkim_unsigned =
-        svc::dkim_signature_header_value_unsigned(selector, domain, signed_headers, &body_hash);
+    let message = std::str::from_utf8(message)
+        .map_err(|e| ApiError::Internal(format!("the built message is not UTF-8: {e}")))?;
+    let (head, body) = message
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| ApiError::Internal("the built message has no body".to_owned()))?;
+    let unfolded = head.replace("\r\n ", " ").replace("\r\n\t", " ");
+    let headers: Vec<(&str, &str)> =
+        unfolded.split("\r\n").filter_map(|line| line.split_once(':')).collect();
+    let mut signed_names = Vec::new();
     let mut canon = String::new();
-    for (name, value) in [("from", from), ("to", to), ("subject", subject)] {
-        canon.push_str(&svc::dkim_canonicalize_header(name, value));
-        canon.push('\n');
+    for name in DKIM_SIGNED_HEADERS {
+        if let Some((_, value)) = headers.iter().find(|(found, _)| found.eq_ignore_ascii_case(name))
+        {
+            canon.push_str(&svc::dkim_canonicalize_header(name, value));
+            canon.push_str("\r\n");
+            signed_names.push(name);
+        }
     }
-    canon.push_str(&svc::dkim_canonicalize_header("dkim-signature", &dkim_unsigned));
+    let unsigned = svc::dkim_signature_header_value_unsigned(
+        selector,
+        domain,
+        &signed_names.join(":"),
+        &svc::dkim_body_hash_base64(body),
+    );
+    canon.push_str(&svc::dkim_canonicalize_header("dkim-signature", &unsigned));
     let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new(key);
-    let sig = signer.sign(canon.as_bytes());
-    let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
-    Ok(format!("{dkim_unsigned}{sig_b64}"))
+    let signature = signer.sign(canon.as_bytes());
+    let encoded = base64::engine::general_purpose::STANDARD.encode(signature.to_bytes());
+    Ok(format!("{unsigned}{encoded}"))
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -717,6 +764,64 @@ pub async fn sdk_send_email(
     send_email_inner(&state, &row, body, false).await
 }
 
+const TRACK: &str = "/api/v1/app-services/v1/track";
+
+fn is_loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        None => true,
+    }
+}
+
+async fn public_url(state: &AppState) -> Result<Option<String>, ApiError> {
+    let settings =
+        oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;
+    let host = settings
+        .as_ref()
+        .and_then(|s| s.host.as_deref())
+        .map(oxploy_domain::managed_dns::normalize_host)
+        .filter(|host| !host.is_empty());
+    let serving = oxploy_jobs::proxy_routes::panel_serving_of(settings.as_ref());
+    let scheme = if serving.certificate().is_some() { "https" } else { "http" };
+    let public = |base: &str| url::Url::parse(base).is_ok_and(|url| !is_loopback(&url));
+    Ok(host.map(|host| format!("{scheme}://{host}")).filter(|base| public(base)).or_else(|| {
+        Some(state.config.admin_url().trim_end_matches('/').to_owned()).filter(|base| public(base))
+    }))
+}
+
+async fn tracked_html(
+    state: &AppState,
+    body: &SendEmailBody,
+    token: &str,
+) -> Result<String, ApiError> {
+    let public = public_url(state).await?;
+    let linked = match &public {
+        Some(public) => oxploy_domain::email_links::rewrite_links(&body.html, |target| {
+            holds_link(&body.html, &body.text, target).then(|| {
+                let query: String =
+                    url::form_urlencoded::byte_serialize(target.as_bytes()).collect();
+                format!("{public}{TRACK}/click/{token}?url={query}")
+            })
+        }),
+        None => body.html.clone(),
+    };
+    let panel = public.unwrap_or_else(|| state.config.admin_url().trim_end_matches('/').to_owned());
+    let base = format!("{panel}{TRACK}");
+    Ok(format!(r#"{linked}<img src="{base}/open/{token}" width="1" height="1" alt="" />"#))
+}
+
+fn is_sns_topic_arn(value: &str) -> bool {
+    let parts: Vec<&str> = value.split(':').collect();
+    matches!(parts.as_slice(), ["arn", partition, "sns", region, account, topic]
+        if partition.starts_with("aws")
+            && !region.is_empty()
+            && account.len() == 12
+            && account.bytes().all(|b| b.is_ascii_digit())
+            && !topic.is_empty())
+}
+
 async fn send_email_inner(
     state: &AppState,
     row: &app_service_settings::Model,
@@ -735,11 +840,28 @@ async fn send_email_inner(
         return Err(refused("from", "from email is not configured".into()));
     }
     let from_name = body.from_name.clone().unwrap_or_else(|| row.from_name.clone());
+    let from_mb = Mailbox::new(
+        (!from_name.is_empty()).then_some(from_name),
+        from_email.parse().map_err(|e| refused("from", format!("invalid from: {e}")))?,
+    );
+    let to_mb: Mailbox = to.parse().map_err(|e| refused("to", format!("invalid to: {e}")))?;
 
     let at = now();
     let msg_id = new_id();
     let tracking_token = svc::new_service_token();
     let tracking_enabled = row.tracking_enabled;
+    let suppressed =
+        super::email_suppression::suppression_of(state, &row.organization_id, &to).await?;
+    let (first_status, first_error) = match &suppressed {
+        Some(entry) => (
+            svc::EmailStatus::Suppressed,
+            Some(format!(
+                "not sent: {} is on the suppression list ({})",
+                entry.email, entry.reason
+            )),
+        ),
+        None => (svc::EmailStatus::Queued, None),
+    };
     let mut message_row = app_email_message::ActiveModel {
         id: Set(msg_id.clone()),
         project_id: Set(row.project_id.clone()),
@@ -748,26 +870,20 @@ async fn send_email_inner(
         subject: Set(body.subject.clone()),
         body_html: Set(body.html.clone()),
         body_text: Set(body.text.clone()),
-        status: Set(svc::EmailStatus::Queued.as_str().to_owned()),
+        status: Set(first_status.as_str().to_owned()),
         provider_message_id: Set(None),
         tracking_enabled: Set(tracking_enabled),
         tracking_token: Set(tracking_token.clone()),
-        error: Set(None),
+        error: Set(first_error),
         created_at: Set(at),
         updated_at: Set(at),
     }
     .insert(&state.db)
     .await?;
+    if suppressed.is_some() {
+        return Ok(Json(message_view(&message_row)));
+    }
 
-    // Build message
-    let from_mb: Mailbox = if from_name.is_empty() {
-        from_email.parse().map_err(|e| refused("from", format!("invalid from: {e}")))?
-    } else {
-        format!("{from_name} <{from_email}>")
-            .parse()
-            .map_err(|e| refused("from", format!("invalid from: {e}")))?
-    };
-    let to_mb: Mailbox = to.parse().map_err(|e| refused("to", format!("invalid to: {e}")))?;
     let rfc822_msg_id = format!(
         "<{}.{}@{}>",
         msg_id,
@@ -777,11 +893,7 @@ async fn send_email_inner(
 
     let plain_body = if body.text.is_empty() { body.html.clone() } else { body.text.clone() };
     let html_body = if tracking_enabled && !body.html.is_empty() {
-        // inject open pixel
-        format!(
-            r#"{}<img src="/api/app-services/v1/track/open/{}" width="1" height="1" alt="" />"#,
-            body.html, tracking_token
-        )
+        tracked_html(state, &body, &tracking_token).await?
     } else {
         body.html.clone()
     };
@@ -794,6 +906,7 @@ async fn send_email_inner(
         builder = builder
             .message_id(Some(rfc822_msg_id.trim_matches(|c| c == '<' || c == '>').to_owned()));
         builder
+            .header(lettre::message::header::ContentType::TEXT_PLAIN)
             .body(plain_body.clone())
             .map_err(|e| ApiError::Internal(format!("build email failed: {e}")))?
     } else {
@@ -808,33 +921,17 @@ async fn send_email_inner(
             .map_err(|e| ApiError::Internal(format!("build email failed: {e}")))?
     };
 
-    // DKIM signing (best-effort when configured)
     let mut final_bytes = built.formatted();
     if !row.dkim_private_key_encrypted.is_empty()
         && !row.dkim_selector.is_empty()
         && !row.email_domain.is_empty()
     {
         let pem = decrypt_secret(state, &row.dkim_private_key_encrypted)?;
-        // Sign using the canonicalized body we sent
-        let sign_body = if html_body.is_empty() { plain_body.clone() } else { html_body.clone() };
-        match sign_dkim(
-            &pem,
-            &row.dkim_selector,
-            &row.email_domain,
-            &from_email,
-            &to,
-            &body.subject,
-            &sign_body,
-        ) {
-            Ok(sig_header) => {
-                // Prepend DKIM-Signature header to the raw message
-                let mut with_dkim = format!(
-                    "DKIM-Signature: {sig_header}
-"
-                )
-                .into_bytes();
-                with_dkim.extend_from_slice(&final_bytes);
-                final_bytes = with_dkim;
+        match sign_dkim(&pem, &row.dkim_selector, &row.email_domain, &final_bytes) {
+            Ok(signature) => {
+                let mut signed = format!("DKIM-Signature: {signature}\r\n").into_bytes();
+                signed.extend_from_slice(&final_bytes);
+                final_bytes = signed;
             }
             Err(e) => {
                 tracing::warn!(error = ?e, "DKIM signing failed; sending unsigned");
@@ -870,7 +967,7 @@ async fn send_email_inner(
         kind: Set(if status == svc::EmailStatus::Sent {
             svc::EmailEventKind::Sent.as_str()
         } else {
-            svc::EmailEventKind::Bounced.as_str()
+            svc::EmailEventKind::Failed.as_str()
         }
         .to_owned()),
         meta: Set(json!({"provider_message_id": provider_id, "error": err})),
@@ -996,6 +1093,7 @@ x-amz-date:{amz_date}
 
     let client = reqwest::Client::builder()
         .use_rustls_tls()
+        .timeout(EMAIL_SEND_TIMEOUT)
         .build()
         .map_err(|e| format!("ses client: {e}"))?;
     let resp = client
@@ -1021,6 +1119,8 @@ x-amz-date:{amz_date}
     }
     Ok("ses-ok".to_owned())
 }
+
+const EMAIL_SEND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 async fn send_via_smtp(
     row: &app_service_settings::Model,
@@ -1054,8 +1154,10 @@ async fn send_via_smtp(
         vec![to.parse().map_err(|e| format!("invalid to: {e}"))?],
     )
     .map_err(|e| format!("envelope error: {e}"))?;
-    let response =
-        mailer.send_raw(&envelope, raw).await.map_err(|e| format!("smtp send failed: {e}"))?;
+    let response = tokio::time::timeout(EMAIL_SEND_TIMEOUT, mailer.send_raw(&envelope, raw))
+        .await
+        .map_err(|_| format!("smtp send did not finish within {} s", EMAIL_SEND_TIMEOUT.as_secs()))?
+        .map_err(|e| format!("smtp send failed: {e}"))?;
     let msg = response.message().next().unwrap_or("ok").to_owned();
     Ok(msg)
 }
@@ -1181,22 +1283,51 @@ pub struct ClickQuery {
 }
 
 /// GET /app-services/v1/track/click/{token}?url=...
+///
+/// Redirects only when the token names a message and the message holds the link.
 #[instrument(skip_all)]
-#[utoipa::path(get, path = "/app-services/v1/track/click/{token}", operation_id = "app_services_track_click", tag = "app-services", params(("token" = String, Path), ("url" = Option<String>, Query)), responses((status = 302)))]
+#[utoipa::path(get, path = "/app-services/v1/track/click/{token}", operation_id = "app_services_track_click", tag = "app-services", params(("token" = String, Path), ("url" = Option<String>, Query)), responses((status = 302), (status = 404)))]
 pub async fn track_click(
     State(state): State<AppState>,
     Path(token): Path<String>,
     Query(q): Query<ClickQuery>,
 ) -> Result<Response, ApiError> {
-    let target = q.url.unwrap_or_else(|| "/".to_owned());
-    // only allow http(s) redirects to avoid open redirect to weird schemes
-    let safe = if target.starts_with("https://") || target.starts_with("http://") {
-        target
+    let unknown = || ApiError::NotFound("unknown tracking link".to_owned());
+    let target = q.url.ok_or_else(unknown)?;
+    let message = app_email_message::Entity::find()
+        .filter(app_email_message::Column::TrackingToken.eq(token.clone()))
+        .one(&state.db)
+        .await?
+        .ok_or_else(unknown)?;
+    let recorded = holds_link(&message.body_html, &message.body_text, &target);
+    let location = location_of(&target).filter(|_| recorded).ok_or_else(unknown)?;
+    record_tracking(&state, &token, svc::EmailEventKind::Clicked, json!({"url": target})).await;
+    Ok((StatusCode::FOUND, [(header::LOCATION, location)]).into_response())
+}
+
+fn location_of(target: &str) -> Option<header::HeaderValue> {
+    let encoded = if target.bytes().all(|byte| byte.is_ascii_graphic()) {
+        target.to_owned()
     } else {
-        "/".to_owned()
+        url::Url::parse(target).ok()?.into()
     };
-    record_tracking(&state, &token, svc::EmailEventKind::Clicked, json!({"url": safe})).await;
-    Ok((StatusCode::FOUND, [(header::LOCATION, safe)]).into_response())
+    header::HeaderValue::from_str(&encoded).ok()
+}
+
+fn holds_link(html: &str, text: &str, target: &str) -> bool {
+    if !(target.starts_with("https://") || target.starts_with("http://")) {
+        return false;
+    }
+    let html = html.replace("&amp;", "&").replace("&#38;", "&");
+    links_of(&html).chain(links_of(text)).any(|link| {
+        link == target || link.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']) == target
+    })
+}
+
+fn links_of(body: &str) -> impl Iterator<Item = &str> {
+    body.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>')).filter_map(
+        |word| word.find("https://").or_else(|| word.find("http://")).map(|at| &word[at..]),
+    )
 }
 
 async fn record_tracking(state: &AppState, token: &str, kind: svc::EmailEventKind, meta: Value) {

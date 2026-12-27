@@ -114,6 +114,7 @@ pub async fn act_on_all_containers(
     Json(body): Json<AllContainersRequest>,
 ) -> Result<Json<AllContainersResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let action = body.action;
     let local = is_local_server_id(Some(id.as_str()));
 
@@ -239,6 +240,7 @@ pub async fn processes(
     Query(query): Query<ProcessesQuery>,
 ) -> Result<Json<views::ProcessList>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     auth.require_capability(CapabilityResource::Server, Capability::Processes)?;
     let limit = query.limit.unwrap_or(DEFAULT_PROCESSES).clamp(1, MAX_PROCESSES);
 
@@ -266,6 +268,7 @@ pub async fn log_units(
     Path(id): Path<String>,
 ) -> Result<Json<views::LogUnits>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     auth.require_capability(CapabilityResource::Server, Capability::Logs)?;
     let ctx = context_of(&state, &id).await?;
     let units = views::log_units(&ctx).await;
@@ -314,6 +317,7 @@ pub async fn unit_logs(
     Query(query): Query<UnitLogsQuery>,
 ) -> Result<Json<views::UnitLogs>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     auth.require_capability(CapabilityResource::Server, Capability::Logs)?;
     let unit: &'static LogUnit = log_unit(&query.unit).ok_or_else(|| {
         field_validation_error(

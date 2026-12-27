@@ -459,7 +459,7 @@ pub async fn list_alerts(
     let rows = query
         .order_by_desc(alert_history::Column::OpenedAt)
         .order_by_desc(alert_history::Column::Id)
-        .offset((page - 1).saturating_mul(per_page))
+        .offset((page - 1).saturating_mul(per_page).min(i64::MAX.unsigned_abs()))
         .limit(per_page)
         .all(db)
         .await

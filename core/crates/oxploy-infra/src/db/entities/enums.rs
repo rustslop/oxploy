@@ -136,6 +136,8 @@ pub enum SourceType {
     Gitlab,
     #[sea_orm(string_value = "bitbucket")]
     Bitbucket,
+    #[sea_orm(string_value = "azure")]
+    Azure,
     #[sea_orm(string_value = "gitea")]
     Gitea,
     #[sea_orm(string_value = "drop")]
@@ -209,6 +211,8 @@ pub enum SourceTypeCompose {
     Gitlab,
     #[sea_orm(string_value = "bitbucket")]
     Bitbucket,
+    #[sea_orm(string_value = "azure")]
+    Azure,
     #[sea_orm(string_value = "gitea")]
     Gitea,
     #[sea_orm(string_value = "raw")]
@@ -363,6 +367,8 @@ pub enum GitProviderType {
     Gitlab,
     #[sea_orm(string_value = "bitbucket")]
     Bitbucket,
+    #[sea_orm(string_value = "azure")]
+    Azure,
     #[sea_orm(string_value = "gitea")]
     Gitea,
 }

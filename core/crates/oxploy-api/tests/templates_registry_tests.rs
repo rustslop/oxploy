@@ -244,7 +244,7 @@ async fn unreachable_registry_without_local_catalog_serves_the_bundled_catalog()
     let (status, body) = send(&state, "GET", "/compose/templates", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let templates = body["templates"].as_array().unwrap();
-    assert_eq!(templates.len(), 353, "the bundled catalog lists with no network");
+    assert_eq!(templates.len(), 376, "the bundled catalog lists with no network");
     assert!(templates.iter().any(|t| t["id"] == json!("uptime-kuma")));
     assert_eq!(body["remote"]["status"], json!("unavailable"), "{body}");
     let error = body["remote"]["error"].as_str().unwrap_or_default();
@@ -254,7 +254,7 @@ async fn unreachable_registry_without_local_catalog_serves_the_bundled_catalog()
     assert_eq!(status, StatusCode::OK, "{body}");
     let found = body["templates"].as_array().unwrap();
     assert!(found.iter().any(|t| t["id"] == json!("uptime-kuma")), "{body}");
-    assert!(found.len() < 353, "search must narrow the list: {body}");
+    assert!(found.len() < 376, "search must narrow the list: {body}");
 }
 
 /// Same for tags: `{"tags": []}` from a dead registry is indistinguishable
@@ -303,7 +303,7 @@ async fn unreachable_registry_still_serves_a_present_local_catalog() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let templates = body["templates"].as_array().unwrap();
     assert!(templates.iter().any(|t| t["id"] == json!("starter")), "{body}");
-    assert_eq!(templates.len(), 354, "the local entry joins the 353 bundled ones: {body}");
+    assert_eq!(templates.len(), 377, "the local entry joins the 376 bundled ones: {body}");
     assert_eq!(body["remote"]["status"], json!("unavailable"), "{body}");
 }
 
@@ -322,7 +322,7 @@ async fn list_tags_and_preview_use_the_configured_registry() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let templates = body["templates"].as_array().unwrap();
     assert!(templates.iter().any(|t| t["id"] == json!("wordpress")), "{body}");
-    assert_eq!(templates.len(), 354, "the registry entry joins the 353 bundled ones: {body}");
+    assert_eq!(templates.len(), 377, "the registry entry joins the 376 bundled ones: {body}");
 
     let (status, body) =
         send(&state, "GET", "/compose/templates/tags?template_id=wordpress", None).await;

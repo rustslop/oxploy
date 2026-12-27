@@ -259,6 +259,8 @@ pub async fn capture_screenshot(
     deployment_id: &str,
     url: &str,
 ) -> Result<deployment_screenshot::Model, String> {
+    oxploy_infra::outbound::check_url(url)
+        .map_err(|why| format!("the address is refused: {why}"))?;
     let _slot = post_deploy_slot().acquire().await.ok();
     let relative = screenshot_relative_path(deployment_id);
     let existing = deployment_screenshot::Entity::find()

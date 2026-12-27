@@ -34,7 +34,9 @@
 	// State
 	// ---------------------------------------------------------------------------
 
-	let view: "login" | "twofa" = $state("login");
+	let view: "login" | "twofa" = $state(
+		new URLSearchParams(router.querystring).has("second_factor") ? "twofa" : "login",
+	);
 	let error: string | null = $state(null);
 	let isLoginLoading = $state(false);
 	let isTwoFactorLoading = $state(false);
@@ -114,7 +116,7 @@
 				view = "twofa";
 				return;
 			}
-			push(whereTo());
+			push(res.mfa_enrollment_required ? "/dashboard/settings/2fa" : whereTo());
 		} catch (err) {
 			error = err instanceof Error ? err.message : "An error occurred while logging in";
 		} finally {
@@ -167,7 +169,7 @@
 		error = null;
 		isTwoFactorLoading = true;
 		try {
-			await authApi.challenge2FA({ code: twoFactorCode.replace(/\s/g, ""), email: loginEmail });
+			await authApi.challenge2FA({ code: twoFactorCode.replace(/\s/g, ""), email: loginEmail || undefined });
 			push(whereTo());
 		} catch (err) {
 			error = err instanceof Error ? err.message : "An error occurred while verifying 2FA code";
@@ -188,7 +190,7 @@
 			// J-7: the BE accepts recovery codes at POST /auth/2fa/challenge
 			// (challenge_2fa tries TOTP first, then argon2-verifies recovery
 			// codes) — there is no separate /challenge/backup route.
-			await authApi.challenge2FA({ code: backupCode.trim(), email: loginEmail });
+			await authApi.challenge2FA({ code: backupCode.trim(), email: loginEmail || undefined });
 			push(whereTo());
 		} catch (err) {
 			error = err instanceof Error ? err.message : "An error occurred while verifying backup code";

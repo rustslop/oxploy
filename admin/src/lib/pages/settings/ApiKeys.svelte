@@ -7,6 +7,7 @@
 	import ResourceForm, { type Field } from "$lib/components/shared/ResourceForm.svelte";
 	import ResourceTable, { type Column } from "$lib/components/shared/ResourceTable.svelte";
 	import SettingsForm from "$lib/components/shared/SettingsForm.svelte";
+	import ProjectPicker from "$lib/components/shared/ProjectPicker.svelte";
 	import { apiKeysApi, TOKEN_SCOPES, type ApiKey, type CreatedApiKey, type TokenScope } from "$lib/api/client";
 
 	// What a key may do is its scopes (IAM-012), one toggle each; a key never exceeds the rights of
@@ -54,6 +55,13 @@
 			label: "Scopes",
 			value: (key) => key.scopes.map((scope) => TOKEN_SCOPES.find((entry) => entry.value === scope)?.label ?? scope).join(", "),
 		},
+		{
+			label: "Limit",
+			value: (key) =>
+				key.project_ids || key.service_ids
+					? `${key.project_ids?.length ?? 0} projects, ${key.service_ids?.length ?? 0} services`
+					: "None",
+		},
 		{ label: "State", value: (key) => (key.enabled === false ? "Revoked" : "Enabled") },
 		{ label: "Prefix", value: (key) => key.prefix, class: "font-mono text-xs" },
 		{ label: "Created", value: (key) => when(key.created_at) },
@@ -78,6 +86,16 @@
 	let scopeError = $state("");
 	let copied = $state(false);
 	let editing = $state<ApiKey | null>(null);
+	let createProjects = $state<string[]>([]);
+	let createServices = $state<string[]>([]);
+	let editProjects = $state<string[]>([]);
+	let editServices = $state<string[]>([]);
+
+	function edit(key: ApiKey) {
+		editing = key;
+		editProjects = key.project_ids ?? [];
+		editServices = key.service_ids ?? [];
+	}
 
 	function scopesOf(typed: Scopes): TokenScope[] {
 		return TOKEN_SCOPES.filter((scope) => typed[scope.value]).map((scope) => scope.value);
@@ -89,12 +107,16 @@
 				name: values.name.trim() || undefined,
 				expires_in_days: values.expires_in_days ?? undefined,
 				scopes,
+				project_ids: createProjects,
+				service_ids: createServices,
 			}),
 		{
 			onSuccess: (key) => {
 				created = key;
 				keys.refetch();
 				values = { ...empty };
+				createProjects = [];
+				createServices = [];
 			},
 		},
 	);
@@ -176,6 +198,8 @@
 							<Button onclick={closeCreate}>Done</Button>
 						</div>
 					{:else}
+						<p class="text-sm text-muted-foreground">Limit the key to chosen projects and services. None chosen means no limit.</p>
+						<ProjectPicker bind:projects={createProjects} bind:services={createServices} withServices />
 						<ResourceForm
 							fields={createFields}
 							bind:values
@@ -198,6 +222,8 @@
 					{#if editing.warning}
 						<p role="alert" class="text-sm text-destructive">{editing.warning}</p>
 					{/if}
+					<p class="text-sm text-muted-foreground">Projects and services this key is limited to. Saved with the form below; none chosen means no limit.</p>
+					<ProjectPicker bind:projects={editProjects} bind:services={editServices} withServices />
 					<SettingsForm
 						fields={editFields}
 						resource={editing}
@@ -219,6 +245,8 @@
 								name: typed.name.trim(),
 								enabled: typed.enabled,
 								scopes,
+								project_ids: editProjects,
+								service_ids: editServices,
 								...(typed.expires_in_days === null ? {} : { expires_in_days: typed.expires_in_days }),
 							});
 						}}
@@ -242,7 +270,7 @@
 				onRetry={() => keys.refetch()}
 			>
 				{#snippet actions(key)}
-					<Button variant="ghost" size="sm" onclick={() => (editing = key)} aria-label="Edit {key.name ?? key.id}" title="Edit scopes and expiry">
+					<Button variant="ghost" size="sm" onclick={() => edit(key)} aria-label="Edit {key.name ?? key.id}" title="Edit scopes and expiry">
 						<Pencil class="size-4" />
 					</Button>
 					{#if key.enabled !== false}

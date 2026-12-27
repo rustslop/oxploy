@@ -17,6 +17,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, header::AUTHORIZATION};
+use oxploy_auth::password_seal::{PasswordSealed, open_with_password, seal_with_password};
 use oxploy_domain::mesh::{
     FEDERATION_STALE_SECS, FederationGrant, FederationScope, PromotionBundle, peer_is_stale,
     sign_promotion_bundle, verify_promotion_bundle,
@@ -114,6 +115,7 @@ async fn audit(
         resource_name: Set(None),
         metadata: Set(Some(metadata.to_string())),
         created_at: Set(chrono::Utc::now().naive_utc()),
+        ..Default::default()
     };
     if let Err(e) = row.insert(&state.db).await {
         tracing::warn!(error = %e, action, "a federation audit row could not be written");
@@ -201,6 +203,7 @@ pub async fn create_peer(
     Json(body): Json<CreatePeerRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let scopes = parse_scopes(&body.scopes, "scopes")?;
     let base_url = body.base_url.trim().trim_end_matches('/').to_owned();
     if !(base_url.starts_with("https://") || base_url.starts_with("http://")) || base_url.len() < 10
@@ -254,6 +257,7 @@ pub async fn list_peers(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let peers = federation_peer::Entity::find().all(&state.db).await?;
     Ok(Json(serde_json::json!({ "peers": peers.iter().map(peer_view).collect::<Vec<_>>() })))
 }
@@ -275,6 +279,7 @@ pub async fn delete_peer(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let peer = peer_of(&state, &id).await?;
     let active: federation_peer::ActiveModel = peer.into();
     active.delete(&state.db).await?;
@@ -301,6 +306,7 @@ pub async fn sync_peer_endpoint(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let peer = peer_of(&state, &id).await?;
     if !peer.enabled {
         return Err(ApiError::Conflict(format!("federation peer {} is disabled", peer.name)));
@@ -331,6 +337,7 @@ pub async fn remote_action(
     Path((peer_id, kind, external_id, action)): Path<(String, String, String, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     if !matches!(kind.as_str(), "application" | "compose") {
         return Err(refused("kind", format!("kind must be application or compose: {kind:?}")));
     }
@@ -403,6 +410,7 @@ pub async fn create_grant(
     Json(body): Json<CreateGrantRequest>,
 ) -> Result<Json<GrantIssued>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let scopes = parse_scopes(&body.scopes, "scopes")?;
     let expires_at = match body.expires_in_secs {
         Some(ttl) => {
@@ -454,6 +462,7 @@ pub async fn list_grants(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let grants = federation_grant::Entity::find().all(&state.db).await?;
     Ok(Json(serde_json::json!({
         "grants": grants.iter().map(|g| serde_json::json!({
@@ -492,6 +501,7 @@ pub async fn revoke_grant(
     Json(body): Json<RevokeGrantRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     if !body.confirm {
         return Err(refused("confirm", "must be true: the grant stops working at once".to_owned()));
     }
@@ -815,6 +825,7 @@ fn parse_source_type(raw: Option<&str>, field: &str) -> Result<SourceType, ApiEr
         "github" => Ok(SourceType::Github),
         "gitlab" => Ok(SourceType::Gitlab),
         "bitbucket" => Ok(SourceType::Bitbucket),
+        "azure" => Ok(SourceType::Azure),
         "gitea" => Ok(SourceType::Gitea),
         "drop" => Ok(SourceType::Drop),
         "dockerfile" => Ok(SourceType::Dockerfile),
@@ -843,6 +854,7 @@ fn parse_compose_source_type(
         "github" => Ok(SourceTypeCompose::Github),
         "gitlab" => Ok(SourceTypeCompose::Gitlab),
         "bitbucket" => Ok(SourceTypeCompose::Bitbucket),
+        "azure" => Ok(SourceTypeCompose::Azure),
         "gitea" => Ok(SourceTypeCompose::Gitea),
         "raw" => Ok(SourceTypeCompose::Raw),
         other => Err(refused(field, format!("unknown promoted compose source type: {other:?}"))),
@@ -960,6 +972,42 @@ fn export_compose(state: &AppState, stack: &compose::Model) -> Result<serde_json
 pub struct PromoteBundleRequest {
     /// Has to be true: the bundle is a signed export of this server.
     pub confirm: bool,
+    /// Encrypts the bundle, which holds the variables of the server's
+    /// services. At least 12 characters; the importing panel asks for it.
+    pub password: String,
+}
+
+const MIN_BUNDLE_PASSWORD: usize = 12;
+
+fn seal_payload(
+    password: &str,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    let sealed = seal_with_password(password, &payload.to_string())
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(serde_json::json!({
+        "sealed": { "salt": sealed.salt, "ciphertext": sealed.ciphertext }
+    }))
+}
+
+// why: bundles from earlier releases are not encrypted; their signature still
+// proves who made them, and reading one exposes nothing it did not already.
+fn open_payload(
+    password: Option<&str>,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, ApiError> {
+    let Some(sealed) = payload.get("sealed") else {
+        return Ok(payload);
+    };
+    let Some(password) = password.filter(|password| !password.is_empty()) else {
+        return Err(refused("password", "this bundle is encrypted: give its password".to_owned()));
+    };
+    let part = |name: &str| field_text(sealed, name).unwrap_or_default();
+    let sealed = PasswordSealed { salt: part("salt"), ciphertext: part("ciphertext") };
+    let text = open_with_password(password, &sealed)
+        .map_err(|_| refused("password", "the password does not open this bundle".to_owned()))?;
+    serde_json::from_str(&text)
+        .map_err(|_| refused("bundle", "the decrypted bundle is not a bundle".to_owned()))
 }
 
 /// POST /servers/{id}/federation/promote-bundle: export this server (MSH-010).
@@ -986,10 +1034,18 @@ pub async fn promote_bundle(
     Json(body): Json<PromoteBundleRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
+    auth.require_sensitive_access()?;
     if !body.confirm {
         return Err(refused(
             "confirm",
             "must be true: this exports a signed bundle of the server".to_owned(),
+        ));
+    }
+    if body.password.chars().count() < MIN_BUNDLE_PASSWORD {
+        return Err(refused(
+            "password",
+            format!("must hold at least {MIN_BUNDLE_PASSWORD} characters"),
         ));
     }
     let server_row = find_server_by_id(&state.db, &id)
@@ -1073,7 +1129,8 @@ pub async fn promote_bundle(
         serde_json::json!({}),
     )
     .await;
-    let bundle = sign_promotion_bundle(payload, state.config.secret.as_bytes());
+    let sealed = seal_payload(&body.password, &payload)?;
+    let bundle = sign_promotion_bundle(sealed, state.config.secret.as_bytes());
     Ok(Json(serde_json::to_value(bundle).map_err(|e| ApiError::Internal(e.to_string()))?))
 }
 
@@ -1084,6 +1141,9 @@ pub async fn promote_bundle(
 pub struct PromoteImportRequest {
     /// The signed bundle from the exporting panel.
     pub bundle: serde_json::Value,
+    /// The password the bundle was exported with.
+    #[serde(default)]
+    pub password: Option<String>,
 }
 
 /// POST /federation/promote/import: verify a promotion bundle with this
@@ -1118,7 +1178,7 @@ pub async fn promote_import(
                 .to_owned(),
         ));
     };
-    let payload = bundle.payload.clone();
+    let payload = open_payload(body.password.as_deref(), bundle.payload.clone())?;
     let projects_payload =
         payload.get("projects").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
     let environments_payload = payload

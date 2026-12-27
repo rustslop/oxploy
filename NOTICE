@@ -50,7 +50,7 @@ The bundled service template catalog
 (core/crates/oxploy-templates/catalog/coolify-service-templates.json) is the
 service template catalog of Coolify (https://github.com/coollabsio/coolify,
 templates/service-templates.json, commit
-8cbc55b3ca7d2da44227ac9146a82ab28ed80c29), Copyright Coolify Contributors,
+e3e8348ef09fa51fa2ab730847435c3d0d8c5875), Copyright Coolify Contributors,
 licensed under the Apache License, Version 2.0. It is vendored unmodified and
 embedded in the binary; its origin and checksum are recorded next to it.
 

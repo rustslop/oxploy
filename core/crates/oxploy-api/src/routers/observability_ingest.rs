@@ -40,10 +40,9 @@ use time::OffsetDateTime;
 use tracing::{instrument, warn};
 use ulid::Ulid;
 
-use super::observability::{
-    attrs_value, authenticate_ingest, charge_budget, client_ip, public_status_value,
-};
+use super::observability::{attrs_value, authenticate_ingest, charge_budget, public_status_value};
 use crate::error::ApiError;
+use crate::extractors::ClientIp;
 use crate::state::AppState;
 
 fn new_id() -> String {
@@ -443,24 +442,26 @@ async fn process_sentry_event(
     {
         warn!(error = %e, group_id = %group.id, "error alert rules not evaluated");
     }
-    // AIX-003: automatic error-ingestion -> workflow trigger (best-effort).
+    // AIX-003: automatic error-ingestion -> workflow trigger.
+    let application_id = ["application_id", "applicationId"]
+        .iter()
+        .find_map(|key| row.tags.get(*key).and_then(Value::as_str));
     let trigger_event = serde_json::json!({
         "kind": "error_group",
         "error_group_id": group.id,
         "error_event_id": row.id,
         "sentry_event_id": row.sentry_event_id,
+        "application_id": application_id,
         "title": row.title,
         "level": row.level,
+        "platform": row.platform,
+        "culprit": row.culprit,
+        "exception_type": row.exception_type,
+        "exception_value": row.exception_value,
+        "message": row.message,
+        "stacktrace": row.stacktrace,
     });
-    let triggered = crate::routers::ai_agents::trigger_error_workflows_for_project(
-        &state.db,
-        &settings.project_id,
-        trigger_event,
-    )
-    .await;
-    if !triggered.is_empty() {
-        tracing::info!(count = triggered.len(), project_id = %settings.project_id, "triggered AI workflows from error ingest");
-    }
+    crate::routers::ai_agents::trigger_error_workflows(state, &settings.project_id, trigger_event);
     Ok(row.sentry_event_id)
 }
 
@@ -638,6 +639,7 @@ fn page_path_of(body: &Value) -> Option<String> {
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/ingest/{sid}/analytics/collect", operation_id = "observability_analytics_collect", tag = "observability", params(("sid" = String, Path)), request_body = Object, responses((status = 200, body = Object)))]
 pub async fn analytics_collect(
+    ClientIp(client): ClientIp,
     State(state): State<AppState>,
     Path(sid): Path<String>,
     Query(query): Query<IngestQuery>,
@@ -668,7 +670,7 @@ pub async fn analytics_collect(
         _ => "custom".to_owned(),
     };
     let ua = headers.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
-    let ip = client_ip(&headers);
+    let ip = client.map_or_else(|| "unknown".to_owned(), |ip| ip.to_string());
     let day = now()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default()

@@ -19,6 +19,8 @@ pub enum GitProvider {
     Gitea,
     /// Bitbucket.
     Bitbucket,
+    /// Azure DevOps.
+    Azure,
 }
 
 impl std::fmt::Display for GitProvider {
@@ -28,6 +30,7 @@ impl std::fmt::Display for GitProvider {
             Self::Gitlab => write!(f, "gitlab"),
             Self::Gitea => write!(f, "gitea"),
             Self::Bitbucket => write!(f, "bitbucket"),
+            Self::Azure => write!(f, "azure"),
         }
     }
 }
@@ -398,9 +401,63 @@ pub fn push_commit_message(provider: GitProvider, payload: &serde_json::Value) -
         .to_owned()
 }
 
+/// One branch a Bitbucket push moved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchChange {
+    /// The bare branch name.
+    pub branch: String,
+    /// The commit at its new head.
+    pub commit_sha: Option<String>,
+    /// The message of that commit.
+    pub message: String,
+    /// The files the change names.
+    pub files: Vec<String>,
+}
+
+/// Every branch a Bitbucket push moved. Tags and deleted references are left
+/// out.
+#[must_use]
+pub fn bitbucket_branch_changes(payload: &serde_json::Value) -> Vec<BranchChange> {
+    let changes = payload["push"]["changes"].as_array().map_or_default(Vec::as_slice);
+    changes
+        .iter()
+        .filter_map(|change| {
+            let new = change.get("new")?;
+            if new.get("type").and_then(|t| t.as_str()).is_some_and(|t| t != "branch") {
+                return None;
+            }
+            let files = new["paths"]
+                .as_array()
+                .map_or_default(Vec::as_slice)
+                .iter()
+                .filter_map(|path| path["path"].as_str().map(str::to_owned))
+                .collect();
+            Some(BranchChange {
+                branch: new["name"].as_str()?.to_owned(),
+                commit_sha: new["target"]["hash"].as_str().map(str::to_owned),
+                message: new["target"]["message"].as_str().unwrap_or_default().to_owned(),
+                files,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn a_bitbucket_push_names_every_branch_and_no_tag() {
+        let payload = serde_json::json!({"push": {"changes": [
+            {"new": {"type": "tag", "name": "main"}},
+            {"new": null},
+            {"new": {"type": "branch", "name": "a", "target": {"hash": "h", "message": "m"}}},
+            {"new": {"type": "branch", "name": "b"}},
+        ]}});
+        let branches: Vec<String> =
+            super::bitbucket_branch_changes(&payload).into_iter().map(|c| c.branch).collect();
+        assert_eq!(branches, ["a", "b"]);
+    }
+
     use super::*;
 
     fn make_headers(pairs: &[(&str, &str)]) -> reqwest::header::HeaderMap {

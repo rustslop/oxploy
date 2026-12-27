@@ -43,13 +43,14 @@ use oxploy_infra::db::entities::{
     user_group_member,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter,
+    QueryOrder, QuerySelect, Set, Statement,
 };
 use serde::{Deserialize, Serialize};
 use tracing::{instrument, warn};
 
 use crate::error::ApiError;
-use crate::extractors::{AuthUser, session_checks_pass};
+use crate::extractors::{AuthUser, ClientIp, session_checks_pass};
 use crate::routers::{access_gate as gate_router, proxy_sync};
 use crate::state::AppState;
 
@@ -739,11 +740,6 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
-fn client_ip_of(headers: &HeaderMap) -> Option<IpAddr> {
-    let forwarded = header_str(headers, "x-forwarded-for")?;
-    forwarded.split(',').next()?.trim().parse().ok()
-}
-
 fn proto_of(headers: &HeaderMap) -> &'static str {
     match header_str(headers, "x-forwarded-proto") {
         Some(proto) if proto.eq_ignore_ascii_case("http") => "http",
@@ -751,8 +747,8 @@ fn proto_of(headers: &HeaderMap) -> &'static str {
     }
 }
 
-fn visitor_of(headers: &HeaderMap) -> String {
-    let ip = client_ip_of(headers).map_or_else(|| "unknown".to_owned(), |ip| ip.to_string());
+fn visitor_of(client_ip: Option<IpAddr>, headers: &HeaderMap) -> String {
+    let ip = client_ip.map_or_else(|| "unknown".to_owned(), |ip| ip.to_string());
     let agent = header_str(headers, "user-agent").unwrap_or_default();
     shield::visitor_id(&ip, agent)
 }
@@ -840,7 +836,7 @@ fn geo_table_for(path: &str) -> GeoTable {
 pub async fn session_gate_user(
     db: &sea_orm::DatabaseConnection,
     headers: &HeaderMap,
-) -> Option<GateUser> {
+) -> Option<(String, GateUser)> {
     let cookie = header_str(headers, "cookie")?;
     let token = oxploy_auth::extract_session_token(cookie)?;
     let hash = oxploy_auth::hash_session_token(token);
@@ -853,6 +849,9 @@ pub async fn session_gate_user(
         .await
         .ok()
         .flatten()?;
+    if !gate_session_alive(db, &session.id).await {
+        return None;
+    }
     let members = user_group_member::Entity::find()
         .filter(user_group_member::Column::UserId.eq(session.user_id.clone()))
         .all(db)
@@ -871,14 +870,50 @@ pub async fn session_gate_user(
             Err(_) => Vec::new(),
         }
     };
-    Some(GateUser { email: user.email, groups })
+    Some((session.id, GateUser { email: user.email, groups }))
 }
 
-fn gate_cookie_value(key: &[u8], app_id: &str, user: &GateUser, now: u64) -> String {
+async fn gate_session_alive(db: &sea_orm::DatabaseConnection, session_id: &str) -> bool {
+    let now = chrono::Utc::now().naive_utc();
+    let idle_since = now
+        - chrono::TimeDelta::seconds(
+            i64::try_from(oxploy_domain::constants::SESSION_REFRESH_WINDOW_SECS)
+                .unwrap_or(i64::MAX / 1000),
+        );
+    let found = db
+        .query_one(Statement::from_sql_and_values(
+            DatabaseBackend::Postgres,
+            "SELECT 1 AS alive FROM session s JOIN \"user\" u ON u.id = s.user_id \
+             WHERE s.id = $1 AND NOT s.is_revoked AND s.expires_at > $2 \
+             AND (s.last_active_at IS NULL OR s.last_active_at >= $3) \
+             AND (u.banned IS NOT TRUE OR u.ban_expires <= $2) \
+             AND (u.two_factor_enabled IS TRUE OR s.impersonated_by IS NOT NULL \
+                  OR NOT EXISTS (SELECT 1 FROM web_server_settings w WHERE w.id = 'default' \
+                      AND (w.mfa_requirement = 'everyone' \
+                           OR (w.mfa_requirement = 'admins' AND u.role = 'admin'))))",
+            [session_id.into(), now.into(), idle_since.into()],
+        ))
+        .await;
+    match found {
+        Ok(row) => row.is_some(),
+        Err(error) => {
+            warn!(error = %error, "the panel session of a gate pass could not be read");
+            false
+        }
+    }
+}
+
+fn gate_cookie_value(
+    key: &[u8],
+    app_id: &str,
+    session_id: &str,
+    user: &GateUser,
+    now: u64,
+) -> String {
     shield::issue_signed(
         key,
         &format!(
-            "g1|{app_id}|{}|{}|{now}|{}",
+            "g2|{app_id}|{session_id}|{}|{}|{now}|{}",
             user.email,
             user.groups.join(","),
             now + GATE_COOKIE_TTL_SECS
@@ -886,11 +921,11 @@ fn gate_cookie_value(key: &[u8], app_id: &str, user: &GateUser, now: u64) -> Str
     )
 }
 
-fn handoff_token(key: &[u8], app_id: &str, user: &GateUser, now: u64) -> String {
+fn handoff_token(key: &[u8], app_id: &str, session_id: &str, user: &GateUser, now: u64) -> String {
     shield::issue_signed(
         key,
         &format!(
-            "h1|{app_id}|{}|{}|{now}|{}",
+            "h2|{app_id}|{session_id}|{}|{}|{now}|{}",
             user.email,
             user.groups.join(","),
             now + HANDOFF_TTL_SECS
@@ -898,12 +933,17 @@ fn handoff_token(key: &[u8], app_id: &str, user: &GateUser, now: u64) -> String 
     )
 }
 
-fn parse_gate_user_payload(payload: &str, kind: &str, now: u64) -> Option<(String, GateUser)> {
+fn parse_gate_user_payload(
+    payload: &str,
+    kind: &str,
+    now: u64,
+) -> Option<(String, String, GateUser)> {
     let mut parts = payload.split('|');
     if parts.next()? != kind {
         return None;
     }
     let app_id = parts.next()?.to_owned();
+    let session_id = parts.next()?.to_owned();
     let email = parts.next()?.to_owned();
     let groups_raw = parts.next().unwrap_or_default();
     let _issued: u64 = parts.next()?.parse().ok()?;
@@ -913,6 +953,7 @@ fn parse_gate_user_payload(payload: &str, kind: &str, now: u64) -> Option<(Strin
     }
     Some((
         app_id,
+        session_id,
         GateUser {
             email,
             groups: if groups_raw.is_empty() {
@@ -924,11 +965,27 @@ fn parse_gate_user_payload(payload: &str, kind: &str, now: u64) -> Option<(Strin
     ))
 }
 
-fn verify_gate_cookie(key: &[u8], headers: &HeaderMap, app_id: &str, now: u64) -> Option<GateUser> {
+fn verify_gate_cookie(
+    key: &[u8],
+    headers: &HeaderMap,
+    app_id: &str,
+    now: u64,
+) -> Option<(String, GateUser)> {
     let cookies = parse_cookies(header_str(headers, "cookie").unwrap_or_default());
     let payload = shield::verify_signed(key, cookies.get(GATE_COOKIE)?)?;
-    let (cookie_app, user) = parse_gate_user_payload(&payload, "g1", now)?;
-    (cookie_app == app_id).then_some(user)
+    let (cookie_app, session_id, user) = parse_gate_user_payload(&payload, "g2", now)?;
+    (cookie_app == app_id).then_some((session_id, user))
+}
+
+async fn gate_cookie_user(
+    db: &sea_orm::DatabaseConnection,
+    key: &[u8],
+    headers: &HeaderMap,
+    app_id: &str,
+    now: u64,
+) -> Option<GateUser> {
+    let (session_id, user) = verify_gate_cookie(key, headers, app_id, now)?;
+    gate_session_alive(db, &session_id).await.then_some(user)
 }
 
 fn gate_outcome_for(gate: &GateView, gate_user: Option<&GateUser>) -> GateOutcome {
@@ -998,11 +1055,12 @@ async function solve() {{
 fn build_challenge_page(
     state: &AppState,
     loaded: &LoadedEdge,
+    client_ip: Option<IpAddr>,
     headers: &HeaderMap,
     rd: &str,
 ) -> ChallengePage {
     let key = shield_key(state);
-    let visitor = visitor_of(headers);
+    let visitor = visitor_of(client_ip, headers);
     let mut nonce = [0u8; 16];
     {
         use rand::RngCore as _;
@@ -1062,6 +1120,7 @@ fn allow_response() -> Response {
 /// for the proxy.
 #[instrument(skip_all)]
 pub async fn forward_auth(
+    ClientIp(client_ip): ClientIp,
     State(state): State<AppState>,
     headers: HeaderMap,
     method: axum::http::Method,
@@ -1097,7 +1156,7 @@ pub async fn forward_auth(
         Vec::new(),
         headers_map(&headers),
         cookies.clone(),
-        client_ip_of(&headers),
+        client_ip,
     );
     if let Some(geoip_path) = &settings.geoip_path
         && let Some(ip) = req.client_ip
@@ -1144,7 +1203,7 @@ pub async fn forward_auth(
     };
     let key = shield_key(&state);
     let now = shield::unix_now();
-    let visitor = visitor_of(&headers);
+    let visitor = visitor_of(client_ip, &headers);
     let clearance = cookies.get(shield::CLEARANCE_COOKIE).is_some_and(|value| {
         shield::verify_clearance(&key, value, &loaded.project_id, &visitor, now)
     });
@@ -1153,10 +1212,10 @@ pub async fn forward_auth(
         Some(gate) => match gate.mode {
             GateMode::Panel => {
                 let app_id = loaded.application_id.as_deref().unwrap_or_default();
-                let cookie_user = verify_gate_cookie(&key, &headers, app_id, now);
+                let cookie_user = gate_cookie_user(&state.db, &key, &headers, app_id, now).await;
                 let user = match cookie_user {
                     Some(user) => Some(user),
-                    None => session_gate_user(&state.db, &headers).await,
+                    None => session_gate_user(&state.db, &headers).await.map(|(_, user)| user),
                 };
                 gate_outcome_for(gate, user.as_ref())
             }
@@ -1184,7 +1243,8 @@ pub async fn forward_auth(
             .rules
             .iter()
             .any(|rule| rule.mode == Mode::Enforce && rule.action.kind() == ActionKind::Challenge);
-    let challenge = needs_challenge.then(|| build_challenge_page(&state, &loaded, &headers, &rd));
+    let challenge =
+        needs_challenge.then(|| build_challenge_page(&state, &loaded, client_ip, &headers, &rd));
     let outcome =
         decide_edge(&loaded, &req, clearance, gate_outcome, &gate_entry_url, challenge.as_ref());
     record_hits(&state.db, &resolved, &req, &outcome.hits).await;
@@ -1217,6 +1277,7 @@ pub struct EntryQuery {
     responses((status = OK, description = "Redirects to sign in or on to the app, or serves the challenge page")),
 )]
 pub async fn entry(
+    ClientIp(client_ip): ClientIp,
     State(state): State<AppState>,
     Query(query): Query<EntryQuery>,
     headers: HeaderMap,
@@ -1245,11 +1306,11 @@ pub async fn entry(
         match gate.mode {
             GateMode::Panel => {
                 let app_id = loaded.application_id.clone().unwrap_or_default();
-                if verify_gate_cookie(&key, &headers, &app_id, now).is_none() {
-                    if let Some(user) = session_gate_user(&state.db, &headers).await {
+                if gate_cookie_user(&state.db, &key, &headers, &app_id, now).await.is_none() {
+                    if let Some((session_id, user)) = session_gate_user(&state.db, &headers).await {
                         match decide_gate(&gate.allow_emails, &gate.allow_groups, Some(&user)) {
                             GateDecision::Allow => {
-                                let token = handoff_token(&key, &app_id, &user, now);
+                                let token = handoff_token(&key, &app_id, &session_id, &user, now);
                                 return Redirect::to(&format!(
                                     "{ENTRY_PREFIX}/api/v1/edge/gate-handoff?token={token}&rd={}",
                                     percent_encode(&rd)
@@ -1304,12 +1365,12 @@ pub async fn entry(
         }
     }
     let cookies = parse_cookies(header_str(&headers, "cookie").unwrap_or_default());
-    let visitor = visitor_of(&headers);
+    let visitor = visitor_of(client_ip, &headers);
     let clearance = cookies.get(shield::CLEARANCE_COOKIE).is_some_and(|value| {
         shield::verify_clearance(&key, value, &loaded.project_id, &visitor, now)
     });
     if loaded.settings.attack_mode_enabled && !clearance {
-        let page = build_challenge_page(&state, &loaded, &headers, &rd);
+        let page = build_challenge_page(&state, &loaded, client_ip, &headers, &rd);
         let mut response = axum::response::Html(page.html).into_response();
         response.headers_mut().insert(
             header::CONTENT_TYPE,
@@ -1351,7 +1412,7 @@ pub async fn gate_return(
     let rd_raw = query.rd.unwrap_or_default();
     let host = host_of_redirect(&rd_raw).unwrap_or_default();
     let rd = safe_redirect(&rd_raw, &host);
-    let Some(user) = session_gate_user(&state.db, &headers).await else {
+    let Some((session_id, user)) = session_gate_user(&state.db, &headers).await else {
         let login = format!("{}/", state.config.admin_url.trim_end_matches('/'));
         return Redirect::to(&login).into_response();
     };
@@ -1378,7 +1439,7 @@ pub async fn gate_return(
         return text_response(403, "Forbidden by the access gate.");
     }
     let key = shield_key(&state);
-    let token = handoff_token(&key, app_id, &user, shield::unix_now());
+    let token = handoff_token(&key, app_id, &session_id, &user, shield::unix_now());
     let proto = rd.split_once("://").map_or("https", |(scheme, _)| scheme);
     Redirect::to(&format!(
         "{proto}://{host}{ENTRY_PREFIX}/api/v1/edge/gate-handoff?token={token}&rd={}",
@@ -1408,10 +1469,13 @@ pub async fn gate_handoff(
     let key = shield_key(&state);
     let now = shield::unix_now();
     let Some(payload) = shield::verify_signed(&key, token) else { return expired() };
-    let Some((app_id, user)) = parse_gate_user_payload(&payload, "h1", now) else {
+    let Some((app_id, session_id, user)) = parse_gate_user_payload(&payload, "h2", now) else {
         return expired();
     };
-    let cookie = gate_cookie_value(&key, &app_id, &user, now);
+    if !gate_session_alive(&state.db, &session_id).await {
+        return expired();
+    }
+    let cookie = gate_cookie_value(&key, &app_id, &session_id, &user, now);
     let rd_raw = query.rd.unwrap_or_default();
     let host = host_of_redirect(&rd_raw).unwrap_or_default();
     let rd = safe_redirect(&rd_raw, &host);
@@ -1493,6 +1557,7 @@ pub struct ChallengeQuery {
     responses((status = OK, description = "A fresh proof-of-work challenge")),
 )]
 pub async fn challenge_issue(
+    ClientIp(client_ip): ClientIp,
     State(state): State<AppState>,
     Query(query): Query<ChallengeQuery>,
     headers: HeaderMap,
@@ -1521,7 +1586,7 @@ pub async fn challenge_issue(
             .into_response();
     }
     let key = shield_key(&state);
-    let visitor = visitor_of(&headers);
+    let visitor = visitor_of(client_ip, &headers);
     let mut nonce = [0u8; 16];
     {
         use rand::RngCore as _;
@@ -1571,6 +1636,7 @@ pub struct SolveRequest {
     responses((status = OK, description = "The clearance cookie is set")),
 )]
 pub async fn challenge_solve(
+    ClientIp(client_ip): ClientIp,
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(body): Json<SolveRequest>,
@@ -1580,7 +1646,7 @@ pub async fn challenge_solve(
             .into_response();
     };
     let key = shield_key(&state);
-    let visitor = visitor_of(&headers);
+    let visitor = visitor_of(client_ip, &headers);
     let now = shield::unix_now();
     match shield::redeem_challenge(&key, &body.token, body.solution, &scope, &visitor, now) {
         Ok(clearance) => {
@@ -1867,6 +1933,7 @@ fn origin_response(
     responses((status = OK, description = "Cached asset response or fetched origin response")),
 )]
 pub async fn cache(
+    ClientIp(client_ip): ClientIp,
     State(state): State<AppState>,
     headers: HeaderMap,
     method: axum::http::Method,
@@ -1898,7 +1965,7 @@ pub async fn cache(
         Vec::new(),
         headers_map(&headers),
         cookies.clone(),
-        client_ip_of(&headers),
+        client_ip,
     );
     if let Some(geoip_path) = &settings.geoip_path
         && let Some(ip) = req.client_ip
@@ -1982,7 +2049,7 @@ pub async fn cache(
 
     let key = shield_key(&state);
     let now = shield::unix_now();
-    let visitor = visitor_of(&headers);
+    let visitor = visitor_of(client_ip, &headers);
     let clearance = cookies.get(shield::CLEARANCE_COOKIE).is_some_and(|value| {
         shield::verify_clearance(&key, value, &loaded.project_id, &visitor, now)
     });
@@ -1991,10 +2058,10 @@ pub async fn cache(
         Some(gate) => match gate.mode {
             GateMode::Panel => {
                 let app_id = loaded.application_id.as_deref().unwrap_or_default();
-                let cookie_user = verify_gate_cookie(&key, &headers, app_id, now);
+                let cookie_user = gate_cookie_user(&state.db, &key, &headers, app_id, now).await;
                 let user = match cookie_user {
                     Some(user) => Some(user),
-                    None => session_gate_user(&state.db, &headers).await,
+                    None => session_gate_user(&state.db, &headers).await.map(|(_, user)| user),
                 };
                 gate_outcome_for(gate, user.as_ref())
             }
@@ -2019,7 +2086,8 @@ pub async fn cache(
             .rules
             .iter()
             .any(|rule| rule.mode == Mode::Enforce && rule.action.kind() == ActionKind::Challenge);
-    let challenge = needs_challenge.then(|| build_challenge_page(&state, &loaded, &headers, &rd));
+    let challenge =
+        needs_challenge.then(|| build_challenge_page(&state, &loaded, client_ip, &headers, &rd));
     let outcome =
         decide_edge(&loaded, &req, clearance, gate_outcome, &gate_entry_url, challenge.as_ref());
     record_hits(&state.db, &resolved, &req, &outcome.hits).await;

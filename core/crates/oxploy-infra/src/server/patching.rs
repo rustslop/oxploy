@@ -378,20 +378,30 @@ pub async fn check_updates(ctx: &ServerContext) -> Result<PendingUpdates, Securi
     })
 }
 
+const DPKG_RECOVERY: &str = r#"n=0
+until out=$($SUDO env DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a 2>&1); do
+    case "$out" in *"locked by another process"*|*"dpkg frontend lock"*|*"database lock"*) ;; *) printf '%s\n' "$out"; break ;; esac
+    n=$((n+1))
+    [ "$n" -ge 60 ] && { printf '%s\n' "$out" >&2; exit 100; }
+    sleep 5
+done"#;
+
 /// The script that updates packages on `manager`: every one where `package`
 /// is `None`. Nothing waits for an answer, and `apt` keeps a configuration
 /// file that was changed and takes the default of the package for one that
 /// was not.
 fn update_script(manager: PackageManager, package: Option<&str>) -> String {
-    let apt = "-y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";
+    let apt = "-y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";
     let apt_head = "env DEBIAN_FRONTEND=noninteractive";
+    let apt_get = format!("$SUDO {apt_head} apt-get");
+    let apt_update = format!("{DPKG_RECOVERY}\n{apt_get} -o DPkg::Lock::Timeout=300 update -qq");
     match (manager, package) {
         (PackageManager::Apt, None) => {
-            format!("$SUDO {apt_head} apt-get update -qq && $SUDO {apt_head} apt-get {apt} upgrade")
+            format!("{apt_update} && {apt_get} {apt} --with-new-pkgs upgrade")
         }
-        (PackageManager::Apt, Some(name)) => format!(
-            "$SUDO {apt_head} apt-get update -qq && $SUDO {apt_head} apt-get {apt} install --only-upgrade '{name}'"
-        ),
+        (PackageManager::Apt, Some(name)) => {
+            format!("{apt_update} && {apt_get} {apt} install --only-upgrade '{name}'")
+        }
         (PackageManager::Dnf, None) => "$SUDO dnf upgrade -y".to_owned(),
         (PackageManager::Dnf, Some(name)) => format!("$SUDO dnf upgrade -y '{name}'"),
         (PackageManager::Zypper, None) => "$SUDO zypper --non-interactive update".to_owned(),
@@ -713,6 +723,53 @@ mod tests {
         for marker in ["PM=apt", "PM=dnf", "PM=zypper", "PM=pacman", "PM=apk"] {
             assert!(READ_MANAGER.contains(marker), "READ_MANAGER must set {marker}");
         }
+    }
+
+    #[cfg(unix)]
+    fn run_with_stubs(dpkg: &str) -> (i32, String) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        for (name, body) in
+            [("dpkg", dpkg), ("apt-get", "echo \"apt-get $*\" >> \"$LOG\""), ("sleep", "exit 0")]
+        {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let log = dir.path().join("log");
+        std::fs::write(&log, "").unwrap();
+        let path = format!("{}:/usr/bin:/bin", dir.path().display());
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("SUDO=\n{}", update_script(PackageManager::Apt, None)))
+            .env("PATH", path)
+            .env("LOG", &log)
+            .output()
+            .unwrap()
+            .status;
+        (status.code().unwrap(), std::fs::read_to_string(&log).unwrap())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apt_recovers_dpkg_and_waits_for_the_lock_for_a_bounded_time() {
+        let (code, log) = run_with_stubs("echo \"dpkg $*\" >> \"$LOG\"");
+        assert_eq!(code, 0, "{log}");
+        let lines: Vec<&str> = log.lines().collect();
+        assert!(lines[0].starts_with("dpkg ") && lines[0].ends_with("--configure -a"), "{log}");
+        assert!(lines[1].ends_with("update -qq"), "{log}");
+        assert!(lines[2].contains("--with-new-pkgs upgrade"), "{log}");
+        assert!(lines[2].contains("DPkg::Lock::Timeout=300"), "{log}");
+
+        let (code, log) = run_with_stubs(
+            "echo dpkg >> \"$LOG\"; echo 'dpkg: error: dpkg frontend lock is locked' >&2; exit 2",
+        );
+        assert_eq!(code, 100, "{log}");
+        assert_eq!(log.lines().count(), 60, "{log}");
+
+        let (code, log) = run_with_stubs("echo 'dpkg: error processing package' >&2; exit 1");
+        assert_eq!(code, 0, "{log}");
+        assert!(log.contains("--with-new-pkgs upgrade"), "{log}");
     }
 
     #[test]

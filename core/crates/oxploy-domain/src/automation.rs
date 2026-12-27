@@ -105,6 +105,7 @@ pub const SECRET_FIELDS: &[&str] = &[
     "manual_webhook_secret_gitlab",
     "manual_webhook_secret_gitea",
     "manual_webhook_secret_bitbucket",
+    "manual_webhook_secret_azure",
     "manual_webhook_secret_soft_serve",
     "cloudflare_tunnel_token",
     "agent_token_hash",

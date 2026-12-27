@@ -79,6 +79,8 @@ pub struct Model {
     pub email_dns_provider_id: Option<String>,
     #[sea_orm(column_name = "tracking_enabled")]
     pub tracking_enabled: bool,
+    #[sea_orm(column_name = "ses_sns_topic_arn")]
+    pub ses_sns_topic_arn: String,
     #[sea_orm(column_name = "created_at")]
     pub created_at: TimeDateTimeWithTimeZone,
     #[sea_orm(column_name = "updated_at")]

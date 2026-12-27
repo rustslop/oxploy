@@ -135,16 +135,14 @@ test("an SSO provider made from the page is listed, and the audit log lists this
 	await expect(page.getByRole("heading", { name: "Audit Logs", exact: true })).toBeVisible({
 		timeout: 30_000,
 	});
-	await page.getByPlaceholder("Search by user or action...").fill(stack.email);
+	await page.getByPlaceholder("Actor email, user or key ID").fill(stack.email);
 	await page.keyboard.press("Enter");
 	const firstRow = page.locator("table tbody tr").first();
 	await expect(firstRow).toBeVisible({ timeout: 30_000 });
-	// The newest row is this test's own SSO creation (its audit row carries no
-	// user address); that it is listed is the page doing its work.
 	await expect(firstRow).toContainText(/sso/i);
 
 	const audited = await page.request.get(
-		stack.url + "/api/v1/audit-logs?search=" + encodeURIComponent(stack.email),
+		stack.url + "/api/v1/audit-logs?user_id=" + encodeURIComponent(stack.email),
 	);
 	expect(audited.ok(), await audited.text()).toBe(true);
 	const auditBody = (await audited.json()) as

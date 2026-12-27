@@ -6,14 +6,15 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use garde::Validate;
 use sea_orm::Set;
 use serde::Deserialize;
 
 use oxploy_auth::{
-    confirm_reset, create_clear_cookie, create_session_cookie, generate_qr_code, generate_secret,
-    hash_password, request_reset, verify_password, verify_totp,
+    confirm_reset, create_clear_cookie, generate_qr_code, generate_secret, hash_password,
+    request_reset, verify_password, verify_totp,
 };
 use oxploy_infra::db::entities::{account, user};
 use oxploy_infra::db::services::auth as auth_service;
@@ -21,7 +22,12 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use crate::crypto;
 use crate::error::ApiError;
-use crate::extractors::AuthUser;
+use crate::extractors::{AuthUser, ClientIp, own_session_user_id};
+use crate::routers::second_factor::{
+    Flow, Method, Secret, SignIn, attempt_succeeded, begin_attempt, check_password,
+    clear_pending_cookie, complete_sign_in, mfa_requirement, must_enroll, pending_sign_in,
+    second_factor_response, session_cookie,
+};
 use crate::state::AppState;
 use tracing::instrument;
 
@@ -47,6 +53,9 @@ pub struct LoginResponse {
     /// endpoints (IAM-027).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub force_password_reset: bool,
+    /// Whether a second factor has to be enrolled before anything else.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mfa_enrollment_required: bool,
 }
 
 /// Login handler.
@@ -61,9 +70,11 @@ pub struct LoginResponse {
 )]
 pub async fn login(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
+    crate::audit::claim(&body.email);
     body.validate()?;
     reject_enforced_sso(&state).await?;
     let user_model =
@@ -102,36 +113,7 @@ pub async fn login(
     // 403-vs-401 split would leak whether an arbitrary email is banned.
     ensure_not_banned(&user_model)?;
 
-    // Check if 2FA is enabled
-    if user_model.two_factor_enabled == Some(true) {
-        let tf = auth_service::find_two_factor_by_user(&state.db, &user_model.id).await?;
-        if tf.is_some() {
-            return Ok((
-                HeaderMap::new(),
-                Json(LoginResponse {
-                    mfa_required: true,
-                    force_password_reset: user_model.force_password_reset,
-                }),
-            ));
-        }
-    }
-
-    crate::routers::admin::record_auth_audit(
-        &state.db,
-        None,
-        Some(&user_model.id),
-        &user_model.email,
-        &user_model.role,
-        "auth.login",
-        "user",
-        Some(&user_model.id),
-        None,
-        None,
-    )
-    .await;
-
-    create_session_and_cookie(&state, &headers, user_model.id, user_model.force_password_reset)
-        .await
+    create_session_and_cookie(&state, &headers, ClientIp(ip).text(), &user_model).await
 }
 
 /// Reject when `enforceSSO` is enabled platform-wide (auth-org task 4).
@@ -238,6 +220,7 @@ pub struct RegisterRequest {
 )]
 pub async fn register(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Json(body): Json<RegisterRequest>,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
@@ -250,7 +233,7 @@ pub async fn register(
         .await
         .map_err(crate::routers::admin::setup_error)?
     {
-        return register_first_admin(&state, &headers, body).await;
+        return register_first_admin(&state, &headers, ClientIp(ip).text(), body).await;
     }
 
     // Validate any provided invitation token, and enforce the registration
@@ -279,7 +262,7 @@ pub async fn register(
     }
 
     // Check if user already exists
-    if auth_service::find_user_by_email(&state.db, &body.email).await?.is_some() {
+    if auth_service::email_taken(&state.db, &body.email, None).await? {
         return Err(ApiError::Conflict("Email already registered".into()));
     }
 
@@ -339,7 +322,7 @@ pub async fn register(
     )
     .await;
 
-    create_session_and_cookie(&state, &headers, created.id, false).await
+    create_session_and_cookie(&state, &headers, ClientIp(ip).text(), &created).await
 }
 
 /// Register the first administrator of a fresh panel (IAM-037).
@@ -350,12 +333,13 @@ pub async fn register(
 async fn register_first_admin(
     state: &AppState,
     headers: &HeaderMap,
+    ip: Option<String>,
     body: RegisterRequest,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
     use crate::routers::admin::{SETUP_TOKEN_REQUIRED, setup_error};
     use sea_orm::ActiveModelTrait;
 
-    if auth_service::find_user_by_email(&state.db, &body.email).await?.is_some() {
+    if auth_service::email_taken(&state.db, &body.email, None).await? {
         return Err(ApiError::Conflict("Email already registered".into()));
     }
     let RegisterRequest {
@@ -409,7 +393,10 @@ async fn register_first_admin(
     )
     .await;
 
-    create_session_and_cookie(state, headers, created.user_id, false).await
+    let administrator = auth_service::find_user_by_id(&state.db, &created.user_id)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+    create_session_and_cookie(state, headers, ip, &administrator).await
 }
 
 /// Logout handler: revoke the session carried by the cookie, then clear it.
@@ -465,9 +452,15 @@ pub async fn logout(
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::ToSchema)]
 pub struct Enroll2faRequest {
-    /// User password for verification.
+    /// User password for verification; an account without one leaves it out.
+    #[serde(default)]
     #[garde(length(min = 1))]
-    pub password: String,
+    pub password: Option<String>,
+    /// Current TOTP code, for an account without a password that already has
+    /// a second factor.
+    #[serde(default)]
+    #[garde(length(min = 6, max = 8))]
+    pub code: Option<String>,
 }
 
 /// 2FA enrollment response.
@@ -502,16 +495,7 @@ pub async fn enroll_2fa(
         .await?
         .ok_or(ApiError::Unauthorized)?;
 
-    let account = auth_service::find_credentials_account_by_user(&state.db, &user_model.id)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
-
-    let password_hash = account.password.ok_or(ApiError::Unauthorized)?;
-    let valid =
-        verify_password(&body.password, &password_hash).map_err(|_| ApiError::Unauthorized)?;
-    if !valid {
-        return Err(ApiError::Unauthorized);
-    }
+    prove_owner(&state, &user_model, body.password.as_deref(), body.code.as_deref()).await?;
 
     let secret = generate_secret().map_err(|e| ApiError::Internal(e.to_string()))?;
     let qr_bytes = generate_qr_code(&secret, "Oxploy", &user_model.email)
@@ -599,9 +583,11 @@ pub struct Challenge2faRequest {
     /// TOTP code or recovery code.
     #[garde(length(min = 1))]
     pub code: String,
-    /// User email (identifies which user to verify).
+    /// User email. The sign-in the code completes is named by the cookie the
+    /// first factor set; when given, the email has to be that user's.
+    #[serde(default)]
     #[garde(email)]
-    pub email: String,
+    pub email: Option<String>,
 }
 
 /// Respond to 2FA challenge.
@@ -616,84 +602,95 @@ pub struct Challenge2faRequest {
 )]
 pub async fn challenge_2fa(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Json(body): Json<Challenge2faRequest>,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
     body.validate()?;
-    reject_enforced_sso(&state).await?;
-    let (user_model, tf) = match auth_service::find_user_by_email(&state.db, &body.email).await? {
-        Some(u) if u.two_factor_enabled == Some(true) => {
-            match auth_service::find_two_factor_by_user(&state.db, &u.id).await? {
-                Some(tf) => (u, tf),
-                None => return Err(challenge_miss(&body.code)),
-            }
-        }
-        _ => return Err(challenge_miss(&body.code)),
+    let Some(pending) = pending_sign_in(&headers) else {
+        return Err(challenge_miss(&body.code));
     };
+    match pending.method.as_str() {
+        "sso" => {}
+        "oauth" => reject_non_sso_sign_in(&state, "social").await?,
+        _ => reject_enforced_sso(&state).await?,
+    }
+    let user_model =
+        auth_service::find_user_by_id(&state.db, &pending.pending_user_id).await?.filter(|user| {
+            body.email.as_deref().is_none_or(|email| email.eq_ignore_ascii_case(&user.email))
+        });
+    let Some(user_model) = user_model.filter(|user| user.two_factor_enabled == Some(true)) else {
+        return Err(challenge_miss(&body.code));
+    };
+    let Some(tf) = auth_service::find_two_factor_by_user(&state.db, &user_model.id).await? else {
+        return Err(challenge_miss(&body.code));
+    };
+    crate::audit::claim(&user_model.email);
+    begin_attempt(Secret::Code, &user_model.id)?;
 
     // Try TOTP code. A seed that cannot be opened (wrong data key) counts
     // as a miss here, not a refusal: the recovery codes below must still
     // be redeemable. Legacy plaintext seeds pass through unchanged.
     let totp_secret =
         crypto::decrypt_value(state.encryption_key.as_deref(), &tf.secret).unwrap_or_default();
-    if verify_totp(&totp_secret, &body.code).unwrap_or(false) {
-        // Ban status only after the code proves credential possession.
-        ensure_not_banned(&user_model)?;
-        return create_session_and_cookie(
-            &state,
-            &headers,
-            user_model.id,
-            user_model.force_password_reset,
-        )
-        .await;
-    }
+    let mut proved = verify_totp(&totp_secret, &body.code).unwrap_or(false);
 
     // Try recovery code — single-use AND atomic: the consumption is a
     // conditional UPDATE (backup_codes still equals the blob we verified
     // against), so concurrent redemptions of the same code cannot both win.
-    let hashed_codes: Vec<String> = serde_json::from_str(&tf.backup_codes).unwrap_or_default();
-    for (index, hash) in hashed_codes.iter().enumerate() {
-        if verify_password(&body.code, hash).unwrap_or(false) {
+    if !proved {
+        let mut remaining: Vec<String> = serde_json::from_str(&tf.backup_codes).unwrap_or_default();
+        if let Some(index) =
+            remaining.iter().position(|hash| verify_password(&body.code, hash).unwrap_or(false))
+        {
             ensure_not_banned(&user_model)?;
-            let mut remaining = hashed_codes.clone();
             remaining.remove(index);
             let remaining_json = serde_json::to_string(&remaining).unwrap_or_default();
-            match auth_service::replace_backup_codes_if_unchanged(
+            proved = auth_service::replace_backup_codes_if_unchanged(
                 &state.db,
                 &tf.id,
                 &tf.backup_codes,
                 &remaining_json,
             )
             .await
-            {
-                Ok(true) => {}
-                Ok(false) => {
-                    // Another redemption of the same blob won the race; the
-                    // code must be treated as already consumed.
-                    return Err(challenge_miss(&body.code));
-                }
-                Err(e) => {
-                    tracing::error!(
-                        two_factor_id = %tf.id,
-                        error = %e,
-                        "failed to consume used recovery code — refusing login"
-                    );
-                    return Err(ApiError::Unauthorized);
-                }
-            }
-            return create_session_and_cookie(
-                &state,
-                &headers,
-                user_model.id,
-                user_model.force_password_reset,
-            )
-            .await;
+            .map_err(|e| {
+                tracing::error!(
+                    two_factor_id = %tf.id,
+                    error = %e,
+                    "failed to consume used recovery code — refusing login"
+                );
+                ApiError::Unauthorized
+            })?;
         }
     }
 
-    // Wrong code: burn the same padding work as the user-miss paths so
-    // response timing does not distinguish 2FA-enabled emails.
-    Err(challenge_miss(&body.code))
+    if !proved {
+        return Err(challenge_miss(&body.code));
+    }
+    attempt_succeeded(Secret::Code, &user_model.id);
+    ensure_not_banned(&user_model)?;
+
+    let (token, _expires_at) = crate::routers::admin::create_full_session(
+        &state.db,
+        &user_model.id,
+        ClientIp(ip).text(),
+        crate::routers::admin::user_agent(&headers),
+        None,
+        pending.organization_id,
+    )
+    .await?;
+    record_login(&state, &user_model, "auth.login").await;
+    let mut out = HeaderMap::new();
+    out.append(SET_COOKIE, session_cookie(&token)?);
+    out.append(SET_COOKIE, clear_pending_cookie()?);
+    Ok((
+        out,
+        Json(LoginResponse {
+            mfa_required: false,
+            force_password_reset: user_model.force_password_reset,
+            mfa_enrollment_required: false,
+        }),
+    ))
 }
 
 /// Disable 2FA request.
@@ -701,9 +698,14 @@ pub async fn challenge_2fa(
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::ToSchema)]
 pub struct Disable2faRequest {
-    /// User password for verification.
+    /// User password for verification; an account without one leaves it out.
+    #[serde(default)]
     #[garde(length(min = 1))]
-    pub password: String,
+    pub password: Option<String>,
+    /// Current TOTP code, for an account without a password.
+    #[serde(default)]
+    #[garde(length(min = 6, max = 8))]
+    pub code: Option<String>,
 }
 
 /// Disable 2FA for current user.
@@ -727,15 +729,11 @@ pub async fn disable_2fa(
         .await?
         .ok_or(ApiError::Unauthorized)?;
 
-    let account = auth_service::find_credentials_account_by_user(&state.db, &user_model.id)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
-
-    let password_hash = account.password.ok_or(ApiError::Unauthorized)?;
-    let valid =
-        verify_password(&body.password, &password_hash).map_err(|_| ApiError::Unauthorized)?;
-    if !valid {
-        return Err(ApiError::Unauthorized);
+    prove_owner(&state, &user_model, body.password.as_deref(), body.code.as_deref()).await?;
+    if mfa_requirement(&state.db).await?.applies_to(&user_model.role) {
+        return Err(ApiError::Conflict(
+            "a second factor is required on this instance: it cannot be removed".into(),
+        ));
     }
 
     let update = user::ActiveModel {
@@ -759,29 +757,78 @@ pub async fn disable_2fa(
 pub(crate) async fn create_session_and_cookie(
     state: &AppState,
     headers: &HeaderMap,
-    user_id: String,
-    force_password_reset: bool,
+    ip: Option<String>,
+    user: &user::Model,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
-    let (token, _expires_at) = crate::routers::admin::create_full_session(
+    let signed_in = complete_sign_in(state, headers, ip, user, Method::Password, None).await?;
+    let mut out = HeaderMap::new();
+    let (cookie, mfa_required) = match signed_in {
+        SignIn::Session(cookie) => {
+            record_login(state, user, "auth.login").await;
+            (cookie, false)
+        }
+        SignIn::SecondFactor(cookie) => (cookie, true),
+    };
+    out.insert(SET_COOKIE, cookie);
+    let mfa_enrollment_required = !mfa_required && must_enroll(&state.db, user).await?;
+    Ok((
+        out,
+        Json(LoginResponse {
+            mfa_required,
+            force_password_reset: user.force_password_reset,
+            mfa_enrollment_required,
+        }),
+    ))
+}
+
+async fn record_login(state: &AppState, user: &user::Model, action: &str) {
+    crate::routers::admin::record_auth_audit(
         &state.db,
-        &user_id,
-        crate::routers::admin::client_ip(headers),
-        crate::routers::admin::user_agent(headers),
+        None,
+        Some(&user.id),
+        &user.email,
+        &user.role,
+        action,
+        "user",
+        Some(&user.id),
         None,
         None,
     )
-    .await?;
+    .await;
+}
 
-    // Always `__Host-oxploy_session` + Secure (CLAUDE.md binding rule);
-    // browsers accept Secure cookies on http://localhost for local dev.
-    let cookie = create_session_cookie(&token);
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        SET_COOKIE,
-        cookie.to_string().parse().map_err(|_| ApiError::Internal("cookie parse".into()))?,
-    );
-
-    Ok((headers, Json(LoginResponse { mfa_required: false, force_password_reset })))
+async fn prove_owner(
+    state: &AppState,
+    user: &user::Model,
+    password: Option<&str>,
+    code: Option<&str>,
+) -> Result<(), ApiError> {
+    let hash = auth_service::find_credentials_account_by_user(&state.db, &user.id)
+        .await?
+        .and_then(|account| account.password)
+        .filter(|hash| !hash.trim().is_empty());
+    let proved = if let Some(hash) = hash {
+        match password {
+            Some(password) => check_password(&user.id, password, &hash)?,
+            None => false,
+        }
+    } else if user.two_factor_enabled == Some(true) {
+        match (code, auth_service::find_two_factor_by_user(&state.db, &user.id).await?) {
+            (Some(code), Some(factor)) => {
+                begin_attempt(Secret::Code, &user.id)?;
+                let valid = crypto::decrypt_value(state.encryption_key.as_deref(), &factor.secret)
+                    .is_ok_and(|secret| verify_totp(&secret, code).unwrap_or(false));
+                if valid {
+                    attempt_succeeded(Secret::Code, &user.id);
+                }
+                valid
+            }
+            _ => false,
+        }
+    } else {
+        true
+    };
+    if proved { Ok(()) } else { Err(ApiError::Unauthorized) }
 }
 
 /// Generate a random 8-character recovery code.
@@ -1083,8 +1130,13 @@ pub async fn verify_email(
 #[serde(deny_unknown_fields)]
 #[derive(utoipa::ToSchema)]
 pub struct BackupCodesRequest {
+    #[serde(default)]
     #[garde(length(min = 1))]
-    pub password: String,
+    pub password: Option<String>,
+    /// Current TOTP code, for an account without a password.
+    #[serde(default)]
+    #[garde(length(min = 6, max = 8))]
+    pub code: Option<String>,
 }
 
 /// Regenerate backup codes.
@@ -1108,16 +1160,7 @@ pub async fn generate_backup_codes(
         .await?
         .ok_or(ApiError::Unauthorized)?;
 
-    let account = auth_service::find_credentials_account_by_user(&state.db, &user_model.id)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
-
-    let password_hash = account.password.ok_or(ApiError::Unauthorized)?;
-    let valid =
-        verify_password(&body.password, &password_hash).map_err(|_| ApiError::Unauthorized)?;
-    if !valid {
-        return Err(ApiError::Unauthorized);
-    }
+    prove_owner(&state, &user_model, body.password.as_deref(), body.code.as_deref()).await?;
 
     let tf = auth_service::find_two_factor_by_user(&state.db, &auth.user_id())
         .await?
@@ -1173,33 +1216,20 @@ pub async fn oauth_authorize(
     headers: HeaderMap,
     Path(provider_name): Path<String>,
     Query(query): Query<OAuthAuthorizeQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
     reject_enforced_sso(&state).await?;
     let active =
         crate::routers::oauth_settings::resolve_active_provider(&state, &provider_name).await?;
 
-    let mut link_user_id = None;
-    if query.link.unwrap_or(false) {
+    let link_user_id = if query.link.unwrap_or(false) {
         // Only authenticated users can start a link flow.
-        if let Some(cookie_header) = headers.get(COOKIE).and_then(|v| v.to_str().ok())
-            && let Some(token) = oxploy_auth::extract_session_token(cookie_header)
-            && let Some(session) = auth_service::find_session_by_token(
-                &state.db,
-                &oxploy_auth::hash_session_token(token),
-            )
-            .await?
-        {
-            link_user_id = Some(session.user_id);
-        }
-        if link_user_id.is_none() {
-            return Err(ApiError::Unauthorized);
-        }
-    }
+        Some(own_session_user_id(&state.db, &headers).await?.ok_or(ApiError::Unauthorized)?)
+    } else {
+        None
+    };
 
-    let state_token = oxploy_auth::sign_state(&oxploy_auth::SsoStatePayload::new(
-        active.spec.id.to_owned(),
-        link_user_id,
-    ));
+    let payload = oxploy_auth::SsoStatePayload::new(active.spec.id.to_owned(), link_user_id);
+    let state_token = oxploy_auth::sign_state(&payload);
     let redirect_uri = active.config.redirect_uri.clone().unwrap_or_else(|| {
         crate::routers::oauth_settings::default_redirect_uri(&state, active.spec.id)
     });
@@ -1211,7 +1241,9 @@ pub async fn oauth_authorize(
         &state_token,
     );
 
-    Ok(Json(serde_json::json!({"redirect_url": url})))
+    let mut out = HeaderMap::new();
+    out.insert(SET_COOKIE, Flow::Redirect.start(&payload.nonce)?);
+    Ok((out, Json(serde_json::json!({"redirect_url": url}))))
 }
 
 /// Query params for the OAuth callback.
@@ -1300,20 +1332,6 @@ async fn resolve_verified_oauth_email(
     }
 }
 
-async fn find_user_by_email_ci(
-    db: &sea_orm::DatabaseConnection,
-    email_lower: &str,
-) -> Result<Option<user::Model>, sea_orm::DbErr> {
-    if let Some(found) = auth_service::find_user_by_email(db, email_lower).await? {
-        return Ok(Some(found));
-    }
-    use sea_orm::sea_query::{Expr, Func};
-    user::Entity::find()
-        .filter(Expr::expr(Func::lower(Expr::col(user::Column::Email))).eq(email_lower))
-        .one(db)
-        .await
-}
-
 /// Handle the OAuth callback: exchange the code, verify the provider-attested
 /// email, find-or-create/link the account, and issue a session cookie.
 #[instrument(skip_all)]
@@ -1327,16 +1345,18 @@ async fn find_user_by_email_ci(
 )]
 pub async fn oauth_callback(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Path(provider_name): Path<String>,
     Query(query): Query<OAuthCallbackQuery>,
-) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
+) -> Result<Response, ApiError> {
     reject_enforced_sso(&state).await?;
     let active =
         crate::routers::oauth_settings::resolve_active_provider(&state, &provider_name).await?;
 
     let payload = oxploy_auth::verify_state(&query.state, active.spec.id)
         .map_err(|_| ApiError::BadRequest("invalid or expired state".into()))?;
+    Flow::Redirect.verify(&headers, &payload.nonce)?;
     let redirect_uri = active.config.redirect_uri.clone().unwrap_or_else(|| {
         crate::routers::oauth_settings::default_redirect_uri(&state, active.spec.id)
     });
@@ -1428,7 +1448,12 @@ pub async fn oauth_callback(
         auth_service::find_user_by_id(&state.db, &link.user_id)
             .await?
             .ok_or(ApiError::Unauthorized)?
-    } else if let Some(u) = find_user_by_email_ci(&state.db, &email).await? {
+    } else if let Some(u) = auth_service::find_user_by_email(&state.db, &email).await? {
+        if u.role == "admin" {
+            return Err(ApiError::Forbidden(
+                "an administrator links a provider from their own signed-in session".into(),
+            ));
+        }
         u
     } else {
         let user_count = auth_service::count_users(&state.db).await?;
@@ -1456,15 +1481,18 @@ pub async fn oauth_callback(
         .await?;
     }
 
-    let (token, _exp) = crate::routers::admin::create_full_session(
-        &state.db,
-        &user_model.id,
-        crate::routers::admin::client_ip(&headers),
-        crate::routers::admin::user_agent(&headers),
-        None,
-        None,
-    )
-    .await?;
+    let signed_in =
+        complete_sign_in(&state, &headers, ClientIp(ip).text(), &user_model, Method::OAuth, None)
+            .await?;
+    let finished = Flow::Redirect.finish(&payload.nonce)?;
+    let cookie = match signed_in {
+        SignIn::SecondFactor(pending) => {
+            let mut response = second_factor_response(&state, &headers, pending);
+            response.headers_mut().append(SET_COOKIE, finished);
+            return Ok(response);
+        }
+        SignIn::Session(cookie) => cookie,
+    };
 
     crate::routers::admin::record_auth_audit(
         &state.db,
@@ -1480,16 +1508,14 @@ pub async fn oauth_callback(
     )
     .await;
 
-    let cookie = create_session_cookie(&token);
     let mut out = HeaderMap::new();
-    out.insert(
-        SET_COOKIE,
-        cookie.to_string().parse().map_err(|_| ApiError::Internal("cookie parse".into()))?,
-    );
+    out.append(SET_COOKIE, cookie);
+    out.append(SET_COOKIE, finished);
     Ok((
         out,
         Json(serde_json::json!({"ok": true, "user_id": user_model.id, "provider": active.spec.id})),
-    ))
+    )
+        .into_response())
 }
 
 /// OAuth unit tests kept in sync with the table-driven registry in `oxploy-domain::oauth`.
@@ -1579,115 +1605,46 @@ mod oauth_tests {
     }
 }
 
-/// Send a password reset email using the first configured SMTP channel.
-///
-/// Looks up email notification configs from the DB and uses the first one
-/// to send a password reset link to the requesting user.
 async fn send_password_reset_email(
     state: &AppState,
     to: &str,
     reset_url: &str,
 ) -> Result<(), String> {
-    use oxploy_infra::db::entities::email_notification;
-    use sea_orm::EntityTrait;
-
-    let email_config = email_notification::Entity::find()
-        .one(&state.db)
-        .await
-        .map_err(|e| format!("db lookup: {e}"))?;
-
-    let Some(config) = email_config else {
-        tracing::info!("no email notification channel configured — skipping password reset email");
-        return Ok(());
-    };
-
-    let email_sender = oxploy_notifications::channels::EmailSender::new(
-        oxploy_notifications::channels::EmailConfig {
-            smtp_server: config.smtp_server,
-            smtp_port: u16::try_from(config.smtp_port)
-                .map_err(|_| "smtp port out of range 0-65535".to_string())?,
-            username: config.username,
-            // Sealed at rest (P15.S03); a row stored before reads as it is.
-            password: crate::crypto::decrypt_value(
-                state.encryption_key.as_deref(),
-                &config.password,
-            )
-            .map_err(|e| format!("email password: {e}"))?,
-            from_address: config.from_address,
-            to_addresses: vec![to.to_owned()],
+    crate::account_mail::send(
+        state,
+        crate::account_mail::AccountMail {
+            to,
+            title: "Password Reset Request",
+            body: format!(
+                "You requested a password reset. Click the link below to set a new password:\n\n{reset_url}\n\nIf you did not request this, ignore this email."
+            ),
+            severity: oxploy_notifications::types::Severity::Info,
+            url: Some(reset_url),
+            organization_id: None,
         },
     )
-    .map_err(|e| format!("email sender: {e}"))?;
-
-    let message = oxploy_notifications::types::NotificationMessage {
-        title: "Password Reset Request".into(),
-        body: format!(
-            "You requested a password reset. Click the link below to set a new password:\n\n{reset_url}\n\nIf you did not request this, ignore this email."
-        ),
-        severity: oxploy_notifications::types::Severity::Info,
-        url: Some(reset_url.to_owned()),
-        fields: std::collections::BTreeMap::new(),
-    };
-
-    use oxploy_notifications::channels::NotificationSender;
-    email_sender.send(&message).await.map_err(|e| format!("send: {e}"))?;
-
-    tracing::info!(to = %to, "password reset email sent");
-    Ok(())
+    .await
 }
 
-/// Send an email verification link using the first configured SMTP channel.
 async fn send_verification_email_helper(
     state: &AppState,
     to: &str,
     verify_url: &str,
 ) -> Result<(), String> {
-    use oxploy_infra::db::entities::email_notification;
-    use sea_orm::EntityTrait;
-
-    let email_config = email_notification::Entity::find()
-        .one(&state.db)
-        .await
-        .map_err(|e| format!("db lookup: {e}"))?;
-
-    let Some(config) = email_config else {
-        tracing::info!("no email notification channel configured — skipping verification email");
-        return Ok(());
-    };
-
-    let email_sender = oxploy_notifications::channels::EmailSender::new(
-        oxploy_notifications::channels::EmailConfig {
-            smtp_server: config.smtp_server,
-            smtp_port: u16::try_from(config.smtp_port)
-                .map_err(|_| "smtp port out of range 0-65535".to_string())?,
-            username: config.username,
-            // Sealed at rest (P15.S03); a row stored before reads as it is.
-            password: crate::crypto::decrypt_value(
-                state.encryption_key.as_deref(),
-                &config.password,
-            )
-            .map_err(|e| format!("email password: {e}"))?,
-            from_address: config.from_address,
-            to_addresses: vec![to.to_owned()],
+    crate::account_mail::send(
+        state,
+        crate::account_mail::AccountMail {
+            to,
+            title: "Verify Your Email",
+            body: format!(
+                "Please verify your email address by clicking the link below:\n\n{verify_url}\n\nIf you did not create an account, ignore this email."
+            ),
+            severity: oxploy_notifications::types::Severity::Info,
+            url: Some(verify_url),
+            organization_id: None,
         },
     )
-    .map_err(|e| format!("email sender: {e}"))?;
-
-    let message = oxploy_notifications::types::NotificationMessage {
-        title: "Verify Your Email".into(),
-        body: format!(
-            "Please verify your email address by clicking the link below:\n\n{verify_url}\n\nIf you did not create an account, ignore this email."
-        ),
-        severity: oxploy_notifications::types::Severity::Info,
-        url: Some(verify_url.to_owned()),
-        fields: std::collections::BTreeMap::new(),
-    };
-
-    use oxploy_notifications::channels::NotificationSender;
-    email_sender.send(&message).await.map_err(|e| format!("send: {e}"))?;
-
-    tracing::info!(to = %to, "verification email sent");
-    Ok(())
+    .await
 }
 
 #[cfg(test)]
@@ -1768,7 +1725,11 @@ mod tests {
 
     #[test]
     fn test_login_response_serialize_mfa_not_required() {
-        let resp = LoginResponse { mfa_required: false, force_password_reset: false };
+        let resp = LoginResponse {
+            mfa_required: false,
+            force_password_reset: false,
+            mfa_enrollment_required: false,
+        };
         let json = serde_json::to_string(&resp).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["mfa_required"], false);
@@ -1776,7 +1737,11 @@ mod tests {
 
     #[test]
     fn test_login_response_serialize_mfa_required() {
-        let resp = LoginResponse { mfa_required: true, force_password_reset: false };
+        let resp = LoginResponse {
+            mfa_required: true,
+            force_password_reset: false,
+            mfa_enrollment_required: false,
+        };
         let json = serde_json::to_string(&resp).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["mfa_required"], true);
@@ -1784,7 +1749,11 @@ mod tests {
 
     #[test]
     fn test_login_response_serialize_roundtrip() {
-        let resp = LoginResponse { mfa_required: true, force_password_reset: false };
+        let resp = LoginResponse {
+            mfa_required: true,
+            force_password_reset: false,
+            mfa_enrollment_required: false,
+        };
         let json = serde_json::to_value(&resp).unwrap();
         // LoginResponse is Serialize-only; verify structure via Value
         assert_eq!(json["mfa_required"], true);
@@ -1792,7 +1761,11 @@ mod tests {
 
     #[test]
     fn test_login_response_serialize_only_has_mfa_required() {
-        let resp = LoginResponse { mfa_required: false, force_password_reset: false };
+        let resp = LoginResponse {
+            mfa_required: false,
+            force_password_reset: false,
+            mfa_enrollment_required: false,
+        };
         let json = serde_json::to_value(&resp).unwrap();
         assert_eq!(json.as_object().unwrap().len(), 1);
         assert!(json.get("mfa_required").is_some());
@@ -1886,14 +1859,14 @@ mod tests {
     fn test_enroll_2fa_request_deserialize_valid() {
         let json = r#"{"password": "s3cret"}"#;
         let req: Enroll2faRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.password, "s3cret");
+        assert_eq!(req.password.as_deref(), Some("s3cret"));
     }
 
     #[test]
-    fn test_enroll_2fa_request_deserialize_missing_password() {
+    fn test_enroll_2fa_request_deserialize_without_password() {
         let json = r#"{}"#;
-        let result = serde_json::from_str::<Enroll2faRequest>(json);
-        assert!(result.is_err());
+        let req: Enroll2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.password.is_none());
     }
 
     #[test]
@@ -1995,7 +1968,7 @@ mod tests {
         let json = r#"{"code": "123456", "email": "user@example.com"}"#;
         let req: Challenge2faRequest = serde_json::from_str(json).unwrap();
         assert_eq!(req.code, "123456");
-        assert_eq!(req.email, "user@example.com");
+        assert_eq!(req.email.as_deref(), Some("user@example.com"));
         assert!(req.validate().is_ok());
     }
 
@@ -2008,10 +1981,10 @@ mod tests {
     }
 
     #[test]
-    fn test_challenge_2fa_request_deserialize_missing_email() {
+    fn test_challenge_2fa_request_deserialize_without_email() {
         let json = r#"{"code": "123456"}"#;
-        let result = serde_json::from_str::<Challenge2faRequest>(json);
-        assert!(result.is_err());
+        let req: Challenge2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.email.is_none());
     }
 
     #[test]
@@ -2050,15 +2023,15 @@ mod tests {
     fn test_disable_2fa_request_deserialize_valid() {
         let json = r#"{"password": "s3cret"}"#;
         let req: Disable2faRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.password, "s3cret");
+        assert_eq!(req.password.as_deref(), Some("s3cret"));
         assert!(req.validate().is_ok());
     }
 
     #[test]
-    fn test_disable_2fa_request_deserialize_missing_password() {
+    fn test_disable_2fa_request_deserialize_without_password() {
         let json = r#"{}"#;
-        let result = serde_json::from_str::<Disable2faRequest>(json);
-        assert!(result.is_err());
+        let req: Disable2faRequest = serde_json::from_str(json).unwrap();
+        assert!(req.password.is_none());
     }
 
     #[test]
@@ -2158,15 +2131,15 @@ mod tests {
     fn test_backup_codes_request_deserialize_valid() {
         let json = r#"{"password": "s3cret"}"#;
         let req: BackupCodesRequest = serde_json::from_str(json).unwrap();
-        assert_eq!(req.password, "s3cret");
+        assert_eq!(req.password.as_deref(), Some("s3cret"));
         assert!(req.validate().is_ok());
     }
 
     #[test]
-    fn test_backup_codes_request_deserialize_missing_password() {
+    fn test_backup_codes_request_deserialize_without_password() {
         let json = r#"{}"#;
-        let result = serde_json::from_str::<BackupCodesRequest>(json);
-        assert!(result.is_err());
+        let req: BackupCodesRequest = serde_json::from_str(json).unwrap();
+        assert!(req.password.is_none());
     }
 
     #[test]
@@ -2197,13 +2170,17 @@ mod tests {
     fn test_all_request_types_reject_array_body() {
         assert!(serde_json::from_str::<LoginRequest>("[]").is_err());
         assert!(serde_json::from_str::<RegisterRequest>("[]").is_err());
-        assert!(serde_json::from_str::<Enroll2faRequest>("[]").is_err());
+        assert!(serde_json::from_str::<Enroll2faRequest>("[]").is_ok_and(|r| r.password.is_none()));
         assert!(serde_json::from_str::<Verify2faRequest>("[]").is_err());
         assert!(serde_json::from_str::<Challenge2faRequest>("[]").is_err());
-        assert!(serde_json::from_str::<Disable2faRequest>("[]").is_err());
+        assert!(
+            serde_json::from_str::<Disable2faRequest>("[]").is_ok_and(|r| r.password.is_none())
+        );
         assert!(serde_json::from_str::<ForgotPasswordRequest>("[]").is_err());
         assert!(serde_json::from_str::<ResetPasswordRequest>("[]").is_err());
-        assert!(serde_json::from_str::<BackupCodesRequest>("[]").is_err());
+        assert!(
+            serde_json::from_str::<BackupCodesRequest>("[]").is_ok_and(|r| r.password.is_none())
+        );
         assert!(serde_json::from_str::<SendVerificationRequest>("[]").is_err());
         assert!(serde_json::from_str::<VerifyEmailRequest>("[]").is_err());
     }
@@ -2248,9 +2225,12 @@ mod tests {
     #[test]
     fn test_response_types_produce_valid_json() {
         // LoginResponse
-        let login =
-            serde_json::to_value(LoginResponse { mfa_required: true, force_password_reset: false })
-                .unwrap();
+        let login = serde_json::to_value(LoginResponse {
+            mfa_required: true,
+            force_password_reset: false,
+            mfa_enrollment_required: false,
+        })
+        .unwrap();
         assert!(login.is_object());
 
         // Enroll2faResponse

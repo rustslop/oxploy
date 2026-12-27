@@ -28,6 +28,40 @@
 |---|---|---|---|---|---|
 | OPT-016 | Kubernetes target | O | ❌ | Komodo's roadmap lists it as undecided: `ref/komodo/roadmap.md`. Temps only imports from Kubernetes (DEV-009). See [D-07](../decisions.md#locked-decisions) | P19.S07 |
 
+### Adopt later (reference review, 2026-12-24)
+
+These wait for an owner decision. Sizes are estimates for the single feature.
+
+| ID | Feature | Src | Status | Evidence / gap | Step |
+|---|---|---|---|---|---|
+| OPT-017 | MCP clients sign in with OAuth | D | ❌ | The MCP server takes API tokens only. Size L | P19.S08 |
+| OPT-018 | Resource limit profiles per server | D | ❌ | Only per-service limits exist. Size L | P19.S08 |
+| OPT-019 | S3 destinations without static keys | D | ❌ | Both keys are required (`core/crates/oxploy-api/src/routers/destination.rs:103`). The S3 client runs in the panel, so this needs an owner-only gate. Size M | P19.S08 |
+| OPT-020 | Exclude repositories from a Git provider | D | ❌ | No exclusion list. Size M | P19.S08 |
+| OPT-021 | Receive email through SES into project inboxes | T | ❌ | Sending only; needs SVC-007 first. Size XL | P19.S08 |
+| OPT-022 | Vault credentials for agents and sandboxes without handing over the secret | T | ❌ | Secret managers resolve at deploy only. Size XL | P19.S08 |
+| OPT-023 | Follow an image by semver or tag pattern | T | ❌ | The image check watches the configured tag only. Size M | P19.S08 |
+| OPT-024 | Registry login health checks | T | ❌ | Logins exist (SRV-023) with no expiry or health check. Size S | P19.S08 |
+| OPT-025 | Scale one service of a compose stack | P | ❌ | Only Swarm stacks can scale. Size XL | P19.S08 |
+| OPT-026 | A changes-pending indicator for any saved edit | C | ❌ | Only shared variable and domain edits are flagged. Size M | P19.S08 |
+| OPT-027 | Deliver credentials to applications as files | T | ❌ | Variables only; compose file secrets excepted. Size M | P19.S08 |
+| OPT-028 | Pinned digests for database and helper images | T | ❌ | Plain tags. Size M | P19.S08 |
+| OPT-029 | Refuse images that run as root | T | ❌ | No check. Size S | P19.S08 |
+| OPT-030 | API key default expiry and allowed source networks | T | ❌ | Expiry is optional and the IP allow-list is instance-wide. Size S | P19.S08 |
+| OPT-031 | Let an OAuth provider create users while sign-up is closed | C | ❌ | Social OAuth follows the global toggle. Size S | P19.S08 |
+| OPT-032 | Retry-safe source upload | T | ❌ | Every upload queues a new deploy. Size S | P19.S08 |
+| OPT-033 | Filter application logs by environment | T | ❌ | Stored logs have no environment column. Size S | P19.S08 |
+| OPT-034 | Check a rollback image before starting | T | ❌ | A missing image fails the job late. Size S | P19.S08 |
+| OPT-035 | Database import that keeps users and passwords | C | ❌ | Imports do not filter account statements. Size M | P19.S08 |
+| OPT-036 | Free disk check for imports | C | ❌ | Only a size cap. Size S | P19.S08 |
+| OPT-037 | Explain a broken Git connection | C | ❌ | The raw Git error is shown. Size S | P19.S08 |
+| OPT-038 | Log level colours | CP | ❌ | Log lines are not coloured. Size S | P19.S08 |
+| OPT-039 | Hide actions the role cannot use | D | ❌ | The admin does not read the permissions of the user. Size M | P19.S08 |
+| OPT-040 | Default organization from the UI | D | ❌ | The API route has no admin caller. Size S | P19.S08 |
+| OPT-041 | Last run in the backups overview | D | ❌ | The tab lists schedules only. Size S | P19.S08 |
+| OPT-042 | Vulnerability database age | T | ❌ | Scans show no database date. Size S | P19.S08 |
+| OPT-043 | List and switch off the calls the server makes by itself | T | ❌ | Only endpoint overrides. Size M | P19.S08 |
+
 ## Steps
 
 ### P19.S01 — Billing and licensing
@@ -70,3 +104,11 @@
 - **Acceptance:** The row has a recorded yes or no after 1.0.
 - **Verify:** Review this table after the 1.0 release.
 - **Size:** S
+
+### P19.S08 — Features to adopt later
+- **Features:** OPT-017, OPT-018, OPT-019, OPT-020, OPT-021, OPT-022, OPT-023, OPT-024, OPT-025, OPT-026, OPT-027, OPT-028, OPT-029, OPT-030, OPT-031, OPT-032, OPT-033, OPT-034, OPT-035, OPT-036, OPT-037, OPT-038, OPT-039, OPT-040, OPT-041, OPT-042, OPT-043
+- **Depends on:** P18.S07
+- **Do:** Wait for the owner to decide which of these to build. Give each approved one a row and a step in the plan that owns its area, and remove the declined ones with the decision recorded here.
+- **Acceptance:** Every row has a recorded yes or no.
+- **Verify:** Review this table with the owner.
+- **Size:** XL

@@ -39,6 +39,9 @@ pub struct Model {
     /// `last_status`.
     #[sea_orm(column_name = "last_status")]
     pub last_status: String,
+    /// The severity of the alarm a missed check-in opens: `info`, `warning` or `error`.
+    #[sea_orm(column_name = "severity")]
+    pub severity: String,
     /// `created_at`.
     #[sea_orm(column_name = "created_at")]
     pub created_at: TimeDateTimeWithTimeZone,

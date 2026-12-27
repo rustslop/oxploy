@@ -1,6 +1,7 @@
 //! AI gateway (P26, AIX-001).
 //!
-//! Per-project providers/keys/budgets and an OpenAI-compatible proxy.
+//! Per-project providers, keys and budgets. The proxy is in
+//! [`super::ai_gateway_proxy`].
 //! Provider keys are encrypted at rest and never returned. Prompt logging is
 //! off by default. Gateway keys authenticate the proxy endpoints.
 
@@ -10,13 +11,11 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
 use axum::Json;
-use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::ai_gateway as svc;
+use oxploy_infra::outbound;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::instrument;
@@ -120,6 +119,12 @@ pub struct UsageResponse {
     pub completion_tokens: i64,
     pub total_tokens: i64,
     pub cost_cents: i64,
+    /// Exact cost in millionths of a dollar.
+    pub cost_micro_usd: i64,
+    pub cache_creation_tokens: i64,
+    pub cache_read_tokens: i64,
+    /// `table`, `assumed`, `flat` or `estimated`.
+    pub price_source: String,
     pub status_code: i32,
     pub created_at: String,
 }
@@ -131,11 +136,6 @@ fn encrypt_secret(state: &AppState, plaintext: &str) -> Result<String, ApiError>
         ));
     };
     crate::crypto::encrypt_value(Some(key), plaintext).map_err(ApiError::from)
-}
-
-fn decrypt_secret(state: &AppState, stored: &str) -> Result<String, ApiError> {
-    let key = state.encryption_key.as_deref();
-    crate::crypto::decrypt_value(key, stored).map_err(ApiError::from)
 }
 
 async fn ensure_project(
@@ -159,6 +159,8 @@ pub async fn create_provider(
     auth.require_permission(Action::Create, ResourceType::Settings)?;
     body.validate()?;
     let project = ensure_project(&state, &project_id).await?;
+    outbound::check_url(&body.api_base_url)
+        .map_err(|why| ApiError::BadRequest(format!("api_base_url: {why}")))?;
     let encrypted = encrypt_secret(&state, &body.api_key)?;
     let model = svc::create_provider(
         &state.db,
@@ -289,171 +291,20 @@ pub async fn key_usage(
             .into_iter()
             .map(|m| UsageResponse {
                 id: m.id,
-                key_id: m.key_id,
+                key_id: m.key_id.unwrap_or_default(),
                 model: m.model,
                 endpoint: m.endpoint,
                 prompt_tokens: m.prompt_tokens,
                 completion_tokens: m.completion_tokens,
                 total_tokens: m.total_tokens,
                 cost_cents: m.cost_cents,
+                cost_micro_usd: m.cost_micro_usd,
+                cache_creation_tokens: m.cache_creation_tokens,
+                cache_read_tokens: m.cache_read_tokens,
+                price_source: m.price_source,
                 status_code: m.status_code,
                 created_at: m.created_at.to_string(),
             })
             .collect(),
     ))
-}
-
-fn bearer_token(headers: &HeaderMap) -> Option<String> {
-    let v = headers.get(axum::http::header::AUTHORIZATION)?.to_str().ok()?;
-    v.strip_prefix("Bearer ").map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned)
-}
-
-async fn authenticate_gateway_key(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<oxploy_infra::db::entities::ai_gateway_key::Model, ApiError> {
-    let token = bearer_token(headers).ok_or(ApiError::Unauthorized)?;
-    let hash = svc::hash_secret(&token);
-    let Some(key) = svc::find_key_by_hash(&state.db, &hash).await? else {
-        return Err(ApiError::Unauthorized);
-    };
-    if !key.is_enabled {
-        return Err(ApiError::Unauthorized);
-    }
-    Ok(key)
-}
-
-fn budget_exceeded(key: &oxploy_infra::db::entities::ai_gateway_key::Model) -> bool {
-    key.budget_cents > 0 && key.spent_cents >= key.budget_cents
-}
-
-async fn proxy_openai_compatible(
-    state: AppState,
-    headers: HeaderMap,
-    endpoint: &str,
-    mut body: Value,
-) -> Result<Response, ApiError> {
-    let key = authenticate_gateway_key(&state, &headers).await?;
-    if budget_exceeded(&key) {
-        return Err(ApiError::TooManyRequests("AI gateway budget exceeded for this key".into()));
-    }
-    let providers = svc::list_providers(&state.db, &key.project_id).await?;
-    let provider = providers.into_iter().find(|p| p.is_enabled).ok_or_else(|| {
-        ApiError::BadRequest("No enabled AI gateway provider for this project".into())
-    })?;
-    let provider_key = decrypt_secret(&state, &provider.api_key_encrypted)?;
-    if body.get("model").and_then(Value::as_str).unwrap_or("").is_empty()
-        && !provider.default_model.is_empty()
-    {
-        body["model"] = Value::String(provider.default_model.clone());
-    }
-    let model = body.get("model").and_then(Value::as_str).unwrap_or_default().to_owned();
-    let stream = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
-    let url = format!(
-        "{}/{}",
-        provider.api_base_url.trim_end_matches('/'),
-        endpoint.trim_start_matches('/')
-    );
-    let client = reqwest::Client::new();
-    let resp = client
-        .post(&url)
-        .bearer_auth(&provider_key)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("provider request failed: {e}")))?;
-    let status = resp.status();
-    if stream {
-        // Record usage as zero tokens for a streamed response; token accounting for
-        // streams needs the SSE usage chunk the fake provider reports separately.
-        // The acceptance test covers token usage in the non-streaming call above.
-        let mut builder = Response::builder().status(status.as_u16());
-        if let Some(ct) = resp.headers().get(reqwest::header::CONTENT_TYPE) {
-            builder = builder.header(axum::http::header::CONTENT_TYPE, ct);
-        }
-        let stream = resp.bytes_stream();
-        let body = Body::from_stream(stream);
-        // best-effort usage record for stream (tokens unknown)
-        let _ = svc::record_usage(
-            &state.db,
-            key.project_id.clone(),
-            key.id.clone(),
-            Some(provider.id.clone()),
-            model,
-            endpoint.to_owned(),
-            0,
-            0,
-            0,
-            0,
-            i32::from(status.as_u16()),
-        )
-        .await;
-        return builder.body(body).map_err(|e| ApiError::Internal(e.to_string()));
-    }
-    let status_code = i32::from(status.as_u16());
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| ApiError::Upstream(format!("provider response read failed: {e}")))?;
-    let parsed: Value = serde_json::from_slice(&bytes).unwrap_or_else(
-        |_| serde_json::json!({"raw": String::from_utf8_lossy(&bytes).to_string()}),
-    );
-    let usage = parsed.get("usage").cloned().unwrap_or_default();
-    let prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_i64).unwrap_or(0);
-    let completion_tokens = usage.get("completion_tokens").and_then(Value::as_i64).unwrap_or(0);
-    let total_tokens = usage
-        .get("total_tokens")
-        .and_then(Value::as_i64)
-        .unwrap_or(prompt_tokens + completion_tokens);
-    // simple deterministic cost model: 1 cent per 1000 tokens, minimum 0
-    let cost_cents = (total_tokens + 999) / 1000;
-    let _ = svc::record_usage(
-        &state.db,
-        key.project_id.clone(),
-        key.id.clone(),
-        Some(provider.id.clone()),
-        model,
-        endpoint.to_owned(),
-        prompt_tokens,
-        completion_tokens,
-        total_tokens,
-        cost_cents,
-        status_code,
-    )
-    .await;
-    Ok((StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY), Json(parsed))
-        .into_response())
-}
-
-/// V1 chat completions.
-#[instrument(skip_all)]
-#[utoipa::path(post, path = "/ai-gateway/v1/chat/completions", operation_id = "ai_gateway_v1_chat_completions", tag = "ai-gateway", request_body = Object, responses((status = 200, body = Object)), security(("bearerAuth" = [])))]
-pub async fn v1_chat_completions(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Result<Response, ApiError> {
-    proxy_openai_compatible(state, headers, "chat/completions", body).await
-}
-
-/// V1 embeddings.
-#[instrument(skip_all)]
-#[utoipa::path(post, path = "/ai-gateway/v1/embeddings", operation_id = "ai_gateway_v1_embeddings", tag = "ai-gateway", request_body = Object, responses((status = 200, body = Object)), security(("bearerAuth" = [])))]
-pub async fn v1_embeddings(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Result<Response, ApiError> {
-    proxy_openai_compatible(state, headers, "embeddings", body).await
-}
-
-/// V1 responses.
-#[instrument(skip_all)]
-#[utoipa::path(post, path = "/ai-gateway/v1/responses", operation_id = "ai_gateway_v1_responses", tag = "ai-gateway", request_body = Object, responses((status = 200, body = Object)), security(("bearerAuth" = [])))]
-pub async fn v1_responses(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Result<Response, ApiError> {
-    proxy_openai_compatible(state, headers, "responses", body).await
 }

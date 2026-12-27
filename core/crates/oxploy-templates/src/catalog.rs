@@ -365,9 +365,39 @@ mod tests {
     }
 
     #[test]
+    fn every_magic_variable_of_the_catalog_resolves() {
+        use crate::magic::{MagicContext, resolve, scan_compose};
+
+        let references = regex::Regex::new(
+            r"\$\{?(SERVICE_(?:FQDN|URL|PASSWORD|PASSWORDWITHSYMBOLS|BASE64|REALBASE64|HEX|USER|LOWERCASEUSER|SUPABASEANON|SUPABASESERVICE)_[A-Za-z0-9_]+)",
+        )
+        .unwrap();
+        let mut unresolved = std::collections::BTreeSet::new();
+        for template in bundled() {
+            let scan = scan_compose(&template.compose).expect(&template.entry.id);
+            let ctx = MagicContext { app_name: "app", server_ip: "203.0.113.7" };
+            let resolved = resolve(&scan, &ctx, &std::collections::HashMap::new());
+            for variable in &scan.variables {
+                assert!(
+                    resolved.env.iter().any(|row| row.key == variable.key && !row.value.is_empty()),
+                    "template {}: {} has no value",
+                    template.entry.id,
+                    variable.key
+                );
+            }
+            for found in references.captures_iter(&template.compose) {
+                if !resolved.env.iter().any(|row| row.key == found[1]) {
+                    unresolved.insert(format!("{}: {}", template.entry.id, &found[1]));
+                }
+            }
+        }
+        assert_eq!(unresolved.into_iter().collect::<Vec<_>>(), Vec::<String>::new());
+    }
+
+    #[test]
     fn catalog_parses_all() {
         let all = bundled();
-        assert_eq!(all.len(), 353);
+        assert_eq!(all.len(), 376);
         for template in all {
             let parsed = serde_yaml::from_str::<serde_yaml::Value>(&template.compose);
             assert!(
@@ -400,7 +430,7 @@ mod tests {
             &entries,
             &CatalogQuery { format: Some(TemplateFormat::MagicCompose), ..Default::default() },
         );
-        assert_eq!(only_magic.len(), 353);
+        assert_eq!(only_magic.len(), 376);
         // A category nothing declares filters everything out rather than matching all.
         let by_category = filter(
             &entries,

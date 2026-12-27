@@ -23,16 +23,24 @@
     clippy::manual_let_else,
 )]
 
+mod account_mail;
+mod agent_errors;
+mod app_teardown;
+mod audit;
+mod container_access;
 pub mod crypto;
 pub mod docs;
 pub mod error;
 pub mod extractors;
+mod key_limit;
+mod log_window;
 pub mod middleware;
 pub mod openapi_rust;
 pub mod openapi_typescript;
 pub mod pagination;
 pub mod routers;
 pub mod state;
+pub(crate) mod tenancy;
 pub mod terminal;
 pub mod terminal_sessions;
 pub mod ws;
@@ -92,6 +100,19 @@ pub fn app(state: state::AppState) -> axum::Router {
     build_app(state, true)
 }
 
+fn request_span(request: &axum::extract::Request) -> tracing::Span {
+    let route = request
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map_or("<unmatched>", axum::extract::MatchedPath::as_str);
+    tracing::debug_span!(
+        "request",
+        method = %request.method(),
+        route,
+        version = ?request.version(),
+    )
+}
+
 /// [`app`], with or without the MCP endpoint. The endpoint itself calls the
 /// panel without it (PLT-017): a tool call is a request to this router, so it
 /// meets every layer a request from the network meets, and the endpoint does
@@ -104,9 +125,9 @@ pub(crate) fn build_app(state: state::AppState, with_mcp: bool) -> axum::Router 
     // RFC 9457 problem+json so EVERY api error honors the wire contract.
     let api = api.layer(axum::middleware::from_fn(error::shape_problem_json));
 
-    let ws = routers::build_ws_router(state.clone());
+    let ws = routers::guarded(&state, routers::build_ws_router(state.clone()));
     let cors = build_cors_layer(&state.config.admin_url);
-    let trace = tower_http::trace::TraceLayer::new_for_http();
+    let trace = tower_http::trace::TraceLayer::new_for_http().make_span_with(request_span);
     let compression = tower_http::compression::CompressionLayer::new();
 
     // Audit-log layer, on the OUTER router: `nest` strips the `/api/v1`
@@ -119,7 +140,10 @@ pub(crate) fn build_app(state: state::AppState, with_mcp: bool) -> axum::Router 
         .nest("/api/v1", api)
         // What the panel measures of itself, for a scraper that has a token
         // (OBS-013).
-        .route("/metrics", axum::routing::get(routers::prometheus::metrics))
+        .merge(routers::guarded(
+            &state,
+            axum::Router::new().route("/metrics", axum::routing::get(routers::prometheus::metrics)),
+        ))
         // The OpenAPI document of everything above, and Swagger UI over it (P16.S01).
         .merge(docs::routes(state.clone()));
     let router = if with_mcp {
@@ -129,8 +153,8 @@ pub(crate) fn build_app(state: state::AppState, with_mcp: bool) -> axum::Router 
         router
     };
     router
-        .merge(routers::npm_registry::routes(state.clone()))
-        .merge(routers::plugins::proxy_routes(state.clone()))
+        .merge(routers::guarded(&state, routers::npm_registry::routes(state.clone())))
+        .merge(routers::guarded(&state, routers::plugins::proxy_routes(state.clone())))
         .merge(ws)
         .fallback(serve_admin_spa)
         // Counts each request for `GET /metrics` (OBS-013). Of the layers

@@ -429,7 +429,7 @@ pub async fn check_certificate_expiry(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<CertificateExpiryReport>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let report = acme::check_certificate_expiry(&state.db, &state.config.data_dir).await;
     Ok(Json(report))
 }

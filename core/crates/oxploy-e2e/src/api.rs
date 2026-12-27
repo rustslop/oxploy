@@ -333,6 +333,9 @@ pub struct CreateBackup {
     /// CPU percentage the dump compression may use (P08.S03).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compression_cpu_percentage: Option<i32>,
+    /// Store the panel's encryption key beside a web-server backup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_encryption_key: Option<bool>,
 }
 
 /// `POST /servers`.

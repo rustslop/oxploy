@@ -34,6 +34,7 @@ use tracing::instrument;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use crate::tenancy;
 
 fn now() -> chrono::NaiveDateTime {
     chrono::Utc::now().naive_utc()
@@ -248,6 +249,8 @@ pub async fn capture_screenshot_handler(
             "url must be an http or https address without credentials".to_owned(),
         ));
     }
+    oxploy_infra::outbound::check_url(&url)
+        .map_err(|why| ApiError::BadRequest(format!("url is refused: {why}")))?;
     let ctx = state.resolve_server(deployment.server_id.as_deref()).await?;
     let row = oxploy_jobs::devtools::capture_screenshot(
         &state.db,
@@ -340,6 +343,31 @@ fn credential_response(row: credential_check::Model) -> CredentialResponse {
 }
 
 /// The permission resource of one scan scope, and its variables.
+async fn require_scope(
+    state: &AppState,
+    auth: &AuthUser,
+    resource_type: &str,
+    resource_id: &str,
+) -> Result<(), ApiError> {
+    match resource_type {
+        "application" => {
+            tenancy::require_application(auth, &state.db, resource_id, Action::Update).await
+        }
+        "compose" => tenancy::require_compose(auth, &state.db, resource_id, Action::Update).await,
+        "project_group" => {
+            let group = project_group::Entity::find_by_id(resource_id.to_owned())
+                .one(&state.db)
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?
+                .ok_or_else(|| {
+                    ApiError::NotFound(format!("project_group {resource_id} not found"))
+                })?;
+            tenancy::require_project(auth, &state.db, &group.project_id).await.map(|_| ())
+        }
+        _ => Ok(()),
+    }
+}
+
 async fn load_scope_vars(
     state: &AppState,
     resource_type: &str,
@@ -448,6 +476,7 @@ pub async fn scan_credentials(
         load_scope_vars(&state, &body.resource_type, &body.resource_id).await?;
     auth.require_permission(Action::Update, permission)?;
     auth.require_sensitive_access()?;
+    require_scope(&state, &auth, &body.resource_type, &body.resource_id).await?;
     let mut found_keys: Vec<String> = Vec::new();
     let mut answered: Vec<CredentialResponse> = Vec::new();
     for record in &vars {
@@ -535,6 +564,7 @@ pub async fn list_credentials(
     let (permission, _) = load_scope_vars(&state, &resource_type, &resource_id).await?;
     auth.require_permission(Action::Update, permission)?;
     auth.require_sensitive_access()?;
+    require_scope(&state, &auth, &resource_type, &resource_id).await?;
     let rows = credential_check::Entity::find()
         .filter(credential_check::Column::ResourceType.eq(resource_type))
         .filter(credential_check::Column::ResourceId.eq(resource_id))
@@ -615,6 +645,7 @@ pub async fn verify_credential(
     let (permission, vars) = load_scope_vars(&state, &row.resource_type, &row.resource_id).await?;
     auth.require_permission(Action::Update, permission)?;
     auth.require_sensitive_access()?;
+    require_scope(&state, &auth, &row.resource_type, &row.resource_id).await?;
     let Some(record) = vars.iter().find(|entry| entry.key == row.env_key) else {
         return Err(ApiError::BadRequest("the variable is no longer there to check".to_owned()));
     };

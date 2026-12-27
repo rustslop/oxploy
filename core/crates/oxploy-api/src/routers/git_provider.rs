@@ -5,6 +5,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -120,12 +121,20 @@ pub(crate) enum CodeExchange {
 /// does not, for another may be the one whose application issued the code.
 pub(crate) async fn exchange_code(
     db: &sea_orm::DatabaseConnection,
+    auth: &AuthUser,
     key: SecretKey<'_>,
     host: TokenHost,
     code: &str,
     redirect_uri: &str,
 ) -> Result<CodeExchange, ApiError> {
-    let accounts = git_token::oauth_accounts(db, host).await.map_err(token_error)?;
+    let mut accounts = Vec::new();
+    for account_id in git_token::oauth_accounts(db, host).await.map_err(token_error)? {
+        match require_account_use(db, auth, provider_type_of(host), Some(&account_id)).await {
+            Ok(()) => accounts.push(account_id),
+            Err(ApiError::NotFound(_) | ApiError::Forbidden(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
     let mut refused = String::new();
     for account_id in &accounts {
         match git_token::exchange_code(db, key, host, account_id, code, redirect_uri).await {
@@ -171,13 +180,19 @@ pub async fn list_git_providers(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<GitProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::git_provider::Entity,
-    >(&state.db, params.page as u64, params.limit())
-    .await?;
-    let items: Vec<GitProviderResponse> =
-        result.data.into_iter().map(GitProviderResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let organization_id = caller_organization(&state.db, &auth).await;
+    let mine: Vec<GitProviderResponse> =
+        oxploy_infra::db::services::infra::find_all_git_providers(&state.db)
+            .await?
+            .into_iter()
+            .filter(|p| {
+                p.organization_id == organization_id
+                    && auth.can_access_git_provider(&p.git_provider_id)
+            })
+            .map(GitProviderResponse::from)
+            .collect();
+    let total = mine.len();
+    Ok(Json(PaginatedResponse::from_slice(mine, &params, total)))
 }
 
 /// Request body for creating a git provider.
@@ -191,8 +206,10 @@ pub struct CreateGitProviderRequest {
     pub provider_type: String,
     #[garde(length(min = 1))]
     pub organization_id: String,
-    #[garde(length(min = 1))]
-    pub user_id: String,
+    /// Ignored: the provider belongs to the member who asks for it.
+    #[garde(skip)]
+    #[serde(default)]
+    pub user_id: Option<String>,
 }
 
 /// Create a new git provider.
@@ -218,15 +235,19 @@ pub async fn create_git_provider(
         "gitlab" => GitProviderType::Gitlab,
         "bitbucket" => GitProviderType::Bitbucket,
         "gitea" => GitProviderType::Gitea,
+        "azure" => GitProviderType::Azure,
         _ => GitProviderType::Github,
     };
+
+    let organization_id =
+        tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
 
     let provider = oxploy_infra::db::services::infra::create_git_provider(
         &state.db,
         body.name,
         provider_type,
-        body.organization_id,
-        body.user_id,
+        organization_id,
+        auth.user_id().clone(),
     )
     .await?;
 
@@ -255,11 +276,12 @@ fn kind_of(name: &str) -> Result<GitProviderType, ApiError> {
         "gitlab" => Ok(GitProviderType::Gitlab),
         "bitbucket" => Ok(GitProviderType::Bitbucket),
         "gitea" => Ok(GitProviderType::Gitea),
+        "azure" => Ok(GitProviderType::Azure),
         other => Err(ApiError::Validation {
             fields: [(
                 "provider_type".to_owned(),
                 vec![format!(
-                    "unknown provider_type '{other}' (accepted: github, gitlab, bitbucket, gitea)"
+                    "unknown provider_type '{other}' (accepted: github, gitlab, bitbucket, gitea, azure)"
                 )],
             )]
             .into(),
@@ -351,9 +373,7 @@ pub async fn get_git_provider(
     Path(id): Path<String>,
 ) -> Result<Json<GitProviderResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::GitProvider)?;
-    let provider = oxploy_infra::db::services::infra::find_git_provider_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("git provider {id} not found")))?;
+    let provider = load_provider(&state.db, &auth, &id).await?;
     Ok(Json(GitProviderResponse::from(provider)))
 }
 
@@ -418,9 +438,59 @@ pub(crate) async fn caller_organization(
 /// organization is never usable.
 pub(crate) fn may_use(auth: &AuthUser, provider: &GitProviderModel, organization_id: &str) -> bool {
     provider.organization_id == organization_id
+        && auth.can_access_git_provider(&provider.git_provider_id)
         && (auth.is_admin()
             || provider.user_id == auth.user_id()
             || provider.shared_with_organization)
+}
+
+pub(crate) const fn provider_type_of(host: TokenHost) -> GitProviderType {
+    match host {
+        TokenHost::Gitlab => GitProviderType::Gitlab,
+        TokenHost::Gitea => GitProviderType::Gitea,
+    }
+}
+
+async fn provider_of_account(
+    db: &sea_orm::DatabaseConnection,
+    host: GitProviderType,
+    account_id: &str,
+) -> Result<Option<String>, ApiError> {
+    use oxploy_infra::db::entities::{azure_devops, bitbucket, gitea, github, gitlab};
+    use sea_orm::EntityTrait;
+    let id = account_id.to_owned();
+    Ok(match host {
+        GitProviderType::Github => {
+            github::Entity::find_by_id(id).one(db).await?.map(|row| row.git_provider_id)
+        }
+        GitProviderType::Gitlab => {
+            gitlab::Entity::find_by_id(id).one(db).await?.map(|row| row.git_provider_id)
+        }
+        GitProviderType::Bitbucket => {
+            bitbucket::Entity::find_by_id(id).one(db).await?.map(|row| row.git_provider_id)
+        }
+        GitProviderType::Gitea => {
+            gitea::Entity::find_by_id(id).one(db).await?.map(|row| row.git_provider_id)
+        }
+        GitProviderType::Azure => {
+            azure_devops::Entity::find_by_id(id).one(db).await?.map(|row| row.git_provider_id)
+        }
+    })
+}
+
+pub(crate) async fn require_account_use(
+    db: &sea_orm::DatabaseConnection,
+    auth: &AuthUser,
+    host: GitProviderType,
+    account_id: Option<&str>,
+) -> Result<(), ApiError> {
+    let Some(account_id) = account_id.filter(|id| !id.is_empty()) else {
+        return Ok(());
+    };
+    match provider_of_account(db, host, account_id).await? {
+        Some(provider_id) => provider_for_use(db, auth, &provider_id).await.map(|_| ()),
+        None => Ok(()),
+    }
 }
 
 /// A git provider by id, as the caller may know it.
@@ -699,6 +769,7 @@ pub async fn test_git_provider(
         GitProviderType::Gitlab => super::gitlab::test_connection(&state, &provider).await?,
         GitProviderType::Gitea => super::gitea::test_connection(&state, &provider).await?,
         GitProviderType::Bitbucket => super::bitbucket::test_connection(&state, &provider).await?,
+        GitProviderType::Azure => super::azure::test_connection(&state, &provider).await?,
     };
     tracing::info!(
         provider_id = %id,
@@ -826,6 +897,7 @@ pub(crate) fn push_host(
         super::manual_webhook::ManualWebhookHost::Gitlab => "gitlab.com",
         super::manual_webhook::ManualWebhookHost::Gitea => "gitea.com",
         super::manual_webhook::ManualWebhookHost::Bitbucket => "bitbucket.org",
+        super::manual_webhook::ManualWebhookHost::Azure => "dev.azure.com",
         super::manual_webhook::ManualWebhookHost::SoftServe => return None,
     };
     Some(push_payload_host(payload).unwrap_or_else(|| default.to_owned()))
@@ -837,10 +909,15 @@ pub(crate) fn push_host(
 /// ([`super::preview_deployment::git_url_host_and_path`]), so that the port of
 /// an instance on another one is kept.
 fn push_payload_host(payload: &serde_json::Value) -> Option<String> {
-    ["/repository/html_url", "/repository/homepage", "/project/web_url"]
-        .into_iter()
-        .filter_map(|pointer| payload.pointer(pointer).and_then(serde_json::Value::as_str))
-        .find_map(|url| super::preview_deployment::git_url_host_and_path(url).map(|(host, _)| host))
+    [
+        "/repository/html_url",
+        "/repository/homepage",
+        "/project/web_url",
+        "/resource/repository/remoteUrl",
+    ]
+    .into_iter()
+    .filter_map(|pointer| payload.pointer(pointer).and_then(serde_json::Value::as_str))
+    .find_map(|url| super::preview_deployment::git_url_host_and_path(url).map(|(host, _)| host))
 }
 
 /// Find applications matching a pushed repository/branch and spawn background
@@ -1377,29 +1454,6 @@ pub(crate) async fn spawn_matching_previews_with_filter(
             continue;
         }
 
-        let others = super::preview_deployment::other_previews_of(state, &app, pr_number).await?;
-        if let Some(limit) =
-            oxploy_domain::preview::preview_limit_reached(app.preview_limit, others)
-        {
-            tracing::info!(
-                application_id = %app.application_id,
-                pull_request_number = pr_number,
-                limit,
-                "pull request gets no preview: the preview limit is reached"
-            );
-            spawn
-                .comments
-                .push(oxploy_domain::preview::preview_limit_comment(&app.name, limit, others));
-            spawn.skipped.push((
-                "preview_limit",
-                app.name.clone(),
-                format!(
-                    "the application keeps at most {limit} preview(s) and {others} already stand"
-                ),
-            ));
-            continue;
-        }
-
         // An application with a `git` source on github.com clones through the
         // account asked of the pull request. Where none answered, its clone
         // would take no token, so nothing is queued, as a preview made by hand
@@ -1448,6 +1502,32 @@ pub(crate) async fn spawn_matching_previews_with_filter(
         // request is the one deployed again, under its id and its subdomain,
         // with the branch and the title of the push (PRV-011).
         let tx = state.db.begin().await?;
+        let number = pr_number.to_string();
+        if let Some((limit, others)) =
+            super::preview_deployment::preview_limit_under_lock(&tx, &app, |preview| {
+                preview.pull_request_number == number
+            })
+            .await?
+        {
+            tracing::info!(
+                application_id = %app.application_id,
+                pull_request_number = pr_number,
+                limit,
+                "pull request gets no preview: the preview limit is reached"
+            );
+            spawn
+                .comments
+                .push(oxploy_domain::preview::preview_limit_comment(&app.name, limit, others));
+            spawn.skipped.push((
+                "preview_limit",
+                app.name.clone(),
+                format!(
+                    "the application keeps at most {limit} preview(s) and {others} already stand"
+                ),
+            ));
+            continue;
+        }
+
         let preview = oxploy_infra::db::services::infra::upsert_preview_deployment(
             &tx,
             pr_branch.to_owned(),
@@ -1466,6 +1546,7 @@ pub(crate) async fn spawn_matching_previews_with_filter(
             pull_request_head: fork_head.as_ref().map(|_| pr_number),
             is_public_pull_request: from_fork && !fork.author_is_collaborator,
             github_id,
+            docker_image: None,
         };
         super::preview_deployment::queue_preview_deploy(
             &tx,
@@ -1479,7 +1560,8 @@ pub(crate) async fn spawn_matching_previews_with_filter(
         tx.commit().await?;
 
         let addresses =
-            super::preview_deployment::preview_addresses(state, &app, &subdomain, pr_number).await;
+            super::preview_deployment::preview_addresses(state, &app, &subdomain, Some(pr_number))
+                .await;
         started.push((app.name.clone(), addresses));
         spawn.previews.push(subdomain);
     }
@@ -1646,7 +1728,7 @@ mod tests {
         assert_eq!(req.name, "my-github");
         assert_eq!(req.provider_type, "github");
         assert_eq!(req.organization_id, "org-1");
-        assert_eq!(req.user_id, "user-1");
+        assert_eq!(req.user_id.as_deref(), Some("user-1"));
     }
 
     #[test]
@@ -1666,7 +1748,7 @@ mod tests {
             name: "my-provider".into(),
             provider_type: "github".into(),
             organization_id: "org-1".into(),
-            user_id: "user-1".into(),
+            user_id: None,
         };
         assert!(req.validate().is_ok());
     }
@@ -1677,7 +1759,7 @@ mod tests {
             name: String::new(),
             provider_type: "github".into(),
             organization_id: "org-1".into(),
-            user_id: "user-1".into(),
+            user_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1688,7 +1770,7 @@ mod tests {
             name: "a".repeat(101).into(),
             provider_type: "github".into(),
             organization_id: "org-1".into(),
-            user_id: "user-1".into(),
+            user_id: None,
         };
         assert!(req.validate().is_err());
     }
@@ -1699,20 +1781,20 @@ mod tests {
             name: "my-provider".into(),
             provider_type: String::new(),
             organization_id: "org-1".into(),
-            user_id: "user-1".into(),
+            user_id: None,
         };
         assert!(req.validate().is_err());
     }
 
     #[test]
-    fn test_create_git_provider_request_validate_empty_user_id() {
+    fn test_create_git_provider_request_ignores_a_missing_user_id() {
         let req = CreateGitProviderRequest {
             name: "my-provider".into(),
             provider_type: "github".into(),
             organization_id: "org-1".into(),
-            user_id: String::new(),
+            user_id: None,
         };
-        assert!(req.validate().is_err());
+        assert!(req.validate().is_ok());
     }
 
     /// PRV-026: a pull-request webhook spawns the preview of a `git`

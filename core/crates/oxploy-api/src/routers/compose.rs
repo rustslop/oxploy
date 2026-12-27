@@ -3,6 +3,7 @@
 #![allow(missing_docs, clippy::double_ended_iterator_last)]
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::log_window::{LogRange, LogWindow, labelled_container, read_window};
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use axum::{
@@ -105,6 +106,14 @@ pub struct ComposeLogsResponse {
     pub container_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    /// Whether the range holds older lines than the ones returned.
+    pub truncated: bool,
+    /// The time of the oldest line read, as RFC 3339.
+    #[serde(rename = "first_timestamp")]
+    pub first_timestamp: Option<String>,
+    /// The time of the newest line read, as RFC 3339.
+    #[serde(rename = "last_timestamp")]
+    pub last_timestamp: Option<String>,
 }
 
 /// The source type of a compose file.
@@ -575,6 +584,14 @@ pub async fn create_compose(
     Json(body): Json<CreateComposeRequest>,
 ) -> Result<Json<ComposeResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.server_id.as_deref()).await?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Github,
+        body.github_id.as_deref(),
+    )
+    .await?;
     super::require_attach_to_server(&auth, body.server_id.as_deref(), None)?;
     body.validate()?;
     // J-22 (run 6): the name doubles as `app_name` and later becomes a
@@ -629,6 +646,8 @@ pub async fn create_compose(
             })?
     };
 
+    crate::tenancy::require_target_environment(&auth, &state.db, &environment_id, Action::Create)
+        .await?;
     let source_type = created_source_type(body.compose_source_type.as_deref())?;
     let trigger_type = created_trigger_type(body.trigger_type.as_deref())?;
     let compose_type = created_compose_type(body.compose_type.as_deref())?;
@@ -823,6 +842,15 @@ pub struct UpdateComposeRequest {
     /// (CMP-028, CMP-036).
     #[garde(skip)]
     pub github_id: Option<String>,
+    /// The Azure DevOps account an `azure` compose clones with (GIT-077).
+    #[garde(skip)]
+    pub azure_devops_id: Option<String>,
+    #[garde(skip)]
+    pub azure_project: Option<String>,
+    #[garde(skip)]
+    pub azure_repository: Option<String>,
+    #[garde(skip)]
+    pub azure_branch: Option<String>,
 }
 
 /// Parse a `sourceType` string into the compose source enum.
@@ -833,6 +861,7 @@ fn parse_source_type(value: &str) -> Option<oxploy_infra::db::entities::enums::S
         "gitlab" => Some(SourceTypeCompose::Gitlab),
         "bitbucket" => Some(SourceTypeCompose::Bitbucket),
         "gitea" => Some(SourceTypeCompose::Gitea),
+        "azure" => Some(SourceTypeCompose::Azure),
         "git" => Some(SourceTypeCompose::Git),
         "raw" => Some(SourceTypeCompose::Raw),
         _ => None,
@@ -842,7 +871,7 @@ fn parse_source_type(value: &str) -> Option<oxploy_infra::db::entities::enums::S
 fn unknown_source_type(value: &str) -> ApiError {
     ApiError::BadRequest(format!(
         "unknown compose source type {value:?}: compose_source_type must be one of github, \
-         gitlab, bitbucket, gitea, git, raw"
+         gitlab, bitbucket, gitea, azure, git, raw"
     ))
 }
 
@@ -987,6 +1016,17 @@ impl SourceColumns {
                     columns.repository = C::BitbucketRepository;
                 }
             }
+            SourceTypeCompose::Azure => {
+                if held(&compose.azure_branch) {
+                    columns.branch = C::AzureBranch;
+                }
+                if held(&compose.azure_project) {
+                    columns.owner = C::AzureProject;
+                }
+                if held(&compose.azure_repository) {
+                    columns.repository = C::AzureRepository;
+                }
+            }
             SourceTypeCompose::Git => {
                 if compose.custom_git_branch.as_deref().is_some_and(|custom| !custom.is_empty()) {
                     columns.branch = C::CustomGitBranch;
@@ -1029,6 +1069,21 @@ pub async fn update_compose(
     Json(body): Json<UpdateComposeRequest>,
 ) -> Result<Json<ComposeResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Compose)?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.server_id.as_deref()).await?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Github,
+        body.github_id.as_deref(),
+    )
+    .await?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Azure,
+        body.azure_devops_id.as_deref(),
+    )
+    .await?;
     let existing = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
@@ -1151,6 +1206,18 @@ pub async fn update_compose(
     if let Some(github_id) = body.github_id {
         active.github_id = Set(Some(github_id));
     }
+    if let Some(id) = body.azure_devops_id {
+        active.azure_devops_id = Set(Some(id).filter(|id| !id.is_empty()));
+    }
+    if let Some(project) = body.azure_project {
+        active.azure_project = Set(Some(project));
+    }
+    if let Some(repository) = body.azure_repository {
+        active.azure_repository = Set(Some(repository));
+    }
+    if let Some(branch) = body.azure_branch {
+        active.azure_branch = Set(Some(branch));
+    }
     if let Some(only_if_changed) = body.only_if_changed {
         // The first deploy under the option is a full one: what a deploy
         // started before it was turned on is not known to match (CMP-018).
@@ -1253,9 +1320,26 @@ pub async fn delete_compose(
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
     let delete_volumes = requested_delete_volumes(&params, &compose)?;
+    let stopping = super::application::cancel_deploys(
+        &state,
+        oxploy_jobs::queue::JobFilter {
+            compose_id: Some(compose.compose_id.as_str()),
+            kinds: &[oxploy_infra::db::entities::enums::JobKind::ComposeDeploy],
+            ..Default::default()
+        },
+    )
+    .await?;
     remove_compose_artifacts(&state, &compose, delete_volumes).await?;
 
     oxploy_infra::db::services::core::delete_compose(&state.db, &id).await?;
+    if stopping && let Err(error) = remove_compose_artifacts(&state, &compose, delete_volumes).await
+    {
+        tracing::warn!(
+            compose_id = %id,
+            error = %crate::routers::git_provider::detail_of(&error),
+            "a deploy that was still running may have left the stack behind"
+        );
+    }
     Ok(Json(OperationOkResponse { ok: true }))
 }
 
@@ -1658,7 +1742,7 @@ async fn merged_compose_source(
         let content = match file_mount_content(&mounts, rel) {
             Some(content) => content,
             None => match dir {
-                Some(dir) => tokio::fs::read_to_string(dir.join(rel)).await.map_err(|e| {
+                Some(dir) => oxploy_infra::git::contain::read_contained(dir, rel).await.map_err(|e| {
                     super::field_validation_error(
                         "compose_files",
                         format!(
@@ -1751,7 +1835,7 @@ pub(crate) async fn deployable_compose(
     let rel = compose_file_rel(compose);
     validate_compose_path(&rel)?;
     let clone = clone_compose_repository(state, compose).await?;
-    let source = match tokio::fs::read_to_string(clone.join(&rel)).await {
+    let source = match oxploy_infra::git::contain::read_contained(&clone, &rel).await {
         Ok(source) => merged_compose_source(state, compose, source, Some(clone.as_path())).await,
         Err(e) => Err(super::field_validation_error(
             "compose_path",
@@ -1760,6 +1844,36 @@ pub(crate) async fn deployable_compose(
     };
     let _ = tokio::fs::remove_dir_all(&clone).await;
     source
+}
+
+fn domain_rows(
+    domains: &[oxploy_infra::db::entities::domain::Model],
+) -> Vec<oxploy_templates::magic_domains::DomainRow<'_>> {
+    domains
+        .iter()
+        .filter(|row| row.enabled)
+        .filter_map(|row| {
+            Some(oxploy_templates::magic_domains::DomainRow {
+                service_name: row.service_name.as_deref()?,
+                host: &row.host,
+                https: row.https,
+                port: row.port.and_then(|port| u16::try_from(port).ok()),
+                path: row.path.as_deref(),
+                is_primary: row.is_primary,
+                key: row.unique_config_key.unwrap_or(i32::MAX),
+            })
+        })
+        .collect()
+}
+
+fn without_variable(env: &str, key: &str) -> String {
+    env.split_inclusive('\n')
+        .filter(|line| {
+            let line = line.trim_start();
+            let line = line.strip_prefix("export ").unwrap_or(line);
+            line.split_once('=').is_none_or(|(name, _)| name.trim() != key)
+        })
+        .collect()
 }
 
 /// Give a compose its magic variables before its deploy is queued (TPL-005,
@@ -1830,6 +1944,24 @@ pub(crate) async fn materialize_magic_variables(
         existing.insert(key, plain_env_value(state, &value)?);
     }
     let server_ip = magic_server_ip(state, current.server_id.as_deref()).await?;
+    let domains = domain::Entity::find()
+        .filter(domain::Column::ComposeId.eq(current.compose_id.clone()))
+        .all(tx)
+        .await?;
+    let recorded: std::collections::BTreeMap<String, String> = current
+        .magic_values
+        .clone()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let mut written = recorded.clone();
+    let moved = oxploy_templates::magic_domains::reconcile(
+        &scan,
+        &domain_rows(&domains),
+        &current.app_name,
+        &existing,
+        &mut written,
+    );
+    existing.extend(moved.clone());
     let resolution = oxploy_templates::magic::resolve(
         &scan,
         &oxploy_templates::magic::MagicContext {
@@ -1838,31 +1970,31 @@ pub(crate) async fn materialize_magic_variables(
         },
         &existing,
     );
+    oxploy_templates::magic_domains::record_generated(&resolution, &mut written);
 
     let mut env_text = current.env.clone().unwrap_or_default();
     let mut env_changed = false;
-    for row in resolution.env.iter().filter(|row| row.generated) {
+    let generated =
+        resolution.env.iter().filter(|row| row.generated).map(|row| (&row.key, &row.value));
+    for (key, value) in generated.chain(&moved) {
         // Every generated value is sealed (P15.S03), a credential or not: the
         // reads of the blob all open `enc:` lines, and a value with no data
         // key configured is stored as it is.
         let value = crate::crypto::encrypt_value(
             state.encryption_key.as_deref(),
-            &oxploy_domain::env::sealable_env_value(&row.value),
+            &oxploy_domain::env::sealable_env_value(value),
         )?;
+        env_text = without_variable(&env_text, key);
         if !env_text.is_empty() && !env_text.ends_with('\n') {
             env_text.push('\n');
         }
-        env_text.push_str(&row.key);
+        env_text.push_str(key);
         env_text.push('=');
         env_text.push_str(&value);
         env_text.push('\n');
         env_changed = true;
     }
 
-    let domains = domain::Entity::find()
-        .filter(domain::Column::ComposeId.eq(current.compose_id.clone()))
-        .all(tx)
-        .await?;
     // A row without a key is numbered by its place at deploy time, so the
     // next key clears both the highest key and the number of rows.
     let mut next_key = domains
@@ -1875,6 +2007,12 @@ pub(crate) async fn materialize_magic_variables(
     for magic in &resolution.domains {
         if domains.iter().any(|row| row.host == magic.host && row.path == magic.path) {
             continue;
+        }
+        if let Some(organization) =
+            oxploy_jobs::host_claim::organization_of_environment(tx, &current.environment_id)
+                .await?
+        {
+            refuse_taken_host(tx, &magic.host, &organization).await?;
         }
         domain::ActiveModel {
             domain_id: Set(oxploy_infra::db::services::core::generate_id()),
@@ -1901,9 +2039,12 @@ pub(crate) async fn materialize_magic_variables(
         next_key = next_key.saturating_add(1);
     }
 
-    if env_changed {
+    if env_changed || written != recorded {
         let mut active: compose::ActiveModel = current.clone().into();
-        active.env = Set(Some(env_text));
+        active.env = Set(env_changed.then_some(env_text).or_else(|| current.env.clone()));
+        active.magic_values = Set(Some(serde_json::Value::Object(
+            written.into_iter().map(|(key, value)| (key, value.into())).collect(),
+        )));
         current = oxploy_infra::db::services::core::update_compose(tx, active).await?;
     }
     Ok(current)
@@ -3282,7 +3423,8 @@ fn commit_edit_and_push(
     git::clone_repository(&spec.repo_url, work_dir, &spec.auth, &spec.options).map_err(|e| {
         ApiError::Upstream(format!("the repository of the compose cannot be cloned: {e}"))
     })?;
-    let file = work_dir.join(path);
+    let file = oxploy_infra::git::contain::contain_in_clone(work_dir, work_dir, path)
+        .map_err(|_| ApiError::BadRequest(format!("{path} leads out of the repository")))?;
     let written = file
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -3689,12 +3831,16 @@ pub async fn search(
 ) -> Result<Json<PaginatedResponse<ComposeResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
     let per_page = params.per_page.clamp(1, 100);
-    let result = oxploy_infra::db::services::infra::paginate::<
-        oxploy_infra::db::entities::compose::Entity,
-    >(&state.db, params.page as u64, per_page as u64)
-    .await?;
-
-    let mut items = compose_responses(&state.db, result.data).await?;
+    let allowed_envs = auth.allowed_environment_ids(&state.db).await?;
+    let found = oxploy_infra::db::entities::compose::Entity::find().all(&state.db).await?;
+    let visible: Vec<_> = found
+        .into_iter()
+        .filter(|c| {
+            allowed_envs.as_ref().is_none_or(|set| set.contains(&c.environment_id))
+                && auth.can_access_service(&c.compose_id)
+        })
+        .collect();
+    let mut items = compose_responses(&state.db, visible).await?;
 
     // Server-side filtering by query string
     if let Some(ref q) = params.q {
@@ -3725,28 +3871,7 @@ pub async fn search(
 
     let pagination = PaginationParams { page: params.page, per_page };
     let total = items.len();
-    Ok(Json(PaginatedResponse::new(items, &pagination, total)))
-}
-
-/// Up to 500 log chunks of `container_id` from the daemon `ctx` reaches, as
-/// one string.
-async fn recent_container_logs(
-    ctx: &oxploy_infra::server::ServerContext,
-    container_id: &str,
-) -> String {
-    use futures::StreamExt;
-    ctx.docker()
-        .container_logs_once(container_id, 100, None)
-        .filter_map(|item| async move {
-            match item {
-                Ok(log_output) => Some(log_output.to_string()),
-                Err(_) => None,
-            }
-        })
-        .take(500)
-        .collect::<Vec<String>>()
-        .await
-        .join("")
+    Ok(Json(PaginatedResponse::from_slice(items, &pagination, total)))
 }
 
 /// Where the logs of the service `service` of the compose `id` come from
@@ -3805,12 +3930,18 @@ pub struct ComposeLogsQuery {
     /// Service name as Docker knows it (the key in the deployed compose
     /// file): only that service's logs are read (CMP-015).
     pub service: Option<String>,
+    /// How many lines at most, the newest of the range; 100 when not given.
+    pub tail: Option<u64>,
+    /// Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`.
+    pub since: Option<String>,
+    /// Only lines at or before this time, in the same forms as `since`.
+    pub until: Option<String>,
 }
 
 /// Read logs for a compose service.
 ///
 /// `service` narrows the read to one service of the stack (CMP-015); without
-/// it, the first container of the stack is read, as before.
+/// it, one container of the stack is read, a running one first.
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -3830,66 +3961,74 @@ pub async fn read_logs(
     use crate::ws::LogSource;
     auth.require_permission(Action::Read, ResourceType::Compose)?;
     auth.require_capability(CapabilityResource::Compose, Capability::Logs)?;
-    if let Some(service) = query.service.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let range =
+        LogRange::parse(query.tail.unwrap_or(100), query.since.as_deref(), query.until.as_deref())?;
+    let service = query.service.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+    let (ctx, source) = if let Some(service) = service {
         let (ctx, source) = service_log_source(&state, &id, service).await?;
-        let (logs, container_id) = match &source {
-            LogSource::Container(container_id) => {
-                let logs = recent_container_logs(&ctx, container_id).await;
-                (logs, Some(container_id.clone()))
+        (ctx, Some(source))
+    } else {
+        let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
+            .await?
+            .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
+        let ctx = state
+            .resolve_server(compose.server_id.as_deref())
+            .await
+            .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
+        let found = labelled_container(ctx.docker(), |labels| {
+            let project = ["com.docker.compose.project", "com.docker.stack.namespace"]
+                .iter()
+                .any(|key| labels.get(*key).is_some_and(|name| name == &compose.app_name));
+            project && labels.get(COMPOSE_ONEOFF_LABEL).is_none_or(|oneoff| oneoff != "True")
+        })
+        .await;
+        match found {
+            Ok(found) => (ctx, found.map(LogSource::Container)),
+            Err(e) => {
+                ctx.close().await;
+                return Err(ApiError::Internal(format!("failed to list containers: {e}")));
             }
-            LogSource::Service(service_id) => {
-                let logs = ctx.docker().service_log_tail(service_id, 100).await;
-                match logs {
-                    Ok(logs) => (logs, None),
-                    Err(e) => {
-                        ctx.close().await;
-                        return Err(e.into());
-                    }
-                }
-            }
-        };
-        ctx.close().await;
-        return Ok(Json(ComposeLogsResponse {
-            logs,
-            container_id,
-            service: Some(service.to_owned()),
-        }));
-    }
-
-    let compose = oxploy_infra::db::services::core::find_compose_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
-
-    let ctx = state
-        .resolve_server(compose.server_id.as_deref())
-        .await
-        .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
-
-    let containers = match ctx.docker().list_containers().await {
-        Ok(containers) => containers,
-        Err(e) => {
-            ctx.close().await;
-            return Err(ApiError::Internal(format!("failed to list containers: {e}")));
         }
     };
 
-    let Some(container_id) = containers
-        .into_iter()
-        .find(|c| c.names.as_ref().unwrap_or(&vec![]).iter().any(|n| n.contains(&compose.app_name)))
-        .and_then(|c| c.id)
-    else {
-        ctx.close().await;
-        return Ok(Json(ComposeLogsResponse {
-            logs: String::new(),
-            container_id: None,
-            service: None,
-        }));
+    let (window, container_id) = match source {
+        Some(LogSource::Container(container_id)) => {
+            let stream = ctx.docker().container_logs_window(
+                &container_id,
+                range.docker_tail(),
+                range.since_secs(),
+                range.until_secs(),
+            );
+            (read_window(stream, range).await.0, Some(container_id))
+        }
+        Some(LogSource::Service(service_id)) => {
+            let stream = ctx.docker().service_logs_window(
+                &service_id,
+                range.docker_tail(),
+                range.since_secs(),
+            );
+            let (window, failure) = read_window(stream, range).await;
+            if let Some(failure) = failure
+                && window.lines.is_empty()
+            {
+                ctx.close().await;
+                return Err(oxploy_infra::error::InfraError::Docker(failure).into());
+            }
+            (window, None)
+        }
+        None => (LogWindow::default(), None),
     };
-
-    let logs = recent_container_logs(&ctx, &container_id).await;
     ctx.close().await;
 
-    Ok(Json(ComposeLogsResponse { logs, container_id: Some(container_id), service: None }))
+    Ok(Json(ComposeLogsResponse {
+        logs: window.lines.join(""),
+        container_id,
+        service: service.map(str::to_owned),
+        truncated: window.truncated,
+        first_timestamp: window.first_timestamp,
+        last_timestamp: window.last_timestamp,
+    }))
 }
 
 /// Request body for moving a compose service to a different environment.
@@ -3923,6 +4062,13 @@ pub async fn move_compose(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("compose {id} not found")))?;
 
+    crate::tenancy::require_target_environment(
+        &auth,
+        &state.db,
+        &body.target_environment_id,
+        Action::Create,
+    )
+    .await?;
     let mut active: oxploy_infra::db::entities::compose::ActiveModel = existing.into();
     active.environment_id = Set(body.target_environment_id);
 
@@ -4069,7 +4215,9 @@ pub async fn get_converted_compose(
     let rel = deployed_compose_file(&compose);
     let deployed = match oxploy_jobs::compose_builder::ensure_relative_path(&rel)
         .ok()
-        .map(|()| compose_dir.join(&rel))
+        .and_then(|()| {
+            oxploy_infra::git::contain::contain_in_clone(&compose_dir, &compose_dir, &rel).ok()
+        })
         .filter(|path| path.exists())
     {
         Some(path) => match tokio::fs::read_to_string(&path).await {
@@ -4926,6 +5074,7 @@ pub async fn deploy_template(
     Json(body): Json<DeployTemplateRequest>,
 ) -> Result<Json<TemplateDeployment>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.server_id.as_deref()).await?;
     // P17.S17 (UI-034): the name doubles as the docker compose project, so
     // refuse what create_compose refuses, before anything is made.
     super::validate_name_arg(&body.name)?;
@@ -5041,6 +5190,8 @@ pub async fn deploy_template(
                 ))
             })?
     };
+    crate::tenancy::require_target_environment(&auth, &state.db, &environment_id, Action::Create)
+        .await?;
 
     // The policy of the project and the validation hold before the compose
     // exists, so a refused file leaves no row behind (CMP-021).
@@ -5049,6 +5200,15 @@ pub async fn deploy_template(
         &resolved,
         true,
     )?;
+
+    if let Some(organization) =
+        oxploy_jobs::host_claim::organization_of_environment(&state.db, &environment_id).await?
+    {
+        let hosts = processed.iter().flat_map(|p| &p.domains).filter_map(|d| d.host.as_deref());
+        for host in hosts {
+            refuse_taken_host(&state.db, host, &organization).await?;
+        }
+    }
 
     // The compose holds the file this request resolved, so it is `raw` and
     // its deploy deploys that file: nothing is cloned (CMP-030).
@@ -5165,6 +5325,17 @@ pub async fn deploy_template(
     }
 }
 
+async fn refuse_taken_host<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    host: &str,
+    organization_id: &str,
+) -> Result<(), ApiError> {
+    match oxploy_jobs::host_claim::host_taken(db, host, organization_id).await? {
+        Some(taken) => Err(ApiError::Conflict(format!("{host}: {taken}"))),
+        None => Ok(()),
+    }
+}
+
 /// Persist the processed template's domains and file mounts as domain/mount
 /// rows attached to the new compose.
 async fn persist_template_records(
@@ -5206,6 +5377,7 @@ async fn persist_template_records(
             file_path: Set(Some(mount.file_path.clone())),
             content: Set(Some(mount.content.clone())),
             service_type: Set(ServiceType::Compose),
+            share_with_previews: sea_orm::Set(false),
             mount_path: Set(mount.file_path.clone()),
             compose_id: Set(Some(compose_id.to_owned())),
             ..Default::default()
@@ -5258,6 +5430,8 @@ pub async fn import_compose(
         .ok_or_else(|| {
             ApiError::Internal(format!("no environment found for project {}", body.project_id))
         })?;
+    crate::tenancy::require_target_environment(&auth, &state.db, &environment_id, Action::Create)
+        .await?;
 
     // The policy of the project and the validation hold before the compose
     // exists, so a refused file leaves no row behind (CMP-021).
@@ -5454,6 +5628,7 @@ mod tests {
             ApplicationStatus, ComposeType, SourceTypeCompose,
         };
         oxploy_infra::db::entities::compose::Model {
+            magic_values: None,
             compose_id: "c_1".to_string(),
             name: "My Compose".to_string(),
             app_name: "my-compose".to_string(),
@@ -5475,6 +5650,9 @@ mod tests {
             bitbucket_repository: None,
             bitbucket_repository_slug: None,
             bitbucket_owner: None,
+            azure_project: None,
+            azure_repository: None,
+            azure_branch: None,
             bitbucket_branch: None,
             gitea_repository: None,
             gitea_owner: None,
@@ -5498,6 +5676,7 @@ mod tests {
             github_id: None,
             gitlab_id: None,
             bitbucket_id: None,
+            azure_devops_id: None,
             gitea_id: None,
             server_id: None,
             network_id: None,

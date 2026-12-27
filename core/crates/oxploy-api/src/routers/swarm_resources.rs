@@ -314,6 +314,7 @@ pub async fn list_secrets(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<SecretSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, query.server_id.as_deref()).await?;
     let secrets = on_server(&state, query.server_id.as_deref(), |_, docker| {
         Box::pin(async move { docker.list_secrets(None).await.map_err(docker_error) })
     })
@@ -340,6 +341,7 @@ pub async fn create_secret(
     Json(body): Json<CreateSecretRequest>,
 ) -> Result<Json<SecretSummary>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     body.validate()?;
     check_name("secret", &body.name)?;
     check_labels(&body.labels)?;
@@ -382,6 +384,7 @@ pub async fn inspect_secret(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<SecretSummary>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     check_name("secret", &id)?;
     let summary = on_server(&state, server.server_id.as_deref(), |_, docker| {
         Box::pin(async move {
@@ -413,6 +416,7 @@ pub async fn delete_secret(
     Query(params): Query<RemoveQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, params.server_id.as_deref()).await?;
     check_name("secret", &id)?;
     params.confirmed("the secret")?;
     let target = id.clone();
@@ -458,6 +462,7 @@ pub async fn update_secret(
     Json(body): Json<UpdateSecretRequest>,
 ) -> Result<Json<SecretSummary>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     body.validate()?;
     check_name("secret", &id)?;
     check_labels(&body.labels)?;
@@ -516,6 +521,7 @@ pub async fn rotate_secret(
     Json(body): Json<RotateSecretRequest>,
 ) -> Result<Json<SecretRotationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     body.validate()?;
     check_name("secret", &id)?;
     decoded_size(&body.data, SECRET_MAX_BYTES, "secret")?;
@@ -673,6 +679,7 @@ pub async fn list_configs(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<ConfigSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, query.server_id.as_deref()).await?;
     let configs = on_server(&state, query.server_id.as_deref(), |_, docker| {
         Box::pin(async move { docker.list_configs(None).await.map_err(docker_error) })
     })
@@ -699,6 +706,7 @@ pub async fn create_config(
     Json(body): Json<CreateConfigRequest>,
 ) -> Result<Json<ConfigSummary>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     body.validate()?;
     check_name("config", &body.name)?;
     check_labels(&body.labels)?;
@@ -740,6 +748,7 @@ pub async fn inspect_config(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<ConfigSummary>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     check_name("config", &id)?;
     let summary = on_server(&state, server.server_id.as_deref(), |_, docker| {
         Box::pin(async move {
@@ -770,6 +779,7 @@ pub async fn delete_config(
     Query(params): Query<RemoveQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, params.server_id.as_deref()).await?;
     check_name("config", &id)?;
     params.confirmed("the config")?;
     let target = id.clone();
@@ -815,6 +825,7 @@ pub async fn update_config(
     Json(body): Json<UpdateConfigRequest>,
 ) -> Result<Json<ConfigSummary>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     body.validate()?;
     check_name("config", &id)?;
     check_labels(&body.labels)?;
@@ -869,6 +880,7 @@ pub async fn rotate_config(
     Json(body): Json<RotateConfigRequest>,
 ) -> Result<Json<ConfigRotationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     body.validate()?;
     check_name("config", &id)?;
     decoded_size(&body.data, CONFIG_MAX_BYTES, "config")?;
@@ -1039,6 +1051,7 @@ pub async fn list_stacks(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<StackListItem>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, query.server_id.as_deref()).await?;
     let stacks = on_server(&state, query.server_id.as_deref(), |_, docker| {
         Box::pin(async move { docker.list_stacks().await.map_err(docker_error) })
     })
@@ -1074,6 +1087,7 @@ pub async fn inspect_stack(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<StackResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     check_name("stack", &name)?;
     let target = name.clone();
     let stack = on_server(&state, server.server_id.as_deref(), |_, docker| {
@@ -1110,6 +1124,7 @@ pub async fn remove_stack(
     body: Option<Json<RemoveStackRequest>>,
 ) -> Result<Json<StackRemovalResponse>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     check_name("stack", &name)?;
     let body = body.ok_or_else(|| {
         field_validation_error(
@@ -1262,6 +1277,7 @@ pub async fn inspect_service(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<ServiceDetail>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     check_name("service", &name)?;
     let detail = on_server(&state, server.server_id.as_deref(), |_, docker| {
         Box::pin(async move {
@@ -1294,6 +1310,7 @@ pub async fn remove_service(
     Query(params): Query<RemoveQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, params.server_id.as_deref()).await?;
     check_name("service", &name)?;
     params.confirmed("the service")?;
     let target = name.clone();
@@ -1429,6 +1446,7 @@ pub async fn list_tasks(
     Query(query): Query<ListTasksQuery>,
 ) -> Result<Json<PaginatedResponse<TaskDetail>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, query.server_id.as_deref()).await?;
     query.validate()?;
     let mut filters = std::collections::HashMap::new();
     if let Some(service) = query.service.as_deref().filter(|s| !s.is_empty()) {
@@ -1471,6 +1489,7 @@ pub async fn inspect_task(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<TaskDetail>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     check_name("task", &id)?;
     let detail = on_server(&state, server.server_id.as_deref(), |_, docker| {
         Box::pin(async move {
@@ -1514,6 +1533,7 @@ pub async fn list_service_tasks(
     Query(query): Query<ServiceTasksQuery>,
 ) -> Result<Json<PaginatedResponse<TaskDetail>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, query.server_id.as_deref()).await?;
     check_name("service", &name)?;
     let tasks = on_server(&state, query.server_id.as_deref(), |_, docker| {
         Box::pin(async move { docker.list_service_tasks(&name, None).await.map_err(docker_error) })

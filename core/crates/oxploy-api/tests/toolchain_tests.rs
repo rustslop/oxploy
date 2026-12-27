@@ -212,7 +212,11 @@ const EXPECTED_TOOLCHAIN: &str = "1.100.0";
 // P20+P26+P24 tree: P22 adds its devtools router/entity allowances and one
 // too_many_arguments allowance on the plugin proxy handler; combined count
 // confirmed by the merged tree.
-const ALLOW_ATTRIBUTE_BASELINE: usize = 668;
+// 708 on 2026-12-25 after the upstream round of December: 40 more, which are
+// the crate-root unwrap/expect/panic allowance of each new test file and
+// missing_docs on the new entity and gateway modules, as the files beside
+// them carry. Beside missing_docs, none is in code that runs in production.
+const ALLOW_ATTRIBUTE_BASELINE: usize = 708;
 
 /// The attribute openings the scan counts: an outer `#[allow(` or
 /// `#[expect(` and the inner `#![allow(` or `#![expect(` beside it (P00.S15:
@@ -2047,7 +2051,7 @@ fn the_walk_reads_the_crate_root_and_a_test_module_the_tree_carries() {
     assert_eq!(
         read,
         vec![(
-            1640,
+            1706,
             ["clippy::unwrap_used", "clippy::expect_used", "clippy::items_after_statements"]
                 .map(str::to_string)
                 .to_vec()

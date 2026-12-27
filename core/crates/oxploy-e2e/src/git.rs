@@ -222,7 +222,7 @@ impl GitRepo {
     pub fn write(path: &Path, files: &[(&str, &str)]) -> Result<Self, E2eError> {
         let repo = git2::Repository::init_opts(
             path,
-            git2::RepositoryInitOptions::new().initial_head(BRANCH).mkpath(true),
+            git2::RepositoryInitOptions::new().initial_head(BRANCH)?.mkpath(true),
         )?;
         let author = git2::Signature::now("oxploy-e2e", "e2e@oxploy.invalid")?;
         let head = commit_files(&repo, &author, files, "The sample application", &[])?;
@@ -786,7 +786,7 @@ mod tests {
         let head = repo.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(head.id(), second);
         assert_eq!(head.parents().next().unwrap().id(), first);
-        assert_eq!(head.summary(), Some("The second page"));
+        assert_eq!(head.summary().unwrap(), Some("The second page"));
 
         // A third clone gets the same head: one commit is not spent by one clone.
         let (_, again) = clone(&url, &dir.path().join("again")).await;

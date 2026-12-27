@@ -50,7 +50,7 @@ pub fn webhook_routes(state: &AppState, rate_limit: bool) -> Router<AppState> {
             tower_governor::governor::GovernorConfigBuilder::default()
                 .per_second(2)
                 .burst_size(5)
-                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .key_extractor(crate::extractors::ClientIpKey)
                 .finish()
                 .expect("billing-webhook rate-limit config"),
         );

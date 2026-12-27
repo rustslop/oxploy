@@ -27,6 +27,7 @@ use sha1::Digest as _;
 
 use crate::extractors::{AuthUser, MaybeAuthUser};
 use crate::state::AppState;
+use crate::tenancy;
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, Method, Uri};
@@ -1407,7 +1408,7 @@ pub async fn list_tokens(
 ) -> Result<Json<Vec<TokenSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Registry)?;
     let mut query = npm_token::Entity::find();
-    if !auth.is_admin() {
+    if !(auth.is_admin() && tenancy::is_operator(&auth, &state.db).await?) {
         query = query.filter(npm_token::Column::UserId.eq(auth.user_id()));
     }
     let rows = query
@@ -1510,7 +1511,9 @@ pub async fn revoke_token(
         .await
         .map_err(|error| ApiError::Internal(error.to_string()))?
         .ok_or_else(|| ApiError::NotFound("npm token not found".to_owned()))?;
-    if row.user_id != auth.user_id() && !auth.is_admin() {
+    if row.user_id != auth.user_id()
+        && !(auth.is_admin() && tenancy::is_operator(&auth, &state.db).await?)
+    {
         return Err(ApiError::Forbidden("the token belongs to another user".to_owned()));
     }
     let mut active = row.into_active_model();
@@ -1576,6 +1579,7 @@ pub async fn update_upstream(
     Json(body): Json<UpdateUpstreamRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Admin, ResourceType::Settings)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     let url = reqwest::Url::parse(body.upstream_url.trim())
         .map_err(|_| ApiError::BadRequest("upstream_url is not an address".to_owned()))?;
     let private_http = (url.scheme() == "http" && matches!(url.host_str(), Some("localhost")))
@@ -1662,6 +1666,7 @@ pub async fn cleanup_cache(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Admin, ResourceType::Settings)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     let config = load_upstream_config(&state).await.map_err(ApiError::Internal)?;
     let rows = npm_upstream_cache::Entity::find()
         .filter(npm_upstream_cache::Column::Version.ne(""))

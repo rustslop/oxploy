@@ -361,6 +361,7 @@ pub async fn rotate_all_tokens(
     Json(body): Json<RotateAllRequest>,
 ) -> Result<Json<RotateAllAnswer>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    let reaches_all = crate::tenancy::is_operator(&auth, &state.db).await?;
     if !body.confirm {
         return Err(refused(
             "confirm",
@@ -371,7 +372,14 @@ pub async fn rotate_all_tokens(
     let servers = server::Entity::find()
         .filter(server::Column::AgentTokenHash.is_not_null())
         .all(&state.db)
-        .await?;
+        .await?
+        .into_iter()
+        .filter(|row| {
+            reaches_all
+                || (auth.organization_id().as_deref() == Some(row.organization_id.as_str())
+                    && auth.can_access_server(&row.server_id))
+        })
+        .collect::<Vec<_>>();
     let mut rotated = 0usize;
     for server_row in &servers {
         oxploy_infra::server::agent::issue_token(&state.db, &server_row.server_id).await?;

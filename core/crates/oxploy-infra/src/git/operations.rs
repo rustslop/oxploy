@@ -381,7 +381,7 @@ fn clone_git2_once(
     let mut builder = git2::build::RepoBuilder::new();
 
     if let Some(b) = &options.branch {
-        builder.branch(b);
+        builder.branch(b)?;
     }
 
     let callbacks = make_callbacks(auth, url)?;
@@ -405,7 +405,7 @@ fn clone_git2_once(
 fn checked_out_branch(repo: &Repository) -> String {
     repo.head()
         .ok()
-        .and_then(|head| head.shorthand().map(str::to_owned))
+        .and_then(|head| head.shorthand().ok().map(str::to_owned))
         .unwrap_or_else(|| "unknown".to_owned())
 }
 
@@ -533,7 +533,7 @@ pub fn update_submodules(repo: &Repository, auth: &GitAuth) -> Result<(), InfraE
     let url = repo
         .find_remote("origin")
         .ok()
-        .and_then(|remote| remote.url().map(str::to_owned))
+        .and_then(|remote| remote.url().ok().map(str::to_owned))
         .unwrap_or_default();
     update_submodules_to_depth(repo, auth, &url, None)
 }
@@ -555,7 +555,7 @@ fn update_submodules_to_depth(
     update_opts.fetch(fetch_opts);
 
     for mut submodule in repo.submodules().map_err(InfraError::Git)? {
-        let Some(sub_url) = submodule.url() else {
+        let Some(sub_url) = submodule.url().ok().flatten() else {
             tracing::warn!(
                 name = submodule.name().unwrap_or("<unnamed>"),
                 "submodule has no URL recorded, skipping"
@@ -567,6 +567,7 @@ fn update_submodules_to_depth(
         // the tree does not hold, so it is not refused either.
         let recorded_in_config_alone = submodule
             .name()
+            .ok()
             .map(|name| repo.submodule_status(name, SubmoduleIgnore::Unspecified))
             .transpose()?
             == Some(SubmoduleStatus::IN_CONFIG);
@@ -650,7 +651,7 @@ pub fn current_branch_name(repo: &Repository) -> Result<String, InfraError> {
     let head = repo.head()?;
     let name = head
         .shorthand()
-        .ok_or_else(|| InfraError::OperationFailed("Detached HEAD, no branch name".to_owned()))?;
+        .map_err(|_| InfraError::OperationFailed("Detached HEAD, no branch name".to_owned()))?;
     Ok(name.to_owned())
 }
 
@@ -659,7 +660,7 @@ pub fn list_branches(repo: &Repository) -> Result<Vec<String>, InfraError> {
     let branches = repo.branches(Some(BranchType::Local))?;
     let names: Vec<String> = branches
         .filter_map(|r| r.ok())
-        .map(|(branch, _)| branch.name().unwrap_or(None).unwrap_or("unknown").to_owned())
+        .map(|(branch, _)| branch.name().unwrap_or("unknown").to_owned())
         .collect();
     Ok(names)
 }
@@ -929,7 +930,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let repo = git2::Repository::init_opts(
             &dir,
-            git2::RepositoryInitOptions::new().initial_head("main").mkpath(true),
+            git2::RepositoryInitOptions::new().initial_head("main").unwrap().mkpath(true),
         )
         .expect("init");
         let author = git2::Signature::now("oxploy-test", "test@oxploy.invalid").expect("author");

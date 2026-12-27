@@ -114,7 +114,7 @@ function cleanAppName(name: string): string {
 	return name.trim().replace(/ /g, "-").toLowerCase();
 }
 
-async function apiFetchList<T>(path: string): Promise<T[]> {
+export async function apiFetchList<T>(path: string): Promise<T[]> {
 	const res = await apiFetch<PaginatedData<T> | T[]>(path);
 	if (Array.isArray(res)) return res;
 	return res.data;
@@ -163,7 +163,7 @@ export const authApi = {
 	// routers/auth.rs challenge_2fa) that accepts EITHER a TOTP code or a
 	// recovery/backup code in `code`. There is no /auth/2fa/challenge/backup
 	// route — recovery codes must go through this same endpoint.
-	challenge2FA: (body: Challenge2FARequest & { email: string }) =>
+	challenge2FA: (body: Challenge2FARequest) =>
 		apiFetch<void>("/auth/2fa/challenge", {
 			method: "POST",
 			body: JSON.stringify(body),
@@ -490,6 +490,14 @@ export const ssoApi = {
 
 	listProviders: () => apiFetch<SsoProvider[]>("/sso/providers"),
 
+	startLink: (providerId: string) =>
+		apiFetch<{
+			binding?: "redirect" | "post";
+			redirect_url?: string;
+			action_url?: string;
+			fields?: { name: string; value: string }[];
+		}>(`/sso/${encodeURIComponent(providerId)}/login?link=true`),
+
 	createProvider: (body: Schema<"CreateSsoProviderRequest">) =>
 		apiFetch<SsoProvider>("/sso/providers", {
 			method: "POST",
@@ -584,6 +592,23 @@ export const adminUsersApi = {
 		apiFetch<{ ok: boolean }>(`/admin/users/${id}/force-password-reset`, { method: "POST" }),
 	impersonate: (id: string) => apiFetch<{ ok: boolean }>(`/admin/users/${id}/impersonate`, { method: "POST" }),
 	stopImpersonation: () => apiFetch<{ ok: boolean }>("/admin/impersonation/stop", { method: "POST" }),
+	signOut: (id: string) => apiFetch<{ ok: boolean }>(`/admin/users/${id}/sign-out`, { method: "POST" }),
+	ssoIdentities: (id: string) => apiFetch<SsoIdentity[]>(`/admin/users/${id}/sso-identities`),
+	unlinkSsoIdentity: (id: string, identityId: string) =>
+		apiFetch<{ ok: boolean }>(`/admin/users/${id}/sso-identities/${identityId}`, { method: "DELETE" }),
+};
+
+export type MfaRequirement = "off" | "admins" | "everyone";
+
+export type SsoIdentity = Schema<"SsoIdentityResponse">;
+
+export const mfaApi = {
+	settings: () => apiFetch<{ requirement: MfaRequirement }>("/settings/mfa"),
+	setRequirement: (requirement: MfaRequirement) =>
+		apiFetch<{ requirement: MfaRequirement }>("/settings/mfa", {
+			method: "PUT",
+			body: JSON.stringify({ requirement }),
+		}),
 };
 
 /** Self-service account deletion (IAM-022): the check, the emailed code, and the deletion itself. */
@@ -1443,9 +1468,9 @@ export const dockerApi = {
 		apiFetch<Record<string, unknown>>(`/docker/containers/${id}`),
 
 	// plan task 5 — Events / Disk Usage / Health tabs
-	events: (sinceSecs = 300, limit = 100) =>
+	events: (sinceSecs = 300, limit = 100, hideHealthChecks = true) =>
 		apiFetch<{ events: Record<string, unknown>[]; count: number }>(
-			`/docker/events?since=${sinceSecs}&limit=${limit}`,
+			`/docker/events?since=${sinceSecs}&limit=${limit}${hideHealthChecks ? "" : "&hide_health_checks=false"}`,
 		),
 
 	health: () => apiFetch<{ healthy: boolean; version: string | null }>("/docker/health"),
@@ -1870,6 +1895,13 @@ export type ObsDashboard = Schema<"DashboardResponse">;
 export type ObsErrorGroup = Schema<"ErrorGroupResponse">;
 export type ObsMonitor = Schema<"MonitorResponse">;
 export type ObsAlarm = Schema<"AlarmResponse">;
+export type ObsCronMonitor = {
+	id: string;
+	name: string;
+	last_status: string;
+	severity: string;
+	checkin_path: string;
+};
 export type ObsAnalyticsSummary = Schema<"AnalyticsSummaryResponse">;
 
 export const observabilityApi = {
@@ -1892,6 +1924,10 @@ export const observabilityApi = {
 		apiFetch<{ monitors: ObsMonitor[] }>(`/projects/${projectId}/observability/monitors`),
 	createMonitor: (projectId: string, body: Schema<"CreateMonitorRequest">) =>
 		apiFetch<ObsMonitor>(`/projects/${projectId}/observability/monitors`, { method: "POST", body: JSON.stringify(body) }),
+	cronMonitors: (projectId: string) =>
+		apiFetch<{ cron_monitors: ObsCronMonitor[] }>(`/projects/${projectId}/observability/cron-monitors`),
+	createCronMonitor: (projectId: string, body: { name: string; slug: string; expected_interval_secs: number; severity: string }) =>
+		apiFetch<ObsCronMonitor>(`/projects/${projectId}/observability/cron-monitors`, { method: "POST", body: JSON.stringify(body) }),
 	checkMonitor: (projectId: string, monitorId: string) =>
 		apiFetch(`/projects/${projectId}/observability/monitors/${monitorId}/check`, { method: "POST" }),
 	alarms: (projectId: string) =>
@@ -1915,12 +1951,21 @@ export type AppServiceSettings = Schema<"AppServiceSettingsResponse">;
 export type AppEmailMessage = Schema<"EmailMessageResponse">;
 export type AppFlag = Schema<"FlagResponse">;
 
+export type EmailSuppression = Schema<"SuppressionResponse">;
+
+export const emailSuppressionsApi = {
+	list: () => apiFetch<{ items: EmailSuppression[] }>("/email-suppressions"),
+	add: (email: string) =>
+		apiFetch<EmailSuppression>("/email-suppressions", { method: "POST", body: JSON.stringify({ email }) }),
+	remove: (id: string) => apiFetch<void>(`/email-suppressions/${id}`, { method: "DELETE" }),
+};
+
 export const appServicesApi = {
 	settings: (projectId: string) => apiFetch<AppServiceSettings>(`/projects/${projectId}/services`),
 	updateSettings: (projectId: string, body: Schema<"UpdateSettingsBody">) =>
 		apiFetch<AppServiceSettings>(`/projects/${projectId}/services`, { method: "PUT", body: JSON.stringify(body) }),
-	generateDkim: (projectId: string) =>
-		apiFetch<{ selector: string; dns_name: string; dns_value: string }>(`/projects/${projectId}/services/email/dkim/generate`, { method: "POST" }),
+	generateDkim: (projectId: string, overwrite = false) =>
+		apiFetch<{ selector: string; dns_name: string; dns_value: string }>(`/projects/${projectId}/services/email/dkim/generate${overwrite ? "?overwrite=true" : ""}`, { method: "POST" }),
 	listMessages: (projectId: string) =>
 		apiFetch<{ items: AppEmailMessage[] }>(`/projects/${projectId}/services/email/messages`),
 	sendMessage: (projectId: string, body: Schema<"SendEmailBody">) =>
@@ -2019,6 +2064,7 @@ export const volumeBackupApi = {
 	get: (id: string) => apiFetch<VolumeBackup>(`/volume-backups/${id}`),
 	create: (body: CreateVolumeBackupBody) => apiFetch<VolumeBackup>("/volume-backups", { method: "POST", body: JSON.stringify(body) }),
 	delete: (id: string) => apiFetch<{ ok: boolean }>(`/volume-backups/${id}`, { method: "DELETE" }),
+	executions: (id: string) => apiFetchList<Schema<"VolumeBackupExecutionResponse">>(`/volume-backups/${id}/executions`),
 };
 
 // ── Notifications ─────────────────────────────────────────────────────
@@ -2146,9 +2192,13 @@ export const dnsProvidersApi = {
 // ── Overview (servers-monitoring task 13) ───────────────────────────────
 
 export type OverviewStats = Schema<"OverviewResponse">;
+export type OverviewService = Schema<"OverviewService">;
+export type OverviewDomain = Schema<"OverviewDomain">;
 
 export const overviewApi = {
 	stats: () => apiFetch<OverviewStats>("/overview"),
+	services: () => apiFetchList<OverviewService>("/overview/services"),
+	domains: () => apiFetchList<OverviewDomain>("/overview/domains"),
 };
 
 // ── Vault providers / Secrets (proxy-domains task 9) ───────────────────
@@ -2366,6 +2416,37 @@ export const gitProvidersApi = {
 
 	/** What GitHub last said the App of a provider may do, and the permissions Oxploy needs that it lacks. */
 	appPermissions: (id: string) => apiFetch<Schema<"GitHubAppPermissions">>(`/github/${id}/permissions`),
+};
+
+export type AzureAccount = {
+	azure_devops_id: string;
+	organization_url: string;
+	has_token: boolean;
+	has_webhook_secret: boolean;
+};
+
+export type AzureRepository = {
+	project: string;
+	name: string;
+	full_name: string;
+	default_branch: string | null;
+};
+
+export const azureApi = {
+	account: (providerId: string) => apiFetch<AzureAccount>(`/azure/${providerId}/account`),
+	saveAccount: (providerId: string, exists: boolean, body: Record<string, string>) =>
+		apiFetch<AzureAccount>(`/azure/${providerId}/account`, {
+			method: exists ? "PATCH" : "POST",
+			body: JSON.stringify(body),
+		}),
+	repositories: (providerId: string) => apiFetch<AzureRepository[]>(`/azure/${providerId}/repositories`),
+	branches: (providerId: string, repo: string) =>
+		apiFetch<GitBranch[]>(`/azure/${providerId}/branches?repo=${encodeURIComponent(repo)}`),
+	saveProvider: (applicationId: string, body: Record<string, unknown>) =>
+		apiFetch<Application>(`/applications/${applicationId}/save-azure-provider`, {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
 };
 
 // ── Git Source (Repositories, Branches, Provider Forms) ────────────
@@ -3143,6 +3224,12 @@ export const mountsApi = {
 			body: JSON.stringify(body),
 		}),
 
+	update: (id: string, body: Schema<"UpdateMountRequest">) =>
+		apiFetch<Mount>(`/mounts/${id}`, {
+			method: "PATCH",
+			body: JSON.stringify(body),
+		}),
+
 	delete: (id: string) =>
 		apiFetchRaw(`/mounts/${id}`, { method: "DELETE" }),
 };
@@ -3357,13 +3444,13 @@ export const serverSettingsApi = {
 		apiFetch<Record<string, unknown>>("/settings/clean-unused-images", { method: "POST" }),
 
 	cleanUnusedVolumes: () =>
-		apiFetch<Record<string, unknown>>("/settings/clean-unused-volumes", { method: "POST" }),
+		apiFetch<Record<string, unknown>>("/settings/clean-unused-volumes?confirm=true", { method: "POST" }),
 
 	cleanDockerBuilder: () =>
 		apiFetch<Record<string, unknown>>("/settings/clean-docker-builder", { method: "POST" }),
 
 	cleanDockerPrune: () =>
-		apiFetch<Record<string, unknown>>("/settings/clean-docker-prune", { method: "POST" }),
+		apiFetch<Record<string, unknown>>("/settings/clean-docker-prune?confirm=true", { method: "POST" }),
 
 	updateDockerCleanup: (enabled: boolean) =>
 		apiFetch<{ ok: boolean }>("/settings/update-docker-cleanup", {
@@ -3529,6 +3616,13 @@ export const previewDeploymentApi = {
 	// requires pull_request_comment_id (min 1) — serde would 422 without it.
 	create: (body: Schema<"CreatePreviewDeploymentRequest">) =>
 		apiFetch<PreviewDeployment>("/preview-deployments", {
+			method: "POST",
+			body: JSON.stringify(body),
+		}),
+
+	/** A preview of a branch, or of an image tag for a Docker application. */
+	createFromRef: (appId: string, body: Schema<"CreatePreviewRequest">) =>
+		apiFetch<PreviewDeployment>(`/applications/${appId}/previews`, {
 			method: "POST",
 			body: JSON.stringify(body),
 		}),

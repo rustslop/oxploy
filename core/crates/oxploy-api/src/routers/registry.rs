@@ -7,6 +7,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -76,7 +77,11 @@ pub async fn list_registries(
         page: query.page.unwrap_or(1).max(1),
         per_page: query.per_page.unwrap_or(50).clamp(1, 200),
     };
-    if let Some(org_id) = query.organization_id {
+    let org_id = match query.organization_id {
+        Some(requested) => Some(tenancy::target_org(&auth, &state.db, Some(&requested)).await?),
+        None => auth.organization_id(),
+    };
+    if let Some(org_id) = org_id {
         let regs =
             oxploy_infra::db::services::infra::find_registries_by_organization(&state.db, &org_id)
                 .await?;
@@ -153,6 +158,8 @@ pub async fn create_registry(
 ) -> Result<Json<RegistryResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Registry)?;
     body.validate()?;
+    let organization_id =
+        tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
     use oxploy_infra::db::entities::enums::RegistryType;
     let rt = match body.registry_type.to_lowercase().as_str() {
         "cloud" => RegistryType::Cloud,
@@ -171,7 +178,7 @@ pub async fn create_registry(
         enc_password,
         body.registry_url,
         rt,
-        body.organization_id,
+        organization_id,
     )
     .await?;
     Ok(Json(RegistryResponse::from(reg)))
@@ -295,6 +302,9 @@ pub async fn test_registry_connection(
     Query(query): Query<TestRegistryConnectionQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Registry)?;
+    if let Some(server_id) = tenancy::named_server(query.server_id.as_deref()) {
+        tenancy::require_server(&auth, &state.db, server_id).await?;
+    }
     let reg = oxploy_infra::db::services::infra::find_registry_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("registry {id} not found")))?;
@@ -400,9 +410,10 @@ pub async fn attach_server_registries(
         return Err(ApiError::NotFound(format!("server {server_id} not found")));
     }
     for id in &registry_ids {
-        if oxploy_infra::db::services::infra::find_registry_by_id(&state.db, id).await?.is_none() {
-            return Err(ApiError::NotFound(format!("registry {id} not found")));
-        }
+        oxploy_infra::db::services::infra::find_registry_by_id(&state.db, id)
+            .await?
+            .filter(|row| tenancy::sees_org(&auth, Some(&row.organization_id)))
+            .ok_or_else(|| ApiError::NotFound(format!("registry {id} not found")))?;
     }
     oxploy_infra::db::services::infra::replace_server_registries(
         &state.db,

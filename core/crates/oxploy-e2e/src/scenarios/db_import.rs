@@ -227,6 +227,9 @@ async fn one_engine(
     delete_database(env, api, kind, &source, source_name).await
 }
 
+const PG_IMPORT_SESSIONS: &str =
+    "select count(*) from pg_stat_activity where application_name like 'oxploy-import-%'";
+
 /// A big plain-SQL dump: enough rows that its import is still streaming when it is cancelled.
 fn big_dump() -> String {
     let mut dump = String::from("create table big(x int);\n");
@@ -254,17 +257,46 @@ async fn cancelled_import(
     .await?;
     let done = wait_database_done(env, api, DatabaseKind::Postgres, &id).await;
     env.is("the deploy ends done", done, || String::from("it did not end done"));
+    for when in [CancelAt::Once, CancelAt::Streaming] {
+        cancel_an_import(env, api, &id, name, when).await?;
+    }
+    delete_database(env, api, DatabaseKind::Postgres, &id, name).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CancelAt {
+    Once,
+    Streaming,
+}
+
+async fn cancel_an_import(
+    env: &mut Env,
+    api: &ApiClient,
+    id: &str,
+    name: &str,
+    when: CancelAt,
+) -> Result<(), Failure> {
     let imports = imports_dir(env);
     let response =
-        api.import_database(DatabaseKind::Postgres, &id, big_dump().as_bytes(), true).await?;
+        api.import_database(DatabaseKind::Postgres, id, big_dump().as_bytes(), true).await?;
     accepted("the big import", &response)?;
     let job_id = response
         .decode::<Value>()
         .ok()
         .and_then(|body| body.get("job_id").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_default();
-    // Cancel at once, while the job is queued or just claimed: the staged file has to go
-    // with the job either way, and a dump this size is still streaming when the stop lands.
+    if when == CancelAt::Streaming {
+        let seen = PG_IMPORT_SESSIONS;
+        let mut streaming = false;
+        for _ in 0..60 {
+            if run_sql(env, DatabaseKind::Postgres, name, seen).await.as_deref() == Ok("1") {
+                streaming = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        env.is("the import is writing", streaming, || String::from("no session of it was seen"));
+    }
     let cancelled = api.cancel_task(&job_id).await?;
     env.is("the cancel is accepted", (200..300).contains(&cancelled.code()), || {
         cancelled.problem()
@@ -277,7 +309,12 @@ async fn cancelled_import(
     );
     let left = staged_files(&imports);
     env.is("nothing is left under imports/", left.is_empty(), || format!("left behind: {left:?}"));
-    delete_database(env, api, DatabaseKind::Postgres, &id, name).await
+    let tables = "select count(*) from pg_tables where schemaname = 'public'";
+    let held = run_sql(env, DatabaseKind::Postgres, name, tables).await;
+    env.is("the cancelled import wrote nothing", held.as_deref() == Ok("0"), || {
+        format!("the tables of the database: {held:?}")
+    });
+    Ok(())
 }
 
 /// `imports/` of the data directory of the server under test.

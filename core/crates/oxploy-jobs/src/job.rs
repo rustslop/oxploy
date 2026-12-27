@@ -227,6 +227,12 @@ impl HostColumns {
                 branch: column(&app.bitbucket_branch),
                 build_path: column(&app.bitbucket_build_path),
             },
+            SourceType::Azure => Self {
+                owner: column(&app.azure_project),
+                repository: column(&app.azure_repository),
+                branch: column(&app.azure_branch),
+                build_path: column(&app.azure_build_path),
+            },
             _ => Self::default(),
         }
     }

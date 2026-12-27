@@ -79,6 +79,10 @@ pub struct Model {
     /// An application-observability alarm fired or resolved (APM-015,
     /// P23.S06). Off until a channel turns it on.
     pub observability_alarm: bool,
+    /// A security event of the instance or the organization (NTF-033). Off until a channel turns it on.
+    pub security_alert: bool,
+    /// The projects this channel is limited to; `None` means all of them (NTF-034).
+    pub project_ids: Option<Json>,
     pub notification_type: NotificationType,
     pub created_at: String,
     #[sea_orm(column_name = "updatedAt")]

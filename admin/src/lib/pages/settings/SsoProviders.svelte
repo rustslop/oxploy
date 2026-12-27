@@ -136,8 +136,8 @@
 				name: "organization_id",
 				label: "Organization",
 				options: organizationOptions,
-				placeholder: "None: no organization is joined",
-				help: "Users are joined to it when they first sign in.",
+				placeholder: "None",
+				help: "Users join it when they first sign in. With None they join the only organization, and no organization when there are several.",
 			},
 		);
 		if (values.protocol === "oidc") {

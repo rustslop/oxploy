@@ -30,11 +30,11 @@ use axum::{
     extract::{OriginalUri, Path, Query, State},
     http::StatusCode,
 };
-use oxploy_domain::id::{BitbucketId, GiteaId, GithubId, GitlabId};
+use oxploy_domain::id::{AzureDevopsId, BitbucketId, GiteaId, GithubId, GitlabId};
 use oxploy_domain::permissions::{Action, ResourceType};
-use oxploy_infra::db::entities::bitbucket;
 use oxploy_infra::db::entities::enums::GitProviderType;
 use oxploy_infra::db::entities::git_provider::Model as GitProviderModel;
+use oxploy_infra::db::entities::{azure_devops, bitbucket};
 use oxploy_infra::db::entities::{gitea, github, gitlab};
 use oxploy_providers::bitbucket::BitbucketClient;
 use sea_orm::{ActiveModelTrait, ActiveValue, ColumnTrait, EntityTrait, QueryFilter, Set};
@@ -57,6 +57,8 @@ enum Host {
     Gitea,
     /// Bitbucket Cloud.
     Bitbucket,
+    /// Azure DevOps Services or Server.
+    Azure,
 }
 
 impl Host {
@@ -67,6 +69,7 @@ impl Host {
             "gitlab" => Some(Self::Gitlab),
             "gitea" => Some(Self::Gitea),
             "bitbucket" => Some(Self::Bitbucket),
+            "azure" => Some(Self::Azure),
             _ => None,
         }
     }
@@ -78,6 +81,7 @@ impl Host {
             Self::Gitlab => GitProviderType::Gitlab,
             Self::Gitea => GitProviderType::Gitea,
             Self::Bitbucket => GitProviderType::Bitbucket,
+            Self::Azure => GitProviderType::Azure,
         }
     }
 
@@ -88,6 +92,7 @@ impl Host {
             Self::Gitlab => "gitlab",
             Self::Gitea => "gitea",
             Self::Bitbucket => "bitbucket",
+            Self::Azure => "azure",
         }
     }
 
@@ -98,6 +103,7 @@ impl Host {
             Self::Gitlab => "GitLab",
             Self::Gitea => "Gitea",
             Self::Bitbucket => "Bitbucket",
+            Self::Azure => "Azure DevOps",
         }
     }
 
@@ -558,6 +564,46 @@ fn write_bitbucket(
     Ok(())
 }
 
+fn write_azure(
+    active: &mut azure_devops::ActiveModel,
+    held: Option<&azure_devops::Model>,
+    req: AzureAccountRequest,
+    state: &AppState,
+) -> Result<(), ApiError> {
+    let mut other_instance = false;
+    if let Some(given) =
+        kept(req.organization_url, "organization_url", Host::Azure, held.is_none())?
+    {
+        let url = http_url("organization_url", &given)?;
+        oxploy_infra::outbound::check_url(&url)
+            .map_err(|why| refused("organization_url", why.to_string()))?;
+        other_instance = held.is_some_and(|held| held.organization_url != url);
+        active.organization_url = Set(url);
+    }
+    let new_token = req.token.is_some();
+    assign(&mut active.token, held.map(|held| &held.token), req.token, &|value| {
+        seal(state, "token", &secret_word("token", value)?)
+    })?;
+    assign(
+        &mut active.webhook_secret,
+        held.map(|held| &held.webhook_secret),
+        req.webhook_secret,
+        &|value| {
+            if !(8..=256).contains(&value.chars().count()) {
+                return Err(refused(
+                    "webhook_secret",
+                    "webhook_secret must be 8 to 256 characters",
+                ));
+            }
+            seal(state, "webhook_secret", value)
+        },
+    )?;
+    if other_instance && !new_token {
+        active.token = Set(None);
+    }
+    Ok(())
+}
+
 /// Write `req` to the GitHub account `active` stands for: the stored account
 /// `held`, or a new one when `held` is `None`. The App id the account holds is
 /// read from `held` and never from an `Unchanged` value, so that a `PATCH` which
@@ -623,6 +669,25 @@ fn write_github(
 // Answers: an account with its secrets masked
 // ---------------------------------------------------------------------------
 
+/// `POST` and `PATCH /azure/{id}/account`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AzureAccountRequest {
+    /// The organization or collection, as `https://dev.azure.com/organization`
+    /// or `https://tfs.example.com/tfs/DefaultCollection`. Required to make the
+    /// account. Changing it takes the token stored away unless a new one is
+    /// given.
+    #[serde(default, deserialize_with = "nullable")]
+    pub organization_url: Patch<String>,
+    /// A personal access token with the Code (Read) scope. Stored encrypted.
+    #[serde(default, deserialize_with = "nullable")]
+    pub token: Patch<String>,
+    /// The password the push service hooks send, 8 to 256 characters. Stored
+    /// encrypted. With none, no push deploys.
+    #[serde(default, deserialize_with = "nullable")]
+    pub webhook_secret: Patch<String>,
+}
+
 /// An account as the account routes answer it. No secret is in any of them:
 /// each says whether one is stored.
 #[derive(Debug, Serialize)]
@@ -636,6 +701,27 @@ pub enum AccountResponse {
     Gitea(GiteaAccount),
     /// The Bitbucket account.
     Bitbucket(BitbucketAccount),
+    /// The Azure DevOps account.
+    Azure(AzureAccount),
+}
+
+/// The Azure DevOps account of a git provider. No secret is in it.
+#[derive(Debug, Serialize)]
+pub struct AzureAccount {
+    /// The git provider.
+    pub provider_id: String,
+    /// `azure`.
+    pub provider_type: String,
+    /// The account, as an application names it in `azure_devops_id`.
+    pub azure_devops_id: String,
+    /// The organization or collection URL.
+    pub organization_url: String,
+    /// Whether a token is stored.
+    pub has_token: bool,
+    /// Whether a service hook password is stored.
+    pub has_webhook_secret: bool,
+    /// Whether the account can be used.
+    pub configured: bool,
 }
 
 /// The GitHub account of a git provider (GIT-022). No secret is in it.
@@ -749,6 +835,7 @@ enum Account {
     Gitlab(gitlab::Model),
     Gitea(gitea::Model),
     Bitbucket(bitbucket::Model),
+    Azure(azure_devops::Model),
 }
 
 impl Account {
@@ -783,6 +870,12 @@ impl Account {
                 .await
                 .map_err(|e| host.not_read(e))?
                 .map(Self::Bitbucket),
+            Host::Azure => azure_devops::Entity::find()
+                .filter(azure_devops::Column::GitProviderId.eq(provider_id))
+                .one(db)
+                .await
+                .map_err(|e| host.not_read(e))?
+                .map(Self::Azure),
         })
     }
 
@@ -831,6 +924,18 @@ impl Account {
                 has_refresh_token: stored(&account.refresh_token),
                 configured: stored(&account.access_token),
             }),
+            Self::Azure(account) => {
+                let has_token = stored(&account.token);
+                AccountResponse::Azure(AzureAccount {
+                    provider_id,
+                    provider_type: "azure".to_owned(),
+                    azure_devops_id: account.azure_devops_id,
+                    organization_url: account.organization_url,
+                    has_token,
+                    has_webhook_secret: stored(&account.webhook_secret),
+                    configured: has_token,
+                })
+            }
             Self::Bitbucket(account) => {
                 let has_api_token = stored(&account.api_token);
                 let has_app_password = stored(&account.app_password);
@@ -895,7 +1000,7 @@ pub(crate) async fn refuse_new_kind(
     let id = &provider.git_provider_id;
     let mut accounts = Vec::new();
     let mut routes = Vec::new();
-    for host in [Host::Github, Host::Gitlab, Host::Gitea, Host::Bitbucket] {
+    for host in [Host::Github, Host::Gitlab, Host::Gitea, Host::Bitbucket, Host::Azure] {
         if Account::find(db, host, id).await?.is_some() {
             accounts.push(format!("a {} account", host.label()));
             routes.push(format!("DELETE /{}/{id}/account?confirm=true", host.name()));
@@ -1058,6 +1163,18 @@ pub async fn create(
             write_bitbucket(&mut active, None, req, &state)?;
             Account::Bitbucket(active.insert(&tx).await?)
         }
+        Host::Azure => {
+            let req: AzureAccountRequest = read_body(host, body)?;
+            let mut active = azure_devops::ActiveModel {
+                azure_devops_id: Set(AzureDevopsId::new().to_string()),
+                git_provider_id: Set(id.clone()),
+                token: Set(None),
+                webhook_secret: Set(None),
+                ..Default::default()
+            };
+            write_azure(&mut active, None, req, &state)?;
+            Account::Azure(active.insert(&tx).await?)
+        }
         Host::Github => {
             let req: GithubAccountRequest = read_body(host, body)?;
             let mut active = github::ActiveModel {
@@ -1185,6 +1302,12 @@ pub async fn update(
             write_bitbucket(&mut active, Some(&account), req, &state)?;
             Account::Bitbucket(account_written(host, active.update(&tx)).await?)
         }
+        (Host::Azure, Account::Azure(account)) => {
+            let req: AzureAccountRequest = read_body(host, body)?;
+            let mut active: azure_devops::ActiveModel = account.clone().into();
+            write_azure(&mut active, Some(&account), req, &state)?;
+            Account::Azure(account_written(host, active.update(&tx)).await?)
+        }
         (Host::Github, Account::Github(account)) => {
             let req: GithubAccountRequest = read_body(host, body)?;
             let mut active: github::ActiveModel = account.clone().into();
@@ -1245,6 +1368,9 @@ pub async fn delete(
         }
         Account::Gitea(account) => {
             gitea::Entity::delete_by_id(account.gitea_id).exec(&state.db).await?
+        }
+        Account::Azure(account) => {
+            azure_devops::Entity::delete_by_id(account.azure_devops_id).exec(&state.db).await?
         }
         Account::Bitbucket(account) => {
             bitbucket::Entity::delete_by_id(account.bitbucket_id).exec(&state.db).await?

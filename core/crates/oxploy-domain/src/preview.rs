@@ -211,6 +211,34 @@ pub fn generate_preview_subdomain(app_name: &str, pr_number: u64) -> String {
     format!("pr-{pr_number}-{suffix}")
 }
 
+/// The name of a preview of a branch or a tag (`kind` `br` or `tag`): a DNS
+/// label that is the same for the same application and reference and differs
+/// for any other.
+#[must_use]
+pub fn ref_preview_subdomain(
+    app_name: &str,
+    application_id: &str,
+    kind: &str,
+    reference: &str,
+) -> String {
+    let slug = |text: &str, max: usize| {
+        let cleaned: String = text
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+            .collect();
+        let short: String = collapse_hyphens(&cleaned).chars().take(max).collect();
+        short.trim_end_matches('-').to_owned()
+    };
+    let hash =
+        [application_id, kind, reference].iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, part| {
+            part.bytes()
+                .chain(std::iter::once(0))
+                .fold(h, |h, byte| (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+        });
+    let name = format!("{kind}-{}-{}", slug(reference, 20), slug(app_name, 8));
+    format!("{}-{:08x}", collapse_hyphens(&name), hash & 0xffff_ffff)
+}
+
 /// Collapse consecutive hyphens into a single hyphen and strip leading/trailing hyphens.
 fn collapse_hyphens(s: &str) -> String {
     let mut result = String::with_capacity(s.len());

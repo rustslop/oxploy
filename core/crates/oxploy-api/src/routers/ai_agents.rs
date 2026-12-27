@@ -2,14 +2,21 @@
 
 #![allow(missing_docs)]
 
+use std::time::Duration;
+
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::routers::agent_run::{Run, Tool, redacted};
+use crate::routers::ownership::Visible;
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Path, State};
 use garde::Validate;
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::db::entities::{application, environment};
 use oxploy_infra::db::services::ai_gateway as svc;
+use oxploy_infra::outbound;
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::instrument;
@@ -30,6 +37,9 @@ pub struct CreateWorkflowRequest {
     pub name: String,
     #[garde(length(min = 1, max = 64))]
     pub trigger_kind: String,
+    /// The application (application_id), the model (model), and for a workflow
+    /// started by errors whether it may open pull requests without anyone
+    /// asking (open_pr_on_error, off unless true).
     #[garde(skip)]
     pub trigger_config_json: Option<Value>,
     #[garde(skip)]
@@ -73,6 +83,9 @@ pub async fn create_workflow(
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     ensure_project(&state, &project_id).await?;
+    if body.trigger_kind == ERROR_TRIGGER {
+        require_whole_project(&auth, &state, &project_id).await?;
+    }
     let m = svc::create_workflow(
         &state.db,
         project_id,
@@ -105,7 +118,6 @@ pub async fn list_workflows(
 pub struct RunWorkflowRequest {
     pub event: Option<Value>,
     pub requested_tool: Option<String>,
-    pub fake_git_url: Option<String>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -133,6 +145,56 @@ fn run_resp(m: oxploy_infra::db::entities::ai_agent_run::Model) -> WorkflowRunRe
     }
 }
 
+const ERROR_TRIGGER: &str = "error";
+const OPEN_PR_ON_ERROR: &str = "open_pr_on_error";
+
+async fn require_whole_project(
+    auth: &AuthUser,
+    state: &AppState,
+    project_id: &str,
+) -> Result<(), ApiError> {
+    let visible = Visible::load(auth, &state.db).await?;
+    if visible.unrestricted() {
+        return Ok(());
+    }
+    let all = project_applications(&state.db, project_id).await?;
+    if all.iter().all(|id| visible.service(id)) {
+        return Ok(());
+    }
+    Err(ApiError::Forbidden(
+        "a workflow started by errors reads the code of every application of the project, and you \
+         do not have access to all of them"
+            .into(),
+    ))
+}
+
+async fn project_applications(
+    db: &sea_orm::DatabaseConnection,
+    project_id: &str,
+) -> Result<Vec<String>, sea_orm::DbErr> {
+    let environments: Vec<String> = environment::Entity::find()
+        .filter(environment::Column::ProjectId.eq(project_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|row| row.environment_id)
+        .collect();
+    let rows = application::Entity::find()
+        .filter(application::Column::EnvironmentId.is_in(environments))
+        .all(db)
+        .await?;
+    Ok(rows.into_iter().map(|row| row.application_id).collect())
+}
+
+fn seen_by(visible: &Visible, run: &oxploy_infra::db::entities::ai_agent_run::Model) -> bool {
+    run.transcript_json
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("application_id")?.as_str())
+        .all(|application| visible.service(application))
+}
+
 fn tool_allowed(allowlist: &Value, tool: &str) -> bool {
     match allowlist {
         Value::Array(arr) => arr.iter().any(|v| v.as_str() == Some(tool)),
@@ -140,43 +202,28 @@ fn tool_allowed(allowlist: &Value, tool: &str) -> bool {
     }
 }
 
-/// Execute a workflow run (shared by the API and automatic triggers).
-pub(crate) async fn execute_workflow_run(
-    db: &sea_orm::DatabaseConnection,
-    wf: &oxploy_infra::db::entities::ai_agent_workflow::Model,
+/// Start the work of `run`, which the answer does not wait for. A tool the
+/// workflow does not allow ends the run at once.
+async fn start_run(
+    state: &AppState,
+    wf: oxploy_infra::db::entities::ai_agent_workflow::Model,
+    mut run: oxploy_infra::db::entities::ai_agent_run::Model,
     actor: &str,
-    event: Value,
-    requested_tool: String,
-    fake_git_url: Option<String>,
-) -> Result<WorkflowRunResponse, ApiError> {
-    let run = svc::create_run(db, wf, event.clone()).await?;
-    let mut transcript: Vec<Value> = vec![
-        serde_json::json!({"ts": chrono::Utc::now().to_rfc3339(), "type":"run_started", "workflow_id": wf.id, "actor": actor}),
-    ];
-
-    // Budget check
-    let estimated_cost = 10i64;
-    if estimated_cost > wf.budget_cents {
-        transcript.push(serde_json::json!({"type":"budget_exceeded", "budget_cents": wf.budget_cents, "estimated_cents": estimated_cost}));
+    requested_tool: &str,
+    visible: Option<Visible>,
+) -> Result<oxploy_infra::db::entities::ai_agent_run::Model, sea_orm::DbErr> {
+    let mut transcript = vec![serde_json::json!({
+        "ts": chrono::Utc::now().to_rfc3339(), "type": "run_started",
+        "workflow_id": wf.id, "actor": actor,
+    })];
+    let tool = Tool::named(requested_tool).filter(|tool| {
+        tool_allowed(&wf.tool_allowlist_json, requested_tool)
+            || *tool == Tool::Analyze && tool_allowed(&wf.tool_allowlist_json, "open_pr")
+    });
+    let Some(tool) = tool else {
+        transcript.push(serde_json::json!({"type": "tool_denied", "tool": requested_tool, "allowlist": wf.tool_allowlist_json}));
         let finished = svc::finish_run(
-            db,
-            &run.id,
-            "budget_exceeded",
-            Value::Array(transcript),
-            None,
-            Some("budget exceeded".into()),
-            0,
-        )
-        .await?
-        .unwrap_or(run);
-        return Ok(run_resp(finished));
-    }
-
-    // Tool allowlist enforcement
-    if !tool_allowed(&wf.tool_allowlist_json, &requested_tool) {
-        transcript.push(serde_json::json!({"type":"tool_denied", "tool": requested_tool, "allowlist": wf.tool_allowlist_json}));
-        let finished = svc::finish_run(
-            db,
+            &state.db,
             &run.id,
             "tool_denied",
             Value::Array(transcript),
@@ -184,90 +231,59 @@ pub(crate) async fn execute_workflow_run(
             Some("tool not allowlisted".into()),
             0,
         )
-        .await?
-        .unwrap_or(run);
-        return Ok(run_resp(finished));
+        .await?;
+        return Ok(finished.unwrap_or(run));
+    };
+    transcript.push(serde_json::json!({"type": "tool_allowed", "tool": requested_tool}));
+    if visible.is_none()
+        && tool == Tool::Analyze
+        && tool_allowed(&wf.tool_allowlist_json, "open_pr")
+    {
+        transcript.push(serde_json::json!({
+            "type": "pull_request_withheld",
+            "reason": "anyone who holds the public error key can send an error, so an error alone \
+                       opens no pull request: run the workflow by hand, or set \
+                       trigger_config_json.open_pr_on_error",
+        }));
     }
-    transcript.push(serde_json::json!({"type":"tool_allowed", "tool": requested_tool}));
-
-    // Simulated agent work: analyze event and "open PR" on fake git host.
-    transcript.push(serde_json::json!({"type":"analysis", "message": "Analyzed trigger event and prepared fix proposal (read-only until approved workflow action).", "event": event}));
-    let mut pr_url = None;
-    let spent = estimated_cost;
-    let fake_git_url = fake_git_url
-        .or_else(|| event.get("fake_git_url").and_then(Value::as_str).map(ToOwned::to_owned));
-    if requested_tool == "open_pr" {
-        if let Some(url) = fake_git_url {
-            let client = reqwest::Client::new();
-            let resp = client.post(&url).json(&serde_json::json!({"title":"Fix error from agent run","run_id": run.id, "project_id": wf.project_id, "event": event})).send().await;
-            match resp {
-                Ok(r) => {
-                    let body_text = r.text().await.unwrap_or_default();
-                    let parsed: Value = serde_json::from_str(&body_text)
-                        .unwrap_or_else(|_| serde_json::json!({"raw": body_text}));
-                    pr_url = parsed
-                        .get("pull_request_url")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .or_else(|| Some(url.clone()));
-                    transcript.push(serde_json::json!({"type":"pr_opened", "url": pr_url}));
-                }
-                Err(e) => {
-                    transcript
-                        .push(serde_json::json!({"type":"pr_failed", "error": e.to_string()}));
-                    let finished = svc::finish_run(
-                        db,
-                        &run.id,
-                        "failed",
-                        Value::Array(transcript),
-                        None,
-                        Some(format!("pr failed: {e}")),
-                        spent,
-                    )
-                    .await?
-                    .unwrap_or(run);
-                    return Ok(run_resp(finished));
-                }
-            }
-        } else {
-            // no fake git host configured; record proposed PR only
-            pr_url = Some(format!("local://pending-pr/{}", run.id));
-            transcript.push(serde_json::json!({"type":"pr_proposed", "url": pr_url, "note":"No fake_git_url provided; PR recorded locally, no direct deploy"}));
-        }
+    run.transcript_json = Value::Array(transcript.clone());
+    Run {
+        state: state.clone(),
+        id: run.id.clone(),
+        event: run.trigger_event_json.clone(),
+        workflow: wf,
+        tool,
+        visible,
+        transcript,
+        spent_cents: 0,
     }
-
-    // Memory (AIX-009): store last run summary.
-    let _ = svc::append_workflow_memory(
-        db,
-        &wf.id,
-        "last_run",
-        serde_json::json!({"run_id": run.id, "status": "completed", "pr_url": pr_url}),
-    )
-    .await;
-    transcript.push(serde_json::json!({"type":"memory_updated", "key":"last_run"}));
-    transcript.push(serde_json::json!({"type":"run_completed", "spent_cents": spent}));
-
-    // Audit trail (best-effort) - transcript is the full record.
-    let finished =
-        svc::finish_run(db, &run.id, "completed", Value::Array(transcript), pr_url, None, spent)
-            .await?
-            .unwrap_or(run);
-    Ok(run_resp(finished))
+    .launch();
+    Ok(run)
 }
 
-/// Trigger error workflows for a project (best-effort). Called from error ingestion.
-pub(crate) async fn trigger_error_workflows_for_project(
-    db: &sea_orm::DatabaseConnection,
+/// Start the error workflows of a project, without making the error intake
+/// wait. A workflow runs for one error group once a day, and one at a time.
+pub(crate) fn trigger_error_workflows(state: &AppState, project_id: &str, event: Value) {
+    let state = state.clone();
+    let project_id = project_id.to_owned();
+    tokio::spawn(async move {
+        if let Err(error) = run_error_workflows(&state, &project_id, &event).await {
+            tracing::warn!(%error, %project_id, "error workflow trigger failed");
+        }
+    });
+}
+
+async fn run_error_workflows(
+    state: &AppState,
     project_id: &str,
-    event: Value,
-) -> Vec<WorkflowRunResponse> {
-    let Ok(workflows) = svc::list_workflows(db, project_id).await else { return vec![] };
-    let mut out = Vec::new();
-    for wf in workflows.into_iter().filter(|w| w.trigger_kind == "error") {
+    event: &Value,
+) -> Result<(), sea_orm::DbErr> {
+    let workflows = svc::list_workflows(&state.db, project_id).await?;
+    for wf in workflows.into_iter().filter(|w| w.trigger_kind == ERROR_TRIGGER && w.is_enabled) {
+        let chosen = wf.trigger_config_json.get(OPEN_PR_ON_ERROR) == Some(&Value::Bool(true));
         let requested_tool = if tool_allowed(&wf.tool_allowlist_json, "open_pr") {
-            "open_pr".to_owned()
+            if chosen { "open_pr" } else { "analyze" }.to_owned()
         } else {
-            // pick first allowlisted tool, else open_pr (will be denied with transcript)
             wf.tool_allowlist_json
                 .as_array()
                 .and_then(|a| a.first())
@@ -275,37 +291,17 @@ pub(crate) async fn trigger_error_workflows_for_project(
                 .unwrap_or("open_pr")
                 .to_owned()
         };
-        let fake_git_url =
-            event.get("fake_git_url").and_then(Value::as_str).map(ToOwned::to_owned).or_else(
-                || {
-                    wf.trigger_config_json
-                        .get("fake_git_url")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned)
-                },
-            );
-        let mut trigger_event = event.clone();
+        let mut trigger_event = redacted(event);
         if let Value::Object(ref mut m) = trigger_event {
             m.insert("workflow_id".to_owned(), Value::String(wf.id.clone()));
             m.insert("trigger".to_owned(), Value::String("error_ingest".to_owned()));
         }
-        match execute_workflow_run(
-            db,
-            &wf,
-            "error-ingest",
-            trigger_event,
-            requested_tool,
-            fake_git_url,
-        )
-        .await
-        {
-            Ok(run) => out.push(run),
-            Err(e) => {
-                tracing::warn!(error = ?e, workflow_id = %wf.id, "error workflow trigger failed");
-            }
-        }
+        let Some(run) = svc::create_error_run(&state.db, &wf, trigger_event).await? else {
+            continue;
+        };
+        start_run(state, wf, run, "error-ingest", &requested_tool, None).await?;
     }
-    out
+    Ok(())
 }
 
 /// Run workflow.
@@ -327,16 +323,11 @@ pub async fn run_workflow(
     }
     let event = body.event.unwrap_or_else(|| serde_json::json!({"kind":"manual"}));
     let requested_tool = body.requested_tool.unwrap_or_else(|| "open_pr".to_owned());
-    let result = execute_workflow_run(
-        &state.db,
-        &wf,
-        &auth.user_id(),
-        event,
-        requested_tool,
-        body.fake_git_url,
-    )
-    .await?;
-    Ok(Json(result))
+    let visible = Visible::load(&auth, &state.db).await?;
+    let run = svc::create_run(&state.db, &wf, redacted(&event)).await?;
+    let actor = auth.user_id();
+    let run = start_run(&state, wf, run, &actor, &requested_tool, Some(visible)).await?;
+    Ok(Json(run_resp(run)))
 }
 
 /// List runs.
@@ -355,8 +346,9 @@ pub async fn list_runs(
     if wf.project_id != project_id {
         return Err(ApiError::NotFound("Workflow not found".into()));
     }
+    let visible = Visible::load(&auth, &state.db).await?;
     let items = svc::list_runs(&state.db, &workflow_id).await?;
-    Ok(Json(items.into_iter().map(run_resp).collect()))
+    Ok(Json(items.into_iter().filter(|run| seen_by(&visible, run)).map(run_resp).collect()))
 }
 
 /// Get run.
@@ -372,7 +364,8 @@ pub async fn get_run(
     let Some(run) = svc::find_run(&state.db, &run_id).await? else {
         return Err(ApiError::NotFound("Run not found".into()));
     };
-    if run.project_id != project_id {
+    let visible = Visible::load(&auth, &state.db).await?;
+    if run.project_id != project_id || !seen_by(&visible, &run) {
         return Err(ApiError::NotFound("Run not found".into()));
     }
     Ok(Json(run_resp(run)))
@@ -398,6 +391,13 @@ pub struct McpServerResponse {
     pub is_enabled: bool,
 }
 
+const MAX_TOOL_ANSWER_BYTES: usize = 8 * 1024 * 1024;
+
+fn tool_server_url(url: &str) -> Result<url::Url, ApiError> {
+    outbound::check_url(url)
+        .map_err(|why| ApiError::BadRequest(format!("the MCP server's url is refused: {why}")))
+}
+
 /// Create mcp server.
 #[instrument(skip_all)]
 #[utoipa::path(post, path = "/projects/{id}/ai-agents/mcp-servers", operation_id = "ai_agents_create_mcp_server", tag = "ai-agents", params(("id" = String, Path)), request_body = CreateMcpServerRequest, responses((status = 200, body = McpServerResponse)), security(("sessionCookie" = []), ("bearerAuth" = [])))]
@@ -410,6 +410,7 @@ pub async fn create_mcp_server(
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
     ensure_project(&state, &project_id).await?;
+    tool_server_url(&body.url)?;
     let m = svc::create_mcp_server(
         &state.db,
         project_id,
@@ -491,17 +492,36 @@ pub async fn invoke_mcp_tool(
     if !tool_allowed(&server.allowlist_json, &body.tool) {
         return Err(ApiError::Forbidden("tool not allowlisted for this MCP server".into()));
     }
-    let client = reqwest::Client::new();
-    let resp = client
-        .post(&server.url)
+    let url = tool_server_url(&server.url)?;
+    let client = outbound::guarded_client(
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(120)),
+        5,
+    )
+    .map_err(|e| ApiError::Internal(format!("MCP client: {e}")))?;
+    let mut resp = client
+        .post(url)
         .json(&serde_json::json!({"tool": body.tool, "arguments": body.arguments.unwrap_or_else(|| serde_json::json!({}))}))
         .send()
         .await
         .map_err(|e| ApiError::BadRequest(format!("MCP server request failed: {e}")))?;
     let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
-    let result: Value =
-        serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({"raw": text}));
+    let mut answer = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| ApiError::BadRequest(format!("MCP server answer was cut off: {e}")))?
+    {
+        if answer.len() + chunk.len() > MAX_TOOL_ANSWER_BYTES {
+            return Err(ApiError::BadRequest(format!(
+                "MCP server answered with more than {MAX_TOOL_ANSWER_BYTES} bytes"
+            )));
+        }
+        answer.extend_from_slice(&chunk);
+    }
+    let result: Value = serde_json::from_slice(&answer)
+        .unwrap_or_else(|_| serde_json::json!({"raw": String::from_utf8_lossy(&answer)}));
     if !status.is_success() {
         return Err(ApiError::BadRequest(format!("MCP server returned {status}: {result}")));
     }

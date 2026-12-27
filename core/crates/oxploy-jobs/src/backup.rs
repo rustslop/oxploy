@@ -20,9 +20,9 @@
 //! runs, which the WebSocket of deployments streams (P08.S01).
 //!
 //! A backup of one volume (P08.S02, BAK-009) is a `backup` job of the
-//! `volume` kind, put on the queue by [`enqueue_volume_backup`]. It has no row
-//! in `backup_execution`, which belongs to rows of `backup`: its deployment
-//! names the volume backup it runs. It is started by hand, by the cron of the
+//! `volume` kind, put on the queue by [`enqueue_volume_backup`]. Its run has a
+//! row in `volume_backup_execution`, and its deployment names the volume
+//! backup it runs. It is started by hand, by the cron of the
 //! volume backup and by the catch-up of a missed run, all through
 //! [`queue_volume_backup`] (P08.S08, BAK-027), and what it stops while it
 //! copies the volume is kept in `volume_backup_hold` until it is started again
@@ -43,8 +43,10 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use oxploy_infra::databases::{Dump, Engine};
-use oxploy_infra::db::entities::enums::{BackupType, DatabaseType, JobKind, ServiceType};
-use oxploy_infra::db::entities::{backup, backup_execution, volume_backup, volume_backup_hold};
+use oxploy_infra::db::entities::enums::{BackupType, DatabaseType, JobActor, JobKind, ServiceType};
+use oxploy_infra::db::entities::{
+    backup, backup_execution, job, volume_backup, volume_backup_execution, volume_backup_hold,
+};
 use oxploy_infra::db::services::core::{
     create_deployment, create_volume_backup_deployment, find_application_by_id, find_compose_by_id,
     find_service_database_by_id,
@@ -55,11 +57,15 @@ use oxploy_infra::db::services::infra::{
 };
 use oxploy_infra::docker::{AttachedContainer, AttachedExec, DockerClient, ExecChunk};
 use oxploy_infra::error::InfraError;
+use oxploy_infra::instance_backup::{self, ArchiveOptions, InstanceBackupError, PanelDatabase};
+use oxploy_infra::private_fs;
 use oxploy_infra::s3::{ObjectStore, S3Service};
 use oxploy_infra::server::ServerContext;
-use oxploy_infra::ssh::SshChunk;
 use sea_orm::sea_query::OnConflict;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, NotSet, Set, TransactionTrait};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, NotSet, QueryFilter, Set,
+    TransactionTrait,
+};
 use serde::{Deserialize, Serialize};
 use tracing::{info, instrument, warn};
 
@@ -212,6 +218,7 @@ pub async fn run_backup(
                 .await;
             }
         }
+        Err(JobError::Skipped(_)) => {}
         Err(e) => {
             log.say(format!("Backup failed: {e}")).await;
             if matches!(e, JobError::S3(_)) {
@@ -228,13 +235,45 @@ pub async fn run_backup(
                     oxploy_notifications::fanout::backup_failed_message(
                         &job.app_name,
                         &e.to_string(),
-                    ),
+                    )
+                    .service(&job.app_name),
                 )
                 .await;
             }
         }
     }
     outcome
+}
+
+async fn disabled_since_scheduled(
+    db: &DatabaseConnection,
+    job_id: &str,
+    job: &BackupJob,
+) -> JobResult<bool> {
+    let scheduled = job::Entity::find_by_id(job_id.to_owned())
+        .one(db)
+        .await
+        .map_err(JobError::Database)?
+        .is_some_and(|row| {
+            row.actor_type == Some(JobActor::Schedule)
+                && row.actor_id.as_deref() == Some(job.backup_id.as_str())
+        });
+    if !scheduled {
+        return Ok(false);
+    }
+    let enabled = if job.backup_type == VOLUME_BACKUP_TYPE {
+        volume_backup::Entity::find_by_id(job.backup_id.clone())
+            .one(db)
+            .await
+            .map_err(JobError::Database)?
+            .and_then(|row| row.enabled)
+    } else {
+        find_backup_by_id(db, &job.backup_id)
+            .await
+            .map_err(JobError::Database)?
+            .and_then(|row| row.enabled)
+    };
+    Ok(!enabled.unwrap_or(false))
 }
 
 /// The backup itself: what [`run_backup`] does, with every step said in `log`.
@@ -245,6 +284,11 @@ async fn run(
     job: &BackupJob,
     log: &Log<'_>,
 ) -> JobResult<BackupResult> {
+    if disabled_since_scheduled(db, job_id, job).await? {
+        log.say("Skipped: the schedule was disabled after this run was queued").await;
+        return Err(JobError::Skipped("the schedule was disabled".to_owned()));
+    }
+
     info!("starting database backup");
     let of_a_volume = job.backup_type == VOLUME_BACKUP_TYPE;
     let what = if of_a_volume { "volume" } else { "database" };
@@ -271,12 +315,20 @@ async fn run(
     let s3_key = if of_a_volume {
         volume_archive_key(&job.app_name, &job.prefix, &job.service_name, &timestamp)
     } else {
-        backup_key(&job.app_name, &job.prefix, &job.database_type, &timestamp)
+        backup_key(
+            &job.app_name,
+            &job.prefix,
+            &job.database_type,
+            &job.backup_id,
+            &job.database,
+            &timestamp,
+        )
     };
     let streamed = if of_a_volume { "archive" } else { "dump" };
     log.say(format!("Streaming the {streamed} into {s3_key}")).await;
 
     // 4. Stream the backup directly to S3 without buffering the whole dump
+    let mut s3_key = s3_key;
     let size_bytes = if of_a_volume {
         Box::pin(stream_volume_to_s3(db, job_id, server_ctx.docker(), s3, &s3_key, job, log))
             .await?
@@ -291,7 +343,9 @@ async fn run(
         )
         .await?
     } else if job.backup_type == "web-server" {
-        stream_webserver_to_s3(&server_ctx, s3, &s3_key, job.data_dir.as_deref(), log).await?
+        let archived = stream_webserver_to_s3(s3, &s3_key, job, log).await?;
+        s3_key = archived.key;
+        archived.bytes
     } else {
         let service = if job.backup_type == "database" {
             recorded_service(db, &job.backup_id).await?
@@ -360,8 +414,7 @@ async fn run(
             )
             .await?;
         } else {
-            rotate_backups(s3, &job.app_name, &job.prefix, &job.database_type, keep as usize, log)
-                .await?;
+            rotate_backups(db, s3, job, keep as usize, log).await?;
         }
     }
     if let Some(keep) = job.keep_latest_count
@@ -411,6 +464,8 @@ async fn run(
             ),
         )
     };
+    let message =
+        if job.backup_type == "web-server" { message } else { message.service(&job.app_name) };
     crate::notify_event(db, event, message).await;
 
     Ok(BackupResult {
@@ -518,10 +573,9 @@ async fn replicate_to_destination(
                     .await
                 } else {
                     rotate_backups(
+                        db,
                         &oxploy_infra::s3::ObjectStore::S3(replica_s3.clone()),
-                        &job.app_name,
-                        &job.prefix,
-                        &job.database_type,
+                        job,
                         keep as usize,
                         log,
                     )
@@ -973,6 +1027,21 @@ pub async fn enqueue_volume_backup(
     };
     let new_job = NewJob::new(JobKind::Backup, &job, server_id.as_deref(), actor)?;
     let queued = enqueue_in(&tx, new_job).await?;
+    volume_backup_execution::ActiveModel {
+        job_id: Set(queued.id.clone()),
+        volume_backup_id: Set(record.volume_backup_id.clone()),
+        deployment_id: Set(Some(deployment.deployment_id.clone())),
+        status: NotSet,
+        size_bytes: NotSet,
+        duration_ms: NotSet,
+        file_key: NotSet,
+        error: NotSet,
+        created_at: NotSet,
+        started_at: NotSet,
+        finished_at: NotSet,
+    }
+    .insert(&tx)
+    .await?;
     tx.commit().await?;
     Ok(QueuedBackup { job_id: queued.id, deployment_id: deployment.deployment_id, log_path })
 }
@@ -1114,29 +1183,92 @@ pub fn backup_folder(app_name: &str, prefix: &str, database_type: &str) -> Strin
     format!("{}{database_type}/", app_folder(app_name, prefix))
 }
 
-/// The key the job writes a backup of the kind `database_type` to, named by
-/// the time of the run.
+/// Where one schedule writes, so that schedules never share a file.
 #[must_use]
-pub fn backup_key(app_name: &str, prefix: &str, database_type: &str, timestamp: &str) -> String {
-    format!("{}{timestamp}.{BACKUP_FILE_EXTENSION}", backup_folder(app_name, prefix, database_type))
+pub fn schedule_folder(
+    app_name: &str,
+    prefix: &str,
+    database_type: &str,
+    backup_id: &str,
+) -> String {
+    format!("{}{backup_id}/", backup_folder(app_name, prefix, database_type))
 }
 
-/// The folder the job writes the backup `record` into.
-///
-/// What tells a compose backup from a backup of the web server apart is the
-/// type of the backup: both rows carry the web server's database type, as a
-/// compose has none of its own. A database backup is written under its engine,
-/// whose name is the value of that type, as [`manual_route`] names the job by.
+/// The key a run writes its dump to.
 #[must_use]
-pub fn backup_file_folder(record: &backup::Model) -> String {
+pub fn backup_key(
+    app_name: &str,
+    prefix: &str,
+    database_type: &str,
+    backup_id: &str,
+    database: &str,
+    timestamp: &str,
+) -> String {
+    let database: String = database
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .take(64)
+        .collect();
+    let folder = schedule_folder(app_name, prefix, database_type, backup_id);
+    let separator = if database.is_empty() { "" } else { "-" };
+    format!("{folder}{timestamp}{separator}{database}.{BACKUP_FILE_EXTENSION}")
+}
+
+fn kind_of(record: &backup::Model) -> String {
     use sea_orm::ActiveEnum;
 
-    let kind = match (record.backup_type, record.database_type) {
+    match (record.backup_type, record.database_type) {
         (BackupType::Compose, _) => "compose".to_owned(),
         (BackupType::Database, DatabaseType::WebServer) => "web-server".to_owned(),
         (BackupType::Database, engine) => engine.to_value(),
+    }
+}
+
+/// The folder of the backups of the kind of `record`.
+#[must_use]
+pub fn backup_file_folder(record: &backup::Model) -> String {
+    backup_folder(&record.app_name, &record.prefix, &kind_of(record))
+}
+
+#[derive(Debug, Clone)]
+struct ScheduleFiles {
+    folder: String,
+    own: String,
+    shared: bool,
+}
+
+impl ScheduleFiles {
+    fn holds(&self, key: &str) -> bool {
+        key.starts_with(&self.own)
+            || (!self.shared
+                && key.strip_prefix(&self.folder).is_some_and(|rest| !rest.contains('/')))
+    }
+}
+
+async fn schedule_files(
+    db: &DatabaseConnection,
+    app_name: &str,
+    prefix: &str,
+    database_type: &str,
+    backup_id: &str,
+) -> JobResult<ScheduleFiles> {
+    let folder = backup_folder(app_name, prefix, database_type);
+    let own = schedule_folder(app_name, prefix, database_type, backup_id);
+    let rows = backup::Entity::find()
+        .filter(backup::Column::AppName.eq(app_name))
+        .all(db)
+        .await
+        .map_err(JobError::Database)?;
+    let target = |row: &backup::Model| {
+        (row.database.clone(), row.service_name.clone(), row.service_database_id.clone())
     };
-    backup_folder(&record.app_name, &record.prefix, &kind)
+    let shared = rows.iter().find(|row| row.backup_id == backup_id).is_none_or(|mine| {
+        rows.iter().any(|other| {
+            backup_file_folder(other) == folder
+                && (target(other) != target(mine) || other.backup_id < mine.backup_id)
+        })
+    });
+    Ok(ScheduleFiles { folder, own, shared })
 }
 
 /// The newest file of the backup `record` in its destination: what a restore,
@@ -1148,11 +1280,18 @@ pub fn backup_file_folder(record: &backup::Model) -> String {
 ///
 /// # Errors
 ///
-/// Returns what [`newest_file_under`] does.
+/// Returns [`JobError::S3`] when the destination cannot be listed, and
+/// [`JobError::NotFound`] naming the folder when the schedule has no file.
 #[instrument(skip_all, fields(backup_id = %record.backup_id))]
-pub async fn newest_backup_file(s3: &ObjectStore, record: &backup::Model) -> JobResult<String> {
-    let folder = backup_file_folder(record);
-    newest_file_under(s3, &folder, BACKUP_FILE_EXTENSION).await
+pub async fn newest_backup_file(
+    db: &DatabaseConnection,
+    s3: &ObjectStore,
+    record: &backup::Model,
+) -> JobResult<String> {
+    let files =
+        schedule_files(db, &record.app_name, &record.prefix, &kind_of(record), &record.backup_id)
+            .await?;
+    newest_file_under(s3, &files.folder, BACKUP_FILE_EXTENSION, |key| files.holds(key)).await
 }
 
 /// The newest archive of the volume `volume_name` of `app_name` in its
@@ -1170,7 +1309,7 @@ pub async fn newest_volume_archive(
     volume_name: &str,
 ) -> JobResult<String> {
     let folder = volume_archive_folder(app_name, prefix, volume_name);
-    newest_file_under(s3, &folder, VOLUME_ARCHIVE_EXTENSION).await
+    newest_file_under(s3, &folder, VOLUME_ARCHIVE_EXTENSION, |_| true).await
 }
 
 /// The newest file with the extension `extension` under `folder`, by its key:
@@ -1184,15 +1323,20 @@ pub async fn newest_volume_archive(
 ///
 /// Returns [`JobError::S3`] when the destination cannot be listed, and
 /// [`JobError::NotFound`] naming the folder when it holds no such file.
-#[instrument(skip(s3), fields(folder, extension))]
-async fn newest_file_under(s3: &ObjectStore, folder: &str, extension: &str) -> JobResult<String> {
+#[instrument(skip(s3, holds), fields(folder, extension))]
+async fn newest_file_under(
+    s3: &ObjectStore,
+    folder: &str,
+    extension: &str,
+    holds: impl Fn(&str) -> bool + Send,
+) -> JobResult<String> {
     let objects = s3.list_every_object_with_sizes(folder).await?;
     let suffix = format!(".{extension}");
     let newest = objects
         .into_iter()
         .map(|object| object.key)
-        .filter(|key| key.ends_with(&suffix))
-        .max()
+        .filter(|key| key.ends_with(&suffix) && holds(key))
+        .max_by(|a, b| basename(a).cmp(basename(b)).then_with(|| a.cmp(b)))
         .ok_or_else(|| JobError::NotFound {
             resource_type: "backup file under".to_owned(),
             id: folder.to_owned(),
@@ -1204,10 +1348,6 @@ async fn newest_file_under(s3: &ObjectStore, folder: &str, extension: &str) -> J
 // ---------------------------------------------------------------------------
 // Streaming dump helpers
 // ---------------------------------------------------------------------------
-
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
 
 /// Stream stdout chunks from an attached container exec directly to S3.
 ///
@@ -1823,19 +1963,35 @@ async fn dump_clickhouse_to_s3(
 // Backup rotation
 // ---------------------------------------------------------------------------
 
-/// Keep the newest `keep` backups of the kind `db_type`, each with the key
-/// exported beside it, and delete the older ones ([`rotate_under`]).
-#[instrument(skip(s3, log), fields(app_name = %app_name, prefix = %prefix, db_type = %db_type, keep))]
 async fn rotate_backups(
+    db: &DatabaseConnection,
     s3: &ObjectStore,
-    app_name: &str,
-    prefix: &str,
-    db_type: &str,
+    job: &BackupJob,
     keep: usize,
     log: &Log<'_>,
 ) -> JobResult<()> {
-    rotate_under(s3, &backup_folder(app_name, prefix, db_type), BACKUP_FILE_EXTENSION, keep, log)
-        .await
+    let files =
+        schedule_files(db, &job.app_name, &job.prefix, &job.database_type, &job.backup_id).await?;
+    if files.shared {
+        log.say(format!(
+            "Backups made directly under {} are left alone: another schedule writes there",
+            files.folder
+        ))
+        .await;
+    }
+    if job.backup_type != "web-server" {
+        return rotate_under(s3, &files.folder, BACKUP_FILE_EXTENSION, keep, log, |key| {
+            files.holds(key)
+        })
+        .await;
+    }
+    for files_only in [false, true] {
+        rotate_under(s3, &files.folder, BACKUP_FILE_EXTENSION, keep, log, |key| {
+            files.holds(key) && basename(key).contains(FILES_ONLY) == files_only
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 /// Keep the newest `keep` archives of the volume `volume_name`, and delete
@@ -1851,7 +2007,7 @@ async fn rotate_volume_backups(
     log: &Log<'_>,
 ) -> JobResult<()> {
     let folder = volume_archive_folder(app_name, prefix, volume_name);
-    rotate_under(s3, &folder, VOLUME_ARCHIVE_EXTENSION, keep, log).await
+    rotate_under(s3, &folder, VOLUME_ARCHIVE_EXTENSION, keep, log, |_| true).await
 }
 
 /// Keep the newest `keep` backups under `list_prefix`, the objects with the
@@ -1862,16 +2018,18 @@ async fn rotate_volume_backups(
 /// folder of more than a thousand objects is left with `keep` backups. What
 /// cannot be deleted is said in the log, and does not fail the backup: its
 /// new file is already stored.
-#[instrument(skip(s3, log), fields(list_prefix, extension, keep))]
+#[instrument(skip(s3, log, holds), fields(list_prefix, extension, keep))]
 async fn rotate_under(
     s3: &ObjectStore,
     list_prefix: &str,
     extension: &str,
     keep: usize,
     log: &Log<'_>,
+    holds: impl Fn(&str) -> bool + Send,
 ) -> JobResult<()> {
     let objects = s3.list_every_object_with_sizes(list_prefix).await.map_err(JobError::S3)?;
-    let keys: Vec<&str> = objects.iter().map(|object| object.key.as_str()).collect();
+    let keys: Vec<&str> =
+        objects.iter().map(|object| object.key.as_str()).filter(|key| holds(key)).collect();
     let plan = rotation_plan(&keys, extension, keep);
 
     if plan.retired.is_empty() {
@@ -1914,6 +2072,10 @@ async fn delete_or_say(s3: &ObjectStore, key: &str, log: &Log<'_>) -> bool {
             false
         }
     }
+}
+
+fn basename(key: &str) -> &str {
+    key.rsplit('/').next().unwrap_or(key)
 }
 
 /// The suffix of the encryption key a web-server backup with
@@ -1970,7 +2132,7 @@ fn rotation_plan<'a>(keys: &[&'a str], extension: &str, keep: usize) -> Rotation
 
     let mut backups: Vec<&str> =
         listed.iter().copied().filter(|key| key.ends_with(suffix.as_str())).collect();
-    backups.sort_unstable();
+    backups.sort_unstable_by(|a, b| basename(a).cmp(basename(b)).then_with(|| a.cmp(b)));
 
     let retired = backups[..backups.len().saturating_sub(keep)]
         .iter()
@@ -2599,128 +2761,139 @@ async fn list_compose_volumes(
 
 /// Backup web-server data (Traefik configs, ACME certs, settings) by streaming
 /// `tar cf -` directly into S3 without buffering the whole archive in memory.
-#[instrument(skip(server_ctx, s3, data_dir, log), fields(data_dir = ?data_dir, s3_key = %s3_key))]
+#[instrument(skip_all, fields(s3_key = %s3_key))]
 async fn stream_webserver_to_s3(
-    server_ctx: &ServerContext,
     s3: &ObjectStore,
     s3_key: &str,
-    data_dir: Option<&str>,
+    job: &BackupJob,
     log: &Log<'_>,
-) -> JobResult<u64> {
-    let base = data_dir.unwrap_or("/var/lib/oxploy");
-    info!(path = %base, "streaming web-server data directory archive to S3");
-    log.say(format!("Archiving {base}")).await;
-
-    if let Some(ssh) = server_ctx.ssh() {
-        let cmd = format!("tar cf - -C {} --exclude monitoring .", shell_quote(base));
-        let mut stream = ssh
-            .start_command_stream(&cmd)
-            .await
-            .map_err(|e| JobError::Other(format!("failed to start remote tar backup: {e}")))?;
-        let mut uploader = s3.start_stream_upload(s3_key);
-        let mut stderr = String::new();
-        let mut noted = Noted::default();
-        while let Some(chunk) = stream.next_chunk().await {
-            match chunk {
-                SshChunk::Stdout(bytes) => {
-                    if let Err(e) = uploader.write_chunk(&bytes).await {
-                        uploader.abort().await;
-                        return Err(JobError::S3(e));
-                    }
-                    if let Some(line) = noted.streamed(bytes.len()) {
-                        log.say(line).await;
-                    }
-                }
-                SshChunk::Stderr(text) => {
-                    if stderr.len() < MAX_STDERR_BYTES {
-                        stderr.push_str(&text);
-                    }
-                    noted.stderr(log, &text).await;
-                }
-            }
-        }
-        let exit_code = stream.exit_code();
-        if exit_code != 0 {
-            uploader.abort().await;
-            return Err(JobError::DeployFailed(format!(
-                "remote web-server backup failed for {base} (exit {exit_code}): {}",
-                stderr.trim()
-            )));
-        }
-        return uploader.finish().await.map_err(JobError::S3);
+) -> JobResult<Archived> {
+    if job.server_id.is_some() {
+        return Err(JobError::Other("a web-server backup is of the panel's own host".to_owned()));
     }
-
-    let path = std::path::Path::new(base);
-    if !path.is_dir() {
-        return Err(JobError::Other(format!("data directory does not exist: {base}")));
-    }
-
-    use tokio::io::AsyncReadExt;
-
-    let mut child = tokio::process::Command::new("tar")
-        .args(["cf", "-", "-C", base, "--exclude", "monitoring", "."])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| JobError::Other(format!("failed to spawn tar archive: {e}")))?;
-
-    let mut stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| JobError::Other("tar child had no piped stdout".to_owned()))?;
-    let mut stderr_pipe = child.stderr.take();
-
-    let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(ref mut err) = stderr_pipe {
-            let _ = err.take(MAX_STDERR_BYTES as u64).read_to_end(&mut buf).await;
-        }
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-
-    let mut uploader = s3.start_stream_upload(s3_key);
-    let mut noted = Noted::default();
-    let mut buf = vec![0u8; 65_536];
-    loop {
-        match stdout.read(&mut buf).await {
-            Ok(0) => break,
-            Ok(n) => {
-                if let Err(e) = uploader.write_chunk(&buf[..n]).await {
-                    uploader.abort().await;
-                    let _ = child.kill().await;
-                    return Err(JobError::S3(e));
-                }
-                if let Some(line) = noted.streamed(n) {
-                    log.say(line).await;
-                }
-            }
-            Err(e) => {
-                uploader.abort().await;
-                let _ = child.kill().await;
-                return Err(JobError::Other(format!("failed reading tar stdout: {e}")));
-            }
-        }
-    }
-
-    let status =
-        child.wait().await.map_err(|e| JobError::Other(format!("tar process wait failed: {e}")))?;
-    let stderr = stderr_task.await.unwrap_or_default();
-
-    if !status.success() {
-        uploader.abort().await;
-        return Err(JobError::DeployFailed(format!(
-            "web-server backup failed for {base}: {}",
-            stderr.trim()
+    let data_dir = std::path::PathBuf::from(job.data_dir.as_deref().unwrap_or("/var/lib/oxploy"));
+    if !data_dir.is_dir() {
+        return Err(JobError::Other(format!(
+            "data directory does not exist: {}",
+            data_dir.display()
         )));
     }
-
-    let size_bytes = uploader.finish().await.map_err(JobError::S3)?;
-    info!(size_bytes, "web-server data streamed to S3");
-    log.say(format!("Streamed {} into {s3_key}", size(size_bytes))).await;
-    Ok(size_bytes)
+    let database = PanelDatabase::of_the_panel().await.map_err(|e| instance_error(&e))?;
+    let work = data_dir.join(instance_backup::WORK_DIR).join(ulid::Ulid::new().to_string());
+    private_fs::create_dir_all(&work).map_err(|e| JobError::Other(e.to_string()))?;
+    let outcome = archive_instance(s3, s3_key, job, &data_dir, &work, &database, log).await;
+    if let Err(e) = tokio::fs::remove_dir_all(&work).await {
+        warn!(error = %e, work = %work.display(), "the work directory was not removed");
+    }
+    outcome
 }
+
+fn instance_error(e: &instance_backup::InstanceBackupError) -> JobError {
+    JobError::Other(e.to_string())
+}
+
+struct Chunks(tokio::sync::mpsc::Sender<Vec<u8>>);
+
+impl std::io::Write for Chunks {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .blocking_send(bytes.to_vec())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+const FILES_ONLY: &str = "_files-only.";
+
+fn files_only_key(s3_key: &str) -> String {
+    let stem = s3_key.strip_suffix(&format!(".{BACKUP_FILE_EXTENSION}")).unwrap_or(s3_key);
+    format!("{stem}{FILES_ONLY}{BACKUP_FILE_EXTENSION}")
+}
+
+#[derive(Debug)]
+struct Archived {
+    key: String,
+    bytes: u64,
+}
+
+async fn archive_instance(
+    s3: &ObjectStore,
+    s3_key: &str,
+    job: &BackupJob,
+    data_dir: &std::path::Path,
+    work: &std::path::Path,
+    database: &PanelDatabase,
+    log: &Log<'_>,
+) -> JobResult<Archived> {
+    let path = work.join("database.dump");
+    log.say(format!("Dumping the database {}", database.name())).await;
+    let (dump, missing_database) = match database.dump(&path).await {
+        Ok(()) => (Some(path), None),
+        Err(InstanceBackupError::NoDumpTool(reason)) => {
+            warn!(reason = %reason, "the panel's database is not in the backup");
+            log.say(format!(
+                "Warning: the database is NOT in this backup, only the files are: {reason}"
+            ))
+            .await;
+            (None, Some(reason))
+        }
+        Err(e) => return Err(instance_error(&e)),
+    };
+
+    let key = if dump.is_some() { s3_key.to_owned() } else { files_only_key(s3_key) };
+    log.say(format!("Archiving {} into {key}", data_dir.display())).await;
+    let options = ArchiveOptions {
+        panel_version: env!("CARGO_PKG_VERSION").to_owned(),
+        data_key: std::env::var("OXPLOY_DATA_KEY").ok(),
+        include_data_key: job.include_encryption_key,
+        missing_database,
+    };
+    let (sender, mut chunks) = tokio::sync::mpsc::channel(4);
+    let source = data_dir.to_path_buf();
+    let archiving = tokio::task::spawn_blocking(move || {
+        instance_backup::write_archive(&source, dump.as_deref(), Chunks(sender), &options)
+    });
+    let mut uploader = s3.start_stream_upload(&key);
+    let mut noted = Noted::default();
+    while let Some(chunk) = chunks.recv().await {
+        if let Err(e) = uploader.write_chunk(&chunk).await {
+            uploader.abort().await;
+            return Err(JobError::S3(e));
+        }
+        if let Some(line) = noted.streamed(chunk.len()) {
+            log.say(line).await;
+        }
+    }
+    let manifest = match archiving.await {
+        Ok(Ok(manifest)) => manifest,
+        Ok(Err(e)) => {
+            uploader.abort().await;
+            return Err(instance_error(&e));
+        }
+        Err(e) => {
+            uploader.abort().await;
+            return Err(JobError::Other(format!("the archive task ended: {e}")));
+        }
+    };
+    let size_bytes = uploader.finish().await.map_err(JobError::S3)?;
+    for warning in &manifest.warnings {
+        log.say(format!("Warning: {warning}")).await;
+    }
+    let dumped = manifest.database.as_ref().map_or_else(
+        || "and no database".to_owned(),
+        |dump| format!("and a database dump of {}", size(dump.size)),
+    );
+    log.say(format!("Archived {} files {dumped}", manifest.files.len())).await;
+    info!(size_bytes, "web-server backup streamed to the destination");
+    Ok(Archived { key, bytes: size_bytes })
+}
+
 #[cfg(test)]
-#[allow(clippy::case_sensitive_file_extension_comparisons)]
+#[allow(clippy::case_sensitive_file_extension_comparisons, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -2855,6 +3028,105 @@ mod tests {
         assert!(args.contains(&"/volume_data"));
         assert_eq!(image, "alpine");
     }
+
+    async fn archived(pg_dump: Option<&str>) -> (tempfile::TempDir, JobResult<Archived>, String) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data = tmp.path().join("data");
+        let work = data.join(instance_backup::WORK_DIR).join("run");
+        let bin = tmp.path().join("bin");
+        for dir in [&work, &bin, &data.join("traefik")] {
+            std::fs::create_dir_all(dir).expect("directory");
+        }
+        std::fs::write(data.join("traefik/acme.json"), "certificates").expect("file");
+        if let Some(script) = pg_dump {
+            use std::os::unix::fs::PermissionsExt as _;
+            let path = bin.join("pg_dump");
+            std::fs::write(&path, script).expect("script");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        }
+        let database =
+            PanelDatabase::detect("postgres://panel:secret@db.invalid/oxploy", Some(bin))
+                .await
+                .expect("database");
+        let s3 = ObjectStore::Local(oxploy_infra::s3::LocalStore::new(tmp.path().join("store")));
+        let mut job = make_backup_job();
+        job.backup_type = "web-server".to_owned();
+        let log_path = tmp.path().join("log");
+        let path = log_path.to_string_lossy().into_owned();
+        let outcome = archive_instance(
+            &s3,
+            "a/web-server/1.dump",
+            &job,
+            &data,
+            &work,
+            &database,
+            &Log::new(&path),
+        )
+        .await;
+        assert!(!work.join("archive.tar").exists(), "the archive is streamed, not staged");
+        let log = std::fs::read_to_string(log_path).unwrap_or_default();
+        (tmp, outcome, log)
+    }
+
+    #[tokio::test]
+    async fn without_a_pg_dump_the_files_are_still_backed_up() {
+        let (tmp, outcome, log) = archived(None).await;
+
+        let made = outcome.expect("the backup");
+        assert_eq!(made.key, "a/web-server/1_files-only.dump");
+        assert_eq!(
+            encryption_key_key(&made.key, BACKUP_FILE_EXTENSION),
+            "a/web-server/1_files-only.key.txt"
+        );
+        let archive = tmp.path().join("store").join(&made.key);
+        assert_eq!(std::fs::metadata(&archive).expect("archive").len(), made.bytes);
+        let unpacked = instance_backup::unpack(&archive, &tmp.path().join("out")).expect("unpack");
+        assert!(unpacked.dump.is_none());
+        assert!(unpacked.files.join("traefik/acme.json").is_file());
+        assert!(unpacked.manifest.expect("manifest").warnings[0].contains("pg_dump"));
+        assert!(log.contains("the database is NOT in this backup"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_dump_that_fails_fails_the_backup() {
+        let (tmp, outcome, _) =
+            archived(Some("#!/bin/sh\necho 'password authentication failed' >&2\nexit 1\n")).await;
+
+        assert!(outcome.is_err());
+        assert!(!tmp.path().join("store/a/web-server/1.dump").exists());
+    }
+
+    #[tokio::test]
+    async fn an_archive_without_the_database_replaces_none_that_has_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let s3 = ObjectStore::Local(oxploy_infra::s3::LocalStore::new(tmp.path().join("store")));
+        let mut keys = Vec::new();
+        for day in 1..=5 {
+            let key = format!("a/web-server/2026010{day}_000000.dump");
+            keys.push(if day > 2 { files_only_key(&key) } else { key });
+        }
+        for key in &keys {
+            s3.put_object(key, b"archive").await.expect("put");
+        }
+        let log_path = tmp.path().join("log").to_string_lossy().into_owned();
+        for files_only in [false, true] {
+            rotate_under(
+                &s3,
+                "a/web-server/",
+                BACKUP_FILE_EXTENSION,
+                2,
+                &Log::new(&log_path),
+                |key| basename(key).contains(FILES_ONLY) == files_only,
+            )
+            .await
+            .expect("rotation");
+        }
+        let left = s3.list_every_object_with_sizes("a/web-server/").await.expect("list");
+        let mut left: Vec<String> = left.into_iter().map(|object| object.key).collect();
+        left.sort();
+        keys.remove(2);
+        assert_eq!(left, keys);
+    }
 }
 
 #[cfg(test)]
@@ -2875,5 +3147,94 @@ mod dump_command_tests {
         assert_eq!(bounded[4], "pg_dump");
         assert_eq!(dump_command("pg_dump", &[], Some(0)), vec!["pg_dump".to_owned()]);
         assert_eq!(dump_command("pg_dump", &[], Some(100)), vec!["pg_dump".to_owned()]);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod schedule_tests {
+    use oxploy_infra::db::entities::backup;
+    use oxploy_infra::db::entities::enums::{BackupType, DatabaseType};
+    use oxploy_infra::db::services::infra::create_backup;
+    use oxploy_infra::s3::LocalStore;
+    use oxploy_test_support::db::create_test_db;
+    use oxploy_test_support::skip_without_database;
+    use sea_orm::{ActiveModelTrait, Set};
+
+    use super::*;
+
+    async fn schedule(db: &DatabaseConnection) -> backup::Model {
+        create_backup(
+            db,
+            "app".to_owned(),
+            "0 3 * * *".to_owned(),
+            "sales".to_owned(),
+            String::new(),
+            String::new(),
+            BackupType::Database,
+            DatabaseType::Postgres,
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn queued(
+        db: &DatabaseConnection,
+        record: &backup::Model,
+        actor: Actor,
+    ) -> (String, BackupJob) {
+        let queued =
+            enqueue_backup(db, "/nonexistent", record, "postgres", "pg", "sales", None, actor)
+                .await
+                .unwrap();
+        let row = job::Entity::find_by_id(queued.job_id.clone()).one(db).await.unwrap().unwrap();
+        (queued.job_id, serde_json::from_value(row.payload).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_queued_run_of_a_disabled_schedule_is_skipped_and_a_manual_one_is_not() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = ObjectStore::Local(LocalStore::new(dir.path().to_owned()));
+        let record = schedule(&db).await;
+        let scheduled = queued(&db, &record, Actor::Schedule(record.backup_id.clone())).await;
+        let manual = queued(&db, &record, Actor::System).await;
+        let mut disabled: backup::ActiveModel = record.into();
+        disabled.enabled = Set(Some(false));
+        disabled.update(&db).await.unwrap();
+
+        let outcome = run_backup(&db, &store, &scheduled.0, scheduled.1).await;
+        assert!(matches!(outcome, Err(JobError::Skipped(_))), "{outcome:?}");
+        let outcome = run_backup(&db, &store, &manual.0, manual.1).await;
+        assert!(!matches!(outcome, Err(JobError::Skipped(_))), "{outcome:?}");
+    }
+
+    #[tokio::test]
+    async fn a_schedule_rotates_and_picks_only_its_own_files() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = create_test_db().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = ObjectStore::Local(LocalStore::new(dir.path().to_owned()));
+        let record = schedule(&db).await;
+        let (_, job) = queued(&db, &record, Actor::System).await;
+        let id = &record.backup_id;
+        let legacy = "backups/app/postgres/20240101T000000.dump";
+        let old = backup_key("app", "", "postgres", id, "sales", "20250101T000000");
+        let new = backup_key("app", "", "postgres", id, "sales", "20260101T000000");
+        let other = backup_key("app", "", "postgres", "another", "hr", "20270101T000000");
+        for key in [legacy, &old, &new, &other] {
+            store.put_object(key, b"dump").await.unwrap();
+        }
+        assert_eq!(newest_backup_file(&db, &store, &record).await.unwrap(), new);
+
+        rotate_backups(&db, &store, &job, 1, &Log::new("")).await.unwrap();
+        for (key, kept) in [(legacy, false), (&old, false), (&new, true), (&other, true)] {
+            assert_eq!(dir.path().join(key).exists(), kept, "{key}");
+        }
     }
 }

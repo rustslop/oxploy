@@ -139,6 +139,9 @@ pub async fn create_policy(
     Json(body): Json<CreatePolicyRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Server)?;
+    if let Some(id) = body.application_id.as_deref() {
+        crate::tenancy::require_application(&auth, &state.db, id, Action::Update).await?;
+    }
     let action = NetpolAction::parse(&body.action).ok_or_else(|| {
         refused("action", format!("action must be allow or deny: {:?}", body.action))
     })?;
@@ -173,6 +176,7 @@ pub async fn create_policy(
             "name the server to enforce on, or the application whose server it is".to_owned(),
         ));
     };
+    crate::tenancy::require_host(&auth, &state.db, Some(&server_id)).await?;
     find_server_by_id(&state.db, &server_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {server_id} not found")))?;
@@ -216,6 +220,16 @@ pub struct ListPoliciesQuery {
     pub service: Option<String>,
 }
 
+fn policy_visible(
+    auth: &AuthUser,
+    visible: &crate::routers::ownership::Visible,
+    row: &network_policy::Model,
+) -> bool {
+    row.server_id
+        .as_deref()
+        .map_or_else(|| crate::routers::ownership::instance_wide(auth), |id| visible.server(id))
+}
+
 /// GET /network-policies: stored rules, optionally for one service.
 #[instrument(skip_all)]
 #[utoipa::path(
@@ -233,13 +247,14 @@ pub async fn list_policies(
     Query(query): Query<ListPoliciesQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    let visible = crate::routers::ownership::Visible::load(&auth, &state.db).await?;
     let mut finder = network_policy::Entity::find();
     if let Some(service) = query.service.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         finder = finder.filter(network_policy::Column::Service.eq(service));
     }
     let rows = finder.all(&state.db).await?;
     Ok(Json(serde_json::json!({
-        "policies": rows.iter().map(|r| serde_json::json!({
+        "policies": rows.iter().filter(|r| policy_visible(&auth, &visible, r)).map(|r| serde_json::json!({
             "id": r.id, "service": r.service, "application_id": r.application_id,
             "server_id": r.server_id, "action": r.action, "protocol": r.protocol,
             "port": r.port, "source": r.source, "destination": r.destination,
@@ -290,6 +305,10 @@ pub async fn delete_policy(
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("network policy {id} not found")))?;
+    match row.server_id.as_deref() {
+        Some(server_id) => crate::tenancy::require_host(&auth, &state.db, Some(server_id)).await?,
+        None => crate::tenancy::require_operator(&auth, &state.db).await?,
+    }
     let service = row.service.clone();
     let server_id = row.server_id.clone();
     let row_port = row.port;
@@ -346,6 +365,7 @@ pub async fn test_policy(
     Json(body): Json<TestPolicyRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    let visible = crate::routers::ownership::Visible::load(&auth, &state.db).await?;
     let flow = NetpolFlow {
         service: body.flow.service.clone(),
         protocol: body.flow.protocol.clone(),
@@ -354,6 +374,17 @@ pub async fn test_policy(
         destination: body.flow.destination.clone(),
     };
     let rules = enabled_rules(&state, &flow.service).await?;
+    let hidden: std::collections::HashSet<String> = network_policy::Entity::find()
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .filter(|row| !policy_visible(&auth, &visible, row))
+        .map(|row| row.id)
+        .collect();
+    let rules: Vec<_> = rules
+        .into_iter()
+        .filter(|rule| rule.id.as_ref().is_none_or(|id| !hidden.contains(id)))
+        .collect();
     let decision = evaluate_netpol(&rules, &flow);
     Ok(Json(serde_json::json!({
         "allowed": decision.allowed,

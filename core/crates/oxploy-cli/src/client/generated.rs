@@ -243,6 +243,13 @@ pub mod schemas {
         pub server_id: String,
     }
 
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct AddSuppressionBody {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub detail: Option<String>,
+        pub email: String,
+    }
+
     #[doc = "Request body for initial admin setup."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AdminSetupRequest {
@@ -354,6 +361,9 @@ pub mod schemas {
         pub container: Option<AgentContainer>,
         #[doc = "Seconds between two readings of the agent."]
         pub interval_secs: i64,
+        #[doc = "Why the agent's last batch did not reach the panel or was refused, as its log says; `None` once the panel takes batches again."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_error: Option<String>,
         #[doc = "When the agent last pushed a batch the panel took, in seconds since the epoch."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub last_push_at: Option<i64>,
@@ -634,9 +644,15 @@ pub mod schemas {
         pub name: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub prefix: Option<String>,
+        #[doc = "The projects the key is limited to; `null` on a key with no limit (IAM-044)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub project_ids: Option<Vec<String>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub rate_limit_enabled: Option<bool>,
         pub scopes: Vec<TokenScope>,
+        #[doc = "The services the key is limited to; `null` on a key with no limit."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub service_ids: Option<Vec<String>>,
         pub updated_at: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub warning: Option<String>,
@@ -683,6 +699,8 @@ pub mod schemas {
         pub ses_access_key_id: String,
         pub ses_region: String,
         pub ses_secret_configured: bool,
+        #[doc = "The SNS topic SES reports bounces and complaints to."]
+        pub ses_sns_topic_arn: String,
         pub smtp_host: String,
         pub smtp_password_configured: bool,
         pub smtp_port: i64,
@@ -724,7 +742,15 @@ pub mod schemas {
         #[serde(rename = "containerId")]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub container_id: Option<String>,
+        #[doc = "The time of the oldest line read, as RFC 3339."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub first_timestamp: Option<String>,
+        #[doc = "The time of the newest line read, as RFC 3339."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_timestamp: Option<String>,
         pub logs: String,
+        #[doc = "Whether the range holds older lines than the ones returned."]
+        pub truncated: bool,
     }
 
     #[doc = "Response for application resources."]
@@ -1022,17 +1048,39 @@ pub mod schemas {
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct AuditLogResponse {
         pub action: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub api_key_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub api_key_name: Option<String>,
+        #[doc = "`session`, `api_key`, `service_user`, `impersonation`, or how a sign-in was tried."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub auth_method: Option<String>,
+        #[doc = "`[{\"field\", \"old\", \"new\"}]`, with secrets replaced."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub changes: Option<Vec<serde_json::Value>>,
         pub created_at: String,
         pub id: String,
+        #[doc = "The administrator acting as `user_id`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub impersonator_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub ip_address: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub metadata: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub organization_id: Option<String>,
+        #[doc = "`success`, `denied` or `failed`; `null` on entries older than outcomes."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub outcome: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub resource_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub resource_name: Option<String>,
         pub resource_type: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub status_code: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub user_agent: Option<String>,
         pub user_email: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub user_id: Option<String>,
@@ -1114,10 +1162,46 @@ pub mod schemas {
         pub updated_at: String,
     }
 
+    #[doc = "A branch of a repository."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct AzureBranchItem {
+        #[doc = "Tip commit id."]
+        pub commit_sha: String,
+        #[doc = "Branch name."]
+        pub name: String,
+    }
+
+    #[doc = "A project of the connected organization."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct AzureProjectItem {
+        #[doc = "Project id."]
+        pub id: String,
+        #[doc = "Project name."]
+        pub name: String,
+    }
+
+    #[doc = "A repository of the connected organization."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct AzureRepositoryItem {
+        #[doc = "Default branch."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub default_branch: Option<String>,
+        #[doc = "`project/name`."]
+        pub full_name: String,
+        #[doc = "Repository name."]
+        pub name: String,
+        #[doc = "The project it is in."]
+        pub project: String,
+    }
+
     #[doc = "Generate backup codes for 2FA."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct BackupCodesRequest {
-        pub password: String,
+        #[doc = "Current TOTP code, for an account without a password."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub code: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub password: Option<String>,
     }
 
     #[doc = "One run of a backup, as `backup_execution` keeps it (P08.S01)."]
@@ -1860,8 +1944,9 @@ pub mod schemas {
     pub struct Challenge2faRequest {
         #[doc = "TOTP code or recovery code."]
         pub code: String,
-        #[doc = "User email (identifies which user to verify)."]
-        pub email: String,
+        #[doc = "User email. The sign-in the code completes is named by the cookie the first factor set; when given, the email has to be that user's."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub email: Option<String>,
     }
 
     #[doc = "A provider and what changing or removing it did to the collectors that sent to it."]
@@ -2249,9 +2334,17 @@ pub mod schemas {
         #[serde(rename = "containerId")]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub container_id: Option<String>,
+        #[doc = "The time of the oldest line read, as RFC 3339."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub first_timestamp: Option<String>,
+        #[doc = "The time of the newest line read, as RFC 3339."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_timestamp: Option<String>,
         pub logs: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub service: Option<String>,
+        #[doc = "Whether the range holds older lines than the ones returned."]
+        pub truncated: bool,
     }
 
     #[doc = "The policy as the API gives it."]
@@ -2611,6 +2704,9 @@ pub mod schemas {
         pub expires_in_days: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub name: Option<String>,
+        #[doc = "Limit the key to these projects, on top of its scopes. With `service_ids` left out or empty too, the key has no limit."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub project_ids: Option<Vec<String>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub rate_limit_max: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -2618,6 +2714,9 @@ pub mod schemas {
         #[doc = "Token capability scopes (`read`, `read:sensitive`, `write`, `deploy`, `root`). Defaults to `[\"read\"]` when omitted (IAM-012)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub scopes: Option<Vec<TokenScope>>,
+        #[doc = "Limit the key to these services (applications, compose stacks, databases)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub service_ids: Option<Vec<String>>,
     }
 
     #[doc = "Response for API key creation — includes the full key (only shown once)."]
@@ -2834,6 +2933,9 @@ pub mod schemas {
         pub destination_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub endpoint: Option<String>,
+        #[doc = "For a web-server backup: put the data key into the archive too."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub include_encryption_key: Option<bool>,
         #[doc = "Opaque driver metadata persisted on the backup row (task 11: compose-DB dump credentials travel here, encrypted client-side)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub metadata: Option<serde_json::Value>,
@@ -3177,7 +3279,9 @@ pub mod schemas {
         pub name: String,
         pub organization_id: String,
         pub provider_type: String,
-        pub user_id: String,
+        #[doc = "Ignored: the provider belongs to the member who asks for it."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub user_id: Option<String>,
     }
 
     #[doc = "Request body of POST /federation/grants."]
@@ -3252,6 +3356,9 @@ pub mod schemas {
         #[doc = "Status that counts as up; `0` means any below 400."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub expected_status: Option<i64>,
+        #[doc = "Failed checks in a row that open an outage, 1 to 10."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub failure_threshold: Option<i64>,
         #[doc = "Seconds between checks (minimum 10)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub interval_secs: Option<i64>,
@@ -3298,6 +3405,9 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub redis_id: Option<String>,
         pub service_type: String,
+        #[doc = "Let previews use this volume or file itself, not a copy of their own."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub share_with_previews: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub volume_name: Option<String>,
     }
@@ -3366,6 +3476,9 @@ pub mod schemas {
         #[doc = "An application-observability alarm fired or resolved (APM-015)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub observability_alarm: Option<bool>,
+        #[doc = "Limit the channel to these projects of its organization. Left out or empty means all."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub project_ids: Option<Vec<String>>,
         #[doc = "The proxy of a server stopped answering and the watchdog restarted it (PRX-019)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub proxy_down: Option<bool>,
@@ -3377,6 +3490,9 @@ pub mod schemas {
         #[doc = "A scheduled task finished, well or badly (NTF-018)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub scheduled_task: Option<bool>,
+        #[doc = "Security events (NTF-033). Off unless asked for."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub security_alert: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_backup: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -3522,6 +3638,20 @@ pub mod schemas {
         pub pull_request_number: String,
         pub pull_request_title: String,
         pub pull_request_url: String,
+    }
+
+    #[doc = "Request body for a preview made from a branch or from an image tag."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct CreatePreviewRequest {
+        #[doc = "The branch to build, for an application built from Git."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+        #[doc = "A commit of the branch to build instead of its head."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub commit_sha: Option<String>,
+        #[doc = "The image tag to run, for a Docker application."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub tag: Option<String>,
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3774,7 +3904,6 @@ pub mod schemas {
         pub toml_text: Option<String>,
     }
 
-    #[doc = "Request body for creating a tag."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct CreateTagRequest {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -3914,6 +4043,7 @@ pub mod schemas {
         pub name: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tool_allowlist: Option<Vec<String>>,
+        #[doc = "The application (application_id), the model (model), and for a workflow started by errors whether it may open pull requests without anyone asking (open_pr_on_error, off unless true)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub trigger_config_json: Option<serde_json::Value>,
         pub trigger_kind: String,
@@ -4129,6 +4259,9 @@ pub mod schemas {
         #[doc = "The init scripts the image runs on the first start, where it runs any."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub init_scripts: Option<Vec<InitScript>>,
+        #[doc = "The deployment that holds the log of the newest deploy, where one was queued."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub last_deployment_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub memory_limit: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -4644,8 +4777,12 @@ pub mod schemas {
     #[doc = "Disable 2FA request."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct Disable2faRequest {
-        #[doc = "User password for verification."]
-        pub password: String,
+        #[doc = "Current TOTP code, for an account without a password."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub code: Option<String>,
+        #[doc = "User password for verification; an account without one leaves it out."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub password: Option<String>,
     }
 
     #[doc = "Request body of POST /mesh/disable."]
@@ -5258,8 +5395,12 @@ pub mod schemas {
     #[doc = "2FA enrollment request."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct Enroll2faRequest {
-        #[doc = "User password for verification."]
-        pub password: String,
+        #[doc = "Current TOTP code, for an account without a password that already has a second factor."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub code: Option<String>,
+        #[doc = "User password for verification; an account without one leaves it out."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub password: Option<String>,
     }
 
     #[doc = "2FA enrollment response."]
@@ -5482,6 +5623,9 @@ pub mod schemas {
         #[doc = "A scheduled task finished, well or badly (NTF-018)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub scheduled_task: Option<bool>,
+        #[doc = "Security events (NTF-033)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub security_alert: Option<bool>,
         #[doc = "Panel backup finished."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_backup: Option<bool>,
@@ -6936,6 +7080,9 @@ pub mod schemas {
         #[doc = "Whether the user must change their password before accessing other endpoints (IAM-027)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub force_password_reset: Option<bool>,
+        #[doc = "Whether a second factor has to be enrolled before anything else."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub mfa_enrollment_required: Option<bool>,
         #[doc = "Whether 2FA is required."]
         pub mfa_required: bool,
     }
@@ -7227,6 +7374,31 @@ pub mod schemas {
         pub user_id: String,
     }
 
+    #[doc = "Who the instance requires to hold a second factor."]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    pub enum MfaRequirement {
+        #[serde(rename = "off")]
+        Off,
+        #[serde(rename = "admins")]
+        Admins,
+        #[serde(rename = "everyone")]
+        Everyone,
+    }
+
+    #[doc = "The second-factor rule of the instance."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct MfaSettingsRequest {
+        #[doc = "Who has to hold a second factor. Who has to use a second factor."]
+        pub requirement: MfaRequirement,
+    }
+
+    #[doc = "The second-factor rule of the instance."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct MfaSettingsResponse {
+        #[doc = "Who has to use a second factor."]
+        pub requirement: MfaRequirement,
+    }
+
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct MongoRunResponse {
         pub access: String,
@@ -7252,6 +7424,8 @@ pub mod schemas {
         pub enabled: bool,
         #[doc = "Status that counts as up; `0` means any below 400."]
         pub expected_status: i64,
+        #[doc = "Failed checks in a row that open an outage."]
+        pub failure_threshold: i64,
         #[doc = "The monitor row."]
         pub id: String,
         #[doc = "Seconds between checks."]
@@ -7328,6 +7502,8 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub redis_id: Option<String>,
         pub service_type: String,
+        #[doc = "Whether previews use this volume or file itself, not a copy of their own."]
+        pub share_with_previews: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub volume_name: Option<String>,
     }
@@ -7495,6 +7671,9 @@ pub mod schemas {
         pub notification_type: String,
         #[doc = "An application-observability alarm fired or resolved (APM-015)."]
         pub observability_alarm: bool,
+        #[doc = "The projects the channel is limited to; `null` means all (NTF-034)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub project_ids: Option<Vec<String>>,
         #[doc = "The proxy of a server stopped answering and the watchdog restarted it (PRX-019)."]
         pub proxy_down: bool,
         #[doc = "The proxy of a server runs an older version than the recommended one (PRX-011)."]
@@ -7503,6 +7682,8 @@ pub mod schemas {
         pub restart_limit_reached: bool,
         #[doc = "A scheduled task finished, well or badly (NTF-018)."]
         pub scheduled_task: bool,
+        #[doc = "A security event an administrator should know of (NTF-033)."]
+        pub security_alert: bool,
         pub server_backup: bool,
         pub server_restart: bool,
         pub server_threshold: bool,
@@ -8640,6 +8821,21 @@ pub mod schemas {
 
     #[doc = "Wrapper for paginated responses."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct PaginatedResponse_VolumeBackupExecutionResponse {
+        #[doc = "The items on this page."]
+        pub data: Vec<serde_json::Value>,
+        #[doc = "Current page number."]
+        pub page: i64,
+        #[doc = "Items per page."]
+        pub per_page: i64,
+        #[doc = "Total item count."]
+        pub total: i64,
+        #[doc = "Total number of pages."]
+        pub total_pages: i64,
+    }
+
+    #[doc = "Wrapper for paginated responses."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct PaginatedResponse_VolumeBackupResponse {
         #[doc = "The items on this page."]
         pub data: Vec<serde_json::Value>,
@@ -9084,6 +9280,9 @@ pub mod schemas {
         pub application_id: String,
         pub branch: String,
         pub created_at: String,
+        #[doc = "The image tag of a preview made from a tag."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub docker_tag: Option<String>,
         pub id: String,
         pub pull_request_id: String,
         pub pull_request_number: String,
@@ -9255,6 +9454,8 @@ pub mod schemas {
     pub struct PromoteBundleRequest {
         #[doc = "Has to be true: the bundle is a signed export of this server."]
         pub confirm: bool,
+        #[doc = "Encrypts the bundle, which holds the variables of the server's services. At least 12 characters; the importing panel asks for it."]
+        pub password: String,
     }
 
     #[doc = "Request body of POST /federation/promote/import."]
@@ -9262,6 +9463,9 @@ pub mod schemas {
     pub struct PromoteImportRequest {
         #[doc = "The signed bundle from the exporting panel."]
         pub bundle: serde_json::Value,
+        #[doc = "The password the bundle was exported with."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub password: Option<String>,
     }
 
     #[doc = "A domain on a server with forward auth enabled."]
@@ -10358,8 +10562,6 @@ pub mod schemas {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub event: Option<serde_json::Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub fake_git_url: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         pub requested_tool: Option<String>,
     }
 
@@ -10469,6 +10671,35 @@ pub mod schemas {
     pub struct SaveAiCustomProvidersRequest {
         pub organization_id: String,
         pub providers: Vec<AiCustomProviderInput>,
+    }
+
+    #[doc = "Request body for saving an Azure DevOps source."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SaveAzureProviderRequest {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub azure_branch: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub azure_build_path: Option<String>,
+        #[doc = "The Azure DevOps account, as `GET /azure/{id}/account` names it."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub azure_devops_id: Option<String>,
+        #[doc = "The project."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub azure_project: Option<String>,
+        #[doc = "The repository of the project."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub azure_repository: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub enable_submodules: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub git_commit_sha: Option<String>,
+        #[doc = "Git clone options. An empty `git_commit_sha` clears the pin."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub git_lfs_enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub git_shallow_clone_enabled: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub watch_paths: Option<serde_json::Value>,
     }
 
     #[doc = "Request body for saving Bitbucket provider configuration."]
@@ -11547,6 +11778,16 @@ pub mod schemas {
         pub permit_root_login: PermitRootLogin,
     }
 
+    #[doc = "A sign-in method of another service that is linked to a user."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SsoIdentityResponse {
+        pub created_at: String,
+        #[doc = "Id of the link, to unlink it with."]
+        pub id: String,
+        #[doc = "Which provider, as `oidc:<slug>`, `saml:<slug>` or a social provider."]
+        pub provider: String,
+    }
+
     #[doc = "OIDC provider configuration, persisted as JSON on `sso_provider.oidc_config`."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct SsoOidcConfig {
@@ -11794,6 +12035,23 @@ pub mod schemas {
         pub ai_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub prompt: Option<String>,
+    }
+
+    #[doc = "One address that is not sent to."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SuppressionResponse {
+        pub created_at: String,
+        pub detail: String,
+        pub email: String,
+        pub id: String,
+        #[doc = "`bounce`, `complaint` or `manual`."]
+        pub reason: String,
+    }
+
+    #[doc = "The suppression list of an organization."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SuppressionsResponse {
+        pub items: Vec<SuppressionResponse>,
     }
 
     #[doc = "Swarm node summary."]
@@ -12839,6 +13097,9 @@ pub mod schemas {
         pub expires_in_days: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub name: Option<String>,
+        #[doc = "Replace the projects the key is limited to. When both lists end up empty the key has no limit."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub project_ids: Option<Vec<String>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub rate_limit_enabled: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -12848,6 +13109,9 @@ pub mod schemas {
         #[doc = "Replace the token's capability scopes (clears any legacy root warning)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub scopes: Option<Vec<TokenScope>>,
+        #[doc = "Replace the services the key is limited to."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub service_ids: Option<Vec<String>>,
     }
 
     #[doc = "Request body for updating an application."]
@@ -13099,6 +13363,9 @@ pub mod schemas {
         pub destination_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub enabled: Option<bool>,
+        #[doc = "For a web-server backup: put the data key into the archive too."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub include_encryption_key: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub keep_latest_count: Option<i64>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -13204,6 +13471,15 @@ pub mod schemas {
     pub struct UpdateComposeRequest {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub auto_deploy: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub azure_branch: Option<String>,
+        #[doc = "The Azure DevOps account an `azure` compose clones with (GIT-077)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub azure_devops_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub azure_project: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub azure_repository: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub branch: Option<String>,
         #[doc = "Compose command that builds the images before the stack starts (CMP-012). Sanitized like the start command, here at save time."]
@@ -13477,6 +13753,7 @@ pub mod schemas {
     #[doc = "Request body for updating the log cleanup cron schedule."]
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct UpdateLogCleanupRequest {
+        #[doc = "When the access log of this host is emptied, after traffic analytics read it. Empty turns the cleanup off."]
         pub cron_expression: String,
     }
 
@@ -13537,6 +13814,9 @@ pub mod schemas {
         #[doc = "Whether checks run."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub enabled: Option<bool>,
+        #[doc = "Failed checks in a row that open an outage, 1 to 10."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub failure_threshold: Option<i64>,
         #[doc = "Seconds between checks."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub interval_secs: Option<i64>,
@@ -13559,6 +13839,8 @@ pub mod schemas {
         pub host_path: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub mount_path: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub share_with_previews: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub volume_name: Option<String>,
     }
@@ -13622,6 +13904,9 @@ pub mod schemas {
         #[doc = "An application-observability alarm fired or resolved (APM-015)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub observability_alarm: Option<bool>,
+        #[doc = "Replace the projects the channel is limited to. An empty list means all."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub project_ids: Option<Vec<String>>,
         #[doc = "The proxy of a server stopped answering and the watchdog restarted it (PRX-019)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub proxy_down: Option<bool>,
@@ -13633,6 +13918,9 @@ pub mod schemas {
         #[doc = "A scheduled task finished, well or badly (NTF-018)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub scheduled_task: Option<bool>,
+        #[doc = "Security events (NTF-033)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub security_alert: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_backup: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -13965,6 +14253,9 @@ pub mod schemas {
         pub blob_region: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub blob_secret_key: Option<String>,
+        #[doc = "Replace a DKIM record that Oxploy did not make."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub dkim_overwrite: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub dkim_selector: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -13995,6 +14286,9 @@ pub mod schemas {
         pub ses_region: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub ses_secret_key: Option<String>,
+        #[doc = "Empty clears it."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub ses_sns_topic_arn: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub smtp_host: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -14438,13 +14732,19 @@ pub mod schemas {
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     pub struct UsageResponse {
+        pub cache_creation_tokens: i64,
+        pub cache_read_tokens: i64,
         pub completion_tokens: i64,
         pub cost_cents: i64,
+        #[doc = "Exact cost in millionths of a dollar."]
+        pub cost_micro_usd: i64,
         pub created_at: String,
         pub endpoint: String,
         pub id: String,
         pub key_id: String,
         pub model: String,
+        #[doc = "`table`, `assumed`, `flat` or `estimated`."]
+        pub price_source: String,
         pub prompt_tokens: i64,
         pub status_code: i64,
         pub total_tokens: i64,
@@ -14467,6 +14767,9 @@ pub mod schemas {
         pub is_impersonated: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub last_name: Option<String>,
+        #[doc = "True only on the `/users/me` payload of a user who has to enrol a second factor before anything else."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub mfa_enrollment_required: Option<bool>,
         pub two_factor_enabled: bool,
     }
 
@@ -14586,6 +14889,35 @@ pub mod schemas {
         UpToDate,
         #[serde(rename = "newer")]
         Newer,
+    }
+
+    #[doc = "One run of a volume backup."]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct VolumeBackupExecutionResponse {
+        pub created_at: String,
+        #[doc = "The deployment whose log the run wrote."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub deployment_id: Option<String>,
+        #[doc = "How long workers ran the job in total."]
+        pub duration_ms: i64,
+        #[doc = "Why the run failed, or why it was cancelled."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub error: Option<String>,
+        #[doc = "The key of the file the run uploaded."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub file_key: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub finished_at: Option<String>,
+        #[doc = "The job that ran the backup."]
+        pub job_id: String,
+        #[doc = "How many bytes the run uploaded, once its upload ended."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub size_bytes: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub started_at: Option<String>,
+        #[doc = "The state of the job."]
+        pub status: String,
+        pub volume_backup_id: String,
     }
 
     #[doc = "Response for volume backup resources."]
@@ -15210,6 +15542,82 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostAdminUsersByIdSignOut`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostAdminUsersByIdSignOutParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /admin/users/{id}/sign-out` Sign a user out everywhere: every session, the impersonations they started and their step-up grants end."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAdminUsersByIdSignOut;
+    impl Operation for PostAdminUsersByIdSignOut {
+        type Params = PostAdminUsersByIdSignOutParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/admin/users/{id}/sign-out";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetAdminUsersByIdSsoIdentities`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAdminUsersByIdSsoIdentitiesParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /admin/users/{id}/sso-identities` List the SSO and social identities linked to a user."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAdminUsersByIdSsoIdentities;
+    impl Operation for GetAdminUsersByIdSsoIdentities {
+        type Params = GetAdminUsersByIdSsoIdentitiesParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::SsoIdentityResponse>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/admin/users/{id}/sso-identities";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteAdminUsersByIdSsoIdentitiesByIdentityId`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteAdminUsersByIdSsoIdentitiesByIdentityIdParams {
+        pub id: String,
+        pub identity_id: String,
+    }
+
+    #[doc = "`DELETE /admin/users/{id}/sso-identities/{identity_id}` Unlink one SSO or social identity of a user and end their sessions."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteAdminUsersByIdSsoIdentitiesByIdentityId;
+    impl Operation for DeleteAdminUsersByIdSsoIdentitiesByIdentityId {
+        type Params = DeleteAdminUsersByIdSsoIdentitiesByIdentityIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/admin/users/{id}/sso-identities/{identity_id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostAdminUsersByIdUnban`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostAdminUsersByIdUnbanParams {
@@ -15383,6 +15791,46 @@ pub mod operations {
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/ai-gateway/v1/embeddings";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /ai-gateway/v1/messages` Anthropic Messages API, passed through to a provider of kind `anthropic`. The gateway key goes in `x-api-key` or as a bearer token."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAiGatewayV1Messages;
+    impl Operation for PostAiGatewayV1Messages {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/ai-gateway/v1/messages";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /ai-gateway/v1/messages/count_tokens` Anthropic token counting. Counts against the rate limit and costs nothing."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAiGatewayV1MessagesCountTokens;
+    impl Operation for PostAiGatewayV1MessagesCountTokens {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/ai-gateway/v1/messages/count_tokens";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
@@ -15868,6 +16316,24 @@ pub mod operations {
                 return Ok(serde_json::Value::Null);
             }
             serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /app-services/v1/ses/notifications` Receive an SNS delivery. Only messages signed by SNS for a topic that a project names in its email settings are acted on."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAppServicesV1SesNotifications;
+    impl Operation for PostAppServicesV1SesNotifications {
+        type Params = ();
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = ();
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/app-services/v1/ses/notifications";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
         }
     }
 
@@ -17221,8 +17687,12 @@ pub mod operations {
     pub struct GetApplicationsByIdLogsQuery {
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
     }
@@ -17788,6 +18258,29 @@ pub mod operations {
         }
     }
 
+    /// The path parameters of `PostApplicationsByIdPreviews`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApplicationsByIdPreviewsParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /applications/{id}/previews` `POST /applications/{id}/previews`"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostApplicationsByIdPreviews;
+    impl Operation for PostApplicationsByIdPreviews {
+        type Params = PostApplicationsByIdPreviewsParams;
+        type Query = ();
+        type Body = schemas::CreatePreviewRequest;
+        type Ok = schemas::PreviewDeployResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/previews";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
     /// The path parameters of `PostApplicationsByIdRedeploy`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostApplicationsByIdRedeployParams {
@@ -17860,6 +18353,29 @@ pub mod operations {
         const METHOD: Method = Method::Post;
         const BASE: &'static str = "/api/v1";
         const PATH: &'static str = "/applications/{id}/reload";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostApplicationsByIdSaveAzureProvider`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostApplicationsByIdSaveAzureProviderParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /applications/{id}/save-azure-provider` Save an Azure DevOps source for an application."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostApplicationsByIdSaveAzureProvider;
+    impl Operation for PostApplicationsByIdSaveAzureProvider {
+        type Params = PostApplicationsByIdSaveAzureProviderParams;
+        type Query = ();
+        type Body = schemas::SaveAzureProviderRequest;
+        type Ok = schemas::ApplicationResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/applications/{id}/save-azure-provider";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
@@ -18595,6 +19111,18 @@ pub mod operations {
         #[doc = "Filter entries created on or before this ISO-8601 date."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub to_date: Option<String>,
+        #[doc = "Filter by outcome (`success`, `denied`, `failed`)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub outcome: Option<String>,
+        #[doc = "Filter by resource ID."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub resource_id: Option<String>,
+        #[doc = "Filter by client address."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub ip_address: Option<String>,
+        #[doc = "Filter by how the caller signed in."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub auth_method: Option<String>,
     }
 
     #[doc = "`GET /audit-logs` List audit logs with pagination and optional filters."]
@@ -18638,6 +19166,18 @@ pub mod operations {
         #[doc = "Filter entries created on or before this ISO-8601 date."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub to_date: Option<String>,
+        #[doc = "Filter by outcome (`success`, `denied`, `failed`)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub outcome: Option<String>,
+        #[doc = "Filter by resource ID."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub resource_id: Option<String>,
+        #[doc = "Filter by client address."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub ip_address: Option<String>,
+        #[doc = "Filter by how the caller signed in."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub auth_method: Option<String>,
     }
 
     #[doc = "`GET /audit-logs/export` Export audit logs as a JSON array."]
@@ -20111,6 +20651,260 @@ pub mod operations {
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             let _ = body;
             Ok(())
+        }
+    }
+
+    #[doc = "`POST /azure/webhook` Handle an Azure DevOps `git.push` service hook."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAzureWebhook;
+    impl Operation for PostAzureWebhook {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/azure/webhook";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetAzureByIdAccount`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAzureByIdAccountParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /azure/{id}/account` The account of a git provider, with its secrets masked (GIT-022)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAzureByIdAccount;
+    impl Operation for GetAzureByIdAccount {
+        type Params = GetAzureByIdAccountParams;
+        type Query = ();
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/azure/{id}/account";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PostAzureByIdAccount`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostAzureByIdAccountParams {
+        pub id: String,
+    }
+
+    #[doc = "`POST /azure/{id}/account` Make the account of a git provider (GIT-022)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostAzureByIdAccount;
+    impl Operation for PostAzureByIdAccount {
+        type Params = PostAzureByIdAccountParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/azure/{id}/account";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `PatchAzureByIdAccount`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PatchAzureByIdAccountParams {
+        pub id: String,
+    }
+
+    #[doc = "`PATCH /azure/{id}/account` Change the account of a git provider (GIT-022)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PatchAzureByIdAccount;
+    impl Operation for PatchAzureByIdAccount {
+        type Params = PatchAzureByIdAccountParams;
+        type Query = ();
+        type Body = serde_json::Value;
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Patch;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/azure/{id}/account";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteAzureByIdAccount`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteAzureByIdAccountParams {
+        pub id: String,
+    }
+
+    /// The query of `DeleteAzureByIdAccount`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteAzureByIdAccountQuery {
+        #[doc = "That the account is to go, credentials and all. The applications and composes that name it clone without its credentials from then on."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
+    }
+
+    #[doc = "`DELETE /azure/{id}/account` Take the account of a git provider away (GIT-022)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteAzureByIdAccount;
+    impl Operation for DeleteAzureByIdAccount {
+        type Params = DeleteAzureByIdAccountParams;
+        type Query = DeleteAzureByIdAccountQuery;
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/azure/{id}/account";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetAzureByIdBranches`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAzureByIdBranchesParams {
+        pub id: String,
+    }
+
+    /// The query of `GetAzureByIdBranches`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAzureByIdBranchesQuery {
+        #[doc = "The repository, as `project/repository`."]
+        pub repo: String,
+    }
+
+    #[doc = "`GET /azure/{id}/branches` The branches of a repository."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAzureByIdBranches;
+    impl Operation for GetAzureByIdBranches {
+        type Params = GetAzureByIdBranchesParams;
+        type Query = GetAzureByIdBranchesQuery;
+        type Body = ();
+        type Ok = Vec<schemas::AzureBranchItem>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/azure/{id}/branches";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetAzureByIdFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAzureByIdFileParams {
+        pub id: String,
+    }
+
+    /// The query of `GetAzureByIdFile`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAzureByIdFileQuery {
+        #[doc = "The repository: `owner/repo` for GitHub, Gitea and Bitbucket, and the path with its namespace for GitLab, as `group/project`."]
+        pub repo: String,
+        #[doc = "The path of the file in the repository."]
+        pub path: String,
+        #[doc = "The branch to read the file at. With none, the default branch of the repository is read."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub branch: Option<String>,
+    }
+
+    #[doc = "`GET /azure/{id}/file` Read a file of a repository."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAzureByIdFile;
+    impl Operation for GetAzureByIdFile {
+        type Params = GetAzureByIdFileParams;
+        type Query = GetAzureByIdFileQuery;
+        type Body = ();
+        type Ok = serde_json::Value;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/azure/{id}/file";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            if body.is_empty() {
+                return Ok(serde_json::Value::Null);
+            }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetAzureByIdProjects`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAzureByIdProjectsParams {
+        pub id: String,
+    }
+
+    #[doc = "`GET /azure/{id}/projects` The projects of the organization of a provider."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAzureByIdProjects;
+    impl Operation for GetAzureByIdProjects {
+        type Params = GetAzureByIdProjectsParams;
+        type Query = ();
+        type Body = ();
+        type Ok = Vec<schemas::AzureProjectItem>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/azure/{id}/projects";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetAzureByIdRepositories`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAzureByIdRepositoriesParams {
+        pub id: String,
+    }
+
+    /// The query of `GetAzureByIdRepositories`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetAzureByIdRepositoriesQuery {
+        #[doc = "Keep to one project."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub project: Option<String>,
+    }
+
+    #[doc = "`GET /azure/{id}/repositories` The repositories the account of a provider can read."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetAzureByIdRepositories;
+    impl Operation for GetAzureByIdRepositories {
+        type Params = GetAzureByIdRepositoriesParams;
+        type Query = GetAzureByIdRepositoriesQuery;
+        type Body = ();
+        type Ok = Vec<schemas::AzureRepositoryItem>;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/azure/{id}/repositories";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
         }
     }
 
@@ -22144,9 +22938,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -24518,6 +25315,15 @@ pub mod operations {
         #[doc = "Service name as Docker knows it (the key in the deployed compose file): only that service's logs are read (CMP-015)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub service: Option<String>,
+        #[doc = "How many lines at most, the newest of the range; 100 when not given."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub tail: Option<i64>,
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
     }
 
     #[doc = "`GET /compose/{id}/logs` Read logs for a compose service."]
@@ -27292,6 +28098,9 @@ pub mod operations {
         #[doc = "Maximum number of events returned (default 100, capped at 500)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub limit: Option<i64>,
+        #[doc = "Leave out the events of health checks (`exec_*` and `health_status`) before the limit is applied (default true)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub hide_health_checks: Option<bool>,
         #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
@@ -28739,9 +29548,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -29517,6 +30329,64 @@ pub mod operations {
         const PATH: &'static str = "/edge/signatures";
         fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`GET /email-suppressions` GET /email-suppressions"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetEmailSuppressions;
+    impl Operation for GetEmailSuppressions {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::SuppressionsResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/email-suppressions";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`POST /email-suppressions` POST /email-suppressions"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PostEmailSuppressions;
+    impl Operation for PostEmailSuppressions {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::AddSuppressionBody;
+        type Ok = schemas::SuppressionResponse;
+
+        const METHOD: Method = Method::Post;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/email-suppressions";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `DeleteEmailSuppressionsById`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct DeleteEmailSuppressionsByIdParams {
+        pub id: String,
+    }
+
+    #[doc = "`DELETE /email-suppressions/{id}` DELETE /email-suppressions/{id}"]
+    #[derive(Debug, Clone, Copy)]
+    pub struct DeleteEmailSuppressionsById;
+    impl Operation for DeleteEmailSuppressionsById {
+        type Params = DeleteEmailSuppressionsByIdParams;
+        type Query = ();
+        type Body = ();
+        type Ok = ();
+
+        const METHOD: Method = Method::Delete;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/email-suppressions/{id}";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            let _ = body;
+            Ok(())
         }
     }
 
@@ -32053,9 +32923,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -33265,9 +34138,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -34581,9 +35457,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -35965,9 +36844,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -36763,7 +37645,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /mounts` List mounts, optionally scoped by application, compose, or service type + ID."]
+    #[doc = "`GET /mounts` "]
     #[derive(Debug, Clone, Copy)]
     pub struct GetMounts;
     impl Operation for GetMounts {
@@ -37599,9 +38481,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -41684,7 +42569,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /ports` List ports, optionally scoped by application."]
+    #[doc = "`GET /ports` "]
     #[derive(Debug, Clone, Copy)]
     pub struct GetPorts;
     impl Operation for GetPorts {
@@ -42436,9 +43321,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -43672,9 +44560,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -47006,12 +47897,20 @@ pub mod operations {
         pub id: String,
     }
 
+    /// The query of `PostProjectsByIdServicesEmailDkimGenerate`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct PostProjectsByIdServicesEmailDkimGenerateQuery {
+        #[doc = "Replace a record that Oxploy did not make"]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub overwrite: Option<bool>,
+    }
+
     #[doc = "`POST /projects/{id}/services/email/dkim/generate` POST /projects/{id}/services/email/dkim/generate"]
     #[derive(Debug, Clone, Copy)]
     pub struct PostProjectsByIdServicesEmailDkimGenerate;
     impl Operation for PostProjectsByIdServicesEmailDkimGenerate {
         type Params = PostProjectsByIdServicesEmailDkimGenerateParams;
-        type Query = ();
+        type Query = PostProjectsByIdServicesEmailDkimGenerateQuery;
         type Body = ();
         type Ok = schemas::DkimGenerateResponse;
 
@@ -47332,7 +48231,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /redirects` List all redirects."]
+    #[doc = "`GET /redirects` "]
     #[derive(Debug, Clone, Copy)]
     pub struct GetRedirects;
     impl Operation for GetRedirects {
@@ -48086,9 +48985,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -49633,9 +50535,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -50251,7 +51156,7 @@ pub mod operations {
         }
     }
 
-    #[doc = "`POST /schedules` Create a new schedule."]
+    #[doc = "`POST /schedules` "]
     #[derive(Debug, Clone, Copy)]
     pub struct PostSchedules;
     impl Operation for PostSchedules {
@@ -50744,7 +51649,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /security` List security entries, optionally scoped by application."]
+    #[doc = "`GET /security` "]
     #[derive(Debug, Clone, Copy)]
     pub struct GetSecurity;
     impl Operation for GetSecurity {
@@ -54120,9 +55025,12 @@ pub mod operations {
     /// The query of `PostSettingsCleanAll`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostSettingsCleanAllQuery {
-        #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
+        #[doc = "Target server ID (absent, empty or `local` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
+        #[doc = "Has to be `true`: volumes that no container uses are deleted with their data."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
     }
 
     #[doc = "`POST /settings/clean-all` Run all cleanup operations."]
@@ -54193,9 +55101,12 @@ pub mod operations {
     /// The query of `PostSettingsCleanDockerPrune`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostSettingsCleanDockerPruneQuery {
-        #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
+        #[doc = "Target server ID (absent, empty or `local` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
+        #[doc = "Has to be `true`: volumes that no container uses are deleted with their data."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
     }
 
     #[doc = "`POST /settings/clean-docker-prune` Full Docker system prune."]
@@ -54317,9 +55228,12 @@ pub mod operations {
     /// The query of `PostSettingsCleanUnusedVolumes`.
     #[derive(Debug, Clone, PartialEq, Default, Serialize)]
     pub struct PostSettingsCleanUnusedVolumesQuery {
-        #[doc = "Target server ID (`None`, empty, or `\"local\"` selects the local daemon)."]
+        #[doc = "Target server ID (absent, empty or `local` selects the local daemon)."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub server_id: Option<String>,
+        #[doc = "Has to be `true`: volumes that no container uses are deleted with their data."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub confirm: Option<bool>,
     }
 
     #[doc = "`POST /settings/clean-unused-volumes` Remove unused Docker volumes."]
@@ -54763,6 +55677,40 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`GET /settings/mfa` Who has to hold a second factor."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetSettingsMfa;
+    impl Operation for GetSettingsMfa {
+        type Params = ();
+        type Query = ();
+        type Body = ();
+        type Ok = schemas::MfaSettingsResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/settings/mfa";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
+            serde_json::from_slice(body)
+        }
+    }
+
+    #[doc = "`PUT /settings/mfa` Set who has to hold a second factor (instance administrator only)."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct PutSettingsMfa;
+    impl Operation for PutSettingsMfa {
+        type Params = ();
+        type Query = ();
+        type Body = schemas::MfaSettingsRequest;
+        type Ok = schemas::MfaSettingsResponse;
+
+        const METHOD: Method = Method::Put;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/settings/mfa";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }
@@ -56389,9 +57337,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -59743,9 +60694,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -60529,7 +61483,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /users` List all users."]
+    #[doc = "`GET /users` List the users the caller may see: everyone for an instance administrator, else the members of the caller's organization."]
     #[derive(Debug, Clone, Copy)]
     pub struct GetUsers;
     impl Operation for GetUsers {
@@ -61558,9 +62512,12 @@ pub mod operations {
         #[doc = "How many lines at most."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub tail: Option<i64>,
-        #[doc = "Only lines emitted after this UNIX timestamp."]
+        #[doc = "Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`."]
         #[serde(skip_serializing_if = "Option::is_none")]
-        pub since: Option<i64>,
+        pub since: Option<String>,
+        #[doc = "Only lines at or before this time, in the same forms as `since`."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub until: Option<String>,
         #[doc = "A case-insensitive substring only matching lines have."]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub search: Option<String>,
@@ -62327,7 +63284,7 @@ pub mod operations {
         pub per_page: Option<i64>,
     }
 
-    #[doc = "`GET /volume-backups` List volume backups, optionally scoped by application/compose."]
+    #[doc = "`GET /volume-backups` "]
     #[derive(Debug, Clone, Copy)]
     pub struct GetVolumeBackups;
     impl Operation for GetVolumeBackups {
@@ -62429,6 +63386,40 @@ pub mod operations {
             if body.is_empty() {
                 return Ok(serde_json::Value::Null);
             }
+            serde_json::from_slice(body)
+        }
+    }
+
+    /// The path parameters of `GetVolumeBackupsByIdExecutions`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetVolumeBackupsByIdExecutionsParams {
+        pub id: String,
+    }
+
+    /// The query of `GetVolumeBackupsByIdExecutions`.
+    #[derive(Debug, Clone, PartialEq, Default, Serialize)]
+    pub struct GetVolumeBackupsByIdExecutionsQuery {
+        #[doc = "Page number (1-based)."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub page: Option<i64>,
+        #[doc = "Items per page."]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub per_page: Option<i64>,
+    }
+
+    #[doc = "`GET /volume-backups/{id}/executions` The runs of one volume backup, newest first."]
+    #[derive(Debug, Clone, Copy)]
+    pub struct GetVolumeBackupsByIdExecutions;
+    impl Operation for GetVolumeBackupsByIdExecutions {
+        type Params = GetVolumeBackupsByIdExecutionsParams;
+        type Query = GetVolumeBackupsByIdExecutionsQuery;
+        type Body = ();
+        type Ok = schemas::PaginatedResponse_VolumeBackupExecutionResponse;
+
+        const METHOD: Method = Method::Get;
+        const BASE: &'static str = "/api/v1";
+        const PATH: &'static str = "/volume-backups/{id}/executions";
+        fn decode(body: &[u8]) -> Result<Self::Ok, serde_json::Error> {
             serde_json::from_slice(body)
         }
     }

@@ -150,7 +150,8 @@ impl<'a> Scope<'a> {
     /// Whether the caller may read the server `server`, which the caller's organization must
     /// hold.
     fn reads_server(&self, server: &ServerRow) -> bool {
-        self.in_organization(&server.organization_id)
+        self.auth.key_limit().is_none()
+            && self.in_organization(&server.organization_id)
             && self.auth.can_access_server(&server.id)
             && self.permitted(Action::Read, ResourceType::Server)
     }
@@ -324,6 +325,13 @@ async fn services(
         }
     }
     Ok(resources)
+}
+
+pub(crate) async fn service_ids(
+    db: &DatabaseConnection,
+    in_environments: Option<&HashSet<String>>,
+) -> Result<HashSet<String>, ApiError> {
+    Ok(services(db, in_environments).await?.into_iter().map(|resource| resource.id).collect())
 }
 
 /// Every project, as these endpoints read it.

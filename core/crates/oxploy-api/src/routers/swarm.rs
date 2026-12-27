@@ -71,6 +71,7 @@ pub async fn list_swarm_services(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<SwarmServiceSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, query.server_id.as_deref()).await?;
     let ctx = state.resolve_server(query.server_id.as_deref()).await?;
     let services_res = ctx.docker().list_services(None).await;
     ctx.close().await;
@@ -139,6 +140,7 @@ pub async fn list_swarm_nodes(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<SwarmNodeSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, query.server_id.as_deref()).await?;
     let ctx = state.resolve_server(query.server_id.as_deref()).await?;
     let nodes_res = ctx.docker().list_nodes().await;
     ctx.close().await;
@@ -205,6 +207,7 @@ pub async fn deploy_swarm_service(
     Json(body): Json<DeploySwarmRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     use bollard::models::{ServiceSpec, ServiceSpecMode, ServiceSpecModeReplicated, TaskSpec};
 
     let task_spec = TaskSpec {
@@ -266,6 +269,7 @@ pub async fn get_node_info(
     axum::extract::Path(node_id): axum::extract::Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let node_res = ctx.docker().inspect_node(&node_id).await;
     ctx.close().await;
@@ -291,6 +295,7 @@ pub async fn get_node_apps(
     axum::extract::Path(node_id): axum::extract::Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
 
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut filters = std::collections::HashMap::new();
@@ -352,6 +357,7 @@ pub async fn get_app_info(
     axum::extract::Path(service_id): axum::extract::Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
 
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let service = match ctx.docker().inspect_service(&service_id).await {
@@ -411,6 +417,7 @@ pub async fn get_app_stats(
     axum::extract::Path(service_id): axum::extract::Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
 
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let mut filters = std::collections::HashMap::new();

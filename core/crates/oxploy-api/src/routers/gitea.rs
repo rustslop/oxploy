@@ -414,6 +414,7 @@ pub async fn get_access_token(
 
     let exchanged = git_provider::exchange_code(
         &state.db,
+        &auth,
         git_provider::data_key(&state),
         TokenHost::Gitea,
         &body.code,
@@ -476,6 +477,13 @@ pub async fn refresh_token(
                 .to_owned(),
         )
     })?;
+    git_provider::require_account_use(
+        &state.db,
+        &auth,
+        git_provider::provider_type_of(TokenHost::Gitea),
+        Some(&account_id),
+    )
+    .await?;
     match git_token::refresh_now(
         &state.db,
         git_provider::data_key(&state),
@@ -703,7 +711,7 @@ async fn gitea_webhook_received(
         body,
         push,
         &commit_message,
-        &changed_files,
+        Some(&changed_files),
     )
     .await?;
     if let super::manual_webhook::Delivered::Answer(answer) = delivered {

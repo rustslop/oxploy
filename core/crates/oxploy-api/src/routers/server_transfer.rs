@@ -164,6 +164,7 @@ pub async fn start_transfer(
     auth.require_permission(Action::Update, ResourceType::Server)?;
     auth.require_permission(Action::Execute, ResourceType::Server)?;
     auth.require_sensitive_access()?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     if is_local_server_id(Some(id.as_str())) {
         return Err(validation(
             "id",
@@ -366,5 +367,6 @@ pub async fn import_status(
         .await
         .map_err(internal)?
         .ok_or_else(|| ApiError::NotFound(format!("export {export_id} not found")))?;
+    crate::tenancy::require_org(&auth, Some(&row.organization_id), "export")?;
     Ok(Json(transfer::ImportStatus { status: row.status, error: row.error }))
 }

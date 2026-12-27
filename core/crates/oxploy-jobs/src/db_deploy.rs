@@ -10,17 +10,21 @@
 //! (P07.S03).
 
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bollard::models::{HealthConfig, HealthStatusEnum};
+use futures::FutureExt as _;
 use oxploy_infra::databases::{
     Engine, EngineSecrets, SqldSecrets, check_init_scripts, extra_env_pairs, find_database,
     parse_init_scripts, probe_password_line, set_database_status, sql_account, sql_literal,
 };
 use oxploy_infra::db::entities::enums::{ApplicationStatus, MountType, ServiceType, SqldNode};
 use oxploy_infra::db::services::infra::find_mounts_by_service;
-use oxploy_infra::docker::{ContainerResourceLimits, ContainerRunConfig, DockerClient};
+use oxploy_infra::docker::{
+    ContainerHardening, ContainerResourceLimits, ContainerRunConfig, DockerClient,
+};
 use oxploy_infra::process::ProcessExecutor as _;
 use oxploy_infra::server::{FileApi as _, ServerContext};
 use sea_orm::DatabaseConnection;
@@ -28,7 +32,7 @@ use tokio::time::sleep;
 use tracing::{debug, info, instrument};
 
 use crate::job::DatabaseDeployJob;
-use crate::{JobError, JobResult, secrets};
+use crate::{JobError, JobResult, pg_data, secrets};
 
 /// Execute a queued database container deployment.
 ///
@@ -45,15 +49,25 @@ use crate::{JobError, JobResult, secrets};
 #[instrument(skip_all, fields(deployment_id = %job.deployment_id, database_type = ?job.database_type, database_id = %job.database_id, server_id = ?job.server_id))]
 pub async fn run_database_deploy(db: &DatabaseConnection, job: DatabaseDeployJob) -> JobResult<()> {
     info!("starting queued database deployment");
-    deploy_database(
+    let log_path = Some(job.log_path.clone()).filter(|path| !path.is_empty());
+    let deployed = deploy_database(
         db,
         job.database_type,
         &job.database_id,
         job.server_id.as_deref(),
         &job.data_dir,
         job.upgrade_to.as_deref(),
-    )
-    .await
+    );
+    Box::pin(DEPLOY_LOG.scope(log_path, deployed)).await
+}
+
+tokio::task_local! {
+    static DEPLOY_LOG: Option<String>;
+}
+
+async fn say(line: impl AsRef<str>) {
+    let path = DEPLOY_LOG.try_with(Clone::clone).ok().flatten();
+    crate::deploy::append_log(&path, line.as_ref()).await;
 }
 
 /// Deploy the database `id` of `engine`: its status reads `running` while its container starts,
@@ -84,14 +98,27 @@ async fn deploy_database(
 
     set_database_status(db, engine, id, ApplicationStatus::Running).await?;
 
-    let result = match upgrade_to {
-        // Boxed: the upgrade path is a second deploy's worth of async state beside the
-        // ordinary one, and callers' futures (a transfer's) hold this one.
-        Some(target) => {
-            Box::pin(run_upgrade(db, engine, &item, job_server_id, data_dir, target)).await
+    say(format!("Deploying the {} database {}", engine.label(), item.name)).await;
+    let run = async {
+        match upgrade_to {
+            // Boxed: the upgrade path is a second deploy's worth of async state beside the
+            // ordinary one, and callers' futures (a transfer's) hold this one.
+            Some(target) => {
+                Box::pin(run_upgrade(db, engine, &item, job_server_id, data_dir, target)).await
+            }
+            None => Box::pin(start_container(db, engine, &item, job_server_id, data_dir)).await,
         }
-        None => Box::pin(start_container(db, engine, &item, job_server_id, data_dir)).await,
     };
+    let result = AssertUnwindSafe(run).catch_unwind().await.unwrap_or_else(|payload| {
+        Err(JobError::DeployFailed(format!(
+            "the deploy crashed: {}",
+            crate::supervision::panic_text(payload.as_ref())
+        )))
+    });
+    match &result {
+        Ok(()) => say("Deployment finished").await,
+        Err(error) => say(format!("Deployment failed: {error}")).await,
+    }
     let final_status =
         if result.is_ok() { ApplicationStatus::Done } else { ApplicationStatus::Error };
     let _ = set_database_status(db, engine, id, final_status).await;
@@ -601,6 +628,7 @@ async fn check_config(
 struct ContainerSpec<'a> {
     app_name: &'a str,
     docker_image: &'a str,
+    hardening: ContainerHardening,
     env: HashMap<String, String>,
     labels: HashMap<String, String>,
     binds: Vec<String>,
@@ -658,6 +686,33 @@ pub const START_TIMEOUT: Duration = Duration::from_secs(600);
 /// How often a deploy reads its container's health while it waits.
 const HEALTH_POLL: Duration = Duration::from_secs(2);
 
+const HEALTH_NOTE: Duration = Duration::from_secs(30);
+
+const PIDS_LIMIT: i64 = 8192;
+
+const DEFAULT_IMAGE_CAPABILITIES: [&str; 7] =
+    ["CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID"];
+
+fn image_repository(image: &str) -> &str {
+    let image = image.split_once('@').map_or(image, |(name, _)| name);
+    let image = match image.rsplit_once(':') {
+        Some((name, tag)) if !tag.contains('/') => name,
+        _ => image,
+    };
+    let image = image.strip_prefix("docker.io/").unwrap_or(image);
+    image.strip_prefix("library/").unwrap_or(image)
+}
+
+fn database_hardening(engine: Engine, image: &str) -> ContainerHardening {
+    let default_image = image_repository(image) == image_repository(engine.default_image());
+    ContainerHardening {
+        no_new_privileges: true,
+        pids_limit: Some(PIDS_LIMIT),
+        only_capabilities: default_image
+            .then(|| DEFAULT_IMAGE_CAPABILITIES.iter().map(|&cap| cap.to_owned()).collect()),
+    }
+}
+
 /// How many log lines a failed start repeats, and how long each of them is.
 pub(crate) const FAILED_START_LOG_LINES: u64 = 15;
 const FAILED_START_LOG_CHARS: usize = 160;
@@ -693,13 +748,13 @@ fn config_args(engine: Engine, mounted: bool) -> Vec<String> {
 
 /// The health check of an engine's container, as Docker takes it. It speaks TLS where the server
 /// does (P07.S21).
-fn health_check(engine: Engine, tls: bool) -> HealthConfig {
+fn health_check(engine: Engine, image: &str, tls: bool) -> HealthConfig {
     // Bollard's durations are nanoseconds, as the Docker API takes them: a
     // value below one millisecond is refused with "Interval in Healthcheck
     // cannot be less than 1ms". The five seconds and five minutes here are
     // therefore written in nanoseconds.
     HealthConfig {
-        test: Some(engine.health_check(tls).test),
+        test: Some(engine.health_check_for(image, tls).test),
         interval: Some(5 * NANOS_PER_SECOND),
         // Thirty seconds, not five: on a slow host a probe's own client (mongosh above all)
         // takes longer than five seconds just to start, and Docker kills it at the timeout
@@ -719,9 +774,15 @@ fn health_check(engine: Engine, tls: bool) -> HealthConfig {
 /// first start that failed; when it was still not healthy [`START_TIMEOUT`] after it started; or
 /// when it carries no health check and so can never be.
 pub(crate) async fn wait_healthy(docker: &DockerClient, app_name: &str) -> JobResult<()> {
-    let deadline = tokio::time::Instant::now() + START_TIMEOUT;
+    let started = tokio::time::Instant::now();
+    let deadline = started + START_TIMEOUT;
+    let mut next_note = started + HEALTH_NOTE;
     let mut last_probe = String::from("no probe has run yet");
     loop {
+        if tokio::time::Instant::now() >= next_note {
+            say(format!("Still waiting after {} s", started.elapsed().as_secs())).await;
+            next_note += HEALTH_NOTE;
+        }
         let inspect = docker.inspect_container(app_name).await?;
         let state = inspect.state.ok_or_else(|| {
             JobError::DeployFailed(format!("container {app_name} reports no state"))
@@ -778,12 +839,44 @@ fn published_port(port: Option<i32>) -> Option<u16> {
 }
 
 /// Pull the image, start the container with its health check, and wait until it is healthy.
+const SERVICE_ID: &str = "com.oxploy.serviceId";
+
+async fn require_replaceable(
+    db: &DatabaseConnection,
+    docker: &DockerClient,
+    app_name: &str,
+    own_id: Option<&String>,
+) -> JobResult<()> {
+    let labels =
+        docker.inspect_container(app_name).await?.config.and_then(|c| c.labels).unwrap_or_default();
+    let holder = labels.get(SERVICE_ID);
+    if holder.is_some() && holder == own_id {
+        return Ok(());
+    }
+    let mut in_use = holder.is_none();
+    if let Some(id) = holder {
+        for engine in Engine::ALL {
+            in_use |= oxploy_infra::databases::find_database(db, engine, id).await?.is_some();
+        }
+    }
+    if in_use {
+        return Err(JobError::DeployFailed(format!(
+            "the container {app_name} on this server is not of this database: give the database \
+             another app name, or remove that container"
+        )));
+    }
+    Ok(())
+}
+
 async fn pull_start_and_wait_healthy(
+    db: &DatabaseConnection,
     docker: &DockerClient,
     spec: ContainerSpec<'_>,
 ) -> JobResult<()> {
     ensure_db_network(docker, spec.target_network).await;
+    say(format!("Pulling the image {}", spec.docker_image)).await;
     docker.pull_image_blocking(spec.docker_image).await?;
+    say("Creating and starting the container").await;
     let listener = spec.listener;
     // The image is there now, so its command can be read.
     let cmd = match spec.command {
@@ -809,28 +902,28 @@ async fn pull_start_and_wait_healthy(
         resources: spec.resources.clone(),
         health_check: Some(spec.health_check.clone()),
     };
-    match docker.create_and_start_configured(cfg).await {
+    match docker.create_and_start_hardened(cfg, spec.hardening.clone()).await {
         Ok(_) => Ok(()),
         Err(oxploy_infra::error::InfraError::Docker(
             bollard::errors::Error::DockerResponseServerError { status_code: 409, .. },
         )) => {
+            require_replaceable(db, docker, spec.app_name, spec.labels.get(SERVICE_ID)).await?;
             let _ = docker.remove_container(spec.app_name, true).await;
-            docker
-                .create_and_start_configured(ContainerRunConfig {
-                    name: spec.app_name,
-                    image: spec.docker_image,
-                    env: spec.env,
-                    labels: spec.labels,
-                    binds: spec.binds,
-                    port_bindings: spec.port_bindings,
-                    network: Some(network_name),
-                    restart_policy: None,
-                    entrypoint: Vec::new(),
-                    cmd,
-                    resources: spec.resources,
-                    health_check: Some(spec.health_check),
-                })
-                .await?;
+            let again = ContainerRunConfig {
+                name: spec.app_name,
+                image: spec.docker_image,
+                env: spec.env,
+                labels: spec.labels,
+                binds: spec.binds,
+                port_bindings: spec.port_bindings,
+                network: Some(network_name),
+                restart_policy: None,
+                entrypoint: Vec::new(),
+                cmd,
+                resources: spec.resources,
+                health_check: Some(spec.health_check),
+            };
+            docker.create_and_start_hardened(again, spec.hardening).await?;
             Ok(())
         }
         Err(e) => Err(JobError::Infra(e)),
@@ -854,13 +947,23 @@ async fn pull_start_and_wait_healthy(
         ))
         .await?;
     }
+    say("Waiting for the database to pass its health check").await;
     wait_healthy(docker, app_name).await?;
+    say("The database is healthy").await;
+    let listener_name = oxploy_infra::databases::tls_listener_name(app_name);
+    let mut names = vec![app_name];
     if listener.is_some() {
-        return Box::pin(crate::db_tls::check_listener(
-            docker,
-            &oxploy_infra::databases::tls_listener_name(app_name),
-        ))
-        .await;
+        Box::pin(crate::db_tls::check_listener(docker, &listener_name)).await?;
+        names.push(&listener_name);
+    }
+    for name in names {
+        if !crate::db_restart::keep_running(docker, name).await {
+            say(format!(
+                "Warning: {name} could not be set to restart after a reboot; it is tried again \
+                 when the server starts"
+            ))
+            .await;
+        }
     }
     Ok(())
 }
@@ -1116,11 +1219,6 @@ async fn set_first_start_passwords(
     Ok(())
 }
 
-/// The PostgreSQL major a `PG_VERSION` file names: its whole content, as a number.
-fn parse_pg_major(content: &str) -> Option<u32> {
-    content.trim().parse().ok()
-}
-
 /// The PostgreSQL major an image tag names: the first numeric segment of the tag, or the
 /// number of a `pgN` segment (`latest-pg16`).
 fn pg_image_major(image: &str) -> Option<u32> {
@@ -1139,24 +1237,22 @@ fn pg_image_major(image: &str) -> Option<u32> {
     None
 }
 
-/// The major of the data directory on `item`'s volume, where one is there: `None` on a fresh
-/// volume (no `PG_VERSION` yet) or where the image cannot be read yet.
-async fn read_pg_major(
+/// What the data volume of `item` holds, and how `image` is given it. A `PGDATA` the row
+/// sets itself is left to say where the cluster is, with the volume where it has always been.
+async fn pg_storage(
     docker: &DockerClient,
-    item: &oxploy_infra::databases::DatabaseRecord,
     engine: Engine,
-) -> Option<u32> {
-    let volume = format!("{}-data:{}", item.app_name, engine.volume_path());
-    let result = docker
-        .run_container_to_exit(
-            &item.docker_image,
-            None,
-            &["cat".to_owned(), format!("{}/PG_VERSION", engine.volume_path())],
-            vec![volume],
-        )
-        .await
-        .ok()?;
-    (result.exit_code == 0).then(|| parse_pg_major(&result.stdout)).flatten()
+    item: &oxploy_infra::databases::DatabaseRecord,
+    image: &str,
+) -> JobResult<(pg_data::Holds, pg_data::Layout)> {
+    let volume = format!("{}-data", item.app_name);
+    let (holds, layout) = pg_data::inspect(docker, image, &volume, engine.volume_path()).await?;
+    let own = item
+        .env
+        .as_deref()
+        .is_some_and(|env| extra_env_pairs(env).any(|(name, _)| name == "PGDATA"));
+    let layout = if own { pg_data::Layout::mounted_at(engine.volume_path()) } else { layout };
+    Ok((holds, layout))
 }
 
 /// Run `script` with `sh -c` in a one-off container of `image` with `binds` mounted, where
@@ -1220,12 +1316,15 @@ async fn run_upgrade(
     let docker = server_ctx.docker();
     let target_image = format!("postgres:{target}-alpine");
     docker.pull_image_blocking(&target_image).await?;
-    let current = read_pg_major(docker, item, engine).await.ok_or_else(|| {
+    docker.pull_image_blocking(&item.docker_image).await?;
+    let (holds, layout) = pg_storage(docker, engine, item, &item.docker_image).await?;
+    let current = holds.major().ok_or_else(|| {
         JobError::DeployFailed(format!(
             "{} has no data directory to upgrade: it has never been deployed",
             item.app_name
         ))
     })?;
+    let data_mount = layout.mount;
     if current == target {
         return Err(JobError::DeployFailed(format!(
             "{} is already on PostgreSQL {target}",
@@ -1240,7 +1339,7 @@ async fn run_upgrade(
         ))
     })?;
     let backup_bind = format!("{}:/oxploy-backup", dir.display());
-    let volume = format!("{}-data:{}", item.app_name, engine.volume_path());
+    let volume = format!("{}-data:{data_mount}", item.app_name);
     let old_image = if pg_image_major(&item.docker_image) == Some(current) {
         item.docker_image.clone()
     } else {
@@ -1259,8 +1358,7 @@ async fn run_upgrade(
     }
     let dump_line = format!(
         "PGPASSWORD=\"$POSTGRES_PASSWORD\" pg_dump -U \"${{POSTGRES_USER:-postgres}}\" \
-         -d \"${{POSTGRES_DB:-postgres}}\" -Fc > {}/oxploy-upgrade.dump",
-        engine.volume_path()
+         -d \"${{POSTGRES_DB:-postgres}}\" -Fc > {data_mount}/oxploy-upgrade.dump"
     );
     let dumped =
         docker.exec_output(&item.app_name, &["sh", "-c", &dump_line], &[]).await.map_err(|e| {
@@ -1278,7 +1376,7 @@ async fn run_upgrade(
         docker,
         &old_image,
         vec![volume.clone(), backup_bind.clone()],
-        &format!("cp {}/oxploy-upgrade.dump /oxploy-backup/upgrade.dump", engine.volume_path()),
+        &format!("cp {data_mount}/oxploy-upgrade.dump /oxploy-backup/upgrade.dump"),
     )
     .await?;
     let _ = docker.stop_container(&item.app_name, Some(30)).await;
@@ -1287,7 +1385,7 @@ async fn run_upgrade(
         docker,
         &old_image,
         vec![volume.clone(), backup_bind.clone()],
-        &format!("tar -czf /oxploy-backup/data.tar.gz -C {} .", engine.volume_path()),
+        &format!("tar -czf /oxploy-backup/data.tar.gz -C {data_mount} ."),
     )
     .await?;
     let password = decrypt_secret(&item.database_password)?;
@@ -1299,7 +1397,7 @@ async fn run_upgrade(
             docker,
             &old_image,
             vec![volume.clone()],
-            &format!("find {} -mindepth 1 -delete", engine.volume_path()),
+            &format!("find {data_mount} -mindepth 1 -delete"),
         )
         .await?;
         wiped = true;
@@ -1364,14 +1462,14 @@ async fn run_upgrade(
                     docker,
                     &old_image,
                     vec![volume.clone()],
-                    &format!("find {} -mindepth 1 -delete", engine.volume_path()),
+                    &format!("find {data_mount} -mindepth 1 -delete"),
                 )
                 .await?;
                 run_sh(
                     docker,
                     &old_image,
                     vec![volume.clone(), backup_bind.clone()],
-                    &format!("tar -xzf /oxploy-backup/data.tar.gz -C {}", engine.volume_path()),
+                    &format!("tar -xzf /oxploy-backup/data.tar.gz -C {data_mount}"),
                 )
                 .await?;
                 Box::pin(start_container(db, engine, &old_item, job_server_id, data_dir)).await
@@ -1407,18 +1505,25 @@ async fn start_container(
     let server_ctx = ServerContext::resolve(db, target_server_id).await?;
     // A data directory of another major than the image's is not a first start that merely
     // failed: name it, so the upgrade route (DBS-031) is the way back, not a retry.
-    if engine.is_postgres() {
-        let _ = server_ctx.docker().pull_image_blocking(&item.docker_image).await;
-        if let Some(data_major) = read_pg_major(server_ctx.docker(), item, engine).await
+    let data_layout = if engine.is_postgres() {
+        server_ctx.docker().pull_image_blocking(&item.docker_image).await?;
+        let (holds, layout) =
+            pg_storage(server_ctx.docker(), engine, item, &item.docker_image).await?;
+        if let Some(data_major) = holds.major()
             && let Some(image_major) = pg_image_major(&item.docker_image)
             && data_major != image_major
         {
             return Err(JobError::DeployFailed(format!(
-                "the data directory of {} is PostgreSQL {data_major} but its image {} is major                  {image_major}: upgrade it with POST /postgres/{{id}}/major-upgrade or restore                  the matching image",
+                "the data directory of {} is PostgreSQL {data_major} but its image {} is major \
+                 {image_major}: upgrade it with POST /postgres/{{id}}/major-upgrade or restore \
+                 the matching image",
                 item.app_name, item.docker_image
             )));
         }
-    }
+        layout
+    } else {
+        pg_data::Layout::mounted_at(engine.volume_path())
+    };
     // A database that spoke TLS through a listener and no longer does loses it (P07.S22).
     if !item.enable_ssl {
         Box::pin(crate::db_tls::remove_listener(server_ctx.docker(), engine, &item.app_name)).await;
@@ -1476,10 +1581,13 @@ async fn start_container(
     }
     // The API refuses a new extra environment that names one of those variables (DBS-045).
     append_extra_env(&mut env, item.env.as_deref())?;
+    if let Some(pgdata) = data_layout.pgdata {
+        env.insert("PGDATA".into(), pgdata);
+    }
 
     let mut labels = HashMap::new();
     labels.insert("com.oxploy.type".into(), engine.slug().to_owned());
-    labels.insert("com.oxploy.serviceId".into(), id.to_owned());
+    labels.insert(SERVICE_ID.into(), id.to_owned());
 
     let mut port_bindings: Vec<(u16, u16, &'static str)> = Vec::new();
     if let (Some(host), Some(mut internal)) =
@@ -1506,7 +1614,7 @@ async fn start_container(
             port_bindings.push((port, LIBSQL_ADMIN_PORT, "tcp"));
         }
     }
-    let mut binds = vec![format!("{}-data:{}", item.app_name, engine.volume_path())];
+    let mut binds = vec![format!("{}-data:{}", item.app_name, data_layout.mount)];
 
     // The config file and the init scripts are written onto the server, and mounted.
     // Boxed: the deploy is also one step of a move between servers, whose future has a size
@@ -1619,10 +1727,12 @@ async fn start_container(
         });
 
     pull_start_and_wait_healthy(
+        db,
         server_ctx.docker(),
         ContainerSpec {
             app_name: &item.app_name,
             docker_image: &item.docker_image,
+            hardening: database_hardening(engine, &item.docker_image),
             env,
             labels,
             binds,
@@ -1634,7 +1744,7 @@ async fn start_container(
                 item.memory_reservation.as_deref(),
             ),
             target_network: &target_network,
-            health_check: health_check(engine, item.enable_ssl),
+            health_check: health_check(engine, &item.docker_image, item.enable_ssl),
             first_start,
             listener,
         },
@@ -1646,6 +1756,20 @@ async fn start_container(
 #[allow(clippy::print_stderr, clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty)]
 mod extra_env_tests {
     use super::*;
+
+    #[test]
+    fn only_the_default_image_of_an_engine_loses_capabilities() {
+        for image in ["postgres:16-alpine", "postgres:18", "docker.io/library/postgres@sha256:00"] {
+            let hardening = database_hardening(Engine::Postgres, image);
+            assert!(hardening.only_capabilities.is_some(), "{image}");
+        }
+        for image in ["ghcr.io/me/postgres:16", "registry:5000/postgres", "postgres-ha:1"] {
+            let hardening = database_hardening(Engine::Postgres, image);
+            assert_eq!(hardening.only_capabilities, None, "{image}");
+            assert!(hardening.no_new_privileges, "{image}");
+            assert_eq!(hardening.pids_limit, Some(PIDS_LIMIT), "{image}");
+        }
+    }
 
     #[test]
     fn config_arguments_are_passed_only_when_the_file_is_mounted() {
@@ -1674,11 +1798,7 @@ mod extra_env_tests {
     }
 
     #[test]
-    fn pg_major_reads_the_version_file_and_the_image_tag() {
-        assert_eq!(parse_pg_major("15\n"), Some(15));
-        assert_eq!(parse_pg_major("16"), Some(16));
-        assert_eq!(parse_pg_major(""), None);
-        assert_eq!(parse_pg_major("garbage"), None);
+    fn pg_major_reads_the_image_tag() {
         assert_eq!(pg_image_major("postgres:15-alpine"), Some(15));
         assert_eq!(pg_image_major("postgres:16"), Some(16));
         assert_eq!(pg_image_major("postgis/postgis:16-3.4"), Some(16));
@@ -1710,7 +1830,7 @@ mod extra_env_tests {
             Engine::Rustfs,
         ];
         for engine in engines {
-            let check = health_check(engine, false);
+            let check = health_check(engine, engine.default_image(), false);
             let interval = check.interval.unwrap_or_default();
             assert_eq!(interval, 5 * NANOS_PER_SECOND, "{engine:?}");
             assert_eq!(check.timeout, Some(30 * NANOS_PER_SECOND), "{engine:?}");

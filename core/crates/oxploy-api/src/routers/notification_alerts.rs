@@ -130,6 +130,7 @@ pub async fn list_alerts(
     Query(query): Query<AlertListQuery>,
 ) -> Result<Json<PaginatedResponse<AlertHistoryResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
 
     let parsed_state = match query.state.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
@@ -200,6 +201,7 @@ pub async fn get_alert(
     Path(id): Path<String>,
 ) -> Result<Json<AlertHistoryResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let alert = alert_history::get_alert(&state.db, &id)
         .await
         .map_err(map_notification_err)?
@@ -225,6 +227,7 @@ pub async fn close_alert(
     body: Option<Json<CloseAlertRequest>>,
 ) -> Result<Json<AlertHistoryResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Notification)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let req = body.map_or_default(|Json(b)| b);
     let actor = auth.user_id();
     let closed = alert_history::close_alert(&state.db, &id, Some(&actor), req.note.as_deref())
@@ -328,6 +331,7 @@ pub async fn list_routes(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<NotificationRouteResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let routes = routing::list_routes(&state.db).await.map_err(map_notification_err)?;
     Ok(Json(routes.into_iter().map(NotificationRouteResponse::from).collect()))
 }
@@ -349,6 +353,7 @@ pub async fn create_route(
     Json(body): Json<CreateNotificationRouteRequest>,
 ) -> Result<Json<NotificationRouteResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Notification)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let min_severity = match body.min_severity.as_deref() {
         Some(raw) => parse_severity_field("min_severity", raw)?,
         None => Severity::Info,
@@ -391,6 +396,7 @@ pub async fn get_route(
     Path(id): Path<String>,
 ) -> Result<Json<NotificationRouteResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let route = routing::get_route(&state.db, &id)
         .await
         .map_err(map_notification_err)?
@@ -417,6 +423,7 @@ pub async fn update_route(
     Json(body): Json<UpdateNotificationRouteRequest>,
 ) -> Result<Json<NotificationRouteResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Notification)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let min_severity = body
         .min_severity
         .as_deref()
@@ -463,6 +470,7 @@ pub async fn delete_route(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Notification)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let deleted = routing::delete_route(&state.db, &id).await.map_err(map_notification_err)?;
     if !deleted {
         return Err(ApiError::NotFound(format!("notification route {id} not found")));
@@ -486,6 +494,7 @@ pub async fn routing_coverage(
     State(state): State<AppState>,
 ) -> Result<Json<RoutingCoverageReport>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let report = routing::coverage_report(&state.db).await.map_err(map_notification_err)?;
     Ok(Json(report))
 }
@@ -577,6 +586,7 @@ pub async fn get_digest_settings(
     State(state): State<AppState>,
 ) -> Result<Json<DigestSettingsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let settings = digest::get_or_init_settings(&state.db).await.map_err(map_notification_err)?;
     Ok(Json(DigestSettingsResponse::from(settings)))
 }
@@ -599,6 +609,7 @@ pub async fn update_digest_settings(
     Json(body): Json<UpdateDigestSettingsRequest>,
 ) -> Result<Json<DigestSettingsResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Notification)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let updated = digest::update_settings(&state.db, body.enabled, body.cron_expression.as_deref())
         .await
         .map_err(map_notification_err)?;
@@ -627,6 +638,7 @@ pub async fn preview_weekly_digest(
     State(state): State<AppState>,
 ) -> Result<Json<WeeklyDigestResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Notification)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let now = OffsetDateTime::now_utc();
     let summary = digest::build_weekly_digest(&state.db, now - Duration::days(7), now)
         .await
@@ -650,6 +662,7 @@ pub async fn send_weekly_digest_now(
     State(state): State<AppState>,
 ) -> Result<Json<DigestSendResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Notification)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let result = digest::send_weekly_digest(&state.db, true).await.map_err(map_notification_err)?;
     let summary = result
         .digest

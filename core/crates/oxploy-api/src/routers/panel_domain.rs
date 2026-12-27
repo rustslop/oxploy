@@ -159,7 +159,7 @@ pub async fn get_panel_domain(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<PanelDomain>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     Ok(Json(after(&state, None, None).await?))
 }
 
@@ -379,7 +379,7 @@ pub async fn set_panel_domain(
     State(state): State<AppState>,
     Json(body): Json<MovePanelDomainRequest>,
 ) -> Result<Json<PanelDomain>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     Ok(Json(move_panel_domain(&state, body).await?))
 }
 
@@ -403,7 +403,7 @@ pub async fn remove_panel_address(
     State(state): State<AppState>,
     Path(host): Path<String>,
 ) -> Result<Json<PanelDomain>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let host = normalize_host(&host);
     let settings = stored(&state).await?;
     let Some(model) = settings.0 else {

@@ -158,7 +158,7 @@ pub async fn update_server(
     State(state): State<AppState>,
     body: Option<Json<PanelUpdateRequest>>,
 ) -> Result<(StatusCode, Json<UpdateStarted>), ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let named = body.and_then(|Json(body)| body.image).filter(|image| !image.trim().is_empty());
     let Some(image) = named else {
         let data = update_data().await?;
@@ -289,7 +289,7 @@ pub async fn get_update_status(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<UpdateStatusResponse>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let last = updater::read_status(&state.config.data_dir).as_ref().map(UpdateView::from);
     let ctx = state.resolve_server(None).await?;
     let asked = async {
@@ -431,7 +431,7 @@ pub async fn get_auto_update(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<AutoUpdateSettings>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let settings = find_web_server_settings(&state.db, "default").await?;
     Ok(Json(view(settings.as_ref())))
 }
@@ -456,7 +456,7 @@ pub async fn update_auto_update(
     State(state): State<AppState>,
     Json(body): Json<AutoUpdateRequest>,
 ) -> Result<Json<AutoUpdateSettings>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let window = body.window.as_deref().map(str::trim);
     if window.is_some_and(|window| !window.is_empty() && updater::parse_window(window).is_none()) {
         return Err(ApiError::Validation {

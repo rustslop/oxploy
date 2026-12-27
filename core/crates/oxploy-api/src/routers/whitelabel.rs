@@ -610,7 +610,7 @@ pub async fn get_whitelabel(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<WhitelabelSettings>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let stored = load_stored(&state.db).await?;
     Ok(Json(stored.into()))
 }
@@ -634,7 +634,7 @@ pub async fn update_whitelabel(
     State(state): State<AppState>,
     Json(body): Json<UpdateWhitelabelRequest>,
 ) -> Result<Json<WhitelabelSettings>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
 
     body.validate()?;
     for (field, value) in [
@@ -690,7 +690,7 @@ pub async fn upload_logo(
     State(state): State<AppState>,
     mut multipart: Multipart,
 ) -> Result<Json<WhitelabelSettings>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let bytes = read_upload_field(&mut multipart, Slot::Logo).await?;
     let kind = validate_upload(Slot::Logo, &bytes)?;
     store_image(&state, Slot::Logo, kind, &bytes).await?;
@@ -714,7 +714,7 @@ pub async fn upload_favicon(
     State(state): State<AppState>,
     mut multipart: Multipart,
 ) -> Result<Json<WhitelabelSettings>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let bytes = read_upload_field(&mut multipart, Slot::Favicon).await?;
     let kind = validate_upload(Slot::Favicon, &bytes)?;
     store_image(&state, Slot::Favicon, kind, &bytes).await?;
@@ -750,7 +750,7 @@ pub async fn delete_logo(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<WhitelabelSettings>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let mut stored = load_stored(&state.db).await?;
     let removed = stored.logo.take();
     save_stored(&state.db, &stored).await?;
@@ -774,7 +774,7 @@ pub async fn delete_favicon(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<WhitelabelSettings>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let mut stored = load_stored(&state.db).await?;
     let removed = stored.favicon.take();
     save_stored(&state.db, &stored).await?;
@@ -799,7 +799,7 @@ pub async fn reset_whitelabel(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<WhitelabelSettings>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let previous = load_stored(&state.db).await?;
     let stored = StoredWhitelabel::default();
     save_stored(&state.db, &stored).await?;

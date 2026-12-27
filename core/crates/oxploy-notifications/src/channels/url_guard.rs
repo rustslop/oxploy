@@ -9,41 +9,19 @@
 //! http, on any port):
 //!
 //! - http or https only, with a host, and no credentials in the URL;
-//! - no cloud-metadata or other link-local literal address
-//!   (169.254.169.254, the ECS task metadata address in the same block,
-//!   fe80::/10), no unspecified or multicast literal, and no
-//!   `metadata.google.internal`;
+//! - no cloud-metadata, link-local, unspecified or multicast host, as
+//!   [`oxploy_infra::outbound`] judges it, neither as written nor as a name
+//!   resolves;
 //! - redirects are not followed, by the default dispatcher client (see
-//!   `NotificationDispatcher::new`), so a public URL cannot bounce the
-//!   panel to a refused address after construction.
+//!   `NotificationDispatcher::new`).
 //!
-//! What this does not claim: a *name* that resolves to a private or
-//! loopback address is still dialed, because LAN notification servers
-//! are named that way on purpose, and pinning DNS resolution would break
-//! them. Rebinding a name the operator never configured still needs
-//! notification-management permission to aim the panel at it. See
+//! A name that resolves to a private or loopback address is still dialed,
+//! because LAN notification servers are named that way on purpose. See
 //! docs/status/threat-model.md.
 
-use std::net::IpAddr;
+use oxploy_infra::outbound::{Refusal, check_url};
 
 use crate::error::NotificationError;
-
-/// Whether a literal host is one the panel must never dial.
-fn refused_literal_host(host: &str) -> bool {
-    if host.eq_ignore_ascii_case("metadata.google.internal") {
-        return true;
-    }
-    match host.trim_matches(['[', ']']).parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => v4.is_link_local() || v4.is_unspecified() || v4.is_multicast(),
-        Ok(IpAddr::V6(v6)) => match v6.to_canonical() {
-            IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4.is_multicast(),
-            IpAddr::V6(v6) => {
-                v6.is_unspecified() || v6.is_multicast() || (v6.segments()[0] & 0xffc0) == 0xfe80
-            }
-        },
-        Err(_) => false,
-    }
-}
 
 /// Check a notification destination URL for `channel`.
 ///
@@ -52,25 +30,16 @@ fn refused_literal_host(host: &str) -> bool {
 /// A config error naming the refusal, never the URL: a webhook URL is
 /// itself a credential and must not reach a log through an error.
 pub fn check_outbound_url(channel: &str, raw: &str) -> Result<(), NotificationError> {
-    let refuse = |why: &str| {
-        Err(NotificationError::config(channel, format!("destination URL refused: {why}")))
-    };
-    let Ok(url) = reqwest::Url::parse(raw.trim()) else {
-        return refuse("it is not a URL");
-    };
-    if !matches!(url.scheme(), "http" | "https") {
-        return refuse("only http and https can be notification destinations");
-    }
-    let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
-        return refuse("it names no host");
-    };
-    if !url.username().is_empty() || url.password().is_some() {
-        return refuse("it must not carry credentials; put the credential in the path or a header");
-    }
-    if refused_literal_host(host) {
-        return refuse("it points at a link-local, metadata or unspecified address");
-    }
-    Ok(())
+    check_url(raw).map(drop).map_err(|refusal| {
+        let why = match refusal {
+            Refusal::Credentials => {
+                "it must not carry credentials; put the credential in the path or a header"
+                    .to_owned()
+            }
+            other => other.to_string(),
+        };
+        NotificationError::config(channel, format!("destination URL refused: {why}"))
+    })
 }
 
 #[cfg(test)]

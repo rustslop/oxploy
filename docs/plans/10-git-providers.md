@@ -86,6 +86,10 @@
 | GIT-074 | The `repo_url` of a `gitlab`, `gitea` or `bitbucket` application or compose whose repository is a URL of its own is a link on its host made of that address | O | ✅ | Verified 2026-12-12: p10_git_providers_tests repo_url_of_own_repository on real Postgres: gitlab application and compose whose gitlab_repository is a URL of its own answer repo_url as that address (also via the shared repository where the host column is empty), and gitea and bitbucket sources answer their own-repository address the same way | — |
 | GIT-075 | The `repo_url` of a `github` application or compose whose `repository` is a URL of its own is a link on its GitHub made of that address | O | ✅ | Verified 2026-12-12: p10_git_providers_tests github_repo_url_of_own_repository on real Postgres: github application and compose whose repository is https://github.com/acme/api.git answer repo_url as that address (also with a gone account and no owner named), and a plain api repository answers https://github.com/acme/api as before | — |
 | GIT-076 | An account's GitLab/Gitea webhook deploys its application | O | ✅ | Verified 2026-12-12: p10_git_providers_tests gitlab_gitea_account_webhook on real Postgres (red first: signed account push answered 503 fail-closed): a GitLab push signed with the account OAuth secret and one signed with its access token deploy its application, a Gitea push HMAC-signed with the account client secret and one with its access token deploy, unsigned and wrongly signed pushes answer 401 with nothing queued, and a manual-secret push still deploys; full file 45 passed, clippy clean | — |
+| GIT-077 | Azure DevOps Git provider | D | 🟡 | Implemented in `ba7f06fbd`, not yet verified on a clean install. Tests: `azure_account_listing_test_and_refusals`, `azure_push_deploys_by_branch_watch_path_and_password`, `push_payload_keeps_branches_and_drops_tags_and_deletions`. Tested against a fake server; no real Azure DevOps organization was used. | P10.S62 |
+| GIT-078 | Attaching a Git connection to a service checks that the caller may use it | O | 🟡 | Implemented in `93639120e`, not yet verified on a clean install. Tests: `a_git_account_is_attached_only_by_who_may_use_it`. The test covers GitHub accounts. | P10.S61 |
+| GIT-079 | A Bitbucket push of a tag or of several refs deploys the right branch | O | 🟡 | Implemented in `306cf1aaf`, not yet verified on a clean install. Tests: `a_bitbucket_push_deploys_each_branch_and_no_tag`, `a_bitbucket_push_names_every_branch_and_no_tag`. | P10.S61 |
+| GIT-080 | A GitHub App made by the panel may open pull requests | O | ❌ | The manifest asks for `contents` and `pull_requests` at `read` (`core/crates/oxploy-providers/src/github_app.rs:33`), so an AI workflow that opens a pull request is refused by GitHub until the owner grants write | P10.S63 |
 
 ## Steps
 
@@ -574,3 +578,30 @@
 - **Acceptance:** A signed GitLab and a signed Gitea push for an application whose source names an account are accepted and deploy, an unsigned one is refused, and the manual-secret path still works.
 - **Verify:** `cargo test -p oxploy-api gitlab_gitea_account_webhook`
 - **Size:** M
+
+### P10.S61 — Git connection access and Bitbucket push parsing
+- **Features:** GIT-078, GIT-079
+- **Depends on:** —
+- **Do:** Apply the use check wherever a connection is saved on an application or compose service and limit the list to the organization. Read every change of a push and treat only branch changes as branches.
+- **Acceptance:** A member cannot attach a private connection, and a tag push queues no branch deploy.
+- **Verify:** `cargo test -p oxploy-api git` and `cargo test -p oxploy-providers bitbucket`
+- **Size:** M
+- **Implemented:** 2026-12-25 (`93639120e`, `306cf1aaf`). Verification is deferred to the final pass (D-21).
+
+### P10.S62 — Azure DevOps provider
+- **Features:** GIT-077
+- **Depends on:** P10.S61
+- **Refs:** `ref/dokploy/packages/server/src/services/azure-devops.ts`
+- **Do:** Connect an organization URL and a personal access token, test it, list repositories and branches, and handle push webhooks for applications and compose services.
+- **Acceptance:** A push to a fake Azure DevOps server deploys the chosen branch.
+- **Verify:** `cargo test -p oxploy-api azure_devops`
+- **Size:** L
+- **Implemented:** 2026-12-25 (`ba7f06fbd`). Verification is deferred to the final pass (D-21).
+
+### P10.S63 — Write permission for the GitHub App
+- **Features:** GIT-080
+- **Depends on:** —
+- **Do:** Decide whether every App asks for write access to contents and pull requests, or only one made for AI workflows. Name the missing permission where a workflow is set up, and link to the page that grants it.
+- **Acceptance:** A new App opens a pull request, and an App without the permission is named before a run starts.
+- **Verify:** `cargo test -p oxploy-providers github_app` and one run against a real repository
+- **Size:** S

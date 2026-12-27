@@ -160,6 +160,39 @@ async fn call(
     send(state, method, uri, body, true).await
 }
 
+async fn challenge_after_password(
+    state: &AppState,
+    email: &str,
+    code: &str,
+) -> (StatusCode, Value) {
+    let login = Request::builder()
+        .method("POST")
+        .uri("/auth/login")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"email": email, "password": PASSWORD}).to_string()))
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(app(state), login).await.unwrap();
+    let pending = response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok()?.split(';').next())
+        .find(|pair| pair.starts_with("__Host-oxploy_2fa="))
+        .expect("pending sign-in cookie")
+        .to_owned();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/auth/2fa/challenge")
+        .header("content-type", "application/json")
+        .header("cookie", pending)
+        .body(Body::from(json!({"email": email, "code": code}).to_string()))
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(app(state), request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1_000_000).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
 /// Create an application through the API (org -> project -> application)
 /// and return its id: the basic-auth endpoints refuse an unknown one.
 async fn new_application(state: &AppState) -> String {
@@ -277,14 +310,8 @@ async fn two_factor_secret_is_sealed_at_rest_and_verifies() {
     assert_eq!(verified["enabled"], json!(true));
 
     // …and through the login challenge, which opens the same sealed seed.
-    let (status, challenge) = send(
-        &state,
-        "POST",
-        "/auth/2fa/challenge",
-        Some(json!({"email": EMAIL, "code": totp_code(&plaintext_secret)})),
-        false,
-    )
-    .await;
+    let (status, challenge) =
+        challenge_after_password(&state, EMAIL, &totp_code(&plaintext_secret)).await;
     assert_eq!(status, StatusCode::OK, "{challenge}");
     assert_eq!(challenge["mfa_required"], json!(false));
 }
@@ -310,14 +337,18 @@ async fn two_factor_legacy_plaintext_secret_still_verifies() {
     .await
     .unwrap();
 
-    let (status, challenge) = send(
-        &state,
-        "POST",
-        "/auth/2fa/challenge",
-        Some(json!({"email": "legacy@secrets.test", "code": totp_code(&legacy_secret)})),
-        false,
+    oxploy_infra::db::services::auth::create_account(
+        &state.db,
+        "legacy-user".to_string(),
+        "credentials".to_string(),
+        "legacy-user".to_string(),
+        Some(oxploy_auth::hash_password(PASSWORD).unwrap()),
     )
-    .await;
+    .await
+    .unwrap();
+
+    let (status, challenge) =
+        challenge_after_password(&state, "legacy@secrets.test", &totp_code(&legacy_secret)).await;
     assert_eq!(status, StatusCode::OK, "{challenge}");
 }
 

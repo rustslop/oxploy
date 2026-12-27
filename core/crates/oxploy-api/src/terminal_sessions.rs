@@ -29,7 +29,6 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::error::InfraError;
 use oxploy_infra::server::ServerContext;
 use oxploy_infra::ssh::{PtyEvent, PtySession};
-use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWrite;
 use tokio::sync::{broadcast, mpsc};
@@ -347,7 +346,7 @@ async fn exec_exit_code(ctx: &ServerContext, exec_id: Option<&str>) -> Option<i3
 
 /// Open the process of a session on `target`.
 pub(crate) async fn open_process(
-    db: &DatabaseConnection,
+    state: &crate::state::AppState,
     target: &Target,
     mode: Mode,
     command: Option<&str>,
@@ -356,11 +355,11 @@ pub(crate) async fn open_process(
 ) -> Result<(Process, Option<String>), InfraError> {
     let process = match target {
         Target::Server { server_id } => {
-            let ctx = ServerContext::resolve(db, Some(server_id)).await?;
+            let ctx = ServerContext::resolve(&state.db, Some(server_id)).await?;
             Process::shell(ctx, cols, rows).await?
         }
         Target::Container { container_id, server_id } => {
-            let ctx = resolve_container_server(db, container_id, server_id.as_deref()).await?;
+            let ctx = resolve_container_server(state, container_id, server_id.as_deref()).await?;
             let container_id = container_id.as_str();
             match mode {
                 Mode::Attach => Process::attach(ctx, container_id).await?,

@@ -47,6 +47,7 @@ pub async fn cluster_status(
     State(state): State<AppState>,
 ) -> Result<Json<ClusterStatusResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let info_res = ctx.docker().inspect_system().await;
     ctx.close().await;
@@ -108,6 +109,7 @@ pub async fn join_cluster(
     Json(body): Json<JoinClusterRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     body.validate()?;
     let remote = body
         .remote_port
@@ -140,6 +142,7 @@ pub async fn leave_cluster(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let leave_res = ctx.docker().leave_swarm(false).await;
     ctx.close().await;
@@ -221,6 +224,7 @@ pub async fn update_node(
     use bollard::models::{NodeSpecAvailabilityEnum, NodeSpecRoleEnum};
 
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     body.validate()?;
 
     let availability = match body.availability.as_deref().map(str::trim) {
@@ -326,6 +330,7 @@ pub async fn remove_node(
     Query(params): Query<RemoveNodeParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, params.server_id.as_deref()).await?;
     let ctx = state.resolve_server(params.server_id.as_deref()).await?;
     let remove_res = ctx.docker().remove_node(&node_id, params.force).await;
     ctx.close().await;
@@ -353,7 +358,7 @@ pub async fn join_tokens(
     Query(server): Query<ServerQuery>,
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let tokens_res = ctx.docker().swarm_join_tokens().await;
     ctx.close().await;
@@ -396,6 +401,8 @@ pub async fn add_node(
     Json(body): Json<AddNodeRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
+    crate::tenancy::require_named_server(&auth, &state.db, Some(&body.server_id)).await?;
     body.validate()?;
 
     let is_manager = match body.role.as_str() {
@@ -532,6 +539,7 @@ pub async fn add_manager(
     use bollard::models::LocalNodeState;
 
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     body.validate()?;
     let remote = body
         .remote_port

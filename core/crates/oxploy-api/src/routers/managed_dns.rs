@@ -1841,18 +1841,32 @@ pub async fn domain_connect_url(
     }))
 }
 
-/// Create or update a DKIM TXT record through a Cloudflare DNS provider (P24/SVC-001).
-///
-/// Finds the covering zone, then creates the TXT record when missing or patches it when the
-/// name already exists. This is used by app services email setup; it is best-effort from the
-/// caller's perspective but returns a clear error when the provider refuses.
-pub(crate) async fn ensure_dkim_txt_record(
+const DKIM_COMMENT: &str = "oxploy-dkim";
+
+/// What publishing a DKIM record will change, settled before anything is saved.
+pub(crate) struct DkimRecordPlan {
+    api: Cloudflare,
+    zone_id: String,
+    name: String,
+    record_id: Option<String>,
+    content: Option<String>,
+}
+
+fn same_txt(a: &str, b: &str) -> bool {
+    let plain = |v: &str| v.chars().filter(|c| *c != '"' && !c.is_whitespace()).collect::<String>();
+    plain(a) == plain(b)
+}
+
+/// Find the zone and the record a DKIM value goes to. A record that Oxploy did
+/// not make is a conflict unless `overwrite` is set or it already holds `value`.
+pub(crate) async fn plan_dkim_txt_record(
     state: &AppState,
     provider_id: &str,
     domain: &str,
     selector: &str,
-    txt_value: &str,
-) -> Result<serde_json::Value, ApiError> {
+    value: Option<&str>,
+    overwrite: bool,
+) -> Result<DkimRecordPlan, ApiError> {
     let provider = dns_provider::Entity::find_by_id(provider_id)
         .one(&state.db)
         .await?
@@ -1861,63 +1875,93 @@ pub(crate) async fn ensure_dkim_txt_record(
     let api = Cloudflare::new(state.dns_api_base(), token)?;
     let zones = api.zones().await?;
     let name = oxploy_domain::app_services::dkim_record_name(selector, domain);
-    let zone = zones
+    let zone_id = zones
         .iter()
         .filter(|z| oxploy_domain::managed_dns::zone_covers(&z.name, &name))
         .max_by_key(|z| z.name.len())
+        .map(|z| z.id.clone())
         .ok_or_else(|| {
             ApiError::BadRequest(format!(
                 "no DNS zone covering {name} was found for provider {provider_id}"
             ))
         })?;
 
-    // List existing TXT records for the exact name.
     let (status, body) = api
         .call(
             reqwest::Method::GET,
-            &format!("/zones/{}/dns_records", zone.id),
-            &[("type", "TXT"), ("name", name.as_str())],
+            &format!("/zones/{zone_id}/dns_records"),
+            &[("name", name.as_str())],
             None,
         )
         .await?;
     let result = Cloudflare::result(status, &body, "list dns records")?;
-    let existing_id = result
-        .as_array()
-        .and_then(|a| a.first())
-        .and_then(|v| v.get("id"))
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-
-    if let Some(record_id) = existing_id {
-        let patch = serde_json::json!({
-            "type": "TXT",
-            "name": name,
-            "content": txt_value,
-            "ttl": 1,
-            "comment": "oxploy-dkim"
-        });
-        let (status, body) = api
-            .call(
-                reqwest::Method::PATCH,
-                &format!("/zones/{}/dns_records/{record_id}", zone.id),
-                &[],
-                Some(&patch),
-            )
-            .await?;
-        let _ = Cloudflare::result(status, &body, "update dkim record")?;
-        return Ok(serde_json::json!({
-            "action": "updated",
-            "provider_record_id": record_id,
-            "zone_id": zone.id,
-            "name": name,
-        }));
+    let records = result.as_array().map_or(&[][..], Vec::as_slice);
+    let text = |record: &serde_json::Value, key: &str| {
+        record.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
+    };
+    if let Some(alias) = records.iter().find(|r| text(r, "type") == "CNAME") {
+        return Err(ApiError::Conflict(format!(
+            "{name} is a CNAME record (id {}) to {}; remove it before publishing a DKIM key there",
+            text(alias, "id"),
+            text(alias, "content"),
+        )));
     }
+    let txt: Vec<_> = records.iter().filter(|r| text(r, "type") == "TXT").collect();
+    let matching = txt.iter().find(|r| value.is_some_and(|v| same_txt(&text(r, "content"), v)));
+    let ours = txt.iter().find(|r| text(r, "comment") == DKIM_COMMENT);
+    let target = match matching.or(ours) {
+        Some(record) => Some(*record),
+        None => match txt.first() {
+            Some(foreign) if !overwrite => {
+                return Err(ApiError::Conflict(format!(
+                    "the TXT record {name} (id {}) was not made by Oxploy; confirm with                      overwrite to replace it",
+                    text(foreign, "id")
+                )));
+            }
+            first => first.copied(),
+        },
+    };
+    Ok(DkimRecordPlan {
+        record_id: target.map(|r| text(r, "id")),
+        content: matching.map(|r| text(r, "content")),
+        api,
+        zone_id,
+        name,
+    })
+}
 
-    let created = api.create(&zone.id, "TXT", &name, txt_value, "oxploy-dkim").await?;
-    Ok(serde_json::json!({
-        "action": "created",
-        "provider_record_id": created.id,
-        "zone_id": zone.id,
-        "name": name,
-    }))
+impl DkimRecordPlan {
+    /// Publish `value` as planned.
+    pub(crate) async fn apply(self, value: &str) -> Result<serde_json::Value, ApiError> {
+        let Self { api, zone_id, name, record_id, content } = self;
+        let (action, record_id) = match record_id {
+            Some(id) if content.is_some_and(|c| same_txt(&c, value)) => ("unchanged", id),
+            Some(id) => {
+                let patch = serde_json::json!({
+                    "type": "TXT",
+                    "name": name,
+                    "content": value,
+                    "ttl": 1,
+                    "comment": DKIM_COMMENT
+                });
+                let (status, body) = api
+                    .call(
+                        reqwest::Method::PATCH,
+                        &format!("/zones/{zone_id}/dns_records/{id}"),
+                        &[],
+                        Some(&patch),
+                    )
+                    .await?;
+                Cloudflare::result(status, &body, "update dkim record")?;
+                ("updated", id)
+            }
+            None => ("created", api.create(&zone_id, "TXT", &name, value, DKIM_COMMENT).await?.id),
+        };
+        Ok(serde_json::json!({
+            "action": action,
+            "provider_record_id": record_id,
+            "zone_id": zone_id,
+            "name": name,
+        }))
+    }
 }

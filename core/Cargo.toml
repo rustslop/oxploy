@@ -101,7 +101,7 @@ sea-orm-migration = { version = "1", features = ["runtime-tokio-rustls", "sqlx-p
 bollard = { version = "0.20", default-features = false, features = ["ssl", "pipe", "http"] }
 
 # Git client
-git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2", "https", "ssh"] }
+git2 = { version = "0.22", default-features = false, features = ["vendored-libgit2", "https", "ssh"] }
 
 # SSH client
 russh = "0.65"
@@ -154,7 +154,7 @@ time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
 chrono = { version = "0.4", features = ["serde"] }
 
 # HTTP client
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json"] }
 
 # Email
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "smtp-transport", "builder"] }

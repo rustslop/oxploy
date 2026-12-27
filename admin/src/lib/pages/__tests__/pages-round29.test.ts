@@ -254,4 +254,30 @@ describe("Overview page render", () => {
 		await unmount(app);
 		target.remove();
 	});
+
+	it("lists services from the overview API as linked rows", async () => {
+		mockFetch.mockImplementation((url: string) => {
+			if (url.endsWith("/overview/services")) {
+				return okJson([
+					{
+						id: "a1", service_type: "application", name: "storefront", app_name: "storefront-x",
+						status: "done", created_at: "2026-01-01T00:00:00Z", project_id: "p1", project_name: "Shop",
+						environment_id: "e1", environment_name: "production",
+					},
+				]);
+			}
+			return emptyList();
+		});
+		const target = document.createElement("div");
+		document.body.appendChild(target);
+		const app = mount(Overview, { target });
+		await flushAsync(8);
+
+		const hrefs = [...target.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+		expect(hrefs).toContain("#/dashboard/project/p1/environment/e1/application/a1");
+		expect(target.textContent).toContain("Shop / production");
+
+		await unmount(app);
+		target.remove();
+	});
 });

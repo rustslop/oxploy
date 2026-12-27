@@ -8,7 +8,7 @@
 # path back is. Unsound, unmaintained and yanked warnings stay visible as
 # warnings and do not fail the audit, matching cargo-audit's default posture.
 # The 2026-11-23 run reports seventeen: astral-tokio-tar, atomic-polyfill,
-# pin-utils, unsafe-libyaml, git2 twice — all mirrored in core/deny.toml —
+# pin-utils and unsafe-libyaml — all mirrored in core/deny.toml —
 # plus chrono and chrono-tz (RUSTSEC-2026-0543/-0555, unmaintained, no fixed
 # release; P18.S09 decided in D-23 to keep both and ignore them below with
 # reasons) and heapless 0.7.17 nine times (unsound warnings

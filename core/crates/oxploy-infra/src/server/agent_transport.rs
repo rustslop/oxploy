@@ -336,7 +336,7 @@ impl AgentExecutor {
 }
 
 impl ProcessExecutor for AgentExecutor {
-    #[instrument(skip(self), fields(server_id = %self.server_id))]
+    #[instrument(skip_all, fields(server_id = %self.server_id))]
     async fn exec(&self, command: &str) -> Result<ProcessOutput, InfraError> {
         self.exec_in_dir(command, Path::new(".")).await
     }

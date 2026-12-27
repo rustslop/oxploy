@@ -387,6 +387,7 @@ pub async fn run_cleanup(
     body: Option<Json<RunServerCleanupRequest>>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let (canonical_id, _) = resolve_target(&state, &id).await?;
 
     if cleanup::cleanup_in_flight(&state.db, &canonical_id).await {

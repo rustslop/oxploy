@@ -120,14 +120,58 @@ pub fn parse_env_example(content: &str) -> Vec<EnvExampleVariable> {
     variables
 }
 
-/// A value without the quotes around it, and without a comment written after
-/// one that has none.
+/// A value without the quotes around it and without the comment written
+/// after it.
 fn unquote(value: &str) -> String {
-    let quoted = value.len() >= 2
-        && ((value.starts_with('"') && value.ends_with('"'))
-            || (value.starts_with('\'') && value.ends_with('\'')));
-    if quoted {
-        return value[1..value.len() - 1].to_owned();
+    if let Some(inside) = quoted(value) {
+        return inside.to_owned();
     }
-    value.split(" #").next().unwrap_or(value).trim_end().to_owned()
+    let mut before = ' ';
+    for (at, c) in value.char_indices() {
+        if c == '#' && before.is_whitespace() {
+            return value[..at].trim_end().to_owned();
+        }
+        before = c;
+    }
+    value.to_owned()
+}
+
+fn quoted(value: &str) -> Option<&str> {
+    let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let mut escaped = false;
+    for (at, c) in value.char_indices().skip(1) {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && quote == '"' {
+            escaped = true;
+        } else if c == quote {
+            let rest = &value[at + 1..];
+            let after = rest.trim_start();
+            let ends = after.is_empty() || (after.len() < rest.len() && after.starts_with('#'));
+            return ends.then(|| &value[1..at]);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_env_example;
+
+    #[test]
+    fn inline_comments_and_quotes_are_read_apart() {
+        let cases = [
+            (r#"A="one two" # the port"#, "one two"),
+            ("A='# not a comment' # yes", "# not a comment"),
+            (r#"A="say \"hi\" # here""#, r#"say \"hi\" # here"#),
+            ("A=# only a comment", ""),
+            ("A=value\t# tabbed", "value"),
+            ("A=pass#word", "pass#word"),
+            (r#"A="a" and "b""#, r#""a" and "b""#),
+            (r#"A="""#, ""),
+        ];
+        for (line, value) in cases {
+            assert_eq!(parse_env_example(line)[0].value, value, "{line}");
+        }
+    }
 }

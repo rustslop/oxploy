@@ -22,6 +22,7 @@ pub mod compose_magic;
 pub mod concurrency;
 pub mod db_deploy;
 pub mod db_import;
+pub mod db_restart;
 pub mod db_tls;
 pub mod dependencies;
 pub mod deploy;
@@ -32,11 +33,17 @@ pub mod dns_check;
 pub mod edge_cache;
 pub mod git_token;
 pub mod github_app;
+pub mod host_claim;
+mod image_labels;
 mod instance;
 pub mod job;
+pub mod log_cleanup;
 pub mod monitoring;
 pub mod observability;
+mod orphan;
+mod pg_data;
 pub mod preset;
+pub mod preview_data;
 pub mod proxy_ops;
 pub mod proxy_reconcile;
 pub mod proxy_routes;
@@ -45,6 +52,7 @@ pub mod queue;
 pub mod reconcile;
 pub mod recovery;
 pub mod redact;
+mod restart_policy;
 pub mod restore;
 pub mod restore_plan;
 pub mod rollback;
@@ -55,12 +63,14 @@ pub mod secrets;
 pub mod server_health;
 pub mod server_patching;
 pub mod server_transfer;
+pub mod supervision;
 pub mod tasks;
 pub mod timezone;
 pub mod token_expiry;
 pub mod traffic;
 pub mod transfer;
 mod vault;
+mod volume_swap;
 pub mod wal_archive;
 pub mod worker;
 
@@ -161,6 +171,10 @@ pub enum JobError {
     /// The job was asked to stop, and its handler stopped it.
     #[error("cancelled while running")]
     Cancelled,
+
+    /// The job had nothing left to do, and ends as cancelled.
+    #[error("skipped: {0}")]
+    Skipped(String),
 
     /// Generic error.
     #[error("{0}")]

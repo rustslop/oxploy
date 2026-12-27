@@ -64,6 +64,7 @@ pub fn event_enabled(n: &notification::Model, event: NotificationEvent) -> bool 
         NotificationEvent::VersionMismatch => n.version_mismatch,
         NotificationEvent::WeeklyDigest => n.weekly_digest,
         NotificationEvent::ObservabilityAlarm => n.observability_alarm,
+        NotificationEvent::SecurityAlert => n.security_alert,
     }
 }
 
@@ -143,7 +144,9 @@ pub(crate) async fn dispatch_event_without_history(
     event: NotificationEvent,
     message: &NotificationMessage,
 ) -> Result<FanoutReport, NotificationError> {
-    let subscribed = crate::routing::resolve_target_channels(db, event, message.severity).await?;
+    let mut subscribed =
+        crate::routing::resolve_target_channels(db, event, message.severity).await?;
+    crate::scope::restrict(db, event, message, &mut subscribed).await?;
 
     let mut report = FanoutReport { subscribed: subscribed.len(), delivered: 0 };
 
@@ -1224,6 +1227,8 @@ mod tests {
             version_mismatch: false,
             weekly_digest: false,
             observability_alarm: false,
+            security_alert: false,
+            project_ids: None,
             notification_type: enums::NotificationType::Slack,
             created_at: String::new(),
             updated_at: String::new(),

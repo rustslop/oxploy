@@ -54,6 +54,9 @@ pub struct Model {
     /// `consecutive_failures`.
     #[sea_orm(column_name = "consecutive_failures")]
     pub consecutive_failures: i32,
+    /// Failed checks in a row that open an outage.
+    #[sea_orm(column_name = "failure_threshold")]
+    pub failure_threshold: i32,
     /// `created_at`.
     #[sea_orm(column_name = "created_at")]
     pub created_at: TimeDateTimeWithTimeZone,

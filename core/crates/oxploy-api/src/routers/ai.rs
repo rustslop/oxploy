@@ -5,6 +5,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use crate::tenancy;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use garde::Validate;
@@ -56,14 +57,14 @@ pub async fn list_ai(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<AiResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    let result = svc::paginate::<oxploy_infra::db::entities::ai::Entity>(
-        &state.db,
-        params.page as u64,
-        params.limit(),
-    )
-    .await?;
-    let items: Vec<AiResponse> = result.data.into_iter().map(AiResponse::from).collect();
-    Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
+    let mine: Vec<_> = svc::find_all_ais(&state.db)
+        .await?
+        .into_iter()
+        .filter(|a| tenancy::sees_org(&auth, Some(&a.organization_id)))
+        .collect();
+    let total = mine.len();
+    let items: Vec<AiResponse> = mine.into_iter().map(AiResponse::from).collect();
+    Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
 }
 
 /// Request body for creating an AI configuration.
@@ -125,6 +126,7 @@ pub async fn create_ai(
     Json(body): Json<CreateAiRequest>,
 ) -> Result<Json<AiResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Settings)?;
+    tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
     body.validate()?;
     ensure_api_url_allowed(&state, &body.organization_id, &body.api_url).await?;
     let api_key = encrypt_api_key(&state, &body.api_key)?;
@@ -338,6 +340,7 @@ pub async fn save_custom_providers(
     Json(body): Json<SaveAiCustomProvidersRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
+    tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
     let mut fields = std::collections::HashMap::new();
     for (index, provider) in body.providers.iter().enumerate() {
         provider.validate()?;
@@ -477,7 +480,7 @@ pub async fn list_enabled_ai(
     let mut providers: Vec<EnabledAiResponse> = svc::find_all_ais(&state.db)
         .await?
         .into_iter()
-        .filter(|a| a.is_enabled)
+        .filter(|a| a.is_enabled && tenancy::sees_org(&auth, Some(&a.organization_id)))
         .map(|a| EnabledAiResponse { id: a.ai_id, name: a.name, model: a.model })
         .collect();
     providers.sort_by(|a, b| (&a.id, &a.name).cmp(&(&b.id, &b.name)));
@@ -763,18 +766,24 @@ pub struct AiQuery {
     pub ai_id: String,
 }
 
-async fn load_provider(state: &AppState, id: &str) -> Result<(String, AiClient), ApiError> {
-    let provider = find_provider(state, id).await?;
+async fn load_provider(
+    auth: &AuthUser,
+    state: &AppState,
+    id: &str,
+) -> Result<(String, AiClient), ApiError> {
+    let provider = find_provider(auth, state, id).await?;
     provider_client(state, &provider)
 }
 
 /// Fetch a provider row by id, or 404.
 async fn find_provider(
+    auth: &AuthUser,
     state: &AppState,
     id: &str,
 ) -> Result<oxploy_infra::db::entities::ai::Model, ApiError> {
     svc::find_ai_by_id(&state.db, id)
         .await?
+        .filter(|a| tenancy::sees_org(auth, Some(&a.organization_id)))
         .ok_or_else(|| ApiError::NotFound(format!("AI configuration {id} not found")))
 }
 
@@ -795,8 +804,12 @@ fn provider_client(
 /// not enabled" for the same case). Model listing and connection testing
 /// use `load_provider`: they are the admin's verify-before-enable tools and
 /// carry no user data.
-async fn load_enabled_provider(state: &AppState, id: &str) -> Result<(String, AiClient), ApiError> {
-    let provider = find_provider(state, id).await?;
+async fn load_enabled_provider(
+    auth: &AuthUser,
+    state: &AppState,
+    id: &str,
+) -> Result<(String, AiClient), ApiError> {
+    let provider = find_provider(auth, state, id).await?;
     if !provider.is_enabled {
         return Err(ApiError::BadRequest(format!("AI provider {id} is not enabled")));
     }
@@ -820,7 +833,7 @@ pub async fn get_ai_models(
     Query(query): Query<AiQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    let (_, client) = load_provider(&state, &query.ai_id).await?;
+    let (_, client) = load_provider(&auth, &state, &query.ai_id).await?;
     let models = client.list_models().await?;
     Ok(Json(serde_json::json!({ "models": models })))
 }
@@ -842,7 +855,7 @@ pub async fn test_ai_connection(
     Query(query): Query<AiQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    let (_, client) = load_provider(&state, &query.ai_id).await?;
+    let (_, client) = load_provider(&auth, &state, &query.ai_id).await?;
     let models = client.list_models().await?;
     Ok(Json(serde_json::json!({ "ok": true, "modelCount": models.len() })))
 }
@@ -912,6 +925,7 @@ pub async fn analyze_logs(
                 .ok_or_else(|| {
                     ApiError::NotFound(format!("deployment {deployment_id} not found"))
                 })?;
+        tenancy::require_deployment(&auth, &state.db, &deployment, Action::Read).await?;
         tokio::fs::read_to_string(&deployment.log_path)
             .await
             .map_err(|e| ApiError::BadRequest(format!("could not read log file: {e}")))?
@@ -921,9 +935,9 @@ pub async fn analyze_logs(
 
     let provider_id = match &body.ai_id {
         Some(id) => id.clone(),
-        None => select_ai_provider(&state).await?,
+        None => select_ai_provider(&auth, &state).await?,
     };
-    let (model, client) = load_enabled_provider(&state, &provider_id).await?;
+    let (model, client) = load_enabled_provider(&auth, &state, &provider_id).await?;
 
     let framing = match body.log_type.as_deref() {
         Some("runtime") => "These are runtime logs from a deployed service.",
@@ -975,9 +989,9 @@ pub async fn suggest_variants(
     }
     let provider_id = match &body.ai_id {
         Some(id) => id.clone(),
-        None => select_ai_provider(&state).await?,
+        None => select_ai_provider(&auth, &state).await?,
     };
-    let (model, client) = load_enabled_provider(&state, &provider_id).await?;
+    let (model, client) = load_enabled_provider(&auth, &state, &provider_id).await?;
     let suggestions = client
         .chat(
             &model,
@@ -990,8 +1004,9 @@ pub async fn suggest_variants(
 
 /// Select the enabled AI provider (master-plan B15 selector): the most
 /// recently created enabled provider.
-async fn select_ai_provider(state: &AppState) -> Result<String, ApiError> {
-    let all = svc::find_all_ais(&state.db).await?;
+async fn select_ai_provider(auth: &AuthUser, state: &AppState) -> Result<String, ApiError> {
+    let mut all = svc::find_all_ais(&state.db).await?;
+    all.retain(|a| tenancy::sees_org(auth, Some(&a.organization_id)));
     all.iter()
         .filter(|a| a.is_enabled)
         .max_by(|a, b| a.created_at.cmp(&b.created_at))

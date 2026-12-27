@@ -46,7 +46,28 @@ pub fn validate_app_name(name: &str) -> Result<(), DomainError> {
     if !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.') {
         return Err(DomainError::InvalidAppName(name.into()));
     }
+    if is_panel_container(name) {
+        return Err(DomainError::ReservedAppName(name.into()));
+    }
     Ok(())
+}
+
+const PANEL_CONTAINERS: [&str; 9] = [
+    "oxploy",
+    "oxploy-agent",
+    "oxploy-caddy",
+    "oxploy-cloudflared",
+    "oxploy-forward-auth",
+    "oxploy-log-drain",
+    "oxploy-postgres",
+    "oxploy-telemetry",
+    "oxploy-traefik",
+];
+
+/// Whether `name` is a container or compose project of the panel itself.
+#[must_use]
+pub fn is_panel_container(name: &str) -> bool {
+    PANEL_CONTAINERS.contains(&name)
 }
 
 // ---------------------------------------------------------------------------
@@ -278,6 +299,9 @@ mod tests {
         assert!(validate_app_name("UPPER").is_err());
         assert!(validate_app_name("has space").is_err());
         assert!(validate_app_name("a/b").is_err());
+        assert!(validate_app_name("oxploy").is_err());
+        assert!(validate_app_name("oxploy-postgres").is_err());
+        assert!(validate_app_name("oxploy-docs").is_ok());
     }
 
     #[test]

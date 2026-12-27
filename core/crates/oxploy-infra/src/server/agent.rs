@@ -52,6 +52,8 @@ const IMAGE_ENV: &str = "OXPLOY_AGENT_IMAGE";
 /// The socket of the daemon the agent reads containers through, mounted
 /// read-only.
 const DOCKER_SOCKET: &str = "/var/run/docker.sock";
+const HOST_FILES: [&str; 5] =
+    ["/proc/meminfo", "/proc/uptime", "/proc/cpuinfo", "/proc/stat", "/sys/fs/cgroup"];
 
 /// Where the volume is mounted in the agent, its buffer directory.
 const BUFFER_DIR: &str = "/var/lib/oxploy-agent";
@@ -395,10 +397,14 @@ async fn create(ctx: &ServerContext, config: &AgentConfig, image: &str) -> Resul
                 (MANAGED_LABEL.to_owned(), "true".to_owned()),
                 (AGENT_LABEL.to_owned(), "metrics".to_owned()),
             ]),
-            binds: vec![
+            binds: [
                 format!("{VOLUME_NAME}:{BUFFER_DIR}"),
                 format!("{DOCKER_SOCKET}:{DOCKER_SOCKET}:ro"),
-            ],
+            ]
+            .into_iter()
+            // why: lxcfs shows an LXC guest its own figures in these files, and a fresh procfs in a container does not.
+            .chain(HOST_FILES.map(|path| format!("{path}:/host{path}:ro")))
+            .collect(),
             port_bindings: Vec::new(),
             network: None,
             restart_policy: Some("unless-stopped"),

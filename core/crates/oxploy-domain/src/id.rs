@@ -124,6 +124,7 @@ define_id!(SshKeyId, "ssh");
 define_id!(GitProviderId, "git");
 define_id!(GithubId, "gh");
 define_id!(GitlabId, "gl");
+define_id!(AzureDevopsId, "azdo");
 define_id!(BitbucketId, "bb");
 define_id!(GiteaId, "gt");
 define_id!(NotificationId, "ntf");

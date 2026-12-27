@@ -125,7 +125,14 @@ pub async fn run(
 
     // 7. Start reverse proxy container (with dns-challenge env when present).
     let dns_env = load_dns_challenge_env(&proxy_config_dir);
-    start_proxy_container(&docker, proxy.as_ref(), &proxy_config_dir, proxy_type, dns_env).await?;
+    Box::pin(start_proxy_container(
+        &docker,
+        proxy.as_ref(),
+        &proxy_config_dir,
+        proxy_type,
+        dns_env,
+    ))
+    .await?;
 
     // 7b. Persist the chosen proxy where the panel reads it: the settings
     // row `proxy_type_for_server` falls back to when no environment pins
@@ -231,6 +238,9 @@ pub fn create_data_dirs(base: &Path) -> Result<()> {
     for subdir in DATA_SUBDIRS {
         let dir = base.join(subdir);
         std::fs::create_dir_all(&dir)?;
+    }
+    if let Err(e) = oxploy_infra::private_fs::restrict_dir(base) {
+        tracing::warn!(error = %e, "the data directory stays readable by others");
     }
     // SSH directory should be restricted
     let ssh_dir = base.join("ssh");
@@ -858,6 +868,19 @@ mod tests {
         let perms = std::fs::metadata(&ssh_dir).expect("metadata").permissions();
         let mode = perms.mode() & 0o777;
         assert_eq!(mode, 0o700, "SSH directory should have 0o700 permissions");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_data_directory_is_for_its_owner_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755))
+            .expect("set mode");
+        create_data_dirs(tmp.path()).expect("create_data_dirs");
+
+        let mode = std::fs::metadata(tmp.path()).expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     #[test]

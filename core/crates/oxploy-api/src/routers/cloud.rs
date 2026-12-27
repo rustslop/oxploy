@@ -28,6 +28,7 @@ use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -217,6 +218,14 @@ fn client_for(state: &AppState, row: &token::Model) -> Result<CloudClient, ApiEr
 }
 
 /// The stored token `id`, and its client.
+fn listed_for(auth: &AuthUser, asked: Option<&str>, owner: &str) -> bool {
+    tenancy::sees_org(auth, Some(owner))
+        && asked
+            .map(str::trim)
+            .filter(|org| !org.is_empty() && *org != "default")
+            .is_none_or(|org| org == owner)
+}
+
 async fn token_by_id(state: &AppState, id: &str) -> Result<(token::Model, CloudClient), ApiError> {
     let row = token::Entity::find_by_id(id.to_owned())
         .one(&state.db)
@@ -295,6 +304,7 @@ pub async fn create_token(
     let plain = required(&body.token, "token")?;
     let name = required(&body.name, "name")?;
     let organization_id = required(&body.organization_id, "organization_id")?;
+    let organization_id = tenancy::target_org(&auth, &state.db, Some(organization_id)).await?;
     let client = provider.client(plain.to_owned()).map_err(internal)?;
     client.validate().await.map_err(token_refused)?;
     let encrypted =
@@ -304,7 +314,7 @@ pub async fn create_token(
         name: Set(name.to_owned()),
         provider: Set(provider.as_str().to_owned()),
         token: Set(encrypted),
-        organization_id: Set(organization_id.to_owned()),
+        organization_id: Set(organization_id),
         created_at: Set(chrono::Utc::now().to_rfc3339()),
         validated_at: Set(Some(chrono::Utc::now().to_rfc3339())),
     }
@@ -336,15 +346,8 @@ pub async fn list_tokens(
     Query(query): Query<ListTokensQuery>,
 ) -> Result<Json<Vec<TokenResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    let listed = match query.organization_id.as_deref().map(str::trim) {
-        Some(org) if !org.is_empty() => {
-            token::Entity::find()
-                .filter(token::Column::OrganizationId.eq(org))
-                .all(&state.db)
-                .await?
-        }
-        _ => token::Entity::find().all(&state.db).await?,
-    };
+    let mut listed = token::Entity::find().all(&state.db).await?;
+    listed.retain(|row| listed_for(&auth, query.organization_id.as_deref(), &row.organization_id));
     Ok(Json(listed.into_iter().map(TokenResponse::from).collect()))
 }
 
@@ -639,10 +642,11 @@ pub async fn create_init_script(
     auth.require_permission(Action::Create, ResourceType::Settings)?;
     let name = required(&body.name, "name")?;
     let organization_id = required(&body.organization_id, "organization_id")?;
+    let organization_id = tenancy::target_org(&auth, &state.db, Some(organization_id)).await?;
     let plain = encrypted_script(&state, &body.script)?;
     let created = script::ActiveModel {
         cloud_init_script_id: Set(ulid::Ulid::new().to_string()),
-        organization_id: Set(organization_id.to_owned()),
+        organization_id: Set(organization_id),
         name: Set(name.to_owned()),
         script: Set(plain),
         created_at: Set(chrono::Utc::now().to_rfc3339()),
@@ -695,15 +699,8 @@ pub async fn list_init_scripts(
     Query(query): Query<ListScriptsQuery>,
 ) -> Result<Json<Vec<ScriptSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    let listed = match query.organization_id.as_deref().map(str::trim) {
-        Some(org) if !org.is_empty() => {
-            script::Entity::find()
-                .filter(script::Column::OrganizationId.eq(org))
-                .all(&state.db)
-                .await?
-        }
-        _ => script::Entity::find().all(&state.db).await?,
-    };
+    let mut listed = script::Entity::find().all(&state.db).await?;
+    listed.retain(|row| listed_for(&auth, query.organization_id.as_deref(), &row.organization_id));
     Ok(Json(
         listed
             .into_iter()
@@ -959,11 +956,15 @@ pub async fn create_cloud_server(
     if !(1..=65535).contains(&port) {
         return Err(refuse("port", "must be from 1 to 65535"));
     }
+    let organization_id =
+        tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
     let (row, client) = token_by_id(&state, &body.token_id).await?;
+    tenancy::require_org(&auth, Some(&row.organization_id), "cloud provider token")?;
     let provider = client.provider();
     let key = ssh_key::Entity::find_by_id(body.ssh_key_id.trim().to_owned())
         .one(&state.db)
         .await?
+        .filter(|key| tenancy::sees_org(&auth, Some(&key.organization_id)))
         .ok_or_else(|| refuse("ssh_key_id", "names no SSH key of Oxploy"))?;
     let script_id =
         match body.cloud_init_script_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
@@ -974,6 +975,9 @@ pub async fn create_cloud_server(
                     }
                     other => other,
                 })?;
+                if !tenancy::sees_org(&auth, Some(&script.organization_id)) {
+                    return Err(refuse("cloud_init_script_id", "names no cloud-init script"));
+                }
                 // Hostinger runs a shell script alone: a cloud-config is
                 // refused here, before a row is written, and not at the
                 // provider once the order is placed.
@@ -1006,7 +1010,7 @@ pub async fn create_cloud_server(
         port,
         "root".to_owned(),
         name.to_owned(),
-        body.organization_id.clone(),
+        organization_id,
     )
     .await?;
     let mut active: server::ActiveModel = made.into();

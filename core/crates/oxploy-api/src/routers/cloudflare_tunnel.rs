@@ -543,6 +543,18 @@ pub async fn enable(
             Ok(Json(response))
         }
         How::Made { provider_id } => {
+            use sea_orm::EntityTrait;
+            if let Some(provider) =
+                oxploy_infra::db::entities::dns_provider::Entity::find_by_id(provider_id)
+                    .one(&state.db)
+                    .await?
+            {
+                crate::tenancy::require_org(
+                    &auth,
+                    Some(&provider.organization_id),
+                    "dns provider",
+                )?;
+            }
             let Some(hostname) = hostname else {
                 return Err(refused(
                     "ssh_hostname",

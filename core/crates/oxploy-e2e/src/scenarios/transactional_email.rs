@@ -219,7 +219,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             .map_err(|e| env.abort(format!("send2: {e}")))?;
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         let captured2 = messages.lock().map_or_default(|m| m.clone());
-        let all2 = captured2.join("\n---\n");
+        let all2 = captured2.join("\n---\n").replace("=\r\n", "").replace("=\n", "");
         env.is("tracking pixel present when enabled", all2.contains("/track/open/"), || {
             all2.clone()
         });

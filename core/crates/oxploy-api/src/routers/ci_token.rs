@@ -263,6 +263,20 @@ pub async fn revoke_ci_token(
     Ok(Json(saved.into()))
 }
 
+async fn application_organization(
+    db: &sea_orm::DatabaseConnection,
+    environment_id: &str,
+) -> Result<Option<String>, ApiError> {
+    let Some(environment) =
+        oxploy_infra::db::services::core::find_environment_by_id(db, environment_id).await?
+    else {
+        return Ok(None);
+    };
+    Ok(oxploy_infra::db::services::core::find_project_by_id(db, &environment.project_id)
+        .await?
+        .map(|project| project.organization_id))
+}
+
 /// `POST /ci/images`: register an image a pipeline built against the
 /// application of the token.
 ///
@@ -292,10 +306,11 @@ pub async fn register_image(
     let application = find_application(&state, token.application_id()).await?;
     let registry_id = match body.registry_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
         Some(registry_id) => {
+            let owner = application_organization(&state.db, &application.environment_id).await?;
             if oxploy_infra::db::entities::registry::Entity::find_by_id(registry_id)
                 .one(&state.db)
                 .await?
-                .is_none()
+                .is_none_or(|row| Some(row.organization_id) != owner)
             {
                 return Err(field_validation_error(
                     "registry_id",

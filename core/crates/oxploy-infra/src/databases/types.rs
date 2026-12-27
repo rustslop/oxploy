@@ -677,7 +677,7 @@ impl Engine {
             Self::Libsql => "ghcr.io/tursodatabase/libsql-server:latest",
             Self::Keydb => "eqalpha/keydb:latest",
             Self::Dragonfly => "docker.dragonflydb.io/dragonflydb/dragonfly:latest",
-            Self::Clickhouse => "clickhouse/clickhouse-server:latest",
+            Self::Clickhouse => "clickhouse/clickhouse-server:latest-alpine",
             Self::Sqlite => "peakimages/sqlite:3.54.1-v0.2.0",
             Self::Valkey => "valkey/valkey:8-alpine",
             Self::Postgis => "postgis/postgis:16-3.4",
@@ -1616,10 +1616,10 @@ impl Engine {
                 | Self::Redis
                 | Self::Keydb
                 | Self::Dragonfly
-                | Self::Clickhouse
                 | Self::Valkey
                 | Self::Postgis
                 | Self::Timescaledb
+                | Self::Clickhouse
                 | Self::Cassandra
                 | Self::Scylladb
         )
@@ -1699,10 +1699,10 @@ impl Engine {
                     r#"bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n" >&3 && head -n 1 <&3 | grep -q " 200 "'"#
                         .to_owned(),
                 ),
-                Self::Clickhouse => shell(format!(
-                    "clickhouse-client --user \"$CLICKHOUSE_USER\" --password {} --query 'SELECT 1' >/dev/null 2>&1",
-                    quoted("CLICKHOUSE_PASSWORD")
-                )),
+                // why: clickhouse/clickhouse-server:latest has no shell; its client reads the user and password from the environment and /etc/clickhouse-client.
+                Self::Clickhouse => ["CMD", "/usr/bin/clickhouse", "client", "--query", "SELECT 1"]
+                    .map(str::to_owned)
+                    .to_vec(),
                 // CQL over the network address: ScyllaDB listens on its container address
                 // alone, and Cassandra's native port answers there too. The probe reads the
                 // password the deploy wrote, and the image's first password until then.
@@ -1713,6 +1713,30 @@ impl Engine {
                 Self::Sqlite => vec!["CMD".to_owned(), "healthcheck.sh".to_owned()],
             },
         }
+    }
+
+    /// The health check of a container of this engine started from `image`.
+    pub fn health_check_for(self, image: &str, tls: bool) -> HealthCheck {
+        // why: the client of ClickHouse 21.8 reads no user or password from the environment, that of 22.8 does.
+        const LAST_GIVEN_ITS_PASSWORD: u32 = 22;
+        let major = image
+            .split('@')
+            .next()
+            .and_then(|name| name.rsplit('/').next())
+            .and_then(|name| name.split_once(':'))
+            .and_then(|(_, tag)| tag.split(['.', '-']).next())
+            .and_then(|major| major.parse::<u32>().ok());
+        if self == Self::Clickhouse && major.is_some_and(|major| major <= LAST_GIVEN_ITS_PASSWORD) {
+            return HealthCheck {
+                test: vec![
+                    "CMD-SHELL".to_owned(),
+                    format!(
+                        "clickhouse-client --user \"$CLICKHOUSE_USER\" --password \"$(cat {PROBE_PASSWORD_FILE} 2>/dev/null || echo \"$CLICKHOUSE_PASSWORD\")\" --query 'SELECT 1' >/dev/null 2>&1"
+                    ),
+                ],
+            };
+        }
+        self.health_check(tls)
     }
 
     /// How the engine dumps a database, or `None` where it has no dump tool.
@@ -2130,6 +2154,42 @@ mod tests {
         // A CQL literal doubles a quote and leaves a backslash as it is.
         assert_eq!(cql_literal("a'b"), "'a''b'");
         assert_eq!(cql_literal("a\\b"), "'a\\b'");
+    }
+
+    #[test]
+    fn clickhouse_is_probed_without_a_shell_or_a_password_on_the_command_line() {
+        for tls in [false, true] {
+            assert_eq!(
+                Engine::Clickhouse.health_check(tls).test,
+                ["CMD", "/usr/bin/clickhouse", "client", "--query", "SELECT 1"]
+            );
+        }
+    }
+
+    #[test]
+    fn an_old_clickhouse_is_given_its_password_by_the_probe() {
+        let probe = |image: &str| Engine::Clickhouse.health_check_for(image, false).test;
+        for old in ["clickhouse/clickhouse-server:21.8-alpine", "yandex/clickhouse-server:19"] {
+            assert_eq!(probe(old)[0], "CMD-SHELL", "{old}");
+            assert!(probe(old)[1].contains("--user \"$CLICKHOUSE_USER\""), "{old}");
+        }
+        for new in [
+            "clickhouse/clickhouse-server:23.8",
+            "clickhouse/clickhouse-server:latest-alpine",
+            "registry:5000/clickhouse",
+            "clickhouse/clickhouse-server@sha256:00",
+        ] {
+            assert_eq!(probe(new)[0], "CMD", "{new}");
+        }
+        assert_eq!(
+            Engine::Postgres.health_check_for("postgres:16", false).test,
+            Engine::Postgres.health_check(false).test
+        );
+    }
+
+    #[test]
+    fn a_clickhouse_container_of_an_earlier_version_is_told_its_new_password() {
+        assert!(Engine::Clickhouse.probe_reads_password());
     }
 
     #[test]

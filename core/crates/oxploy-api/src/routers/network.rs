@@ -21,6 +21,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::routers::docker::ServerQuery;
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -188,6 +189,12 @@ pub async fn list_networks(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<NetworkResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    let whole_host =
+        match tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await {
+            Ok(()) => true,
+            Err(ApiError::Forbidden(_)) => false,
+            Err(error) => return Err(error),
+        };
     let target_server_id = canonical_server_id(server.server_id.as_deref());
     let ctx = state.resolve_server(server.server_id.as_deref()).await?;
     let list_res = ctx.docker().list_networks().await;
@@ -200,6 +207,9 @@ pub async fn list_networks(
         let Some(name) = net.name.clone() else { continue };
         // Never expose/import the daemon's built-in system networks.
         if is_system_network(&name) {
+            continue;
+        }
+        if !whole_host && !owns_network(&state, &auth, &name, target_server_id.as_deref()).await? {
             continue;
         }
         let row = upsert_network_row(
@@ -228,24 +238,25 @@ pub async fn list_networks(
     Ok(Json(responses))
 }
 
-/// Resolve the organization a network row should belong to. Auto-imported
-/// networks (and create/import requests that omit a valid org) fall back to
-/// the first organization — `network.organizationId` has an FK constraint,
-/// so an empty string would violate it.
-async fn resolve_organization_id(
+async fn owns_network(
     state: &AppState,
-    requested: Option<&str>,
-) -> Result<String, ApiError> {
-    if let Some(id) = requested
-        && !id.is_empty()
-        && oxploy_infra::db::entities::organization::Entity::find_by_id(id)
-            .one(&state.db)
-            .await
-            .map_err(|e| ApiError::Internal(format!("failed to load organization: {e}")))?
-            .is_some()
-    {
-        return Ok(id.to_string());
-    }
+    auth: &AuthUser,
+    name: &str,
+    server_id: Option<&str>,
+) -> Result<bool, ApiError> {
+    use oxploy_infra::db::entities::network;
+    let query = network::Entity::find().filter(network::Column::Name.eq(name));
+    let query = match server_id {
+        Some(id) => query.filter(network::Column::ServerId.eq(id)),
+        None => query.filter(network::Column::ServerId.is_null()),
+    };
+    Ok(query
+        .one(&state.db)
+        .await?
+        .is_some_and(|row| tenancy::sees_org(auth, Some(&row.organization_id))))
+}
+
+async fn default_organization_id(state: &AppState) -> Result<String, ApiError> {
     oxploy_infra::db::entities::organization::Entity::find()
         .one(&state.db)
         .await
@@ -313,7 +324,7 @@ async fn upsert_network_row(
             mtu: Set(None),
             ipam: Set(None),
             created_at: Set(now),
-            organization_id: Set(resolve_organization_id(state, None).await?),
+            organization_id: Set(default_organization_id(state).await?),
             server_id: Set(server_id.map(str::to_owned)),
         };
         active
@@ -366,6 +377,10 @@ pub async fn create_network(
     Json(body): Json<CreateNetworkRequest>,
 ) -> Result<Json<NetworkResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Docker)?;
+    tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
+    if let Some(server_id) = tenancy::named_server(body.server_id.as_deref()) {
+        tenancy::require_server(&auth, &state.db, server_id).await?;
+    }
     body.validate()?;
 
     if let Err(msg) = oxploy_domain::validate_docker_network_name(&body.name) {
@@ -431,6 +446,7 @@ pub async fn create_network(
         .await
         .map_err(|e| ApiError::Internal(format!("failed to check existing network: {e}")))?
     {
+        tenancy::require_org(&auth, Some(&existing.organization_id), "network")?;
         let mut active: oxploy_infra::db::entities::network::ActiveModel = existing.into();
         if docker_id.is_some() {
             active.docker_id = Set(docker_id);
@@ -442,7 +458,8 @@ pub async fn create_network(
         return Ok(Json(NetworkResponse::from(updated)));
     }
 
-    let organization_id = resolve_organization_id(&state, Some(&body.organization_id)).await?;
+    let organization_id =
+        tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
     let now = chrono::Utc::now().to_rfc3339();
     let active = oxploy_infra::db::entities::network::ActiveModel {
         network_id: Set(format!("net_{}", Uuid::new_v4().simple())),
@@ -485,6 +502,7 @@ pub async fn import_network(
     Path(name): Path<String>,
 ) -> Result<Json<NetworkResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
 
     if let Err(msg) = oxploy_domain::validate_docker_network_name(&name) {
         return Err(super::field_validation_error("name", msg));
@@ -519,7 +537,7 @@ pub async fn import_network(
         mtu: Set(None),
         ipam: Set(inspect.ipam.as_ref().and_then(|ipam| serde_json::to_value(ipam).ok())),
         created_at: Set(now),
-        organization_id: Set(resolve_organization_id(&state, None).await?),
+        organization_id: Set(tenancy::target_org(&auth, &state.db, None).await?),
         server_id: Set(target_server_id),
     };
     let model = active
@@ -548,6 +566,7 @@ pub async fn sync_networks(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     sync_networks_inner(&state, server.server_id.as_deref(), true).await
 }
 
@@ -569,6 +588,7 @@ pub async fn resync_networks(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     sync_networks_inner(&state, server.server_id.as_deref(), false).await
 }
 
@@ -1000,6 +1020,14 @@ pub async fn connect_network(
     body.validate()?;
 
     let row = load_network(&state, &id).await?;
+    crate::container_access::require_container_scope(
+        &state,
+        &auth,
+        &body.container_id,
+        row.server_id.as_deref(),
+        Action::Update,
+    )
+    .await?;
     refuse_system_network(&row.name)?;
     let ctx = state.resolve_server(row.server_id.as_deref()).await?;
     let result = ctx
@@ -1050,6 +1078,14 @@ pub async fn disconnect_network(
     body.validate()?;
 
     let row = load_network(&state, &id).await?;
+    crate::container_access::require_container_scope(
+        &state,
+        &auth,
+        &body.container_id,
+        row.server_id.as_deref(),
+        Action::Update,
+    )
+    .await?;
     refuse_system_network(&row.name)?;
     let ctx = state.resolve_server(row.server_id.as_deref()).await?;
     let result = ctx
@@ -1095,6 +1131,7 @@ pub async fn prune_networks(
     Json(body): Json<ConfirmNetworkRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     if !body.confirm {
         return Err(super::field_validation_error(
             "confirm",

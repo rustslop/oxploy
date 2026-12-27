@@ -187,7 +187,17 @@ async fn serve(mut stream: TcpStream) -> Result<(), Box<dyn std::error::Error + 
 
     let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| json!({}));
     let stream_mode = parsed.get("stream").and_then(Value::as_bool).unwrap_or(false);
-    let (status, content_type, payload) = if path.ends_with("/chat/completions") && stream_mode {
+    let strict = parsed.get("model").and_then(Value::as_str) == Some("strict-fields");
+    let (status, content_type, payload) = if strict && parsed.get("stream_options").is_some() {
+        (
+            "400 Bad Request",
+            "application/json",
+            json!({"error":"unknown field stream_options"}).to_string(),
+        )
+    } else if strict {
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"index\":0}]}\n\ndata: [DONE]\n\n";
+        ("200 OK", "text/event-stream", sse.to_owned())
+    } else if path.ends_with("/chat/completions") && stream_mode {
         let sse = "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"delta\":{\"content\":\"hello\"},\"index\":0,\"finish_reason\":null}]}\n\n".to_string()
             + "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"delta\":{},\"index\":0,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5}}\n\n"
             + "data: [DONE]\n\n";
@@ -302,6 +312,28 @@ async fn ai_gateway_proxy_budget_and_usage() {
     let text = String::from_utf8_lossy(&bytes).to_string();
     assert!(text.contains("data:"), "expected SSE stream, got: {text}");
     assert!(text.contains("[DONE]"));
+
+    let usage_of = async || {
+        let uri = format!("/projects/proj-aigw/ai-gateway/keys/{key_id}/usage");
+        let (_, usage) = send(&state, "GET", &uri, None, Some(ADMIN_TOKEN)).await;
+        usage.as_array().unwrap().iter().filter_map(|i| i["total_tokens"].as_i64()).sum::<i64>()
+    };
+    let before = usage_of().await;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/ai-gateway/v1/chat/completions")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {secret}"))
+        .body(Body::from(
+            json!({"model":"strict-fields","messages":[{"role":"user","content":"hi"}],"stream":true})
+                .to_string(),
+        ))
+        .unwrap();
+    let resp = tower::ServiceExt::oneshot(app(&state), req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), 10_000_000).await.unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("hello"));
+    assert!(usage_of().await > before, "a stream without usage is charged by the estimate");
 
     // Budget exceeded => 429. Set spent_cents over budget.
     let key_model = oxploy_infra::db::entities::ai_gateway_key::Entity::find_by_id(key_id.clone())

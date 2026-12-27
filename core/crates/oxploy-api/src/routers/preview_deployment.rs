@@ -15,7 +15,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::application::Model as ApplicationModel;
 use oxploy_infra::db::entities::preview_deployment::Model as PreviewModel;
 use oxploy_infra::server::ServerContext;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -32,6 +32,8 @@ pub struct PreviewDeploymentResponse {
     pub application_id: String,
     pub status: String,
     pub created_at: String,
+    /// The image tag of a preview made from a tag.
+    pub docker_tag: Option<String>,
 }
 
 impl From<oxploy_infra::db::entities::preview_deployment::Model> for PreviewDeploymentResponse {
@@ -47,8 +49,28 @@ impl From<oxploy_infra::db::entities::preview_deployment::Model> for PreviewDepl
             application_id: m.application_id,
             status: format!("{:?}", m.preview_status).to_lowercase(),
             created_at: m.created_at,
+            docker_tag: m.docker_tag,
         }
     }
+}
+
+async fn preview_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<PreviewModel, ApiError> {
+    let missing = || ApiError::NotFound(format!("preview deployment {id} not found"));
+    let preview = oxploy_infra::db::services::infra::find_preview_deployment_by_id(db, id)
+        .await?
+        .ok_or_else(missing)?;
+    super::ownership::application(auth, db, &preview.application_id, action).await.map_err(
+        |error| match error {
+            ApiError::NotFound(_) => missing(),
+            other => other,
+        },
+    )?;
+    Ok(preview)
 }
 
 /// List preview deployments by application ID.
@@ -68,6 +90,19 @@ pub async fn list_preview_deployments(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<PreviewDeploymentResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::PreviewDeployment)?;
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
+    if !visible.unrestricted() {
+        let mine: Vec<PreviewDeploymentResponse> =
+            oxploy_infra::db::entities::preview_deployment::Entity::find()
+                .all(&state.db)
+                .await?
+                .into_iter()
+                .filter(|preview| visible.service(&preview.application_id))
+                .map(PreviewDeploymentResponse::from)
+                .collect();
+        let total = mine.len();
+        return Ok(Json(PaginatedResponse::from_slice(mine, &params, total)));
+    }
     let result = oxploy_infra::db::services::infra::paginate::<
         oxploy_infra::db::entities::preview_deployment::Entity,
     >(&state.db, params.page as u64, params.limit())
@@ -117,6 +152,7 @@ pub async fn create_preview_deployment(
     Json(body): Json<CreatePreviewDeploymentRequest>,
 ) -> Result<Json<PreviewDeploymentResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
+    super::ownership::application(&auth, &state.db, &body.application_id, Action::Create).await?;
     body.validate()?;
     let preview = oxploy_infra::db::services::infra::create_preview_deployment(
         &state.db,
@@ -151,9 +187,7 @@ pub async fn get_preview_deployment(
     Path(id): Path<String>,
 ) -> Result<Json<PreviewDeploymentResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::PreviewDeployment)?;
-    let preview = oxploy_infra::db::services::infra::find_preview_deployment_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("preview deployment {id} not found")))?;
+    let preview = preview_for(&auth, &state.db, &id, Action::Read).await?;
     Ok(Json(PreviewDeploymentResponse::from(preview)))
 }
 
@@ -174,9 +208,19 @@ pub async fn delete_preview_deployment(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::PreviewDeployment)?;
-    let res = oxploy_infra::db::services::infra::delete_preview_deployment(&state.db, &id).await?;
-    if res.rows_affected == 0 {
-        return Err(ApiError::NotFound(format!("preview deployment {id} not found")));
+    let preview = preview_for(&auth, &state.db, &id, Action::Delete).await?;
+    let app = oxploy_infra::db::services::core::find_application_by_id(
+        &state.db,
+        &preview.application_id,
+    )
+    .await?;
+    match app {
+        Some(app) => {
+            tear_down_preview(&state, &app, &preview).await.map_err(ApiError::Upstream)?;
+        }
+        None => {
+            oxploy_infra::db::services::infra::delete_preview_deployment(&state.db, &id).await?;
+        }
     }
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -262,6 +306,8 @@ pub(crate) struct PreviewBuild {
     /// installation may read the repository. A `github` source takes the
     /// account of its application, as every deploy of it does.
     pub github_id: Option<String>,
+    /// The image a preview of a Docker application made from a tag runs.
+    pub docker_image: Option<String>,
 }
 
 impl PreviewBuild {
@@ -276,6 +322,7 @@ impl PreviewBuild {
             pull_request_head: None,
             is_public_pull_request: false,
             github_id: None,
+            docker_image: None,
         }
     }
 }
@@ -367,6 +414,7 @@ async fn github_preview_build_with_filter(
         // installation may then read the repository (PRV-022).
         github_id: matches!(app.source_type, oxploy_infra::db::entities::enums::SourceType::Git)
             .then_some(account.github_id.clone()),
+        docker_image: None,
     };
     if pull_request.from_fork {
         let fork = crate::routers::github::fork_preview_through(
@@ -411,7 +459,6 @@ async fn github_preview_build_with_filter(
 /// The deployment row names the preview it deploys (`isPreviewDeployment`,
 /// `previewDeploymentId`), so `GET /deployments/type/preview` lists it and the
 /// status poller does not take the application to be deploying (PRV-012).
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn queue_preview_deploy(
     db: &sea_orm::DatabaseTransaction,
     data_dir: &str,
@@ -451,7 +498,7 @@ pub(crate) async fn queue_preview_deploy(
         environment_id: app.environment_id.clone(),
         build_type: app.build_type.into(),
         source_type: format!("{:?}", app.source_type).to_lowercase(),
-        docker_image: app.docker_image.clone(),
+        docker_image: build.docker_image.clone().or_else(|| app.docker_image.clone()),
         registry_url: app.registry_url.clone(),
         registry_id: app
             .build_registry_id
@@ -465,7 +512,7 @@ pub(crate) async fn queue_preview_deploy(
         github_id: build.github_id.clone(),
         github_host,
         // The PR branch is built, not the branch the application deploys.
-        branch: Some(branch.to_owned()),
+        branch: (!branch.is_empty()).then(|| branch.to_owned()),
         build_path: app.build_path.clone(),
         dockerfile: app.dockerfile.clone(),
         docker_build_stage: app.docker_build_stage.clone(),
@@ -534,7 +581,7 @@ pub(crate) async fn preview_addresses(
     state: &AppState,
     app: &ApplicationModel,
     subdomain: &str,
-    pr_number: u64,
+    pr_number: Option<u64>,
 ) -> Vec<String> {
     let wildcard = match app.preview_wildcard.as_deref().filter(|w| !w.is_empty()) {
         Some(own) => own.to_owned(),
@@ -550,7 +597,7 @@ pub(crate) async fn preview_addresses(
         &state.db,
         app,
         subdomain,
-        Some(pr_number),
+        pr_number,
         app.preview_port,
         &wildcard,
     )
@@ -558,22 +605,27 @@ pub(crate) async fn preview_addresses(
     oxploy_jobs::proxy_routes::route_addresses(&routes)
 }
 
-/// How many previews of the application stand for other pull requests. The
-/// limit is asked of them: a preview of this same pull request is not another.
-pub(crate) async fn other_previews_of(
-    state: &AppState,
+pub(crate) async fn preview_limit_under_lock(
+    tx: &sea_orm::DatabaseTransaction,
     app: &ApplicationModel,
-    pr_number: u64,
-) -> Result<usize, ApiError> {
-    let pr_number = pr_number.to_string();
-    Ok(oxploy_infra::db::services::infra::find_preview_deployments_by_application(
-        &state.db,
-        &app.application_id,
-    )
-    .await?
-    .iter()
-    .filter(|preview| preview.pull_request_number != pr_number)
-    .count())
+    same: impl Fn(&PreviewModel) -> bool,
+) -> Result<Option<(i32, usize)>, ApiError> {
+    oxploy_infra::db::entities::application::Entity::find_by_id(app.application_id.clone())
+        .lock_exclusive()
+        .one(tx)
+        .await?;
+    let others = oxploy_infra::db::entities::preview_deployment::Entity::find()
+        .filter(
+            oxploy_infra::db::entities::preview_deployment::Column::ApplicationId
+                .eq(app.application_id.as_str()),
+        )
+        .all(tx)
+        .await?
+        .iter()
+        .filter(|preview| !same(preview))
+        .count();
+    Ok(oxploy_domain::preview::preview_limit_reached(app.preview_limit, others)
+        .map(|limit| (limit, others)))
 }
 
 /// Whether `url` is an absolute address over `http` or `https`.
@@ -660,7 +712,9 @@ fn hosted_pull_request_url(
         RepositorySource::Gitlab(_) => ("/-/merge_requests", true),
         RepositorySource::Gitea(_) => ("/pulls", false),
         RepositorySource::Bitbucket => ("/pull-requests", false),
-        RepositorySource::Git | RepositorySource::NoRepository => return None,
+        RepositorySource::Azure(_) | RepositorySource::Git | RepositorySource::NoRepository => {
+            return None;
+        }
     };
     let path = repository_path(owner, repository, nested)?;
     Some(format!(
@@ -809,6 +863,7 @@ pub async fn preview_deploy(
     Json(body): Json<PreviewDeployRequest>,
 ) -> Result<(axum::http::StatusCode, Json<PreviewDeployResponse>), ApiError> {
     auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
+    super::ownership::application(&auth, &state.db, &application_id, Action::Execute).await?;
 
     body.validate()?;
 
@@ -858,15 +913,6 @@ pub async fn preview_deploy(
         None => (None, PreviewBuild::unpinned(body.branch, pinned_commit_sha)),
     };
 
-    // The limit of previews the application keeps (PRV-006).
-    let others = other_previews_of(&state, &app, body.pull_request_number).await?;
-    if let Some(limit) = oxploy_domain::preview::preview_limit_reached(app.preview_limit, others) {
-        return Err(ApiError::Conflict(format!(
-            "the preview limit of {} is reached: it keeps at most {} preview(s) and {others} already stand",
-            app.name, limit
-        )));
-    }
-
     // GitHub gives the address and the title of the pull request where it was
     // asked; the address of any other application is built from the repository
     // it names, on the host its clone goes to, or is the one the request gives
@@ -889,6 +935,13 @@ pub async fn preview_deploy(
     // is the one deployed again, under its id and its subdomain (PRV-011), and
     // keeps the address its row has.
     let tx = state.db.begin().await?;
+    let pr_number = body.pull_request_number.to_string();
+    if let Some((limit, others)) =
+        preview_limit_under_lock(&tx, &app, |preview| preview.pull_request_number == pr_number)
+            .await?
+    {
+        return Err(limit_conflict(&app, limit, others));
+    }
     let preview = oxploy_infra::db::services::infra::upsert_preview_deployment(
         &tx,
         build.branch.clone(),
@@ -915,7 +968,8 @@ pub async fn preview_deploy(
     .await?;
     tx.commit().await?;
 
-    let addresses = preview_addresses(&state, &app, &subdomain, body.pull_request_number).await;
+    let addresses =
+        preview_addresses(&state, &app, &subdomain, Some(body.pull_request_number)).await;
     tracing::info!(
         preview_id = %preview.preview_deployment_id,
         deployment_id = %deployment_id,
@@ -964,10 +1018,14 @@ pub async fn redeploy_preview_deploy(
     Path((application_id, preview_id)): Path<(String, String)>,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
+    super::ownership::application(&auth, &state.db, &application_id, Action::Execute).await?;
     let (app, preview) = preview_of_application(&state, &application_id, &preview_id).await?;
 
     // What is built (PRV-017, PRV-022).
     let build = match github_repository_of(&app)? {
+        _ if preview.pull_request_number.is_empty() => {
+            manual_build(&app, &preview.branch, preview.docker_tag.as_deref(), None)?
+        }
         Some((owner, repo)) => {
             let pr_number = preview.pull_request_number.parse::<u64>().map_err(|_| {
                 ApiError::Conflict(format!(
@@ -1002,6 +1060,187 @@ pub async fn redeploy_preview_deploy(
             "preview_id": preview.preview_deployment_id,
             "subdomain": preview.app_name,
         })),
+    ))
+}
+
+fn limit_conflict(app: &ApplicationModel, limit: i32, others: usize) -> ApiError {
+    ApiError::Conflict(format!(
+        "the preview limit of {} is reached: it keeps at most {limit} preview(s) and {others} already stand",
+        app.name
+    ))
+}
+
+/// Request body for a preview made from a branch or from an image tag.
+#[derive(Debug, Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct CreatePreviewRequest {
+    /// The branch to build, for an application built from Git.
+    #[garde(length(min = 1, max = 255))]
+    pub branch: Option<String>,
+    /// The image tag to run, for a Docker application.
+    #[garde(length(min = 1, max = 128))]
+    pub tag: Option<String>,
+    /// A commit of the branch to build instead of its head.
+    #[garde(length(min = 1, max = 64))]
+    pub commit_sha: Option<String>,
+}
+
+fn image_with_tag(image: &str, tag: &str) -> String {
+    let image = image.split_once('@').map_or(image, |(name, _)| name);
+    let name_start = image.rfind('/').map_or(0, |slash| slash + 1);
+    let end = image[name_start..].find(':').map_or(image.len(), |colon| name_start + colon);
+    format!("{}:{tag}", &image[..end])
+}
+
+fn is_image_tag(tag: &str) -> bool {
+    tag.len() <= 128
+        && tag.chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+fn manual_build(
+    app: &ApplicationModel,
+    branch: &str,
+    tag: Option<&str>,
+    commit_sha: Option<String>,
+) -> Result<PreviewBuild, ApiError> {
+    use oxploy_infra::db::entities::enums::SourceType;
+    let is_docker = matches!(app.source_type, SourceType::Docker);
+    if let Some(tag) = tag {
+        let image = app.docker_image.as_deref().filter(|image| !image.is_empty());
+        let Some(image) = image.filter(|_| is_docker) else {
+            return Err(super::field_validation_error(
+                "tag",
+                "only an application that runs a Docker image has previews of a tag".to_owned(),
+            ));
+        };
+        if !is_image_tag(tag) {
+            return Err(super::field_validation_error("tag", "not a valid image tag".to_owned()));
+        }
+        let mut build = PreviewBuild::unpinned("", None);
+        build.docker_image = Some(image_with_tag(image, tag));
+        return Ok(build);
+    }
+    if !matches!(
+        app.source_type,
+        SourceType::Git
+            | SourceType::Github
+            | SourceType::Gitlab
+            | SourceType::Bitbucket
+            | SourceType::Azure
+            | SourceType::Gitea
+    ) {
+        return Err(super::field_validation_error(
+            "branch",
+            "only an application built from a Git repository has previews of a branch".to_owned(),
+        ));
+    }
+    oxploy_domain::git_branch::validate_branch_name(branch)
+        .map_err(|message| super::field_validation_error("branch", message))?;
+    Ok(PreviewBuild::unpinned(branch, commit_sha))
+}
+
+/// `POST /applications/{id}/previews`
+///
+/// Makes and deploys a preview of a branch, for an application built from
+/// Git, or of an image tag, for a Docker application, with no pull request.
+/// Asking again for the same branch or tag deploys the preview there already
+/// is.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/previews",
+    operation_id = "preview_deployment_create_preview",
+    tag = "preview_deployment",
+    params(("id" = String, Path)),
+    request_body = CreatePreviewRequest,
+    responses((status = ACCEPTED, body = PreviewDeployResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn create_preview(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(application_id): Path<String>,
+    Json(body): Json<CreatePreviewRequest>,
+) -> Result<(axum::http::StatusCode, Json<PreviewDeployResponse>), ApiError> {
+    auth.require_permission(Action::Create, ResourceType::PreviewDeployment)?;
+    super::ownership::application(&auth, &state.db, &application_id, Action::Execute).await?;
+    body.validate()?;
+    if body.branch.is_some() == body.tag.is_some() {
+        return Err(super::field_validation_error(
+            "branch",
+            "name a branch or a tag, and not both".to_owned(),
+        ));
+    }
+    let app = oxploy_infra::db::services::core::find_application_by_id(&state.db, &application_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {application_id} not found")))?;
+    if app.is_preview_deployments_active != Some(true) {
+        return Err(ApiError::BadRequest(
+            "preview deployments are not enabled for this application".to_string(),
+        ));
+    }
+    let commit_sha = body
+        .commit_sha
+        .as_deref()
+        .map(crate::routers::application::validated_commit_sha)
+        .transpose()?
+        .flatten();
+    let branch = body.branch.unwrap_or_default();
+    let build = manual_build(&app, &branch, body.tag.as_deref(), commit_sha)?;
+    let (kind, reference) = body.tag.as_deref().map_or(("br", branch.as_str()), |tag| ("tag", tag));
+    let same = |preview: &PreviewModel| {
+        preview.pull_request_number.is_empty()
+            && preview.docker_tag.as_deref() == body.tag.as_deref()
+            && preview.branch == branch
+    };
+
+    let tx = state.db.begin().await?;
+    if let Some((limit, others)) = preview_limit_under_lock(&tx, &app, same).await? {
+        return Err(limit_conflict(&app, limit, others));
+    }
+    let preview = oxploy_infra::db::services::infra::upsert_ref_preview(
+        &tx,
+        &application_id,
+        &branch,
+        body.tag.as_deref(),
+        oxploy_domain::preview::ref_preview_subdomain(
+            &app.app_name,
+            &application_id,
+            kind,
+            reference,
+        ),
+    )
+    .await?;
+    let (deployment_id, job_id) = queue_preview_deploy(
+        &tx,
+        &state.config.data_dir,
+        &app,
+        &preview,
+        &build,
+        crate::routers::actor_of(&auth),
+    )
+    .await?;
+    tx.commit().await?;
+
+    let subdomain = preview.app_name;
+    let addresses = preview_addresses(&state, &app, &subdomain, None).await;
+    tracing::info!(
+        preview_id = %preview.preview_deployment_id,
+        deployment_id = %deployment_id,
+        job_id = %job_id,
+        "preview deployment queued"
+    );
+    Ok((
+        axum::http::StatusCode::ACCEPTED,
+        Json(PreviewDeployResponse {
+            job_id,
+            preview_id: preview.preview_deployment_id,
+            subdomain,
+            addresses,
+            status: oxploy_domain::preview::PreviewLifecycle::Deploying.to_string(),
+        }),
     ))
 }
 
@@ -1157,6 +1396,7 @@ async fn remove_from_server(
         .await
         .map_err(|e| detail_of(&e))?;
     remove_preview_images(ctx, &preview.app_name).await;
+    oxploy_jobs::preview_data::remove_preview_data(ctx, data_dir, &preview.app_name).await?;
     Ok(())
 }
 
@@ -1439,6 +1679,7 @@ pub async fn destroy_preview_deploy(
     Path((application_id, preview_id)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::PreviewDeployment)?;
+    super::ownership::application(&auth, &state.db, &application_id, Action::Delete).await?;
     let (app, preview) = preview_of_application(&state, &application_id, &preview_id).await?;
     tear_down_preview(&state, &app, &preview).await.map_err(ApiError::Upstream)?;
     Ok(Json(serde_json::json!({"ok": true, "preview_id": preview_id})))
@@ -1447,6 +1688,16 @@ pub async fn destroy_preview_deploy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tag_replaces_the_tag_or_digest_of_the_image() {
+        assert_eq!(image_with_tag("nginx", "v2"), "nginx:v2");
+        assert_eq!(image_with_tag("host:5000/app:1", "v2"), "host:5000/app:v2");
+        assert_eq!(image_with_tag("host:5000/app@sha256:ab", "v2"), "host:5000/app:v2");
+        assert!(is_image_tag("1.2-rc_3"));
+        assert!(!is_image_tag("-x"));
+        assert!(!is_image_tag("a b"));
+    }
 
     #[test]
     fn test_preview_deploy_request_deserialize() {

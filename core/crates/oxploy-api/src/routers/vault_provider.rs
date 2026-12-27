@@ -15,6 +15,7 @@ use crate::crypto;
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -22,7 +23,7 @@ use axum::{
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::services::secret_manager_link;
 use oxploy_providers::vault::{SecretManager, SecretManagerClient, VaultError};
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait};
+use sea_orm::{ActiveModelTrait, EntityTrait, Set, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
@@ -167,13 +168,16 @@ pub async fn create_vault_provider(
     let provider_type = parse_provider_type(&body.provider_type)?;
     let encrypted = encrypt_sensitive(state.encryption_key.as_deref(), &body.config)?;
 
+    let organization_id =
+        tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
+
     let model = entity::ActiveModel {
         vault_provider_id: Set(ulid::Ulid::new().to_string()),
         name: Set(body.name.trim().to_owned()),
         provider_type: Set(provider_type),
         config: Set(encrypted),
         assignments: Set(serde_json::json!([])),
-        organization_id: Set(body.organization_id),
+        organization_id: Set(organization_id),
         created_at: Set(chrono::Utc::now().to_rfc3339()),
     };
     let created = model.insert(&state.db).await?;
@@ -202,12 +206,20 @@ pub async fn list_vault_providers(
     Query(query): Query<ListVaultProvidersQuery>,
 ) -> Result<Json<Vec<VaultProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    let items = if let Some(org) = &query.organization_id {
-        entity::Entity::find().filter(entity::Column::OrganizationId.eq(org)).all(&state.db).await?
-    } else {
-        entity::Entity::find().all(&state.db).await?
-    };
-    Ok(Json(items.into_iter().map(VaultProviderResponse::from).collect()))
+    let items = entity::Entity::find()
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .filter(|row| {
+            tenancy::sees_org(&auth, Some(&row.organization_id))
+                && query
+                    .organization_id
+                    .as_ref()
+                    .is_none_or(|org| org == "default" || *org == row.organization_id)
+        })
+        .map(VaultProviderResponse::from)
+        .collect();
+    Ok(Json(items))
 }
 
 #[instrument(skip_all)]

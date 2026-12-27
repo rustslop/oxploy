@@ -239,6 +239,17 @@ async fn model_to_response(
 // Handlers
 // ---------------------------------------------------------------------------
 
+async fn require_own_role(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+) -> Result<(), ApiError> {
+    let role = db_core::find_custom_role_by_id(db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("custom role {id} not found")))?;
+    crate::tenancy::require_org(auth, Some(&role.organization_id), &format!("custom role {id}"))
+}
+
 /// List all custom roles with member counts.
 ///
 /// `GET /api/v1/custom-roles`
@@ -259,7 +270,8 @@ pub async fn list_roles(
 ) -> Result<Json<PaginatedResponse<CustomRoleResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Member)?;
 
-    let all_roles = db_core::find_all_custom_roles(&state.db).await?;
+    let mut all_roles = db_core::find_all_custom_roles(&state.db).await?;
+    all_roles.retain(|role| crate::tenancy::sees_org(&auth, Some(&role.organization_id)));
     let total = all_roles.len();
 
     let mut items = Vec::new();
@@ -327,6 +339,7 @@ pub async fn update_role(
     Json(body): Json<UpsertRoleRequest>,
 ) -> Result<Json<CustomRoleResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Member)?;
+    require_own_role(&auth, &state.db, &id).await?;
     body.validate()?;
 
     // Validate permissions if provided
@@ -373,6 +386,7 @@ pub async fn delete_role(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
+    require_own_role(&auth, &state.db, &id).await?;
 
     // Verify the role exists
     db_core::find_custom_role_by_id(&state.db, &id)
@@ -411,6 +425,7 @@ pub async fn members_by_role(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<MemberSummary>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Member)?;
+    require_own_role(&auth, &state.db, &id).await?;
 
     // Verify the role exists
     db_core::find_custom_role_by_id(&state.db, &id)
@@ -460,6 +475,7 @@ pub async fn get_role_permissions(
     Path(id): Path<String>,
 ) -> Result<Json<RolePermissionsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Member)?;
+    require_own_role(&auth, &state.db, &id).await?;
 
     let role = db_core::find_custom_role_by_id(&state.db, &id)
         .await?
@@ -491,6 +507,7 @@ pub async fn update_role_permissions(
     Json(body): Json<UpdatePermissionsRequest>,
 ) -> Result<Json<RolePermissionsResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Member)?;
+    require_own_role(&auth, &state.db, &id).await?;
     body.validate()?;
     validate_permissions(&body.permissions)?;
 

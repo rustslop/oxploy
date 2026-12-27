@@ -22,6 +22,16 @@ pub struct Model {
     pub resource_name: Option<String>,
     pub metadata: Option<String>,
     pub created_at: DateTime,
+    pub outcome: Option<String>,
+    pub status_code: Option<i32>,
+    pub ip_address: Option<String>,
+    pub user_agent: Option<String>,
+    pub auth_method: Option<String>,
+    pub api_key_id: Option<String>,
+    pub api_key_name: Option<String>,
+    pub impersonator_id: Option<String>,
+    pub changes: Option<Json>,
+    pub sign_in: bool,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

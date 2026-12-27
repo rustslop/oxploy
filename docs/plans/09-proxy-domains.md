@@ -93,6 +93,7 @@
 | DNS-013 | A pass begun for an address the server no longer has never puts a record back at it | O | ✅ | `managed_dns_a_pass_begun_for_a_stale_address_never_puts_the_record_back`: with the provider listing held for a pass begun at 1.2.3.20 while the address moved to 1.2.3.30, the record ended at 1.2.3.30 and never back at .20 | — |
 | DNS-014 | The records of the domains of an application or a compose follow its move to another server | O | ✅ | `managed_dns_records_follow_an_applications_move`: PATCH /applications/{id}{server_id} to a server at 1.2.3.20 brought the moved domain's Oxploy-made record to that address before answering; the transfer-job path calls the same follow_move through the worker followup | — |
 | DNS-015 | A tunnel and its SSH hostname are made at Cloudflare from a token | C | ✅ | `tunnel_made_at_cloudflare_sends_its_configuration_and_record`: enable with dns_provider_id+ssh_hostname sent GET cfd_tunnel?name=oxploy-<server>, POST cfd_tunnel, PUT configurations with ingress ssh://localhost:<port>, and POST dns_records proxied CNAME to <id>.cfargotunnel.com before the connector start; `tunnel_made_refusal_names_the_tunnel_permission`: a 403 answer is named as the Tunnel permission; `tunnel_made_disable_...`: disable sent DELETE dns_records, DELETE cfd_tunnel/{id}/connections and DELETE cfd_tunnel/{id} and emptied the row | — |
+| DNS-016 | DKIM setup does not overwrite a record it did not make | O | 🟡 | Implemented in `39642b682`, not yet verified on a clean install. Tests against a fake DNS provider in `core/crates/oxploy-api/tests/managed_dns_p09_tests.rs`. | P09.S33 |
 
 ## Steps
 
@@ -361,3 +362,12 @@
 - **Verify:** `just e2e proxy_none`
 - **Size:** S
 - **Done, 2026-12-12:** the CI dispatch run 48985569134 with `OXPLOY_E2E_PROXY=none` passed `proxy_none` 16/16 in 32s (PRX-010 has the lines).
+
+### P09.S33 — Keep foreign DKIM records
+- **Features:** DNS-016
+- **Depends on:** —
+- **Do:** Patch only a record Oxploy created; otherwise report the conflict.
+- **Acceptance:** A foreign record is left unchanged.
+- **Verify:** `cargo test -p oxploy-api dkim`
+- **Size:** S
+- **Implemented:** 2026-12-25 (`39642b682`). Verification is deferred to the final pass (D-21).

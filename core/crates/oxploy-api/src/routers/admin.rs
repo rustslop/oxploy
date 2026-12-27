@@ -2,6 +2,7 @@
 
 #![allow(missing_docs)]
 use crate::error::ApiError;
+use crate::extractors::ClientIp;
 use crate::state::AppState;
 use axum::{
     Json,
@@ -33,18 +34,33 @@ pub(crate) async fn record_auth_audit(
     metadata: Option<&str>,
 ) {
     use oxploy_infra::db::entities::audit_log;
+    let Some(entry) = crate::audit::defer(crate::audit::Entry {
+        organization_id: organization_id.map(str::to_owned),
+        user_id: user_id.map(str::to_owned),
+        user_email: user_email.to_owned(),
+        user_role: user_role.to_owned(),
+        action: action.to_owned(),
+        resource_type: resource_type.to_owned(),
+        resource_id: resource_id.map(str::to_owned),
+        resource_name: resource_name.map(str::to_owned),
+        metadata: metadata.map(str::to_owned),
+    }) else {
+        return;
+    };
     let row = audit_log::ActiveModel {
         id: Set(ulid::Ulid::new().to_string()),
-        organization_id: Set(organization_id.map(str::to_owned)),
-        user_id: Set(user_id.map(str::to_owned)),
-        user_email: Set(user_email.to_owned()),
-        user_role: Set(user_role.to_owned()),
-        action: Set(action.to_owned()),
-        resource_type: Set(resource_type.to_owned()),
-        resource_id: Set(resource_id.map(str::to_owned)),
-        resource_name: Set(resource_name.map(str::to_owned)),
-        metadata: Set(metadata.map(str::to_owned)),
+        organization_id: Set(entry.organization_id),
+        user_id: Set(entry.user_id),
+        user_email: Set(entry.user_email),
+        user_role: Set(entry.user_role),
+        action: Set(entry.action),
+        resource_type: Set(entry.resource_type),
+        resource_id: Set(entry.resource_id),
+        resource_name: Set(entry.resource_name),
+        metadata: Set(entry.metadata),
         created_at: Set(chrono::Utc::now().naive_utc()),
+        outcome: Set(Some("success".to_owned())),
+        ..Default::default()
     };
     if let Err(e) = row.insert(db).await {
         tracing::warn!(error = %e, %action, "failed to write audit-log row");
@@ -76,6 +92,7 @@ pub(crate) async fn create_full_session(
     let expires_at =
         chrono::Utc::now().naive_utc() + chrono::TimeDelta::try_days(3).unwrap_or_default();
     let now = chrono::Utc::now().naive_utc();
+    let impersonating = impersonated_by.is_some();
     session::ActiveModel {
         id: Set(ulid::Ulid::new().to_string()),
         user_id: Set(user_id.to_owned()),
@@ -92,19 +109,10 @@ pub(crate) async fn create_full_session(
     }
     .insert(db)
     .await?;
+    if !impersonating {
+        crate::audit::signed_in(user_id);
+    }
     Ok((token, expires_at))
-}
-
-/// Best-effort client-IP extraction (Traefik forwards first).
-pub(crate) fn client_ip(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| headers.get("x-real-ip").and_then(|v| v.to_str().ok()).map(str::to_owned))
 }
 
 /// Best-effort user-agent extraction (truncated for storage).
@@ -247,7 +255,7 @@ pub async fn ban_user(
     Path(id): Path<String>,
     Json(body): Json<BanUserRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    auth.require_platform_admin()?;
     body.validate()?;
     let user = auth_service::find_user_by_id(&state.db, &id)
         .await?
@@ -314,7 +322,7 @@ pub async fn unban_user(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    auth.require_platform_admin()?;
     let user = auth_service::find_user_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
@@ -368,7 +376,7 @@ pub async fn force_password_reset(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    auth.require_platform_admin()?;
     let target = auth_service::find_user_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
@@ -403,6 +411,162 @@ pub async fn force_password_reset(
     })))
 }
 
+/// Sign a user out everywhere: every session, the impersonations they
+/// started and their step-up grants end.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/admin/users/{id}/sign-out",
+    operation_id = "admin_sign_out_user",
+    tag = "admin",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn sign_out_user(
+    auth: crate::extractors::AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_platform_admin()?;
+    auth_service::find_user_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("user {id} not found")))?;
+
+    end_every_session(&state.db, &id).await?;
+
+    record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "admin",
+        "admin.sign_out_user",
+        "user",
+        Some(&id),
+        None,
+        None,
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
+async fn end_every_session(
+    db: &sea_orm::DatabaseConnection,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::{session, step_up_grant};
+    use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter};
+    session::Entity::update_many()
+        .col_expr(session::Column::IsRevoked, Expr::value(true))
+        .filter(
+            Condition::any()
+                .add(session::Column::UserId.eq(user_id))
+                .add(session::Column::ImpersonatedBy.eq(user_id)),
+        )
+        .exec(db)
+        .await?;
+    step_up_grant::Entity::delete_many()
+        .filter(step_up_grant::Column::UserId.eq(user_id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// A sign-in method of another service that is linked to a user.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SsoIdentityResponse {
+    /// Id of the link, to unlink it with.
+    pub id: String,
+    /// Which provider, as `oidc:<slug>`, `saml:<slug>` or a social provider.
+    pub provider: String,
+    pub created_at: String,
+}
+
+/// List the SSO and social identities linked to a user.
+#[instrument(skip_all)]
+#[utoipa::path(
+    get,
+    path = "/admin/users/{id}/sso-identities",
+    operation_id = "admin_list_sso_identities",
+    tag = "admin",
+    params(("id" = String, Path)),
+    responses((status = OK, body = Vec<SsoIdentityResponse>)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn list_sso_identities(
+    auth: crate::extractors::AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<SsoIdentityResponse>>, ApiError> {
+    auth.require_platform_admin()?;
+    use oxploy_infra::db::entities::account;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+    let rows = account::Entity::find()
+        .filter(account::Column::UserId.eq(&id))
+        .filter(account::Column::ProviderId.ne("credentials"))
+        .order_by_asc(account::Column::CreatedAt)
+        .all(&state.db)
+        .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|row| SsoIdentityResponse {
+                id: row.id,
+                provider: row.provider_id,
+                created_at: row.created_at.and_utc().to_rfc3339(),
+            })
+            .collect(),
+    ))
+}
+
+/// Unlink one SSO or social identity of a user and end their sessions.
+#[instrument(skip_all)]
+#[utoipa::path(
+    delete,
+    path = "/admin/users/{id}/sso-identities/{identity_id}",
+    operation_id = "admin_unlink_sso_identity",
+    tag = "admin",
+    params(("id" = String, Path), ("identity_id" = String, Path)),
+    responses((status = OK, body = Object)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn unlink_sso_identity(
+    auth: crate::extractors::AuthUser,
+    State(state): State<AppState>,
+    Path((id, identity_id)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    auth.require_platform_admin()?;
+    use oxploy_infra::db::entities::account;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let removed = account::Entity::delete_many()
+        .filter(account::Column::Id.eq(&identity_id))
+        .filter(account::Column::UserId.eq(&id))
+        .filter(account::Column::ProviderId.ne("credentials"))
+        .exec(&state.db)
+        .await?;
+    if removed.rows_affected == 0 {
+        return Err(ApiError::NotFound("SSO identity not found".into()));
+    }
+    end_every_session(&state.db, &id).await?;
+
+    record_auth_audit(
+        &state.db,
+        None,
+        Some(&auth.user_id()),
+        "",
+        "admin",
+        "admin.unlink_sso_identity",
+        "user",
+        Some(&id),
+        None,
+        None,
+    )
+    .await;
+
+    Ok(Json(serde_json::json!({"ok": true})))
+}
+
 // ---------------------------------------------------------------------------
 // Impersonation (auth-org plan task 8)
 // ---------------------------------------------------------------------------
@@ -425,10 +589,11 @@ pub async fn force_password_reset(
 pub async fn impersonate_user(
     auth: crate::extractors::AuthUser,
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
-    auth.require_admin()?;
+    auth.require_platform_admin()?;
 
     // Cannot chain impersonations: the admin's current cookie must map to a
     // non-impersonated session.
@@ -461,7 +626,7 @@ pub async fn impersonate_user(
     let (token, _exp) = create_full_session(
         &state.db,
         &user.id,
-        client_ip(&headers),
+        ClientIp(ip).text(),
         user_agent(&headers),
         Some(auth.user_id()),
         None,

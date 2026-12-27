@@ -222,6 +222,30 @@ impl Client {
         O::decode(&bytes).map_err(|e| ClientError::Decode { status, error: e.to_string() })
     }
 
+    pub(crate) async fn post(
+        &self,
+        path: &str,
+        body: &Value,
+    ) -> result::Result<Value, ClientError> {
+        let mut request = self.http.post(format!("{}{path}", self.server)).json(body);
+        if let Some(key) = &self.key {
+            request = request.bearer_auth(key);
+        }
+        let response = tokio::time::timeout(self.timeout, request.send())
+            .await
+            .map_err(|_| {
+                ClientError::Transport(format!("no answer in {} seconds", self.timeout.as_secs()))
+            })?
+            .map_err(|e| ClientError::Transport(e.to_string()))?;
+        let status = response.status().as_u16();
+        let bytes = response.bytes().await.map_err(|e| ClientError::Transport(e.to_string()))?;
+        if !(200..300).contains(&status) {
+            return Err(refusal(status, &bytes));
+        }
+        serde_json::from_slice(&bytes)
+            .map_err(|e| ClientError::Decode { status, error: e.to_string() })
+    }
+
     /// The address of the stream of `operation`: its path, with its parameters and its query.
     #[allow(clippy::needless_pass_by_value)]
     pub fn stream_address<O>(
@@ -543,6 +567,8 @@ mod tests {
             metadata: Set(None),
             scopes: Set(Some(serde_json::json!(["root"]))),
             legacy_root_warning: Set(false),
+            limit_projects: Set(None),
+            limit_services: Set(None),
             expiration_warning_sent_at: Set(None),
         }
         .insert(&db)

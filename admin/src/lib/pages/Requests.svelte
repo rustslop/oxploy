@@ -158,7 +158,7 @@
 						</div>
 					</div>
 					<div class="flex flex-col gap-1">
-						<Label for="log-cleanup-cron" class="text-xs text-muted-foreground uppercase tracking-wider">Log cleanup cron</Label>
+						<Label for="log-cleanup-cron" class="text-xs text-muted-foreground uppercase tracking-wider">Empty the access log (cron)</Label>
 						<div class="flex items-center gap-2">
 							<Input id="log-cleanup-cron" class="w-36 font-mono text-xs" bind:value={cleanupCron} />
 							<Button variant="outline" size="sm" onclick={() => saveCleanupMut.mutate(undefined)} disabled={saveCleanupMut.isPending}>
@@ -167,6 +167,7 @@
 							</Button>
 							<span class="text-xs text-muted-foreground">{cleanupActive ? "enabled" : "disabled"}</span>
 						</div>
+						{#if saveCleanupMut.error}<p role="alert" class="text-xs text-destructive">{saveCleanupMut.error}</p>{/if}
 					</div>
 				</div>
 				{#if toggleNote ?? statusNote}

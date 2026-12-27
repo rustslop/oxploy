@@ -44,6 +44,25 @@ impl From<oxploy_infra::db::entities::redirect::Model> for RedirectResponse {
 }
 
 /// List all redirects.
+async fn redirect_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<oxploy_infra::db::entities::redirect::Model, ApiError> {
+    let missing = || ApiError::NotFound(format!("redirect {id} not found"));
+    let row = oxploy_infra::db::services::infra::find_redirect_by_id(db, id)
+        .await?
+        .ok_or_else(missing)?;
+    super::ownership::application(auth, db, &row.application_id, action).await.map_err(
+        |error| match error {
+            ApiError::NotFound(_) => missing(),
+            other => other,
+        },
+    )?;
+    Ok(row)
+}
+
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -60,6 +79,19 @@ pub async fn list_redirects(
     State(state): State<AppState>,
 ) -> Result<Json<PaginatedResponse<RedirectResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
+    if !visible.unrestricted() {
+        use sea_orm::EntityTrait as _;
+        let mine: Vec<RedirectResponse> = oxploy_infra::db::entities::redirect::Entity::find()
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .filter(|row| visible.service(&row.application_id))
+            .map(RedirectResponse::from)
+            .collect();
+        let total = mine.len();
+        return Ok(Json(PaginatedResponse::from_slice(mine, &params, total)));
+    }
     let result = oxploy_infra::db::services::infra::paginate::<
         oxploy_infra::db::entities::redirect::Entity,
     >(&state.db, params.page as u64, params.limit())
@@ -102,6 +134,7 @@ pub async fn create_redirect(
 ) -> Result<Json<RedirectResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
+    super::ownership::application(&auth, &state.db, &body.application_id, Action::Create).await?;
     proxy_sync::require_application_supported(
         &state.db,
         &body.application_id,
@@ -155,9 +188,7 @@ pub async fn update_redirect(
 ) -> Result<Json<RedirectResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
-    let existing = oxploy_infra::db::services::infra::find_redirect_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("redirect {id} not found")))?;
+    let existing = redirect_for(&auth, &state.db, &id, Action::Update).await?;
 
     proxy_sync::require_application_supported(
         &state.db,
@@ -200,9 +231,7 @@ pub async fn get_redirect(
     Path(id): Path<String>,
 ) -> Result<Json<RedirectResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let item = oxploy_infra::db::services::infra::find_redirect_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("redirect {id} not found")))?;
+    let item = redirect_for(&auth, &state.db, &id, Action::Read).await?;
     Ok(Json(RedirectResponse::from(item)))
 }
 
@@ -223,9 +252,7 @@ pub async fn delete_redirect(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
-    let existing = oxploy_infra::db::services::infra::find_redirect_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("redirect {id} not found")))?;
+    let existing = redirect_for(&auth, &state.db, &id, Action::Delete).await?;
     let application_id = existing.application_id;
     oxploy_infra::db::services::infra::delete_redirect(&state.db, &id).await?;
     proxy_sync::sync_application_proxy(&state.db, &application_id, &state.config.data_dir).await;
@@ -264,9 +291,7 @@ pub async fn generate_redirect_config(
 ) -> Result<Json<GenerateConfigResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
 
-    let entry = oxploy_infra::db::services::infra::find_redirect_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("redirect {id} not found")))?;
+    let entry = redirect_for(&auth, &state.db, &id, Action::Read).await?;
 
     // Fetch all redirect entries for the same application to build a complete config.
     let all_redirects = oxploy_infra::db::services::infra::find_redirects_by_application(

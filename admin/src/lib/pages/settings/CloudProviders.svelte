@@ -6,7 +6,6 @@
 	import {
 		CLOUD_PROVIDERS,
 		cloudProvidersApi,
-		organizationsApi,
 		sshKeysApi,
 		type CloudImage,
 		type CloudRegion,
@@ -31,8 +30,7 @@
 	const alert = "text-sm text-destructive";
 
 	// A provider token, cloud-init script and server belong to the caller's organization.
-	const organizations = useQuery(() => organizationsApi.list());
-	const organizationId = $derived(organizations.data?.[0]?.id ?? "default");
+	const organizationId = "default";
 
 	// ── The tokens ───────────────────────────────────────────────────────
 

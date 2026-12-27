@@ -18,6 +18,9 @@ pub use serde_json::{Value, json};
 
 pub const PASSWORD: &str = "correct horse battery staple 42";
 
+pub mod agent;
+pub mod tenants;
+
 // ---------------------------------------------------------------- fixtures
 
 pub async fn add_user(db: &DatabaseConnection, id: &str, email: &str, role: &str) {

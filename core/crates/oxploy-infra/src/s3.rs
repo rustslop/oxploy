@@ -1072,13 +1072,16 @@ impl LocalStore {
     pub async fn put_object(&self, key: &str, data: &[u8]) -> Result<(), S3Error> {
         let path = self.object_path(key)?;
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
+            crate::private_fs::create_dir_all(parent)
                 .map_err(|e| S3Error::BodyReadError(format!("local object {key}: {e}")))?;
         }
-        tokio::fs::write(&path, data)
-            .await
-            .map_err(|e| S3Error::BodyReadError(format!("local object {key}: {e}")))
+        let written = async {
+            use tokio::io::AsyncWriteExt as _;
+            let mut file = tokio::fs::File::from_std(crate::private_fs::create_file(&path)?);
+            file.write_all(data).await?;
+            file.flush().await
+        };
+        written.await.map_err(|e| S3Error::BodyReadError(format!("local object {key}: {e}")))
     }
 
     /// Begin streaming one object in; the file is made on the first chunk.
@@ -1261,19 +1264,18 @@ pub struct LocalUploader {
 }
 
 impl LocalUploader {
-    async fn ensure_open(&mut self) -> Result<(), S3Error> {
+    fn ensure_open(&mut self) -> Result<(), S3Error> {
         if self.file.is_some() {
             return Ok(());
         }
         let path = self.store.object_path(&self.key)?;
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
+            crate::private_fs::create_dir_all(parent)
                 .map_err(|e| S3Error::BodyReadError(format!("local object {}: {e}", self.key)))?;
         }
         let tmp = path.with_extension(format!("part{}", std::process::id()));
-        let file = tokio::fs::File::create(&tmp)
-            .await
+        let file = crate::private_fs::create_file(&tmp)
+            .map(tokio::fs::File::from_std)
             .map_err(|e| S3Error::BodyReadError(format!("local object {}: {e}", self.key)))?;
         self.tmp_path = Some(tmp);
         self.file = Some(file);
@@ -1287,7 +1289,7 @@ impl LocalUploader {
     /// When the chunk cannot be written.
     pub async fn write_chunk(&mut self, chunk: &[u8]) -> Result<(), S3Error> {
         use tokio::io::AsyncWriteExt as _;
-        self.ensure_open().await?;
+        self.ensure_open()?;
         let Some(file) = self.file.as_mut() else {
             return Err(S3Error::BodyReadError(format!(
                 "local object {}: upload not open",
@@ -1308,7 +1310,7 @@ impl LocalUploader {
     /// When the object cannot be completed.
     pub async fn finish(mut self) -> Result<u64, S3Error> {
         use tokio::io::AsyncWriteExt as _;
-        self.ensure_open().await?;
+        self.ensure_open()?;
         if let Some(mut file) = self.file.take() {
             file.flush()
                 .await

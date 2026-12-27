@@ -91,6 +91,10 @@ pub async fn list_providers(
     let rows = scim_provider::Entity::find().all(&state.db).await?;
     Ok(Json(
         rows.into_iter()
+            .filter(|r| {
+                auth.is_platform_admin()
+                    || crate::tenancy::sees_org(&auth, r.organization_id.as_deref())
+            })
             .map(|r| ScimProviderResponse {
                 id: r.id,
                 provider_id: r.provider_id,
@@ -123,6 +127,13 @@ pub async fn create_provider(
     Json(body): Json<CreateScimProviderRequest>,
 ) -> Result<(StatusCode, HeaderMap, Json<ScimProviderResponse>), ApiError> {
     auth.require_admin()?;
+    match body.organization_id.as_deref() {
+        Some(id) if !auth.is_platform_admin() => {
+            crate::tenancy::require_org(&auth, Some(id), "organization")?;
+        }
+        Some(_) => {}
+        None => crate::tenancy::require_operator(&auth, &state.db).await?,
+    }
     use oxploy_infra::db::entities::scim_provider;
     if body.provider_id.is_empty() || body.provider_id.len() > 100 {
         return Err(ApiError::BadRequest("provider_id must be 1-100 characters".into()));
@@ -174,6 +185,13 @@ pub async fn delete_provider(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_admin()?;
     use oxploy_infra::db::entities::scim_provider;
+    let row = scim_provider::Entity::find_by_id(id.clone())
+        .one(&state.db)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("SCIM provider {id} not found")))?;
+    if !auth.is_platform_admin() {
+        crate::tenancy::require_org(&auth, row.organization_id.as_deref(), "SCIM provider")?;
+    }
     let res = scim_provider::Entity::delete_by_id(id.clone()).exec(&state.db).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("SCIM provider {id} not found")));

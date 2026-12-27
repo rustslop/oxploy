@@ -43,7 +43,7 @@ use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrde
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
-use super::database::{load, resource_type};
+use super::database::{load_for, resource_type};
 use super::database_admin::{Family, literal};
 
 /// One logged run of the data editor.
@@ -410,7 +410,7 @@ async fn open_editor<S: EngineStore>(
 ) -> Result<(Engine, DatabaseRecord, SqlClient), ApiError> {
     let engine = S::ENGINE;
     auth.require_permission(action, resource_type(engine))?;
-    let item = load::<S>(&state.db, id).await?;
+    let item = load_for::<S>(auth, &state.db, id, action).await?;
     let client = SqlClient::open(state, engine, &item).await?;
     Ok((engine, item, client))
 }
@@ -999,12 +999,15 @@ pub async fn run_query<S: EngineStore>(
     }
     let writes = sql_writes(sql);
     let needed = if writes { Action::Update } else { Action::Read };
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     let database = {
         let family = Family::of(engine)?;
         checked_database(family, &item, body.database.as_deref())?
     };
-    if let Err(error) = auth.require_permission(needed, resource_type(engine)) {
+    if let Err(error) = auth
+        .require_permission(needed, resource_type(engine))
+        .and_then(|()| auth.require_environment_access(&item.environment_id, needed))
+    {
         log_outcome(
             &state,
             engine,
@@ -1068,7 +1071,7 @@ pub async fn query_log<S: EngineStore>(
 ) -> Result<Json<Vec<QueryLogEntry>>, ApiError> {
     let engine = S::ENGINE;
     auth.require_permission(Action::Read, resource_type(engine))?;
-    let item = load::<S>(&state.db, &id).await?;
+    let item = load_for::<S>(&auth, &state.db, &id, Action::Read).await?;
     let rows = db_query_log::Entity::find()
         .filter(db_query_log::Column::ResourceId.eq(item.id.clone()))
         .order_by_desc(db_query_log::Column::CreatedAt)

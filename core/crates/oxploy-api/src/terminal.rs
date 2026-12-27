@@ -281,7 +281,10 @@ pub(crate) async fn audit(
         resource_id: Set(session.server_id.clone()),
         resource_name: Set(None),
         metadata: Set(Some(metadata.to_string())),
+        ip_address: Set(session.address.map(|address| address.to_string())),
+        outcome: Set(Some("success".to_owned())),
         created_at: Set(chrono::Utc::now().naive_utc()),
+        ..Default::default()
     };
     row.insert(db).await.map(|_| ())
 }

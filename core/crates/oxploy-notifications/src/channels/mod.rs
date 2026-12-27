@@ -30,6 +30,19 @@ pub use webhook::WebhookSender;
 use crate::error::NotificationError;
 use crate::types::NotificationMessage;
 
+/// The longest reply of an endpoint that is read (NTF-035).
+const REPLY_LIMIT: usize = 64 * 1024;
+
+async fn read_reply(mut response: reqwest::Response) -> String {
+    let mut body = Vec::new();
+    while body.len() < REPLY_LIMIT {
+        let Ok(Some(chunk)) = response.chunk().await else { break };
+        let room = REPLY_LIMIT - body.len();
+        body.extend_from_slice(chunk.get(..room).unwrap_or(&chunk));
+    }
+    String::from_utf8_lossy(&body).into_owned()
+}
+
 /// Trait that all notification channel senders must implement.
 #[async_trait::async_trait]
 pub trait NotificationSender: Send + Sync {

@@ -472,6 +472,13 @@ pub async fn create_service_user_key(
 ) -> Result<(StatusCode, Json<CreateApiKeyResponse>), ApiError> {
     require_org_admin(&auth, &state.db, &org_id).await?;
     find_service_user(&state.db, &org_id, &id).await?;
+    super::api_key::check_limits(
+        &auth,
+        &state.db,
+        body.project_ids.as_deref(),
+        body.service_ids.as_deref(),
+    )
+    .await?;
     let response = super::api_key::issue_api_key(&state.db, &id, &body).await?;
     Ok((StatusCode::CREATED, Json(response)))
 }

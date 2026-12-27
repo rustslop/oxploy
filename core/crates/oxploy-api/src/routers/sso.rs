@@ -22,6 +22,7 @@ use axum::{
     Form, Json,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use garde::Validate;
 use oxploy_auth::saml::{
@@ -35,15 +36,17 @@ use oxploy_domain::sso::{
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter, Set,
-    Statement, TransactionTrait,
-    sea_query::{Expr, Func},
+    Statement, TransactionTrait, sea_query::Expr,
 };
 use serde::{Deserialize, Serialize};
 use tracing::instrument;
 
 use crate::error::ApiError;
-use crate::extractors::AuthUser;
-use crate::routers::admin::{client_ip, create_full_session, record_auth_audit, user_agent};
+use crate::extractors::{AuthUser, ClientIp, own_session_user_id};
+use crate::routers::admin::record_auth_audit;
+use crate::routers::second_factor::{
+    Flow, Method, SignIn, complete_sign_in, second_factor_response,
+};
 use crate::state::AppState;
 
 /// Response for a single SSO provider (secrets never included).
@@ -177,6 +180,65 @@ async fn find_by_provider_id(
         .await?)
 }
 
+async fn managed_provider(
+    auth: &AuthUser,
+    state: &AppState,
+    provider_id: &str,
+) -> Result<oxploy_infra::db::entities::sso_provider::Model, ApiError> {
+    find_by_provider_id(state, provider_id)
+        .await?
+        .filter(|provider| manages(auth, provider.organization_id.as_deref()))
+        .ok_or_else(|| ApiError::NotFound(format!("SSO provider {provider_id} not found")))
+}
+
+fn manages(auth: &AuthUser, organization_id: Option<&str>) -> bool {
+    auth.is_platform_admin()
+        || organization_id.is_some_and(|org| auth.organization_id().as_deref() == Some(org))
+}
+
+async fn require_free_domain(
+    state: &AppState,
+    domain: &str,
+    organization_id: Option<&str>,
+    provider_id: &str,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::sso_provider;
+    let normalized = |d: &str| d.trim().trim_start_matches('@').to_ascii_lowercase();
+    let wanted = normalized(domain);
+    let held = sso_provider::Entity::find().all(&state.db).await?.into_iter().any(|other| {
+        other.provider_id != provider_id
+            && other.organization_id.as_deref() != organization_id
+            && normalized(&other.domain) == wanted
+    });
+    if held {
+        return Err(ApiError::Conflict(format!(
+            "domain '{wanted}' is held by another SSO provider"
+        )));
+    }
+    Ok(())
+}
+
+fn account_namespaces(provider_id: &str) -> [String; 2] {
+    [format!("oidc:{provider_id}"), saml_account_provider_id(provider_id)]
+}
+
+async fn forget_links(
+    db: &impl ConnectionTrait,
+    provider_id: &str,
+    admins_only: bool,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::{account, user};
+    let mut delete = account::Entity::delete_many()
+        .filter(account::Column::ProviderId.is_in(account_namespaces(provider_id)));
+    if admins_only {
+        let admins = user::Entity::find().filter(user::Column::Role.eq("admin")).all(db).await?;
+        delete =
+            delete.filter(account::Column::UserId.is_in(admins.into_iter().map(|admin| admin.id)));
+    }
+    delete.exec(db).await?;
+    Ok(())
+}
+
 fn resolved_sp_entity_id(admin_url: &str, provider_id: &str, config: &SsoSamlConfig) -> String {
     config
         .sp_entity_id
@@ -214,7 +276,8 @@ pub async fn list_providers(
 ) -> Result<Json<Vec<SsoProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Organization)?;
     use oxploy_infra::db::entities::sso_provider;
-    let providers = sso_provider::Entity::find().all(&state.db).await?;
+    let mut providers = sso_provider::Entity::find().all(&state.db).await?;
+    providers.retain(|provider| manages(&auth, provider.organization_id.as_deref()));
     let admin_url = state.config.admin_url();
     Ok(Json(providers.into_iter().map(|p| SsoProviderResponse::from_model(p, admin_url)).collect()))
 }
@@ -238,6 +301,21 @@ pub async fn create_provider(
     auth.require_permission(Action::Create, ResourceType::Organization)?;
     body.validate()?;
     validate_provider_slug(&body.provider_id)?;
+    let organization_id = if auth.is_platform_admin() {
+        body.organization_id.clone()
+    } else {
+        let own = auth
+            .organization_id()
+            .ok_or_else(|| ApiError::Forbidden("an organization is required".into()))?;
+        if body.organization_id.as_ref().is_some_and(|wanted| *wanted != own) {
+            return Err(ApiError::Forbidden(
+                "an SSO provider can only be created for your own organization".into(),
+            ));
+        }
+        Some(own)
+    };
+    require_free_domain(&state, &body.domain, organization_id.as_deref(), &body.provider_id)
+        .await?;
     if find_by_provider_id(&state, &body.provider_id).await?.is_some() {
         return Err(ApiError::Conflict(format!(
             "SSO provider '{}' already exists",
@@ -262,6 +340,7 @@ pub async fn create_provider(
     };
 
     use oxploy_infra::db::entities::sso_provider;
+    forget_links(&state.db, &body.provider_id, false).await?;
     let row = sso_provider::ActiveModel {
         id: Set(ulid::Ulid::new().to_string()),
         issuer: Set(body.issuer),
@@ -269,7 +348,7 @@ pub async fn create_provider(
         saml_config: Set(saml_config),
         provider_id: Set(body.provider_id),
         user_id: Set(None),
-        organization_id: Set(body.organization_id),
+        organization_id: Set(organization_id),
         domain: Set(body.domain),
         created_at: Set(chrono::Utc::now().naive_utc()),
     }
@@ -296,9 +375,7 @@ pub async fn get_provider(
     Path(provider_id): Path<String>,
 ) -> Result<Json<SsoProviderResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Organization)?;
-    let provider = find_by_provider_id(&state, &provider_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("SSO provider {provider_id} not found")))?;
+    let provider = managed_provider(&auth, &state, &provider_id).await?;
     Ok(Json(SsoProviderResponse::from_model(provider, state.config.admin_url())))
 }
 
@@ -328,9 +405,22 @@ pub async fn update_provider(
         ));
     }
 
-    let existing = find_by_provider_id(&state, &provider_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("SSO provider {provider_id} not found")))?;
+    let existing = managed_provider(&auth, &state, &provider_id).await?;
+    if body.organization_id.is_some()
+        && !auth.is_platform_admin()
+        && body.organization_id != existing.organization_id
+    {
+        return Err(ApiError::Forbidden(
+            "only the instance administrator can move an SSO provider".into(),
+        ));
+    }
+    let organization_id = body.organization_id.clone().or_else(|| existing.organization_id.clone());
+    if body.domain.is_some() || body.organization_id.is_some() {
+        let domain = body.domain.as_deref().unwrap_or(&existing.domain);
+        require_free_domain(&state, domain, organization_id.as_deref(), &provider_id).await?;
+    }
+    let issuer_changes = body.issuer.as_ref().is_some_and(|issuer| *issuer != existing.issuer);
+    let config_changes = issuer_changes || body.oidc.is_some() || body.saml.is_some();
     let admin_url = state.config.admin_url();
     let effective_issuer = body.issuer.as_deref().unwrap_or(&existing.issuer).to_owned();
 
@@ -359,7 +449,14 @@ pub async fn update_provider(
         active.saml_config = Set(Some(encrypt_saml_config(&saml)?));
         active.oidc_config = Set(None);
     }
-    let updated = active.update(&state.db).await?;
+    let txn = state.db.begin().await?;
+    let updated = active.update(&txn).await?;
+    if issuer_changes {
+        forget_links(&txn, &provider_id, false).await?;
+    } else if config_changes && !auth.is_platform_admin() {
+        forget_links(&txn, &provider_id, true).await?;
+    }
+    txn.commit().await?;
     Ok(Json(SsoProviderResponse::from_model(updated, admin_url)))
 }
 
@@ -380,9 +477,7 @@ pub async fn delete_provider(
     Path(provider_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Organization)?;
-    let existing = find_by_provider_id(&state, &provider_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("SSO provider {provider_id} not found")))?;
+    let existing = managed_provider(&auth, &state, &provider_id).await?;
 
     use oxploy_infra::db::entities::{saml_pending_request, saml_replay_entry, sso_provider};
     let txn = state.db.begin().await?;
@@ -394,6 +489,7 @@ pub async fn delete_provider(
         .filter(saml_replay_entry::Column::ProviderId.eq(&existing.provider_id))
         .exec(&txn)
         .await?;
+    forget_links(&txn, &existing.provider_id, false).await?;
     sso_provider::Entity::delete_by_id(existing.id).exec(&txn).await?;
     txn.commit().await?;
     Ok(Json(serde_json::json!({"ok": true})))
@@ -464,7 +560,7 @@ pub async fn sso_login(
     headers: HeaderMap,
     Path(provider_id): Path<String>,
     Query(query): Query<SsoLoginQuery>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
     let provider = find_by_provider_id(&state, &provider_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("SSO provider {provider_id} not found")))?;
@@ -473,50 +569,41 @@ pub async fn sso_login(
     // taken from the session, never from a query parameter, so an attacker
     // cannot craft a state that links an IdP identity onto someone else's
     // account (defer #24 — same shape as auth.rs oauth_authorize).
-    let mut link_user_id = None;
-    if query.link.as_deref() == Some("true") {
-        if let Some(cookie_header) =
-            headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok())
-            && let Some(token) = oxploy_auth::extract_session_token(cookie_header)
-            && let Some(session) = oxploy_infra::db::services::auth::find_session_by_token(
-                &state.db,
-                &oxploy_auth::hash_session_token(token),
-            )
-            .await?
-        {
-            link_user_id = Some(session.user_id);
-        }
-        if link_user_id.is_none() {
-            return Err(ApiError::Unauthorized);
-        }
-    }
+    let link_user_id = if query.link.as_deref() == Some("true") {
+        Some(own_session_user_id(&state.db, &headers).await?.ok_or(ApiError::Unauthorized)?)
+    } else {
+        None
+    };
 
     if provider.saml_config.is_some() && provider.oidc_config.is_none() {
         return start_saml_login(&state, &provider, link_user_id).await;
     }
 
     let oidc = parse_oidc(&provider)?;
-    let state_token = oxploy_auth::sign_state(&oxploy_auth::SsoStatePayload::new(
-        provider_id.clone(),
-        link_user_id,
-    ));
+    let payload = oxploy_auth::SsoStatePayload::new(provider_id.clone(), link_user_id);
+    let state_token = oxploy_auth::sign_state(&payload);
+    let mut out = HeaderMap::new();
+    out.insert(header::SET_COOKIE, Flow::Redirect.start(&payload.nonce)?);
     let redirect_uri = format!(
         "{}/api/v1/sso/{provider_id}/callback",
         state.config.admin_url().trim_end_matches('/')
     );
 
-    Ok(Json(serde_json::json!({
-        "protocol": "oidc",
-        "redirect_url": build_oidc_authorize_url(&oidc, &redirect_uri, &state_token),
-        "provider_id": provider_id,
-    })))
+    Ok((
+        out,
+        Json(serde_json::json!({
+            "protocol": "oidc",
+            "redirect_url": build_oidc_authorize_url(&oidc, &redirect_uri, &state_token),
+            "provider_id": provider_id,
+        })),
+    ))
 }
 
 async fn start_saml_login(
     state: &AppState,
     provider: &oxploy_infra::db::entities::sso_provider::Model,
     link_user_id: Option<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
     use oxploy_infra::db::entities::saml_pending_request;
 
     let saml_cfg = parse_saml(provider)?;
@@ -578,7 +665,9 @@ async fn start_saml_login(
         }),
     };
 
-    Ok(Json(body))
+    let mut out = HeaderMap::new();
+    out.insert(header::SET_COOKIE, Flow::SamlPost.start(&relay_state)?);
+    Ok((out, Json(body)))
 }
 
 /// Form payload posted to the SAML 2.0 Assertion Consumer Service (HTTP-POST binding).
@@ -611,11 +700,12 @@ pub struct SamlAcsForm {
 )]
 pub async fn saml_acs(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Path(provider_id): Path<String>,
     Form(form): Form<SamlAcsForm>,
-) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
-    use oxploy_infra::db::entities::{account, saml_pending_request, user};
+) -> Result<Response, ApiError> {
+    use oxploy_infra::db::entities::saml_pending_request;
 
     let provider = find_by_provider_id(&state, &provider_id)
         .await?
@@ -631,7 +721,6 @@ pub async fn saml_acs(
                 "missing RelayState (unsolicited IdP-initiated SAML is disabled)".into(),
             )
         })?;
-
     let pending_row = saml_pending_request::Entity::find()
         .filter(saml_pending_request::Column::ProviderId.eq(&provider.provider_id))
         .filter(saml_pending_request::Column::RelayState.eq(relay_state))
@@ -649,6 +738,7 @@ pub async fn saml_acs(
     if pending_row.expires_at <= now_naive {
         return Err(ApiError::BadRequest("SAML login request has expired".into()));
     }
+    Flow::SamlPost.verify(&headers, relay_state)?;
 
     let pending_snapshot = SerializedPendingAuthnRequest {
         request_id: pending_row.request_id.clone(),
@@ -734,120 +824,265 @@ pub async fn saml_acs(
     }
     txn.commit().await?;
 
-    // Resolve or provision the Oxploy user. Transient NameIDs are single-use
-    // per SAML session and are never persisted as permanent account links.
     let is_transient_name_id = verified.name_id_format.as_deref()
         == Some("urn:oasis:names:tc:SAML:2.0:nameid-format:transient");
-    let saml_provider_ns = saml_account_provider_id(&provider.provider_id);
-    let existing_link = if is_transient_name_id {
-        None
-    } else {
-        account::Entity::find()
-            .filter(account::Column::ProviderId.eq(&saml_provider_ns))
-            .filter(account::Column::AccountId.eq(&verified.name_id))
-            .one(&state.db)
-            .await?
+    let identity = Identity {
+        namespace: saml_account_provider_id(&provider.provider_id),
+        subject: (!is_transient_name_id).then(|| verified.name_id.clone()),
+        email: Some(email),
+        email_verified: Some(true),
+        display_name: extract_saml_display_name(&verified.attributes, &saml_cfg.attribute_mapping),
+    };
+    let user = resolve_identity(&state, &provider, identity, pending_row.link_user_id).await?;
+
+    finish_sso(
+        &state,
+        &headers,
+        ClientIp(ip).text(),
+        &provider,
+        user,
+        "auth.saml_login",
+        Flow::SamlPost.finish(relay_state)?,
+    )
+    .await
+}
+
+struct Identity {
+    namespace: String,
+    subject: Option<String>,
+    email: Option<String>,
+    email_verified: Option<bool>,
+    display_name: Option<String>,
+}
+
+async fn resolve_identity(
+    state: &AppState,
+    provider: &oxploy_infra::db::entities::sso_provider::Model,
+    identity: Identity,
+    link_user_id: Option<String>,
+) -> Result<oxploy_infra::db::entities::user::Model, ApiError> {
+    use oxploy_infra::db::entities::{account, sso_email_match, user};
+    use oxploy_infra::db::services::auth as auth_service;
+
+    let existing = match identity.subject.as_deref() {
+        Some(subject) => {
+            account::Entity::find()
+                .filter(account::Column::ProviderId.eq(&identity.namespace))
+                .filter(account::Column::AccountId.eq(subject))
+                .one(&state.db)
+                .await?
+        }
+        None => None,
     };
 
-    let resolved_user = if let Some(link_user_id) = pending_row.link_user_id {
-        if let Some(ref link) = existing_link
-            && link.user_id != link_user_id
-        {
+    if let Some(link_user_id) = link_user_id {
+        let Some(subject) = identity.subject else {
+            return Err(ApiError::BadRequest(
+                "a transient identity cannot be linked to an account".into(),
+            ));
+        };
+        if existing.as_ref().is_some_and(|link| link.user_id != link_user_id) {
             return Err(ApiError::Conflict(
-                "this SAML identity is already linked to another account".into(),
+                "this identity is already linked to another account".into(),
             ));
         }
-        oxploy_infra::db::services::auth::find_user_by_id(&state.db, &link_user_id)
+        let user = auth_service::find_user_by_id(&state.db, &link_user_id)
             .await?
-            .ok_or(ApiError::Unauthorized)?
-    } else if let Some(ref link) = existing_link {
-        oxploy_infra::db::services::auth::find_user_by_id(&state.db, &link.user_id)
+            .ok_or(ApiError::Unauthorized)?;
+        crate::routers::auth::ensure_not_banned(&user)?;
+        if existing.is_none() {
+            account::Entity::delete_many()
+                .filter(account::Column::ProviderId.eq(&identity.namespace))
+                .filter(account::Column::UserId.eq(&user.id))
+                .exec(&state.db)
+                .await?;
+            auth_service::create_account(
+                &state.db,
+                user.id.clone(),
+                identity.namespace,
+                subject,
+                None,
+            )
+            .await?;
+        }
+        return Ok(user);
+    }
+
+    if let Some(link) = existing {
+        return auth_service::find_user_by_id(&state.db, &link.user_id)
             .await?
-            .ok_or(ApiError::Unauthorized)?
-    } else if let Some(u) = find_user_by_email_ci(&state.db, &email).await? {
-        u
-    } else {
-        if !email_matches_domain(&email, &provider.domain) {
+            .ok_or(ApiError::Unauthorized);
+    }
+
+    let email = identity
+        .email
+        .clone()
+        .ok_or_else(|| ApiError::Upstream("identity provider returned no email".into()))?;
+    let domain_authorized = email_matches_domain(&email, &provider.domain);
+
+    let user = if let Some(user) = auth_service::find_user_by_email(&state.db, &email).await? {
+        let may_link =
+            may_link_by_email(state, provider, &identity, &user, domain_authorized).await?;
+        if !may_link {
             return Err(ApiError::Forbidden(
-                "email domain is not authorized for this SSO provider".into(),
+                "this account is not linked to this provider: sign in to it and link the \
+                 provider"
+                    .into(),
             ));
         }
-        let created =
-            oxploy_infra::db::services::auth::create_user(&state.db, email.clone(), false).await?;
-        let mut active_user: user::ActiveModel = created.into();
-        active_user.email_verified = Set(true);
-        if let Some(display_name) =
-            extract_saml_display_name(&verified.attributes, &saml_cfg.attribute_mapping)
-        {
+        user
+    } else {
+        if !domain_authorized || identity.email_verified == Some(false) {
+            return Err(ApiError::Forbidden(
+                "email domain is not authorized for this SSO provider, or the email is not \
+                 verified"
+                    .into(),
+            ));
+        }
+        if auth_service::email_taken(&state.db, &email, None).await? {
+            return Err(ApiError::Conflict("several accounts use this email".into()));
+        }
+        let created = auth_service::create_user(&state.db, email, false).await?;
+        let mut active: user::ActiveModel = created.into();
+        active.email_verified = Set(identity.email_verified == Some(true));
+        if let Some(display_name) = identity.display_name {
             let mut parts = display_name.split_whitespace();
             if let Some(first) = parts.next() {
-                active_user.first_name = Set(first.to_owned());
+                active.first_name = Set(first.to_owned());
                 let rest: Vec<&str> = parts.collect();
                 if !rest.is_empty() {
-                    active_user.last_name = Set(rest.join(" "));
+                    active.last_name = Set(rest.join(" "));
                 }
             }
         }
-        let created = active_user.update(&state.db).await?;
-        if let Some(org_id) = &provider.organization_id
+        let created = active.update(&state.db).await?;
+        let joined = match &provider.organization_id {
+            Some(id) => Some(id.clone()),
+            None => auth_service::only_organization_id(&state.db).await?,
+        };
+        if let Some(org_id) = &joined
             && let Err(e) = auto_join_organization(&state.db, org_id, &created.id).await
         {
-            tracing::warn!(error = %e, org_id = %org_id, "SAML SSO auto-join failed");
+            tracing::warn!(error = %e, org_id = %org_id, "SSO auto-join failed");
         }
         created
     };
 
-    crate::routers::auth::ensure_not_banned(&resolved_user)?;
-
-    if !is_transient_name_id && existing_link.is_none() {
-        oxploy_infra::db::services::auth::create_account(
-            &state.db,
-            resolved_user.id.clone(),
-            saml_provider_ns,
-            verified.name_id.clone(),
-            None,
-        )
-        .await?;
+    crate::routers::auth::ensure_not_banned(&user)?;
+    if let Some(subject) = identity.subject {
+        auth_service::create_account(&state.db, user.id.clone(), identity.namespace, subject, None)
+            .await?;
+        sso_email_match::Entity::delete_by_id(user.id.clone()).exec(&state.db).await?;
     }
+    Ok(user)
+}
 
-    let (token, _exp) = create_full_session(
-        &state.db,
-        &resolved_user.id,
-        client_ip(&headers),
-        user_agent(&headers),
-        None,
-        provider.organization_id.clone(),
-    )
-    .await?;
+async fn may_link_by_email(
+    state: &AppState,
+    provider: &oxploy_infra::db::entities::sso_provider::Model,
+    identity: &Identity,
+    user: &oxploy_infra::db::entities::user::Model,
+    domain_authorized: bool,
+) -> Result<bool, ApiError> {
+    use oxploy_infra::db::entities::{account, sso_email_match};
+
+    let one_organization =
+        oxploy_infra::db::services::auth::only_organization_id(&state.db).await?.is_some();
+    let trusted = provider.organization_id.is_none()
+        || (is_member(&state.db, provider.organization_id.as_deref(), &user.id).await?
+            && (user.role != "admin" || one_organization));
+    if !trusted {
+        return Ok(false);
+    }
+    let linked_already = account::Entity::find()
+        .filter(account::Column::ProviderId.eq(&identity.namespace))
+        .filter(account::Column::UserId.eq(&user.id))
+        .one(&state.db)
+        .await?
+        .is_some();
+    if linked_already {
+        return Ok(false);
+    }
+    if identity.email_verified == Some(true) && domain_authorized {
+        return Ok(true);
+    }
+    let from_before_links =
+        sso_email_match::Entity::find_by_id(user.id.clone()).one(&state.db).await?.is_some();
+    Ok(from_before_links
+        && identity.email_verified != Some(false)
+        && (domain_authorized || provider.organization_id.is_none() || one_organization))
+}
+
+async fn is_member(
+    db: &sea_orm::DatabaseConnection,
+    organization_id: Option<&str>,
+    user_id: &str,
+) -> Result<bool, sea_orm::DbErr> {
+    use oxploy_infra::db::entities::member;
+    let Some(organization_id) = organization_id else {
+        return Ok(false);
+    };
+    Ok(member::Entity::find()
+        .filter(member::Column::OrganizationId.eq(organization_id))
+        .filter(member::Column::UserId.eq(user_id))
+        .one(db)
+        .await?
+        .is_some())
+}
+
+async fn finish_sso(
+    state: &AppState,
+    headers: &HeaderMap,
+    ip: Option<String>,
+    provider: &oxploy_infra::db::entities::sso_provider::Model,
+    user: oxploy_infra::db::entities::user::Model,
+    action: &str,
+    finished: header::HeaderValue,
+) -> Result<Response, ApiError> {
+    crate::routers::auth::ensure_not_banned(&user)?;
+    let organization_id =
+        if is_member(&state.db, provider.organization_id.as_deref(), &user.id).await? {
+            provider.organization_id.clone()
+        } else {
+            None
+        };
+    let signed_in =
+        complete_sign_in(state, headers, ip, &user, Method::Sso, organization_id.clone()).await?;
+    let cookie = match signed_in {
+        SignIn::SecondFactor(pending) => {
+            let mut response = second_factor_response(state, headers, pending);
+            response.headers_mut().append(header::SET_COOKIE, finished);
+            return Ok(response);
+        }
+        SignIn::Session(cookie) => cookie,
+    };
 
     record_auth_audit(
         &state.db,
-        provider.organization_id.as_deref(),
-        Some(&resolved_user.id),
-        &resolved_user.email,
-        &resolved_user.role,
-        "auth.saml_login",
+        organization_id.as_deref(),
+        Some(&user.id),
+        &user.email,
+        &user.role,
+        action,
         "user",
-        Some(&resolved_user.id),
-        Some(&provider_id),
+        Some(&user.id),
+        Some(&provider.provider_id),
         None,
     )
     .await;
 
-    let cookie = oxploy_auth::create_session_cookie(&token);
     let mut out = HeaderMap::new();
-    out.insert(
-        header::SET_COOKIE,
-        cookie.to_string().parse().map_err(|_| ApiError::Internal("cookie parse".into()))?,
-    );
+    out.append(header::SET_COOKIE, cookie);
+    out.append(header::SET_COOKIE, finished);
     Ok((
         out,
         Json(serde_json::json!({
             "ok": true,
-            "user_id": resolved_user.id,
-            "provider_id": provider_id,
+            "user_id": user.id,
+            "provider_id": provider.provider_id,
         })),
-    ))
+    )
+        .into_response())
 }
 
 fn map_saml_auth_error(err: SamlAuthError) -> ApiError {
@@ -876,22 +1111,6 @@ fn system_time_to_naive_utc(
         .map_or_else(|| fallback_now + chrono::Duration::minutes(5), |dt| dt.naive_utc())
 }
 
-async fn find_user_by_email_ci(
-    db: &sea_orm::DatabaseConnection,
-    email_lower: &str,
-) -> Result<Option<oxploy_infra::db::entities::user::Model>, sea_orm::DbErr> {
-    use oxploy_infra::db::entities::user;
-    if let Some(found) =
-        oxploy_infra::db::services::auth::find_user_by_email(db, email_lower).await?
-    {
-        return Ok(Some(found));
-    }
-    user::Entity::find()
-        .filter(Expr::expr(Func::lower(Expr::col(user::Column::Email))).eq(email_lower))
-        .one(db)
-        .await
-}
-
 /// Query parameters for the SSO callback.
 #[derive(Debug, Deserialize, utoipa::IntoParams, utoipa::ToSchema)]
 #[into_params(parameter_in = Query)]
@@ -912,16 +1131,18 @@ pub struct SsoCallbackQuery {
 )]
 pub async fn sso_callback(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Path(provider_id): Path<String>,
     Query(query): Query<SsoCallbackQuery>,
-) -> Result<(HeaderMap, Json<serde_json::Value>), ApiError> {
+) -> Result<Response, ApiError> {
     let provider = find_by_provider_id(&state, &provider_id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("SSO provider {provider_id} not found")))?;
 
     let payload = oxploy_auth::verify_state(&query.state, &provider_id)
         .map_err(|_| ApiError::BadRequest("invalid or expired state".into()))?;
+    Flow::Redirect.verify(&headers, &payload.nonce)?;
     let oidc = parse_oidc(&provider)?;
 
     let redirect_uri = format!(
@@ -968,75 +1189,36 @@ pub async fn sso_callback(
         .await
         .map_err(|e| ApiError::Upstream(format!("userinfo parse failed: {e}")))?;
 
-    let email =
-        claims.email.clone().or_else(|| claims.sub.clone()).ok_or_else(|| {
-            ApiError::Upstream("identity provider returned no email or sub".into())
-        })?;
-
-    // Resolve the user: link to an existing account, or auto-create and
-    // auto-join the provider's organization with its default role.
-    let user_model =
-        oxploy_infra::db::services::auth::find_user_by_email(&state.db, &email).await?;
-    let user = if let Some(u) = user_model {
-        u
-    } else {
-        if payload.user_id.is_some() {
-            return Err(ApiError::NotFound(format!(
-                "no account for {email} — sign in first, then link"
-            )));
-        }
-        // Auto-signup only for the provider's authorized email domain.
-        let expected = format!("@{}", provider.domain.trim_start_matches('@'));
-        if !email.to_ascii_lowercase().ends_with(&expected) {
-            return Err(ApiError::Forbidden(
-                "email domain is not authorized for this SSO provider".into(),
-            ));
-        }
-        let created =
-            oxploy_infra::db::services::auth::create_user(&state.db, email.clone(), false).await?;
-        if let Some(org_id) = &provider.organization_id
-            && let Err(e) = auto_join_organization(&state.db, org_id, &created.id).await
-        {
-            tracing::warn!(error = %e, org_id = %org_id, "SSO auto-join failed");
-        }
-        created
+    let subject = claims
+        .sub
+        .filter(|sub| !sub.is_empty())
+        .ok_or_else(|| ApiError::Upstream("identity provider returned no sub".into()))?;
+    let email = claims
+        .email
+        .filter(|email| !email.is_empty())
+        .or_else(|| subject.contains('@').then(|| subject.clone()));
+    let identity = Identity {
+        namespace: format!("oidc:{}", provider.provider_id),
+        subject: Some(subject),
+        email_verified: claims
+            .email_verified
+            .as_ref()
+            .map(|value| value.as_bool() == Some(true) || value.as_str() == Some("true")),
+        email,
+        display_name: None,
     };
+    let user = resolve_identity(&state, &provider, identity, payload.user_id).await?;
 
-    // Expiry-aware ban check (defer #20) — shared with the password path so
-    // a lapsed ban signs in again the moment it expires.
-    crate::routers::auth::ensure_not_banned(&user)?;
-
-    let (token, _exp) = create_full_session(
-        &state.db,
-        &user.id,
-        client_ip(&headers),
-        user_agent(&headers),
-        None,
-        provider.organization_id.clone(),
-    )
-    .await?;
-
-    record_auth_audit(
-        &state.db,
-        provider.organization_id.as_deref(),
-        Some(&user.id),
-        &user.email,
-        &user.role,
+    finish_sso(
+        &state,
+        &headers,
+        ClientIp(ip).text(),
+        &provider,
+        user,
         "auth.sso_login",
-        "user",
-        Some(&user.id),
-        Some(&provider_id),
-        None,
+        Flow::Redirect.finish(&payload.nonce)?,
     )
-    .await;
-
-    let cookie = oxploy_auth::create_session_cookie(&token);
-    let mut out = HeaderMap::new();
-    out.insert(
-        axum::http::header::SET_COOKIE,
-        cookie.to_string().parse().map_err(|_| ApiError::Internal("cookie parse".into()))?,
-    );
-    Ok((out, Json(serde_json::json!({"ok": true, "user_id": user.id}))))
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -1048,6 +1230,7 @@ struct OAuthTokens {
 struct OAuthClaims {
     sub: Option<String>,
     email: Option<String>,
+    email_verified: Option<serde_json::Value>,
 }
 
 pub(crate) fn parse_oidc(
@@ -1251,7 +1434,7 @@ pub async fn set_enforce_sso(
     State(state): State<AppState>,
     Json(body): Json<EnforceSsoRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    auth.require_platform_admin()?;
     body.validate()?;
     let existing =
         oxploy_infra::db::services::core::find_web_server_settings(&state.db, "default").await?;

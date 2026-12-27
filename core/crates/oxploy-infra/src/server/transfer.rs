@@ -113,6 +113,7 @@ const APPLICATION: Carried = Carried {
         "gitlabId",
         "giteaId",
         "bitbucketId",
+        "azureDevopsId",
         "buildServerId",
         "buildRegistryId",
         "registryId",
@@ -126,7 +127,14 @@ const APPLICATION: Carried = Carried {
 const COMPOSE: Carried = Carried {
     table: "compose",
     id: "composeId",
-    blank: &["githubId", "gitlabId", "giteaId", "bitbucketId", "customGitSshKeyId"],
+    blank: &[
+        "githubId",
+        "gitlabId",
+        "giteaId",
+        "bitbucketId",
+        "azureDevopsId",
+        "customGitSshKeyId",
+    ],
 };
 const POSTGRES: Carried = Carried { table: "postgres", id: "postgresId", blank: &[] };
 const MYSQL: Carried = Carried { table: "mysql", id: "mysqlId", blank: &[] };

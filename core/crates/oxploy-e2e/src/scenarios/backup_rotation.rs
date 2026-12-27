@@ -73,6 +73,7 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 service_type: "web-server".to_owned(),
                 service_id: String::new(),
                 retention: Some(2),
+                include_encryption_key: Some(true),
                 destination_id: Some(destination),
                 ..CreateBackup::default()
             })

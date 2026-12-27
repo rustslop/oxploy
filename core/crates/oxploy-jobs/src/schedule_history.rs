@@ -8,10 +8,10 @@
 
 use oxploy_infra::db::entities::{enums::ScheduleExecutionStatus, schedule, schedule_execution};
 use oxploy_infra::db::services::core::generate_id;
-use oxploy_notifications::NotificationEvent;
 use oxploy_notifications::fanout::{
     scheduled_task_failure_message, scheduled_task_success_message,
 };
+use oxploy_notifications::{NotificationEvent, NotificationMessage};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder,
     QuerySelect, Set,
@@ -255,7 +255,25 @@ async fn notify_run_finished(
         }
     };
 
+    let message = attributed(db, message, schedule_id).await;
     oxploy_notifications::fanout::notify(db, NotificationEvent::ScheduledTask, message).await;
+}
+
+pub(crate) async fn attributed(
+    db: &DatabaseConnection,
+    mut message: NotificationMessage,
+    schedule_id: &str,
+) -> NotificationMessage {
+    match schedule::Entity::find_by_id(schedule_id.to_owned()).one(db).await {
+        Ok(Some(sched)) => {
+            message.service_id = sched.application_id.or(sched.compose_id);
+            message.server_id = sched.server_id;
+            message.owner_organization_id = sched.organization_id;
+        }
+        Ok(None) => {}
+        Err(e) => warn!(schedule_id, error = %e, "could not load what a schedule belongs to"),
+    }
+    message
 }
 
 /// Delete the runs of the schedule beyond the newest [`KEEP_PER_SCHEDULE`].

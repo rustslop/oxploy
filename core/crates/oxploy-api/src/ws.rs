@@ -50,14 +50,17 @@ use serde::Deserialize;
 use tokio::sync::{RwLock, mpsc};
 use tracing::instrument;
 
+use crate::container_access::{require_container_capability, require_container_scope, server_of};
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::middleware::ws_rate_limit::WsConnectionGuard;
 use crate::state::AppState;
+use crate::tenancy;
 use crate::terminal::{self, Event, Session};
 use oxploy_domain::groups::{Capability, CapabilityResource};
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::server::{ServerContext, is_local_server_id};
+use sea_orm::EntityTrait;
 
 /// Keep-alive ping interval in seconds.
 const PING_INTERVAL_SECS: u64 = 45;
@@ -462,223 +465,87 @@ pub struct ContainerStatsQuery {
     pub server_id: Option<String>,
 }
 
-/// Match a Docker container identifier against a managed resource `app_name`.
-///
-/// Exact matches (plain database/standalone containers) rank ahead of Swarm
-/// (`{app_name}.<slot>.<task>`) and Compose (`{app_name}-...` / `{app_name}_...`)
-/// prefixes; among prefix matches the longest `app_name` wins.
-fn match_app_name(container_id: &str, app_name: &str) -> Option<(bool, usize)> {
-    let normalized = container_id.trim_start_matches('/');
-    if app_name.is_empty() {
-        return None;
-    }
-    if normalized == app_name {
-        return Some((true, app_name.len()));
-    }
-    let rest = normalized.strip_prefix(app_name)?;
-    if rest.starts_with('.') || rest.starts_with('-') || rest.starts_with('_') {
-        Some((false, app_name.len()))
-    } else {
-        None
-    }
-}
-
-/// A managed resource that a container belongs to: its kind, for the
-/// capability checks (IAM-033), and the server it is on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ContainerOwner {
-    /// The kind of the resource, which tells what capability is asked.
-    pub resource: CapabilityResource,
-    /// The server the resource is on (`None` means the local host).
-    pub server_id: Option<String>,
-}
-
-/// Look up the managed resource a container name stands for: an
-/// application, a preview of one, a compose, a database or a redis service.
-///
-/// Returns `Ok(Some(owner))` when a resource matched, or `Ok(None)` when
-/// `container_id` does not match any stored resource name (for example, a
-/// raw Docker container hex ID or a container the panel does not manage).
-async fn lookup_container_owner(
-    db: &sea_orm::DatabaseConnection,
-    container_id: &str,
-) -> Result<Option<ContainerOwner>, oxploy_infra::error::InfraError> {
-    use oxploy_infra::db::services::{core as core_svc, infra as infra_svc};
-    use oxploy_infra::error::InfraError;
-
-    let mut best: Option<((bool, usize), ContainerOwner)> = None;
-    let mut consider =
-        |app_name: &str, server_id: &Option<String>, resource: CapabilityResource| {
-            if let Some(rank) = match_app_name(container_id, app_name)
-                && best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank)
-            {
-                best = Some((rank, ContainerOwner { resource, server_id: server_id.clone() }));
-            }
-        };
-
-    let apps = core_svc::find_all_applications(db)
-        .await
-        .map_err(|e| InfraError::OperationFailed(format!("failed to list applications: {e}")))?;
-    let mut app_servers = std::collections::HashMap::with_capacity(apps.len());
-    for app in &apps {
-        consider(&app.app_name, &app.server_id, CapabilityResource::Application);
-        app_servers.insert(app.application_id.as_str(), app.server_id.clone());
-    }
-
-    let previews = infra_svc::find_all_preview_deployments(db).await.map_err(|e| {
-        InfraError::OperationFailed(format!("failed to list preview deployments: {e}"))
-    })?;
-    for preview in &previews {
-        let server_id = app_servers.get(preview.application_id.as_str()).cloned().flatten();
-        consider(&preview.app_name, &server_id, CapabilityResource::Application);
-    }
-
-    let composes = core_svc::find_all_composes(db)
-        .await
-        .map_err(|e| InfraError::OperationFailed(format!("failed to list composes: {e}")))?;
-    for compose in &composes {
-        consider(&compose.app_name, &compose.server_id, CapabilityResource::Compose);
-    }
-
-    let postgres_list = infra_svc::find_all_postgres(db)
-        .await
-        .map_err(|e| InfraError::OperationFailed(format!("failed to list postgres: {e}")))?;
-    for pg in &postgres_list {
-        consider(&pg.app_name, &pg.server_id, CapabilityResource::Database);
-    }
-
-    let mysql_list = infra_svc::find_all_mysql(db)
-        .await
-        .map_err(|e| InfraError::OperationFailed(format!("failed to list mysql: {e}")))?;
-    for m in &mysql_list {
-        consider(&m.app_name, &m.server_id, CapabilityResource::Database);
-    }
-
-    let mariadb_list = infra_svc::find_all_mariadb(db)
-        .await
-        .map_err(|e| InfraError::OperationFailed(format!("failed to list mariadb: {e}")))?;
-    for m in &mariadb_list {
-        consider(&m.app_name, &m.server_id, CapabilityResource::Database);
-    }
-
-    let mongo_list = infra_svc::find_all_mongo(db)
-        .await
-        .map_err(|e| InfraError::OperationFailed(format!("failed to list mongo: {e}")))?;
-    for m in &mongo_list {
-        consider(&m.app_name, &m.server_id, CapabilityResource::Database);
-    }
-
-    let redis_list = infra_svc::find_all_redis(db)
-        .await
-        .map_err(|e| InfraError::OperationFailed(format!("failed to list redis: {e}")))?;
-    for r in &redis_list {
-        consider(&r.app_name, &r.server_id, CapabilityResource::Redis);
-    }
-
-    let libsql_list = infra_svc::find_all_libsql(db)
-        .await
-        .map_err(|e| InfraError::OperationFailed(format!("failed to list libsql: {e}")))?;
-    for l in &libsql_list {
-        consider(&l.app_name, &l.server_id, CapabilityResource::Database);
-    }
-
-    Ok(best.map(|(_, owner)| owner))
-}
-
-/// The kind a capability is asked on for `container_id`: the kind of the
-/// managed resource the container belongs to, or the server when the panel
-/// manages none by that name. A capability granted on the server covers
-/// every container on it.
-pub(crate) async fn container_capability_resource(
-    db: &sea_orm::DatabaseConnection,
-    container_id: &str,
-) -> Result<CapabilityResource, ApiError> {
-    Ok(lookup_container_owner(db, container_id)
-        .await
-        .map_err(ApiError::from)?
-        .map_or(CapabilityResource::Server, |owner| owner.resource))
-}
-
-/// Require `capability` on the resource that owns `container_id` (IAM-033).
-pub(crate) async fn require_container_capability(
-    db: &sea_orm::DatabaseConnection,
-    auth: &AuthUser,
-    container_id: &str,
-    capability: Capability,
-) -> Result<(), ApiError> {
-    let resource = container_capability_resource(db, container_id).await?;
-    auth.require_capability(resource, capability)
-}
-
-/// Require `capability` on what a terminal target opens: the server for a
-/// shell on it, or the resource that owns the container.
 pub(crate) async fn require_target_capability(
-    db: &sea_orm::DatabaseConnection,
+    state: &AppState,
     auth: &AuthUser,
     target: &crate::terminal_sessions::Target,
     capability: Capability,
 ) -> Result<(), ApiError> {
     match target {
-        crate::terminal_sessions::Target::Server { .. } => {
-            auth.require_capability(CapabilityResource::Server, capability)
+        crate::terminal_sessions::Target::Server { server_id } => {
+            auth.require_capability(CapabilityResource::Server, capability)?;
+            tenancy::require_host(auth, &state.db, Some(server_id)).await
         }
-        crate::terminal_sessions::Target::Container { container_id, .. } => {
-            require_container_capability(db, auth, container_id, capability).await
+        crate::terminal_sessions::Target::Container { container_id, server_id } => {
+            require_container_capability(
+                state,
+                auth,
+                container_id,
+                server_id.as_deref(),
+                capability,
+            )
+            .await
         }
     }
 }
 
-/// Resolve a single [`ServerContext`] (and SSH tunnel, when remote) for a
-/// WebSocket container operation.
-///
-/// 1. When `explicit_server_id` is non-empty, resolves that server directly
-///    via [`ServerContext::resolve`] (never falling back to local).
-/// 2. Otherwise matches `container_id` against managed resources in Postgres
-///    and resolves the owning server.
-/// 3. If `container_id` is an opaque Docker ID or unmanaged container name,
-///    checks the local daemon and then registered remote servers, closing any
-///    probe tunnel that does not own the container and keeping the single
-///    matching tunnel for the life of the WebSocket connection.
 pub(crate) async fn resolve_container_server(
-    db: &sea_orm::DatabaseConnection,
+    state: &AppState,
     container_id: &str,
     explicit_server_id: Option<&str>,
 ) -> Result<ServerContext, oxploy_infra::error::InfraError> {
     if let Some(sid) = explicit_server_id.filter(|s| !s.is_empty()) {
-        return ServerContext::resolve(db, Some(sid)).await;
+        return state.resolve_server(Some(sid)).await;
     }
-
-    if let Some(owner) = lookup_container_owner(db, container_id).await? {
-        return ServerContext::resolve(db, owner.server_id.as_deref()).await;
-    }
-
-    if let Ok(local) = ServerContext::resolve(db, None).await {
-        if local.docker().inspect_container(container_id).await.is_ok() {
-            return Ok(local);
+    let failed = |what: &str, e: &dyn std::fmt::Display| {
+        oxploy_infra::error::InfraError::OperationFailed(format!("failed to list {what}: {e}"))
+    };
+    let mut servers = oxploy_infra::db::services::core::find_all_servers(&state.db)
+        .await
+        .map_err(|e| failed("servers", &e))?;
+    let owners = crate::container_access::ContainerOwners::load(&state.db)
+        .await
+        .map_err(|e| failed("services", &format!("{e:?}")))?;
+    let likely = owners.servers_named_like(container_id);
+    servers.sort_by_key(|server| !likely.contains(&server.server_id.as_str()));
+    let mut left_behind = None;
+    if let Ok(local) = state.resolve_server(None).await {
+        match local.docker().inspect_container(container_id).await {
+            Ok(found) => {
+                let labels = found.config.and_then(|config| config.labels).unwrap_or_default();
+                let moved = owners.owner_of(&labels).is_some_and(|owner| {
+                    crate::tenancy::named_server(owner.server_id.as_deref()).is_some()
+                });
+                if !moved {
+                    return Ok(local);
+                }
+                servers.retain(|server| likely.contains(&server.server_id.as_str()));
+                left_behind = Some(local);
+            }
+            Err(_) => local.close().await,
         }
-        local.close().await;
     }
-
-    let servers = oxploy_infra::db::services::core::find_all_servers(db).await.map_err(|e| {
-        oxploy_infra::error::InfraError::OperationFailed(format!("failed to list servers: {e}"))
-    })?;
-
     for server in servers {
         if is_local_server_id(Some(&server.server_id)) {
             continue;
         }
-        let Ok(ctx) = ServerContext::resolve(db, Some(&server.server_id)).await else {
+        let Ok(ctx) = state.resolve_server(Some(&server.server_id)).await else {
             continue;
         };
         if ctx.docker().inspect_container(container_id).await.is_ok() {
+            if let Some(local) = left_behind {
+                local.close().await;
+            }
             return Ok(ctx);
         }
         ctx.close().await;
     }
 
-    Err(oxploy_infra::error::InfraError::OperationFailed(format!(
-        "container {container_id} not found on local or any configured server"
-    )))
+    left_behind.ok_or_else(|| {
+        oxploy_infra::error::InfraError::OperationFailed(format!(
+            "container {container_id} not found on local or any configured server"
+        ))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -710,17 +577,27 @@ pub async fn terminal_ws(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
-    Query(query): Query<TerminalQuery>,
+    Query(mut query): Query<TerminalQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Interactive shell on a remote server — mirror the REST server terminal
-    // routes (Execute/Server).
     auth.require_permission(Action::Execute, ResourceType::Server)?;
     match query.container_id.as_deref().filter(|id| !id.is_empty()) {
         Some(container_id) => {
-            require_container_capability(&state.db, &auth, container_id, Capability::Terminal)
-                .await?;
+            if let Some(found) = server_of(&state, container_id, Some(&query.server_id)).await {
+                query.server_id = found;
+            }
+            require_container_capability(
+                &state,
+                &auth,
+                container_id,
+                Some(&query.server_id),
+                Capability::Terminal,
+            )
+            .await?;
         }
-        None => auth.require_capability(CapabilityResource::Server, Capability::Terminal)?,
+        None => {
+            auth.require_capability(CapabilityResource::Server, Capability::Terminal)?;
+            tenancy::require_host(&auth, &state.db, Some(&query.server_id)).await?;
+        }
     }
     let reauth = WsCredential::from_headers(&headers);
     let session = Session::new(
@@ -1028,7 +905,7 @@ async fn handle_docker_exec_terminal(
 ) {
     use bollard::exec::StartExecResults;
 
-    let ctx = match resolve_container_server(&state.db, container_id, server_id).await {
+    let ctx = match resolve_container_server(state, container_id, server_id).await {
         Ok(ctx) => ctx,
         Err(e) => {
             let _ = socket
@@ -1126,10 +1003,18 @@ pub async fn container_logs_ws(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     Path(container_id): Path<String>,
-    Query(query): Query<ContainerLogsQuery>,
+    Query(mut query): Query<ContainerLogsQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
-    require_container_capability(&state.db, &auth, &container_id, Capability::Logs).await?;
+    query.server_id = server_of(&state, &container_id, query.server_id.as_deref()).await;
+    require_container_capability(
+        &state,
+        &auth,
+        &container_id,
+        query.server_id.as_deref(),
+        Capability::Logs,
+    )
+    .await?;
     let reauth = WsCredential::from_headers(&headers);
     Ok(ws.on_upgrade(move |socket| async move {
         let _held_conn_guard = ws_guard;
@@ -1145,23 +1030,22 @@ async fn stream_container_logs(
     query: ContainerLogsQuery,
     reauth: Option<WsCredential>,
 ) {
-    let ctx = match resolve_container_server(&state.db, &container_id, query.server_id.as_deref())
-        .await
-    {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            let _ = socket
-                .send(Message::Text(
-                    serde_json::json!({
-                        "error": format!("failed to resolve container server: {e}")
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await;
-            return;
-        }
-    };
+    let ctx =
+        match resolve_container_server(&state, &container_id, query.server_id.as_deref()).await {
+            Ok(ctx) => ctx,
+            Err(e) => {
+                let _ = socket
+                    .send(Message::Text(
+                        serde_json::json!({
+                            "error": format!("failed to resolve container server: {e}")
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await;
+                return;
+            }
+        };
     pump_logs(
         socket,
         state,
@@ -1296,6 +1180,7 @@ pub async fn compose_service_logs_ws(
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Compose)?;
     auth.require_capability(CapabilityResource::Compose, Capability::Logs)?;
+    tenancy::require_compose(&auth, &state.db, &compose_id, Action::Read).await?;
     let (ctx, source) =
         crate::routers::compose::service_log_source(&state, &compose_id, &query.service).await?;
     let reauth = WsCredential::from_headers(&headers);
@@ -1335,25 +1220,28 @@ pub async fn container_terminal_ws(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     Path(container_id): Path<String>,
-    Query(query): Query<ContainerTerminalQuery>,
+    Query(mut query): Query<ContainerTerminalQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Exec shell in a container — mirror the REST docker exec routes
-    // (Execute/Docker).
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
-    require_container_capability(&state.db, &auth, &container_id, Capability::Terminal).await?;
+    let named = query.server_id.take().filter(|id| !id.is_empty());
+    query.server_id = server_of(&state, &container_id, named.as_deref()).await;
+    require_container_capability(
+        &state,
+        &auth,
+        &container_id,
+        query.server_id.as_deref(),
+        Capability::Terminal,
+    )
+    .await?;
     let reauth = WsCredential::from_headers(&headers);
-    let server_id = match query.server_id.as_deref().filter(|s| !s.is_empty()) {
-        Some(id) => Some(id.to_owned()),
-        None => lookup_container_owner(&state.db, &container_id)
-            .await?
-            .and_then(|owner| owner.server_id),
-    };
+    let server_id =
+        named.or_else(|| query.server_id.clone().filter(|id| !is_local_server_id(Some(id))));
     let session = Session::new(&auth, server_id, Some(container_id.clone()), ws_guard.peer);
     check_before_upgrade(&state, &session).await?;
     let connection = TerminalConnection { reauth, session };
     Ok(ws.on_upgrade(move |socket| async move {
         let _held_conn_guard = ws_guard;
-        handle_container_terminal(socket, state, container_id, query, connection).await;
+        Box::pin(handle_container_terminal(socket, state, container_id, query, connection)).await;
     }))
 }
 
@@ -1367,23 +1255,22 @@ async fn handle_container_terminal(
     query: ContainerTerminalQuery,
     mut connection: TerminalConnection,
 ) {
-    let ctx = match resolve_container_server(&state.db, &container_id, query.server_id.as_deref())
-        .await
-    {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            let _ = socket
-                .send(Message::Text(
-                    serde_json::json!({
-                        "error": format!("failed to resolve container server: {e}")
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await;
-            return;
-        }
-    };
+    let ctx =
+        match resolve_container_server(&state, &container_id, query.server_id.as_deref()).await {
+            Ok(ctx) => ctx,
+            Err(e) => {
+                let _ = socket
+                    .send(Message::Text(
+                        serde_json::json!({
+                            "error": format!("failed to resolve container server: {e}")
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await;
+                return;
+            }
+        };
 
     // The server was read before the upgrade where the container named one.
     // One found only now is read here, before a shell opens on it (SRV-020).
@@ -1549,7 +1436,7 @@ pub async fn terminal_session_ws(
         .get(&id)
         .ok_or_else(|| ApiError::NotFound(format!("terminal session {id} is gone")))?;
     session.target().require_terminal(&auth)?;
-    require_target_capability(&state.db, &auth, session.target(), Capability::Terminal).await?;
+    require_target_capability(&state, &auth, session.target(), Capability::Terminal).await?;
     let audit = Session::new(
         &auth,
         session.server_id().map(str::to_owned),
@@ -1703,6 +1590,13 @@ pub async fn deployment_logs_ws(
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
     auth.require_capability(CapabilityResource::Deployment, Capability::Logs)?;
+    if let Some(row) =
+        oxploy_infra::db::entities::deployment::Entity::find_by_id(deployment_id.clone())
+            .one(&state.db)
+            .await?
+    {
+        tenancy::require_deployment(&auth, &state.db, &row, Action::Read).await?;
+    }
     let reauth = WsCredential::from_headers(&headers);
     Ok(ws.on_upgrade(move |socket| async move {
         let _held_conn_guard = ws_guard;
@@ -1827,9 +1721,12 @@ pub async fn container_stats_ws(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     Path(container_id): Path<String>,
-    Query(query): Query<ContainerStatsQuery>,
+    Query(mut query): Query<ContainerStatsQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    query.server_id = server_of(&state, &container_id, query.server_id.as_deref()).await;
+    require_container_scope(&state, &auth, &container_id, query.server_id.as_deref(), Action::Read)
+        .await?;
     let reauth = WsCredential::from_headers(&headers);
     Ok(ws.on_upgrade(move |socket| async move {
         let _held_conn_guard = ws_guard;
@@ -1845,23 +1742,22 @@ async fn stream_container_stats(
     query: ContainerStatsQuery,
     reauth: Option<WsCredential>,
 ) {
-    let ctx = match resolve_container_server(&state.db, &container_id, query.server_id.as_deref())
-        .await
-    {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            let _ = socket
-                .send(Message::Text(
-                    serde_json::json!({
-                        "error": format!("failed to resolve container server: {e}")
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await;
-            return;
-        }
-    };
+    let ctx =
+        match resolve_container_server(&state, &container_id, query.server_id.as_deref()).await {
+            Ok(ctx) => ctx,
+            Err(e) => {
+                let _ = socket
+                    .send(Message::Text(
+                        serde_json::json!({
+                            "error": format!("failed to resolve container server: {e}")
+                        })
+                        .to_string()
+                        .into(),
+                    ))
+                    .await;
+                return;
+            }
+        };
 
     {
         let stats_stream = ctx.docker().stats(&container_id);
@@ -1944,11 +1840,33 @@ pub async fn drawer_logs_ws(
 ) -> Result<impl IntoResponse, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
     auth.require_capability(CapabilityResource::Deployment, Capability::Logs)?;
+    require_log_access(&state, &auth, &query.path).await?;
     let reauth = WsCredential::from_headers(&headers);
     Ok(ws.on_upgrade(move |socket| async move {
         let _held_conn_guard = ws_guard;
         stream_drawer_logs(socket, state, query.path, reauth).await;
     }))
+}
+
+async fn require_log_access(state: &AppState, auth: &AuthUser, path: &str) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::deployment;
+    use sea_orm::{ColumnTrait, QueryFilter};
+
+    if tenancy::is_operator(auth, &state.db).await? {
+        return Ok(());
+    }
+    let absent = || ApiError::NotFound("log not found".to_owned());
+    let full = resolve_under_data_dir(std::path::Path::new(&state.config.data_dir), path)
+        .ok_or_else(absent)?;
+    let row = deployment::Entity::find()
+        .filter(
+            deployment::Column::LogPath
+                .is_in([path.to_owned(), full.to_string_lossy().into_owned()]),
+        )
+        .one(&state.db)
+        .await?
+        .ok_or_else(absent)?;
+    tenancy::require_deployment(auth, &state.db, &row, Action::Read).await
 }
 
 /// `path` joined under `data_dir`, or `None` when it is absolute or

@@ -7,7 +7,7 @@
 	import { Button } from "$lib/components/ui/button";
 	import { Card } from "$lib/components/ui/card";
 	import ResourceTable, { type Column } from "$lib/components/shared/ResourceTable.svelte";
-	import { projectsApi, appServicesApi, type AppEmailMessage, type AppFlag, type AppServiceSettings } from "$lib/api/client";
+	import { projectsApi, appServicesApi, emailSuppressionsApi, type EmailSuppression, type AppEmailMessage, type AppFlag, type AppServiceSettings } from "$lib/api/client";
 
 	let projectId = $state("");
 	const projectsQuery = useQuery(() => projectsApi.list());
@@ -44,6 +44,7 @@
 				email_domain: form.email_domain,
 				dkim_selector: form.dkim_selector,
 				tracking_enabled: form.tracking_enabled,
+				ses_sns_topic_arn: form.ses_sns_topic_arn,
 			});
 		},
 		{ onSuccess: (r) => { if (r.service_token) freshToken = r.service_token; note = "Saved."; settingsQuery.refetch(); }, onError: (e) => (note = e) },
@@ -54,9 +55,18 @@
 		{ onSuccess: (r) => { if (r.service_token) freshToken = r.service_token; note = "Token rotated."; settingsQuery.refetch(); }, onError: (e) => (note = e) },
 	);
 
-	const dkimMut = useMutation(() => appServicesApi.generateDkim(projectId), {
-		onSuccess: (r) => { note = `DKIM DNS: ${r.dns_name} = ${r.dns_value}`; settingsQuery.refetch(); },
-		onError: (e) => (note = e),
+	let dkimOverwrite = false;
+	const dkimMut = useMutation(() => appServicesApi.generateDkim(projectId, dkimOverwrite), {
+		onSuccess: (r) => { dkimOverwrite = false; note = `DKIM DNS: ${r.dns_name} = ${r.dns_value}`; settingsQuery.refetch(); },
+		onError: (e) => {
+			note = e;
+			if (!dkimOverwrite && e.includes("not made by Oxploy") && window.confirm(`${e}\n\nReplace the record?`)) {
+				dkimOverwrite = true;
+				dkimMut.mutate();
+			} else {
+				dkimOverwrite = false;
+			}
+		},
 	});
 
 	let to = $state(""); let subject = $state(""); let text = $state("");
@@ -64,6 +74,22 @@
 		onSuccess: () => { to = ""; subject = ""; text = ""; note = "Message sent."; messagesQuery.refetch(); },
 		onError: (e) => (note = e),
 	});
+
+	const suppressionsQuery = useQuery(() => emailSuppressionsApi.list());
+	let suppressEmail = $state("");
+	const addSuppressionMut = useMutation(() => emailSuppressionsApi.add(suppressEmail), {
+		onSuccess: () => { suppressEmail = ""; suppressionsQuery.refetch(); }, onError: (e) => (note = e),
+	});
+	let removingId = "";
+	const removeSuppressionMut = useMutation(() => emailSuppressionsApi.remove(removingId), {
+		onSuccess: () => suppressionsQuery.refetch(), onError: (e) => (note = e),
+	});
+	const suppressionCols: Column<EmailSuppression>[] = [
+		{ label: "Email", value: (r) => r.email },
+		{ label: "Reason", value: (r) => r.reason },
+		{ label: "Detail", value: (r) => r.detail },
+		{ label: "Added", value: (r) => r.created_at, class: "font-mono text-xs" },
+	];
 
 	let flagKey = $state(""); let flagEnv = $state("production"); let flagKind = $state("boolean"); let flagPct = $state(50);
 	const createFlagMut = useMutation(() => appServicesApi.createFlag(projectId, { key: flagKey, environment: flagEnv, kind: flagKind, enabled: true, percentage: flagPct }), {
@@ -120,6 +146,7 @@
 			<div><Label>Email domain</Label><Input bind:value={form.email_domain} /></div>
 			<div><Label>DKIM selector</Label><Input bind:value={form.dkim_selector} /></div>
 			<div><Label>Email provider</Label><Input bind:value={form.email_provider} placeholder="smtp or ses" /></div>
+			<div class="col-span-2"><Label>SES bounce SNS topic ARN</Label><Input bind:value={form.ses_sns_topic_arn} placeholder="arn:aws:sns:region:account:topic" /></div>
 		</div>
 		<div class="flex gap-2">
 			<Button onclick={() => saveMut.mutate()} disabled={saveMut.isPending}>Save</Button>
@@ -146,6 +173,19 @@
 	<Card class="p-4 space-y-3">
 		<div class="font-medium">Email messages</div>
 		<ResourceTable columns={msgCols} rows={messagesQuery.data?.items ?? []} emptyText="No messages yet." />
+	</Card>
+
+	<Card class="p-4 space-y-3">
+		<div class="font-medium">Suppressed addresses (whole organization)</div>
+		<div class="flex gap-2 items-end">
+			<div><Label>Email</Label><Input bind:value={suppressEmail} /></div>
+			<Button onclick={() => addSuppressionMut.mutate()} disabled={addSuppressionMut.isPending || !suppressEmail}>Add</Button>
+		</div>
+		<ResourceTable columns={suppressionCols} rows={suppressionsQuery.data?.items ?? []} emptyText="No suppressed addresses.">
+			{#snippet actions(row: EmailSuppression)}
+				<Button variant="outline" onclick={() => { removingId = row.id; removeSuppressionMut.mutate(); }}>Remove</Button>
+			{/snippet}
+		</ResourceTable>
 	</Card>
 
 	<Card class="p-4 space-y-3">

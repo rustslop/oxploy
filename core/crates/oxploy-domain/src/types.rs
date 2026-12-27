@@ -178,6 +178,8 @@ pub enum SourceType {
     Gitlab,
     /// Bitbucket repository.
     Bitbucket,
+    /// Azure DevOps repository.
+    Azure,
     /// Gitea repository.
     Gitea,
     /// Drop-based deployment (file upload).
@@ -199,6 +201,8 @@ pub enum ComposeSourceType {
     Gitlab,
     /// Bitbucket repository.
     Bitbucket,
+    /// Azure DevOps repository.
+    Azure,
     /// Gitea repository.
     Gitea,
     /// Raw compose file content.
@@ -369,6 +373,8 @@ pub enum GitProviderType {
     Gitlab,
     /// Bitbucket.
     Bitbucket,
+    /// Azure DevOps.
+    Azure,
     /// Gitea.
     Gitea,
 }

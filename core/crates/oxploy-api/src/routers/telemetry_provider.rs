@@ -874,7 +874,11 @@ pub async fn server_status(
 ) -> Result<Json<Vec<ServerStatus>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
     let organization_id = organization_of(&auth, &state).await;
-    let servers = find_servers_by_organization(&state.db, &organization_id).await?;
+    let servers = find_servers_by_organization(&state.db, &organization_id)
+        .await?
+        .into_iter()
+        .filter(|server| auth.can_access_server(&server.server_id))
+        .collect::<Vec<_>>();
     let mut statuses = Vec::new();
     for server in &servers {
         statuses.push(status_of(&state, server).await);

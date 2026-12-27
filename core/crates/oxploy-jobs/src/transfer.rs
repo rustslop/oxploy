@@ -1801,6 +1801,7 @@ pub(crate) async fn build_application_deploy_job(
         SourceType::Github => "github",
         SourceType::Gitlab => "gitlab",
         SourceType::Bitbucket => "bitbucket",
+        SourceType::Azure => "azure",
         SourceType::Gitea => "gitea",
         SourceType::Git => "git",
         SourceType::Docker => "docker",
@@ -1819,7 +1820,11 @@ pub(crate) async fn build_application_deploy_job(
         SourceType::Drop => (None, None, None, app.drop_build_path.clone()),
         SourceType::Dockerfile => (None, None, None, app.build_path.clone()),
         // The four shared columns, as the API's job carries them.
-        SourceType::Github | SourceType::Gitlab | SourceType::Bitbucket | SourceType::Gitea => {
+        SourceType::Github
+        | SourceType::Gitlab
+        | SourceType::Bitbucket
+        | SourceType::Azure
+        | SourceType::Gitea => {
             (app.repository.clone(), app.owner.clone(), app.branch.clone(), app.build_path.clone())
         }
     };

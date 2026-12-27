@@ -322,7 +322,7 @@ pub async fn list_providers(
     auth: AuthUser,
     State(state): State<AppState>,
 ) -> Result<Json<Vec<OAuthProviderSettingResponse>>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     use oxploy_infra::db::entities::oauth_provider_setting;
     let rows = oauth_provider_setting::Entity::find().all(&state.db).await?;
     let mut out = Vec::with_capacity(OAUTH_PROVIDERS.len());
@@ -349,7 +349,7 @@ pub async fn get_provider(
     State(state): State<AppState>,
     Path(provider): Path<String>,
 ) -> Result<Json<OAuthProviderSettingResponse>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let spec = find_oauth_provider(&provider)
         .ok_or_else(|| ApiError::BadRequest(format!("unsupported OAuth provider '{provider}'")))?;
     use oxploy_infra::db::entities::oauth_provider_setting;
@@ -378,7 +378,7 @@ pub async fn upsert_provider(
     Path(provider): Path<String>,
     Json(body): Json<UpsertOAuthProviderRequest>,
 ) -> Result<Json<OAuthProviderSettingResponse>, ApiError> {
-    auth.require_admin()?;
+    auth.require_platform_admin()?;
     let spec = find_oauth_provider(&provider)
         .ok_or_else(|| ApiError::BadRequest(format!("unsupported OAuth provider '{provider}'")))?;
 
@@ -480,7 +480,7 @@ pub async fn delete_provider(
     State(state): State<AppState>,
     Path(provider): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    auth.require_admin()?;
+    auth.require_platform_admin()?;
     let spec = find_oauth_provider(&provider)
         .ok_or_else(|| ApiError::BadRequest(format!("unsupported OAuth provider '{provider}'")))?;
 

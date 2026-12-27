@@ -19,6 +19,7 @@ pub struct Model {
     pub content: Option<String>,
     pub service_type: ServiceType,
     pub mount_path: String,
+    pub share_with_previews: bool,
     #[sea_orm(column_name = "applicationId")]
     pub application_id: Option<String>,
     #[sea_orm(column_name = "composeId")]

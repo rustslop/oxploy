@@ -18,6 +18,7 @@ use oxploy_domain::mesh::{
     choose_failover_target, plan_failover,
 };
 use oxploy_domain::permissions::{Action, ResourceType};
+use oxploy_infra::databases::Engine;
 use oxploy_infra::db::entities::{database_cluster, database_cluster_member, postgres, server};
 use oxploy_infra::db::services::core::{find_server_by_id, generate_id};
 use oxploy_infra::server::pg_cluster;
@@ -89,8 +90,11 @@ pub async fn create_cluster(
     Json(body): Json<CreateClusterRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Database)?;
-    let anchor = postgres_of(&state, &body.postgres_id).await?;
-    let _ = anchor;
+    own_postgres(&auth, &state, &body.postgres_id, Action::Create).await?;
+    own_postgres(&auth, &state, &body.primary_database_id, Action::Create).await?;
+    for replica_id in &body.replica_database_ids {
+        own_postgres(&auth, &state, replica_id, Action::Create).await?;
+    }
     let mode = body.failover_mode.as_deref().map_or(FailoverMode::Manual, FailoverMode::parse);
     let auto = body.auto_failover_enabled.unwrap_or(false) && mode == FailoverMode::Automatic;
     let primary = postgres_of(&state, &body.primary_database_id).await?;
@@ -142,6 +146,41 @@ async fn cluster_of(state: &AppState, id: &str) -> Result<database_cluster::Mode
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("database cluster {id} not found")))
+}
+
+async fn require_cluster(
+    auth: &AuthUser,
+    state: &AppState,
+    cluster: &database_cluster::Model,
+    action: Action,
+) -> Result<(), ApiError> {
+    let mut ids = vec![cluster.primary_database_id.clone(), cluster.postgres_id.clone()];
+    ids.extend(members_of(state, &cluster.id).await?.into_iter().map(|row| row.database_id));
+    let mut seen = false;
+    for id in ids {
+        if postgres::Entity::find_by_id(&id).one(&state.db).await?.is_some() {
+            own_postgres(auth, state, &id, action).await.map_err(|error| match error {
+                ApiError::NotFound(_) => {
+                    ApiError::NotFound(format!("database cluster {} not found", cluster.id))
+                }
+                other => other,
+            })?;
+            seen = true;
+        }
+    }
+    if !seen && !auth.is_platform_admin() {
+        return Err(ApiError::NotFound(format!("database cluster {} not found", cluster.id)));
+    }
+    Ok(())
+}
+
+async fn own_postgres(
+    auth: &AuthUser,
+    state: &AppState,
+    id: &str,
+    action: Action,
+) -> Result<(), ApiError> {
+    super::ownership::database(auth, &state.db, Engine::Postgres, id, action).await.map(drop)
 }
 
 async fn members_of(
@@ -227,6 +266,7 @@ pub async fn get_cluster(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Database)?;
     let cluster = cluster_of(&state, &id).await?;
+    require_cluster(&auth, &state, &cluster, Action::Read).await?;
     let rows = members_of(&state, &id).await?;
     let mut members = Vec::new();
     for row in &rows {
@@ -291,6 +331,8 @@ pub async fn setup_replication(
         ));
     }
     let cluster = cluster_of(&state, &id).await?;
+    require_cluster(&auth, &state, &cluster, Action::Update).await?;
+    own_postgres(&auth, &state, &body.replica_database_id, Action::Update).await?;
     let primary_pg = postgres_of(&state, &cluster.primary_database_id).await?;
     let replica_pg = postgres_of(&state, &body.replica_database_id).await?;
     let password = replication_password()?;
@@ -593,6 +635,10 @@ pub async fn failover(
         return Err(refused("confirm", "must be true: read the data-loss risk first (GET the cluster), then confirm the failover".to_owned()));
     }
     let cluster = cluster_of(&state, &id).await?;
+    require_cluster(&auth, &state, &cluster, Action::Execute).await?;
+    if let Some(target) = body.target_database_id.as_deref() {
+        own_postgres(&auth, &state, target, Action::Execute).await?;
+    }
     let target = if let Some(target) = body.target_database_id.clone() {
         target
     } else {
@@ -628,6 +674,7 @@ pub async fn auto_failover_check(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Database)?;
     let cluster = cluster_of(&state, &id).await?;
+    require_cluster(&auth, &state, &cluster, Action::Execute).await?;
     let mode = FailoverMode::parse(&cluster.failover_mode);
     if mode != FailoverMode::Automatic || !cluster.auto_failover_enabled {
         return Ok(Json(serde_json::json!({
@@ -686,6 +733,7 @@ pub async fn delete_cluster(
         ));
     }
     let cluster = cluster_of(&state, &id).await?;
+    require_cluster(&auth, &state, &cluster, Action::Delete).await?;
     for member in members_of(&state, &id).await? {
         let active: database_cluster_member::ActiveModel = member.into();
         active.delete(&state.db).await?;

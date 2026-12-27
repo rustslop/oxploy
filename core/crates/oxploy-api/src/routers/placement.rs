@@ -86,6 +86,7 @@ pub async fn issue_enrollment_token(
     Json(body): Json<EnrollmentTokenRequest>,
 ) -> Result<Json<EnrollmentTokenIssued>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Server)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let ttl = body.ttl_secs.unwrap_or(ENROLLMENT_TOKEN_TTL_SECS);
     if !(60..=86_400).contains(&ttl) {
         return Err(refused("ttl_secs", format!("ttl_secs must be from 60 to 86400: {ttl}")));
@@ -197,10 +198,11 @@ pub async fn list_workers(
     State(state): State<AppState>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    let visible = crate::routers::ownership::Visible::load(&auth, &state.db).await?;
     let workers =
         server::Entity::find().filter(server::Column::IsWorker.eq(true)).all(&state.db).await?;
     Ok(Json(serde_json::json!({
-        "workers": workers.iter().map(|s| serde_json::json!({
+        "workers": workers.iter().filter(|s| visible.server(&s.server_id)).map(|s| serde_json::json!({
             "server_id": s.server_id, "name": s.name, "mesh_ip": s.mesh_ip,
             "worker_enrolled_at": s.worker_enrolled_at, "transport": s.transport,
         })).collect::<Vec<_>>()
@@ -294,6 +296,7 @@ pub async fn put_placement(
         if !seen.insert(choice.server_id.clone()) {
             return Err(refused("servers", format!("server {} is named twice", choice.server_id)));
         }
+        crate::tenancy::require_named_server(&auth, &state.db, Some(&choice.server_id)).await?;
         let server_row = find_server_by_id(&state.db, &choice.server_id)
             .await?
             .ok_or_else(|| ApiError::NotFound(format!("server {} not found", choice.server_id)))?;
@@ -530,6 +533,7 @@ pub async fn apply_placement(
     let mut endpoints: Vec<ReplicaEndpoint> = Vec::new();
     let mut index: i32 = 0;
     for assignment in stored_assignments(&row) {
+        crate::tenancy::require_named_server(&auth, &state.db, Some(&assignment.server_id)).await?;
         let server_row =
             find_server_by_id(&state.db, &assignment.server_id).await?.ok_or_else(|| {
                 ApiError::NotFound(format!("server {} not found", assignment.server_id))

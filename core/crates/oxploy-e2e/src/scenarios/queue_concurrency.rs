@@ -6,6 +6,8 @@
 //! second and third wait queued while the first builds. A fourth deploy
 //! past the deployment queue limit is refused with 429, leaves no
 //! deployment row behind and does not change the application (P02.S11).
+//! A refused deploy of an application that cancels what it supersedes
+//! leaves its older waiting deploy in the queue.
 
 use std::time::Duration;
 
@@ -21,10 +23,13 @@ use crate::git::{DOCKERFILE_REPO, PAGE};
 /// The application's name.
 const NAME: &str = "queued";
 
+/// The name of the application that cancels what it supersedes.
+const SUPERSEDING: &str = "superseding";
+
 /// The Dockerfile: the page server behind a step that takes long enough
 /// for the next deploys to be asked for and to wait in the queue.
 const SLOW_DOCKERFILE: &str = "FROM busybox:1.37\n\
-     RUN /bin/busybox sleep 30\n\
+     RUN /bin/busybox sleep 90\n\
      COPY index.html /www/index.html\n\
      CMD [\"/bin/busybox\", \"httpd\", \"-f\", \"-p\", \"80\", \"-h\", \"/www\"]\n";
 
@@ -85,12 +90,6 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let concurrency =
             api.post("settings/builds-concurrency", json!({ "builds_concurrency": 1 })).await?;
         env.eq("the builds concurrency is set to one", &concurrency.code(), &200);
-        // Cancelling superseded deployments must not fire for a deploy the
-        // queue refuses (P02.S11): it is asked for further below.
-        let patched = api
-            .patch_application_raw(&app.id, json!({ "cancel_superseded": "queued_and_running" }))
-            .await?;
-        env.eq("cancel superseded is turned on", &patched.code(), &200);
 
         let first = api.application(&app.id, ApplicationAction::Deploy).await?;
         env.eq("the first deploy is accepted with a job", &first.code(), &202);
@@ -147,6 +146,40 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
             "the refused deploy cancels no queued deployment either",
             status3.as_deref() == Some("queued"),
             || format!("it is {status3:?}"),
+        );
+
+        env.section("A refused deploy supersedes nothing");
+        let raised = api
+            .post("settings/deployment-queue-limit", json!({ "deployment_queue_limit": 3 }))
+            .await?;
+        env.eq("the deployment queue limit is raised to three", &raised.code(), &200);
+        let other = git_app(
+            env,
+            &api,
+            &project,
+            SUPERSEDING,
+            "dockerfile",
+            &env.git_url_of(DOCKERFILE_REPO),
+        )
+        .await?;
+        let patched = api
+            .patch_application_raw(&other.id, json!({ "cancel_superseded": "queued_and_running" }))
+            .await?;
+        env.eq("cancel superseded is turned on", &patched.code(), &200);
+        let waiting = api.application(&other.id, ApplicationAction::Deploy).await?;
+        env.eq("its first deploy is accepted", &waiting.code(), &202);
+        let waiting = env.need("its first deploy's job id", job_id_of(&waiting))?;
+        let lowered = api
+            .post("settings/deployment-queue-limit", json!({ "deployment_queue_limit": 2 }))
+            .await?;
+        env.eq("the deployment queue limit is back at two", &lowered.code(), &200);
+        let refused = api.application(&other.id, ApplicationAction::Deploy).await?;
+        env.eq("its second deploy is refused with 429", &refused.code(), &429);
+        let kept = task_status(&api, &waiting).await;
+        env.is(
+            "the refused deploy leaves the one it would supersede queued",
+            kept.as_deref() == Some("queued"),
+            || format!("it is {kept:?}"),
         );
 
         env.section("The three deploys run in order, none fails");

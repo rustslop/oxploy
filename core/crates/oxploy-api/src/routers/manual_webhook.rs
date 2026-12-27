@@ -37,16 +37,19 @@ pub(crate) enum ManualWebhookHost {
     Gitea,
     /// Bitbucket.
     Bitbucket,
+    /// Azure DevOps.
+    Azure,
     /// Soft Serve.
     SoftServe,
 }
 
 /// Every host, in the order the routes list them.
-const HOSTS: [ManualWebhookHost; 5] = [
+const HOSTS: [ManualWebhookHost; 6] = [
     ManualWebhookHost::Github,
     ManualWebhookHost::Gitlab,
     ManualWebhookHost::Gitea,
     ManualWebhookHost::Bitbucket,
+    ManualWebhookHost::Azure,
     ManualWebhookHost::SoftServe,
 ];
 
@@ -63,6 +66,7 @@ impl ManualWebhookHost {
             Self::Gitlab => "gitlab",
             Self::Gitea => "gitea",
             Self::Bitbucket => "bitbucket",
+            Self::Azure => "azure",
             Self::SoftServe => "soft-serve",
         }
     }
@@ -74,6 +78,7 @@ impl ManualWebhookHost {
             Self::Gitlab => "GitLab",
             Self::Gitea => "Gitea",
             Self::Bitbucket => "Bitbucket",
+            Self::Azure => "Azure DevOps",
             Self::SoftServe => "Soft Serve",
         }
     }
@@ -85,6 +90,7 @@ impl ManualWebhookHost {
             Self::Gitlab => "/api/v1/gitlab/webhook",
             Self::Gitea => "/api/v1/gitea/webhook",
             Self::Bitbucket => "/api/v1/bitbucket/webhook",
+            Self::Azure => "/api/v1/azure/webhook",
             Self::SoftServe => "/api/v1/soft-serve/webhook",
         }
     }
@@ -98,6 +104,7 @@ impl ManualWebhookHost {
             Self::Gitlab => Some(SourceType::Gitlab),
             Self::Gitea => Some(SourceType::Gitea),
             Self::Bitbucket => Some(SourceType::Bitbucket),
+            Self::Azure => Some(SourceType::Azure),
             Self::SoftServe => None,
         }
     }
@@ -110,6 +117,7 @@ impl ManualWebhookHost {
             Self::Gitlab => set(app.gitlab_id.as_ref()),
             Self::Gitea => set(app.gitea_id.as_ref()),
             Self::Bitbucket => set(app.bitbucket_id.as_ref()),
+            Self::Azure => set(app.azure_devops_id.as_ref()),
             Self::SoftServe => false,
         }
     }
@@ -184,6 +192,17 @@ fn names(app: &ApplicationModel, host: ManualWebhookHost, push: &Push<'_>) -> bo
         )
 }
 
+pub(crate) fn basic_password(header: &str) -> Option<String> {
+    let (scheme, encoded) = header.trim().split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let decoded =
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded.trim()).ok()?;
+    let decoded = String::from_utf8(decoded).ok()?;
+    decoded.split_once(':').map(|(_, password)| password.to_owned())
+}
+
 /// Whether the delivery is signed with `secret` as `host` signs its
 /// deliveries.
 fn signed_by(host: ManualWebhookHost, headers: &HeaderMap, secret: &str, body: &[u8]) -> bool {
@@ -206,6 +225,9 @@ fn signed_by(host: ManualWebhookHost, headers: &HeaderMap, secret: &str, body: &
                     .is_some_and(|hash| webhook::hmac_signature_matches(digest, secret, body, hash))
             })
         }),
+        ManualWebhookHost::Azure => header("authorization")
+            .and_then(basic_password)
+            .is_some_and(|password| webhook::secret_matches(&password, secret)),
         ManualWebhookHost::SoftServe => header("x-softserve-signature").is_some_and(|s| {
             webhook::hmac_signature_matches(s, secret, body, SignatureHash::Sha256)
         }),
@@ -263,6 +285,12 @@ async fn signed_applications(
     Ok(Some(signed))
 }
 
+pub(crate) fn ignore_watch_paths(applications: &mut [ApplicationModel]) {
+    for application in applications {
+        application.watch_paths = None;
+    }
+}
+
 /// Carry out a push webhook through the manual secrets of the applications
 /// it names (GIT-014).
 ///
@@ -282,9 +310,9 @@ pub(crate) async fn deliver(
     body: &[u8],
     push: Push<'_>,
     commit_message: &str,
-    changed_files: &[String],
+    changed_files: Option<&[String]>,
 ) -> Result<Delivered, ApiError> {
-    let Some(applications) =
+    let Some(mut applications) =
         signed_applications(state, host, headers, body, |app| names(app, host, &push)).await?
     else {
         return Ok(Delivered::Unsigned);
@@ -297,11 +325,14 @@ pub(crate) async fn deliver(
         })))));
     }
 
+    if changed_files.is_none() {
+        ignore_watch_paths(&mut applications);
+    }
     let triggered = super::git_provider::spawn_deploys_for_apps(
         state,
         host.label(),
         applications,
-        changed_files,
+        changed_files.unwrap_or_default(),
     )
     .await?;
     let count = triggered.len();
@@ -692,7 +723,7 @@ async fn soft_serve_webhook_received(
         body,
         Push { owner: None, repository, branch, instance: None },
         &parsed.commit_message,
-        &changed_files,
+        Some(&changed_files),
     )
     .await?
     {
@@ -762,6 +793,7 @@ fn stored_secret(app: &ApplicationModel, host: ManualWebhookHost) -> Option<&str
         ManualWebhookHost::Gitlab => app.manual_webhook_secret_gitlab.as_deref(),
         ManualWebhookHost::Gitea => app.manual_webhook_secret_gitea.as_deref(),
         ManualWebhookHost::Bitbucket => app.manual_webhook_secret_bitbucket.as_deref(),
+        ManualWebhookHost::Azure => app.manual_webhook_secret_azure.as_deref(),
         ManualWebhookHost::SoftServe => app.manual_webhook_secret_soft_serve.as_deref(),
     };
     stored.filter(|stored| !stored.is_empty())
@@ -776,6 +808,7 @@ fn assign_secret(active: &mut ActiveModel, host: ManualWebhookHost, stored: Opti
         ManualWebhookHost::Gitlab => active.manual_webhook_secret_gitlab = Set(stored),
         ManualWebhookHost::Gitea => active.manual_webhook_secret_gitea = Set(stored),
         ManualWebhookHost::Bitbucket => active.manual_webhook_secret_bitbucket = Set(stored),
+        ManualWebhookHost::Azure => active.manual_webhook_secret_azure = Set(stored),
         ManualWebhookHost::SoftServe => active.manual_webhook_secret_soft_serve = Set(stored),
     }
 }
@@ -827,7 +860,7 @@ pub async fn manual_webhooks(
 /// Set the manual webhook secret of an application for a host (GIT-014).
 ///
 /// `PUT /applications/{id}/manual-webhook/{host}`, where `host` is `github`,
-/// `gitlab`, `gitea`, `bitbucket` or `soft-serve`. The body may give the
+/// `gitlab`, `gitea`, `bitbucket`, `azure` or `soft-serve`. The body may give the
 /// `secret`; with none, one is made and answered once. The secret is stored
 /// encrypted, so without `OXPLOY_DATA_KEY` nothing is stored and the answer
 /// is `503`. An application that names a connected account of the host gets

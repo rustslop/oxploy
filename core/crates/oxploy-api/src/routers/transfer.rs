@@ -799,7 +799,7 @@ pub async fn list_transfers(
 ) -> Result<Json<PaginatedResponse<TransferResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
     let params = PaginationParams {
-        page: query.page.unwrap_or(1).max(1),
+        page: query.page.unwrap_or(1).clamp(1, crate::pagination::MAX_PAGE),
         per_page: query.per_page.unwrap_or(50).clamp(1, 200),
     };
 
@@ -820,6 +820,20 @@ pub async fn list_transfers(
         let parsed = TransferStatus::parse(st)
             .map_err(|e| super::field_validation_error("status", e.to_string()))?;
         select = select.filter(resource_transfer::Column::Status.eq(parsed.as_str()));
+    }
+
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
+    if !visible.unrestricted() {
+        let mine: Vec<TransferResponse> = select
+            .order_by_desc(resource_transfer::Column::CreatedAt)
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .filter(|row| visible.service(&row.source_id))
+            .map(|row| TransferResponse::from_model(row, None))
+            .collect();
+        let total = mine.len();
+        return Ok(Json(PaginatedResponse::from_slice(mine, &params, total)));
     }
 
     let total = select.clone().count(&state.db).await?;
@@ -854,9 +868,7 @@ pub async fn get_transfer(
     Path(id): Path<String>,
 ) -> Result<Json<TransferResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
-    let row = find_resource_transfer_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("transfer {id} not found")))?;
+    let row = transfer_for(&auth, &state.db, &id, Action::Read).await?;
     let latest_job = find_latest_transfer_job_id(&state.db, &id).await?;
     Ok(Json(TransferResponse::from_model(row, latest_job)))
 }
@@ -878,9 +890,7 @@ pub async fn read_transfer_logs(
     Path(id): Path<String>,
 ) -> Result<Json<TransferLogsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
-    let row = find_resource_transfer_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("transfer {id} not found")))?;
+    let row = transfer_for(&auth, &state.db, &id, Action::Read).await?;
     let logs = match row.log_path {
         Some(ref path) if !path.is_empty() => match tokio::fs::read_to_string(path).await {
             Ok(content) => content,
@@ -910,9 +920,7 @@ pub async fn resume_transfer(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<TransferResponse>), ApiError> {
-    let row = find_resource_transfer_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("transfer {id} not found")))?;
+    let row = transfer_for(&auth, &state.db, &id, Action::Execute).await?;
     let kind = parse_resource_kind(&row.resource_type)?;
     let res_type = resource_type_of(kind);
     auth.require_permission(Action::Update, res_type)?;
@@ -980,9 +988,7 @@ pub async fn cancel_transfer(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<TransferResponse>, ApiError> {
-    let row = find_resource_transfer_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("transfer {id} not found")))?;
+    let row = transfer_for(&auth, &state.db, &id, Action::Execute).await?;
     let kind = parse_resource_kind(&row.resource_type)?;
     auth.require_permission(Action::Execute, resource_type_of(kind))?;
 
@@ -1037,6 +1043,34 @@ struct ClonedMeta {
     original_replicas: i32,
 }
 
+async fn require_target_server(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    server_id: &str,
+) -> Result<(), ApiError> {
+    match canonical_server_id(Some(server_id)) {
+        Some(server_id) => super::ownership::server(auth, db, &server_id).await.map(drop),
+        None => Ok(()),
+    }
+}
+
+async fn transfer_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<resource_transfer::Model, ApiError> {
+    let missing = || ApiError::NotFound(format!("transfer {id} not found"));
+    let row = find_resource_transfer_by_id(db, id).await?.ok_or_else(missing)?;
+    super::ownership::any_service(auth, db, &row.source_id, action).await.map_err(|error| {
+        match error {
+            ApiError::NotFound(_) => missing(),
+            other => other,
+        }
+    })?;
+    Ok(row)
+}
+
 async fn clone_resource_impl(
     auth: &AuthUser,
     state: &AppState,
@@ -1048,7 +1082,14 @@ async fn clone_resource_impl(
     auth.require_permission(Action::Read, res_type)?;
     auth.require_permission(Action::Create, res_type)?;
 
+    if let Some(server_id) = req.target_server_id.as_deref().filter(|id| !id.is_empty()) {
+        require_target_server(auth, &state.db, server_id).await?;
+    }
+    let source_action =
+        if req.target_environment_id.is_some() { Action::Read } else { Action::Create };
+    super::ownership::any_service(auth, &state.db, id, source_action).await?;
     if let Some(ref env_id) = req.target_environment_id {
+        super::ownership::environment(auth, &state.db, env_id, Action::Create).await?;
         find_environment_by_id(&state.db, env_id).await?.ok_or_else(|| {
             super::field_validation_error(
                 "target_environment_id",
@@ -1237,6 +1278,10 @@ async fn move_resource_impl(
     auth.require_permission(Action::Update, res_type)?;
     auth.require_permission(Action::Execute, res_type)?;
 
+    super::ownership::any_service(auth, &state.db, id, Action::Update).await?;
+    if let Some(server_id) = req.target_server_id.as_deref().filter(|id| !id.is_empty()) {
+        require_target_server(auth, &state.db, server_id).await?;
+    }
     let (source_server_id, _name, app_name, env_id, replicas) =
         load_source_basics(&state.db, kind, id).await?;
     let source_canon = canonical_server_id(source_server_id.as_deref());
@@ -1447,6 +1492,10 @@ pub async fn move_compose_stateless(
     auth.require_permission(Action::Update, res_type)?;
     auth.require_permission(Action::Execute, res_type)?;
 
+    super::ownership::compose(&auth, &state.db, &id, Action::Update).await?;
+    if let Some(server_id) = body.target_server_id.as_deref().filter(|id| !id.is_empty()) {
+        require_target_server(&auth, &state.db, server_id).await?;
+    }
     let (source_server_id, _name, app_name, env_id, _) =
         load_source_basics(&state.db, TransferResourceKind::Compose, &id).await?;
     let source_canon = canonical_server_id(source_server_id.as_deref());
@@ -1602,6 +1651,12 @@ async fn clone_primary_row(
             m.app_name = new_app_name.to_owned();
             m.application_status = ApplicationStatus::Idle;
             m.refresh_token = None;
+            m.manual_webhook_secret_github = None;
+            m.manual_webhook_secret_gitlab = None;
+            m.manual_webhook_secret_gitea = None;
+            m.manual_webhook_secret_bitbucket = None;
+            m.manual_webhook_secret_azure = None;
+            m.manual_webhook_secret_soft_serve = None;
             m.environment_id = target_env_id.to_owned();
             m.server_id = target_server_id;
             m.network_id =

@@ -23,6 +23,7 @@ pub struct Model {
     pub budget_cents: i64,
     /// `spent_cents`.
     pub spent_cents: i64,
+    pub spent_micro_usd: i64,
     /// `rate_limit_per_minute`.
     pub rate_limit_per_minute: i32,
     /// `prompt_logging`.

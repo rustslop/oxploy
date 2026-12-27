@@ -14,8 +14,12 @@
 //! path) and again here, so a rule also fires when its window fills
 //! without a fresh event in this pass.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration as StdDuration;
+
+use futures::StreamExt as _;
+use oxploy_infra::outbound;
 
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter,
@@ -36,6 +40,15 @@ use crate::{JobResult, notify_firing, notify_recovery};
 
 /// How often the scheduler runs one observability pass.
 pub const TICK_CRON: &str = "*/30 * * * * *";
+
+/// How many uptime checks of one pass run at once.
+pub const CHECK_CONCURRENCY: usize = 16;
+
+/// How much earlier than its interval a monitor is taken, so that a tick that fires a
+/// moment early does not put the check off by a whole tick.
+const DUE_SLACK: Duration = Duration::seconds(2);
+
+const REDIRECTS: usize = 5;
 
 /// What one pass did, for logs and tests.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
@@ -83,8 +96,9 @@ pub fn monitor_due(
     interval_secs: i32,
     now: OffsetDateTime,
 ) -> bool {
-    last_checked_at
-        .is_none_or(|last| now >= last + Duration::seconds(i64::from(interval_secs.max(10))))
+    last_checked_at.is_none_or(|last| {
+        now + DUE_SLACK >= last + Duration::seconds(i64::from(interval_secs.max(10)))
+    })
 }
 
 fn alarm_message(
@@ -105,6 +119,7 @@ fn alarm_message(
 
 async fn notify_fired(
     db: &DatabaseConnection,
+    project_id: &str,
     kind: &str,
     source_id: &str,
     name: &str,
@@ -119,19 +134,26 @@ async fn notify_fired(
     let _ = notify_firing(
         db,
         &key,
-        alarm_message(name, message, severity),
+        alarm_message(name, message, severity).project(project_id),
         oxploy_notifications::ThrottlePolicy::once_until_recovery(),
     )
     .await;
 }
 
-async fn notify_resolved(db: &DatabaseConnection, kind: &str, source_id: &str, name: &str) {
+async fn notify_resolved(
+    db: &DatabaseConnection,
+    project_id: &str,
+    kind: &str,
+    source_id: &str,
+    name: &str,
+) {
     let key = oxploy_notifications::AlertKey::new(
         oxploy_notifications::NotificationEvent::ObservabilityAlarm,
         kind.to_owned(),
         source_id.to_owned(),
     );
-    let _ = notify_recovery(db, &key, alarm_message(name, "resolved", "info")).await;
+    let message = alarm_message(name, "resolved", "info").project(project_id);
+    let _ = notify_recovery(db, &key, message).await;
 }
 
 /// Open (or refresh) the firing alarm for one source, unless it is
@@ -164,7 +186,7 @@ pub async fn fire_alarm(
         active.silenced_until = Set(None);
         active.updated_at = Set(now);
         let saved = active.update(db).await?;
-        notify_fired(db, kind, source_id, name, message, severity).await;
+        notify_fired(db, &settings.project_id, kind, source_id, name, message, severity).await;
         return Ok(Some(saved));
     }
     let row = alarm::ActiveModel {
@@ -185,7 +207,7 @@ pub async fn fire_alarm(
         updated_at: Set(now),
     };
     let saved = row.insert(db).await?;
-    notify_fired(db, kind, source_id, name, message, severity).await;
+    notify_fired(db, &settings.project_id, kind, source_id, name, message, severity).await;
     Ok(Some(saved))
 }
 
@@ -210,12 +232,13 @@ pub async fn resolve_alarm(
         return Ok(false);
     };
     let name = row.name.clone();
+    let project_id = row.project_id.clone();
     let mut active: alarm::ActiveModel = row.into();
     active.status = Set("resolved".to_owned());
     active.resolved_at = Set(Some(now));
     active.updated_at = Set(now);
     active.update(db).await?;
-    notify_resolved(db, kind, source_id, &name).await;
+    notify_resolved(db, &project_id, kind, source_id, &name).await;
     Ok(true)
 }
 
@@ -273,18 +296,15 @@ pub async fn evaluate_error_rules(
 async fn run_http_check(
     monitor: &uptime_monitor::Model,
 ) -> (bool, Option<i32>, i32, Option<String>) {
-    if let Err(why) = oxploy_domain::observability::validate_outbound_url(&monitor.url) {
-        return (false, None, 0, Some(why));
+    if let Err(why) = outbound::check_url(&monitor.url) {
+        return (false, None, 0, Some(why.to_string()));
     }
     let timeout = StdDuration::from_secs(u64::try_from(monitor.timeout_secs.max(1)).unwrap_or(10));
-    let client = match reqwest::Client::builder()
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => return (false, None, 0, Some(e.to_string())),
-    };
+    let client =
+        match outbound::guarded_client(reqwest::Client::builder().timeout(timeout), REDIRECTS) {
+            Ok(c) => c,
+            Err(e) => return (false, None, 0, Some(e.to_string())),
+        };
     let method = if monitor.method.eq_ignore_ascii_case("HEAD") {
         reqwest::Method::HEAD
     } else {
@@ -360,17 +380,24 @@ async fn retention_sweep(
     Ok(deleted)
 }
 
-/// Run one check of one monitor now, store it, and open or resolve its
-/// alarm. Used by the manual "check now" endpoint; the tick does the
-/// same for every due monitor inline.
-pub async fn check_monitor(
+/// What one stored check changed.
+struct Recorded {
+    check: uptime_check::Model,
+    fired: bool,
+    resolved: bool,
+}
+
+/// Probe one monitor, store what was found as due at `stamp`, and open its alarm once it has
+/// failed as many times in a row as its threshold, or resolve it when it answers.
+async fn probe_and_record(
     db: &DatabaseConnection,
     settings: &obs_settings::Model,
     monitor: &uptime_monitor::Model,
-) -> JobResult<uptime_check::Model> {
+    stamp: OffsetDateTime,
+) -> JobResult<Recorded> {
     let (ok, code, latency, error) = run_http_check(monitor).await;
     let checked_at = OffsetDateTime::now_utc();
-    let saved = uptime_check::ActiveModel {
+    let check = uptime_check::ActiveModel {
         id: Set(new_id()),
         monitor_id: Set(monitor.id.clone()),
         settings_id: Set(settings.id.clone()),
@@ -383,37 +410,99 @@ pub async fn check_monitor(
     }
     .insert(db)
     .await?;
+    let failures = if ok { 0 } else { monitor.consecutive_failures.saturating_add(1) };
     let mut active: uptime_monitor::ActiveModel = monitor.clone().into();
-    active.last_checked_at = Set(Some(checked_at));
+    active.last_checked_at = Set(Some(stamp));
     active.last_status_code = Set(code);
     active.last_latency_ms = Set(Some(latency));
     active.last_status = Set(Some(if ok { "up".to_owned() } else { "down".to_owned() }));
-    active.consecutive_failures = Set(if ok { 0 } else { monitor.consecutive_failures + 1 });
+    active.consecutive_failures = Set(failures);
     active.updated_at = Set(checked_at);
     active.update(db).await?;
+    let mut recorded = Recorded { check, fired: false, resolved: false };
     if ok {
-        let _ = resolve_alarm(db, &settings.id, "uptime", &monitor.id).await;
-    } else {
+        recorded.resolved =
+            resolve_alarm(db, &settings.id, "uptime", &monitor.id).await.unwrap_or(false);
+    } else if failures >= monitor.failure_threshold.max(1) {
         let message = format!(
             "{} ({}) is down: {}",
             monitor.name,
             monitor.url,
             error.as_deref().unwrap_or("check failed")
         );
-        let _ =
-            fire_alarm(db, settings, "uptime", &monitor.id, &monitor.name, "error", &message).await;
+        recorded.fired =
+            fire_alarm(db, settings, "uptime", &monitor.id, &monitor.name, "error", &message)
+                .await?
+                .is_some();
     }
-    Ok(saved)
+    Ok(recorded)
 }
 
-/// One observability pass over every project that has settings: retention,
-/// due uptime checks, late cron check-ins, and error-rule evaluation for
-/// recently active groups.
+/// Run one check of one monitor now, store it, and open or resolve its
+/// alarm. Used by the manual "check now" endpoint; the tick does the
+/// same for every due monitor.
+pub async fn check_monitor(
+    db: &DatabaseConnection,
+    settings: &obs_settings::Model,
+    monitor: &uptime_monitor::Model,
+) -> JobResult<uptime_check::Model> {
+    Ok(probe_and_record(db, settings, monitor, OffsetDateTime::now_utc()).await?.check)
+}
+
+/// The monitors a pass of this process is checking, so that a pass that starts while another
+/// still waits for a slow target leaves that one alone.
+static CHECKING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+struct Checking(String);
+
+impl Checking {
+    fn claim(monitor_id: &str) -> Option<Self> {
+        let mut checking = CHECKING.lock().unwrap_or_else(PoisonError::into_inner);
+        checking.insert(monitor_id.to_owned()).then(|| Self(monitor_id.to_owned()))
+    }
+}
+
+impl Drop for Checking {
+    fn drop(&mut self) {
+        CHECKING.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.0);
+    }
+}
+
+async fn check_due(
+    db: &DatabaseConnection,
+    settings: &obs_settings::Model,
+    monitor: uptime_monitor::Model,
+    now: OffsetDateTime,
+) -> Option<Recorded> {
+    let _claim = Checking::claim(&monitor.id)?;
+    let current = uptime_monitor::Entity::find_by_id(monitor.id.clone()).one(db).await;
+    let current = match current {
+        Ok(Some(current)) if current.last_checked_at == monitor.last_checked_at => current,
+        Ok(_) => return None,
+        Err(e) => {
+            warn!(error = %e, monitor_id = %monitor.id, "uptime monitor not read");
+            return None;
+        }
+    };
+    match probe_and_record(db, settings, &current, now).await {
+        Ok(recorded) => Some(recorded),
+        Err(e) => {
+            warn!(error = %e, monitor_id = %current.id, "uptime check not stored");
+            None
+        }
+    }
+}
+
+/// One observability pass over every project that has settings.
+///
+/// It covers retention, late cron check-ins, error rules of recently active groups, and the due
+/// uptime checks, at most [`CHECK_CONCURRENCY`] at a time.
 #[instrument(skip(db))]
 pub async fn tick(db: &DatabaseConnection) -> JobResult<TickReport> {
     let mut report = TickReport::default();
     let all = obs_settings::Entity::find().all(db).await?;
     let now = OffsetDateTime::now_utc();
+    let mut due = Vec::new();
     for settings in &all {
         match retention_sweep(db, settings).await {
             Ok(n) => report.rows_retained_deleted += n,
@@ -421,106 +510,7 @@ pub async fn tick(db: &DatabaseConnection) -> JobResult<TickReport> {
                 warn!(error = %e, settings_id = %settings.id, "observability retention failed");
             }
         }
-        // Uptime monitors.
-        let monitors = uptime_monitor::Entity::find()
-            .filter(uptime_monitor::Column::SettingsId.eq(settings.id.clone()))
-            .filter(uptime_monitor::Column::Enabled.eq(true))
-            .all(db)
-            .await?;
-        for monitor in &monitors {
-            if !monitor_due(monitor.last_checked_at, monitor.interval_secs, now) {
-                continue;
-            }
-            let (ok, code, latency, error) = run_http_check(monitor).await;
-            report.checks_run += 1;
-            let checked_at = OffsetDateTime::now_utc();
-            let check = uptime_check::ActiveModel {
-                id: Set(new_id()),
-                monitor_id: Set(monitor.id.clone()),
-                settings_id: Set(settings.id.clone()),
-                project_id: Set(settings.project_id.clone()),
-                ok: Set(ok),
-                status_code: Set(code),
-                latency_ms: Set(latency),
-                error: Set(error.clone()),
-                checked_at: Set(checked_at),
-            };
-            if let Err(e) = check.insert(db).await {
-                warn!(error = %e, monitor_id = %monitor.id, "uptime check not stored");
-                continue;
-            }
-            let mut active: uptime_monitor::ActiveModel = monitor.clone().into();
-            active.last_checked_at = Set(Some(checked_at));
-            active.last_status_code = Set(code);
-            active.last_latency_ms = Set(Some(latency));
-            active.last_status = Set(Some(if ok { "up".to_owned() } else { "down".to_owned() }));
-            active.consecutive_failures =
-                Set(if ok { 0 } else { monitor.consecutive_failures + 1 });
-            active.updated_at = Set(checked_at);
-            if let Err(e) = active.update(db).await {
-                warn!(error = %e, monitor_id = %monitor.id, "uptime monitor not updated");
-                continue;
-            }
-            if ok {
-                if resolve_alarm(db, &settings.id, "uptime", &monitor.id).await.unwrap_or(false) {
-                    report.alarms_resolved += 1;
-                }
-            } else {
-                let message = format!(
-                    "{} ({}) is down: {}",
-                    monitor.name,
-                    monitor.url,
-                    error.as_deref().unwrap_or("check failed")
-                );
-                if fire_alarm(db, settings, "uptime", &monitor.id, &monitor.name, "error", &message)
-                    .await?
-                    .is_some()
-                {
-                    report.alarms_fired += 1;
-                }
-            }
-        }
-        // Cron monitors.
-        let crons = cron_monitor::Entity::find()
-            .filter(cron_monitor::Column::SettingsId.eq(settings.id.clone()))
-            .filter(cron_monitor::Column::Enabled.eq(true))
-            .all(db)
-            .await?;
-        for cron in &crons {
-            let late = cron_is_late(
-                cron.last_checkin_at,
-                cron.created_at,
-                cron.expected_interval_secs,
-                cron.grace_secs,
-                now,
-            );
-            if late {
-                if cron.last_status != "late" {
-                    let mut active: cron_monitor::ActiveModel = cron.clone().into();
-                    active.last_status = Set("late".to_owned());
-                    active.updated_at = Set(now);
-                    let _ = active.update(db).await;
-                }
-                let message = format!(
-                    "{} did not check in within {}s (grace {}s)",
-                    cron.name, cron.expected_interval_secs, cron.grace_secs
-                );
-                if fire_alarm(db, settings, "cron", &cron.id, &cron.name, "warning", &message)
-                    .await?
-                    .is_some()
-                {
-                    report.alarms_fired += 1;
-                }
-            } else if cron.last_status == "late"
-                && resolve_alarm(db, &settings.id, "cron", &cron.id).await.unwrap_or(false)
-            {
-                report.alarms_resolved += 1;
-                let mut active: cron_monitor::ActiveModel = cron.clone().into();
-                active.last_status = Set("ok".to_owned());
-                active.updated_at = Set(now);
-                let _ = active.update(db).await;
-            }
-        }
+        judge_crons(db, settings, now, &mut report).await?;
         // Error rules for groups seen in the last hour.
         let since = now - Duration::hours(1);
         let recent = error_group::Entity::find()
@@ -534,8 +524,80 @@ pub async fn tick(db: &DatabaseConnection) -> JobResult<TickReport> {
                 Err(e) => warn!(error = %e, group_id = %group.id, "error rule evaluation failed"),
             }
         }
+        let monitors = uptime_monitor::Entity::find()
+            .filter(uptime_monitor::Column::SettingsId.eq(settings.id.clone()))
+            .filter(uptime_monitor::Column::Enabled.eq(true))
+            .all(db)
+            .await?;
+        due.extend(
+            monitors
+                .into_iter()
+                .filter(|m| monitor_due(m.last_checked_at, m.interval_secs, now))
+                .map(|monitor| (settings, monitor)),
+        );
+    }
+    due.sort_by_key(|(_, monitor)| monitor.last_checked_at);
+    let mut checks = Vec::with_capacity(due.len());
+    for (settings, monitor) in due {
+        checks.push(check_due(db, settings, monitor, now));
+    }
+    let checked: Vec<Option<Recorded>> =
+        futures::stream::iter(checks).buffer_unordered(CHECK_CONCURRENCY).collect().await;
+    for recorded in checked.into_iter().flatten() {
+        report.checks_run += 1;
+        report.alarms_fired += u16::from(recorded.fired);
+        report.alarms_resolved += u16::from(recorded.resolved);
     }
     Ok(report)
+}
+
+async fn judge_crons(
+    db: &DatabaseConnection,
+    settings: &obs_settings::Model,
+    now: OffsetDateTime,
+    report: &mut TickReport,
+) -> JobResult<()> {
+    let crons = cron_monitor::Entity::find()
+        .filter(cron_monitor::Column::SettingsId.eq(settings.id.clone()))
+        .filter(cron_monitor::Column::Enabled.eq(true))
+        .all(db)
+        .await?;
+    for cron in &crons {
+        let late = cron_is_late(
+            cron.last_checkin_at,
+            cron.created_at,
+            cron.expected_interval_secs,
+            cron.grace_secs,
+            now,
+        );
+        if late {
+            if cron.last_status != "late" {
+                let mut active: cron_monitor::ActiveModel = cron.clone().into();
+                active.last_status = Set("late".to_owned());
+                active.updated_at = Set(now);
+                let _ = active.update(db).await;
+            }
+            let message = format!(
+                "{} did not check in within {}s (grace {}s)",
+                cron.name, cron.expected_interval_secs, cron.grace_secs
+            );
+            if fire_alarm(db, settings, "cron", &cron.id, &cron.name, &cron.severity, &message)
+                .await?
+                .is_some()
+            {
+                report.alarms_fired += 1;
+            }
+        } else if cron.last_status == "late"
+            && resolve_alarm(db, &settings.id, "cron", &cron.id).await.unwrap_or(false)
+        {
+            report.alarms_resolved += 1;
+            let mut active: cron_monitor::ActiveModel = cron.clone().into();
+            active.last_status = Set("ok".to_owned());
+            active.updated_at = Set(now);
+            let _ = active.update(db).await;
+        }
+    }
+    Ok(())
 }
 
 /// A map of monitor id to its last-24h uptime fraction, for status pages:
@@ -603,5 +665,7 @@ mod tests {
         assert!(monitor_due(None, 60, now));
         assert!(!monitor_due(Some(now - Duration::seconds(30)), 60, now));
         assert!(monitor_due(Some(now - Duration::seconds(61)), 60, now));
+        assert!(monitor_due(Some(now - Duration::milliseconds(29_990)), 30, now));
+        assert!(!monitor_due(Some(now - Duration::seconds(27)), 30, now));
     }
 }

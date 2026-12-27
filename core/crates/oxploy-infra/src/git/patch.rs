@@ -205,7 +205,10 @@ pub fn normalize_repo_dir_path(sub_path: Option<&str>) -> Result<String, InfraEr
 }
 
 /// Verify that no existing symlink along `resolved` escapes `repo_root`.
-fn verify_no_symlink_escape(repo_root: &Path, resolved: &Path) -> Result<(), InfraError> {
+pub(super) fn verify_no_symlink_escape(
+    repo_root: &Path,
+    resolved: &Path,
+) -> Result<(), InfraError> {
     if !repo_root.exists() {
         return Ok(());
     }

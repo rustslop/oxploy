@@ -33,6 +33,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::routers::compose::ComposeResponse;
 use crate::state::AppState;
+use crate::tenancy;
 
 /// Label that names the compose project a container belongs to.
 const PROJECT_LABEL: &str = "com.docker.compose.project";
@@ -210,6 +211,7 @@ pub async fn discover(
     Query(query): Query<DiscoverQuery>,
 ) -> Result<Json<DiscoverResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, query.server_id.as_deref()).await?;
     let ctx = ServerContext::resolve(&state.db, query.server_id.as_deref()).await?;
     let containers = ctx.docker().list_containers().await;
     let services = match ctx.runtime_target() {
@@ -670,6 +672,11 @@ pub async fn adopt_project(
     Json(body): Json<AdoptComposeProjectRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Compose)?;
+    tenancy::require_host(&auth, &state.db, body.server_id.as_deref()).await?;
+    tenancy::require_project(&auth, &state.db, &body.project_id).await?;
+    let target =
+        adopt_environment(&state.db, &body.project_id, body.environment_id.as_deref()).await?;
+    tenancy::require_target_environment(&auth, &state.db, &target, Action::Create).await?;
     body.validate()?;
     let project_name = body.project_name.trim().to_owned();
     super::validate_name_arg(&project_name)?;

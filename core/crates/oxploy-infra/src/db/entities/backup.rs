@@ -12,7 +12,6 @@ use super::enums::{BackupType, DatabaseType};
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false, column_name = "backupId")]
     pub backup_id: String,
-    #[sea_orm(unique)]
     pub app_name: String,
     pub schedule: String,
     pub enabled: Option<bool>,

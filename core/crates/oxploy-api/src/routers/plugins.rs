@@ -191,6 +191,7 @@ pub async fn create_plugin(
     Json(body): Json<CreatePluginRequest>,
 ) -> Result<Json<PluginResponse>, ApiError> {
     auth.require_permission(Action::Admin, ResourceType::Settings)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     validate_plugin_manifest(
         &body.name,
         &body.version,
@@ -246,6 +247,7 @@ pub async fn list_plugins(
     State(state): State<AppState>,
 ) -> Result<Json<Vec<PluginResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let rows = plugin::Entity::find()
         .order_by_asc(plugin::Column::Name)
         .all(&state.db)
@@ -271,6 +273,7 @@ pub async fn get_plugin(
     Path(id): Path<String>,
 ) -> Result<Json<PluginResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     Ok(Json(plugin_response(load_plugin(&state, &id).await?)))
 }
 
@@ -305,6 +308,7 @@ pub async fn update_plugin(
     Json(body): Json<UpdatePluginRequest>,
 ) -> Result<Json<PluginResponse>, ApiError> {
     auth.require_permission(Action::Admin, ResourceType::Settings)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let row = load_plugin(&state, &id).await?;
     if supervisor().lock().is_ok_and(|map| map.contains_key(&row.name)) {
         return Err(ApiError::Conflict(
@@ -367,6 +371,7 @@ pub async fn delete_plugin(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Admin, ResourceType::Settings)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let row = load_plugin(&state, &id).await?;
     let _ = stop_running(&row.name);
     plugin::Entity::delete_by_id(row.id)
@@ -411,6 +416,7 @@ pub async fn start_plugin(
     Path(id): Path<String>,
 ) -> Result<Json<PluginResponse>, ApiError> {
     auth.require_permission(Action::Admin, ResourceType::Settings)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let row = load_plugin(&state, &id).await?;
     if supervisor().lock().is_ok_and(|map| map.contains_key(&row.name)) {
         return Ok(Json(plugin_response(row)));
@@ -518,6 +524,7 @@ pub async fn stop_plugin(
     Path(id): Path<String>,
 ) -> Result<Json<PluginResponse>, ApiError> {
     auth.require_permission(Action::Admin, ResourceType::Settings)?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     let row = load_plugin(&state, &id).await?;
     let _ = stop_running(&row.name);
     let stopped = set_status(&state, row, "stopped", None, None).await?;
@@ -545,6 +552,9 @@ async fn proxy_handler_inner(
     let Some(auth) = session.0 else {
         return json_error(axum::http::StatusCode::UNAUTHORIZED, "unauthorized");
     };
+    if let Err(error) = crate::tenancy::require_operator(&auth, &state.db).await {
+        return axum::response::IntoResponse::into_response(error);
+    }
     let row = match load_plugin_by_name(&state, &name).await {
         Ok(Some(row)) => row,
         Ok(None) => return json_error(axum::http::StatusCode::NOT_FOUND, "no such plugin"),

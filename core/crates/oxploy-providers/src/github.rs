@@ -82,6 +82,23 @@ pub struct Deployment {
     pub creator: String,
 }
 
+/// A change to propose as a pull request.
+#[derive(Debug, Clone, Copy)]
+pub struct Proposal<'a> {
+    /// The branch the pull request asks to merge into. It is not written to.
+    pub base_branch: &'a str,
+    /// The commit of the base branch the files were read at.
+    pub base_sha: &'a str,
+    /// The branch to create for the change.
+    pub new_branch: &'a str,
+    /// Title of the pull request and message of its commit.
+    pub title: &'a str,
+    /// Text of the pull request.
+    pub body: &'a str,
+    /// Each existing file to replace, as its path and its new content.
+    pub files: &'a [(String, String)],
+}
+
 // ---------------------------------------------------------------------------
 // Client
 // ---------------------------------------------------------------------------
@@ -524,6 +541,136 @@ impl GitHubClient {
         }
     }
 
+    /// The commit `branch` is at.
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError`] when GitHub could not be reached or has no such
+    /// branch.
+    #[instrument(skip_all)]
+    pub async fn branch_head(
+        &self,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+    ) -> Result<String, ProviderError> {
+        let branch = crate::file::path_of(branch);
+        let found = self.get(&format!("/repos/{owner}/{repo}/git/ref/heads/{branch}")).await?;
+        Ok(text_at(&found, "/object/sha")?)
+    }
+
+    /// Put `proposal` on a new branch as one commit and open a pull request
+    /// for it, and answer the address of the pull request. A branch left
+    /// without a pull request is deleted again.
+    ///
+    /// # Errors
+    ///
+    /// [`ProviderError::Auth`] names the permission the GitHub App lacks;
+    /// any other [`ProviderError`] is what GitHub answered.
+    #[instrument(skip_all)]
+    pub async fn open_pull_request(
+        &self,
+        owner: &str,
+        repo: &str,
+        proposal: Proposal<'_>,
+    ) -> Result<String, ProviderError> {
+        const CONTENTS: &str = "contents: write";
+        const PULLS: &str = "pull_requests: write";
+        let api = format!("/repos/{owner}/{repo}");
+        let parent = self
+            .get(&format!("{api}/git/commits/{}", proposal.base_sha))
+            .await
+            .map_err(|e| lacking(e, CONTENTS))?;
+        let base_tree = text_at(&parent, "/tree/sha")?;
+        let mut entries = Vec::new();
+        for (path, content) in proposal.files {
+            let mode = self.file_mode(&api, &base_tree, path).await?;
+            entries.push(serde_json::json!({
+                "path": path, "mode": mode, "type": "blob", "content": content,
+            }));
+        }
+        let tree = self
+            .post(
+                &format!("{api}/git/trees"),
+                &serde_json::json!({ "base_tree": base_tree, "tree": entries }),
+            )
+            .await
+            .map_err(|e| lacking(e, CONTENTS))?;
+        let commit = self
+            .post(
+                &format!("{api}/git/commits"),
+                &serde_json::json!({
+                    "message": proposal.title,
+                    "tree": text_at(&tree, "/sha")?,
+                    "parents": [proposal.base_sha],
+                }),
+            )
+            .await
+            .map_err(|e| lacking(e, CONTENTS))?;
+        self.post(
+            &format!("{api}/git/refs"),
+            &serde_json::json!({
+                "ref": format!("refs/heads/{}", proposal.new_branch),
+                "sha": text_at(&commit, "/sha")?,
+            }),
+        )
+        .await
+        .map_err(|e| lacking(e, CONTENTS))?;
+        let opened = self
+            .post(
+                &format!("{api}/pulls"),
+                &serde_json::json!({
+                    "title": proposal.title,
+                    "head": proposal.new_branch,
+                    "base": proposal.base_branch,
+                    "body": proposal.body,
+                }),
+            )
+            .await
+            .map_err(|e| lacking(e, PULLS))
+            .and_then(|answer| Ok(text_at(&answer, "/html_url")?));
+        match opened {
+            Ok(url) => Ok(url),
+            Err(error) => {
+                let branch = crate::file::path_of(proposal.new_branch);
+                if let Err(left) = self.delete(&format!("{api}/git/refs/heads/{branch}")).await {
+                    tracing::warn!(error = ?left, branch = proposal.new_branch, "branch left behind");
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// The mode `path` has in the tree `root`, so that a commit keeps an
+    /// executable file executable. Anything but a regular file is refused.
+    async fn file_mode(&self, api: &str, root: &str, path: &str) -> Result<String, ProviderError> {
+        let refused = || ProviderError::NotText {
+            provider: "github".to_owned(),
+            resource: format!("{path}: not a regular file of the branch"),
+        };
+        let mut tree = root.to_owned();
+        let mut segments = path.split('/').peekable();
+        while let Some(segment) = segments.next() {
+            let listing = self.get(&format!("{api}/git/trees/{tree}")).await?;
+            let entry = listing
+                .get("tree")
+                .and_then(|t| t.as_array())
+                .and_then(|entries| {
+                    entries.iter().find(|e| e.get("path").and_then(|p| p.as_str()) == Some(segment))
+                })
+                .ok_or_else(refused)?;
+            if segments.peek().is_some() {
+                tree = text_at(entry, "/sha")?;
+                continue;
+            }
+            return match entry.get("mode").and_then(|m| m.as_str()) {
+                Some(mode @ ("100644" | "100755")) => Ok(mode.to_owned()),
+                _ => Err(refused()),
+            };
+        }
+        Err(refused())
+    }
+
     /// List deployments of a repository.
     #[instrument(skip_all)]
     pub async fn list_deployments(
@@ -816,6 +963,35 @@ fn read_as<T: serde::de::DeserializeOwned>(answer: serde_json::Value) -> Result<
     serde_json::from_value(answer).map_err(|error| {
         RequestError::BadAnswer(format!("GitHub's answer could not be read: {error}"))
     })
+}
+
+/// The text at `pointer` of GitHub's answer.
+fn text_at(answer: &serde_json::Value, pointer: &str) -> Result<String, RequestError> {
+    answer
+        .pointer(pointer)
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| RequestError::BadAnswer(format!("GitHub's answer has no {pointer}")))
+}
+
+/// A refusal of a write, naming `permission` where GitHub says the App may
+/// not do it.
+fn lacking(error: RequestError, permission: &str) -> ProviderError {
+    match error {
+        RequestError::Refused { status: 403, message }
+            if message.contains("not accessible by integration") =>
+        {
+            ProviderError::Auth {
+                provider: "github".to_owned(),
+                reason: format!(
+                    "the GitHub App lacks the permission \"{permission}\"; grant it to the App and \
+                     accept the new permissions on its installation"
+                ),
+            }
+        }
+        error => error.into(),
+    }
 }
 
 /// Why a request through octocrab gave nothing usable.

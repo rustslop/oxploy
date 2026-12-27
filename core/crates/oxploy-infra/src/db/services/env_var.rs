@@ -23,6 +23,7 @@ use crate::db::entities::{application, application_server, env_var, environment,
 use oxploy_domain::env::{
     EnvFormatError, EnvTextVar, format_env_text, parse_env_text, parse_stored_env,
 };
+use oxploy_domain::permissions::SECRET_MASK;
 use sea_orm::{ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QueryOrder, Set};
 use utoipa::ToSchema;
 
@@ -388,6 +389,44 @@ pub fn export_text(records: &[EnvVarRecord]) -> String {
     format_env_text(&vars)
 }
 
+/// Gives a variable that is sent back as the mask it was shown as its stored
+/// value again.
+pub fn keep_masked(inputs: &mut [EnvVarInput], current: &[EnvVarRecord]) {
+    for input in inputs.iter_mut().filter(|input| input.value == SECRET_MASK) {
+        let stored = current
+            .iter()
+            .find(|record| input.id.is_some() && record.id == input.id)
+            .or_else(|| current.iter().find(|record| record.key == input.key));
+        if let Some(record) = stored {
+            input.value.clone_from(&record.value);
+        }
+    }
+}
+
+/// [`keep_masked`] for an extra environment text that is stored line by line:
+/// `sealed` is `sent` as it is about to be stored.
+#[must_use]
+pub fn keep_masked_lines(sealed: &str, sent: &str, stored: Option<&str>) -> String {
+    let stored_line = |name: &str| {
+        stored?
+            .lines()
+            .find(|line| line.split_once('=').is_some_and(|(other, _)| other.trim() == name.trim()))
+    };
+    sent.lines()
+        .zip(sealed.lines())
+        .map(|(sent, sealed)| match sent.split_once('=') {
+            Some((name, value)) if value.trim() == SECRET_MASK => {
+                stored_line(name).unwrap_or(sealed)
+            }
+            _ => sealed,
+        })
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        )
+}
+
 /// The variables to store for a pasted `.env` text, which stands for the
 /// whole set, in the order of the text.
 ///
@@ -423,6 +462,7 @@ pub fn import_inputs(
             None => inputs.push(input),
         }
     }
+    keep_masked(&mut inputs, current);
     Ok(inputs)
 }
 

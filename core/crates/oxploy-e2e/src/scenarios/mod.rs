@@ -373,7 +373,7 @@ pub fn all() -> Vec<Scenario> {
         ),
         Scenario::runnable(
             "ai_workflow",
-            "AI workflow run enforces allowlist/budget and records PR (P26.S03)",
+            "AI workflow runs enforce the allowlist and claim no work they did not do (P26.S03, P26.S08)",
             ai_workflow::run,
         ),
         Scenario::runnable(

@@ -24,6 +24,8 @@ use crate::Failure;
 use crate::api::{CreateApplication, DeploymentKind, Source};
 use crate::env::Env;
 
+const PROMOTION_PASSWORD: &str = "promotion bundle password";
+
 fn body_of(text: &str) -> Value {
     serde_json::from_str(text).unwrap_or(Value::Null)
 }
@@ -58,17 +60,6 @@ fn snapshot_has_application(peer: &Value, id: &str) -> bool {
 
 fn named_item<'a>(items: &'a Value, name: &str) -> Option<&'a Value> {
     items.as_array()?.iter().find(|item| item.get("name").and_then(Value::as_str) == Some(name))
-}
-
-fn payload_item(payload: &Value, key: &str, name: &str) -> Value {
-    payload
-        .get(key)
-        .and_then(Value::as_array)
-        .and_then(|items| {
-            items.iter().find(|item| item.get("name").and_then(Value::as_str) == Some(name))
-        })
-        .cloned()
-        .unwrap_or(Value::Null)
 }
 
 fn sql_literal(value: &str) -> String {
@@ -443,81 +434,29 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
         let bundle_res = api
             .post(
                 &format!("servers/{server_id}/federation/promote-bundle"),
-                json!({ "confirm": true }),
+                json!({ "confirm": true, "password": PROMOTION_PASSWORD }),
             )
             .await?;
         env.eq("panel A exports a signed promotion bundle", &bundle_res.code(), &200);
         let bundle = body_of(&bundle_res.body);
-        let payload = bundle["payload"].clone();
-        env.eq(
-            "the bundle names the server",
-            payload["server"]["name"].as_str().unwrap_or_default(),
-            "promo-node",
-        );
-        let exported_app = payload_item(&payload, "applications", "promoted-app");
         env.is(
-            "the bundle carries the server's application",
-            exported_app.get("name").is_some(),
-            || bundle_res.problem(),
-        );
-        env.is(
-            "the bundle carries the application's image",
-            exported_app["docker_image"].as_str() == Some(WHOAMI),
-            || bundle_res.problem(),
-        );
-        env.is(
-            "the bundle carries the application's environment",
-            exported_app["env"]
-                .as_str()
-                .is_some_and(|env_text| env_text.contains("PROMOTED_FLAG=kept")),
-            || bundle_res.problem(),
-        );
-        let exported_stack = payload_item(&payload, "composes", "promoted-stack");
-        env.is(
-            "the bundle carries the server's compose stack",
-            exported_stack.get("name").is_some(),
-            || bundle_res.problem(),
-        );
-        env.is(
-            "the bundle carries the compose file",
-            exported_stack["compose_file"]
-                .as_str()
-                .is_some_and(|file| file.contains("traefik/whoami")),
-            || bundle_res.problem(),
-        );
-        env.is(
-            "the bundle carries the stack's environment",
-            exported_stack["env"]
-                .as_str()
-                .is_some_and(|env_text| env_text.contains("STACK_FLAG=kept")),
-            || bundle_res.problem(),
-        );
-        env.is(
-            "the bundle leaves out server key material and tokens",
-            payload["server"].get("ssh_key_id").is_none()
-                && payload["server"].get("cloudflare_tunnel_token").is_none()
-                && payload["server"].get("agent_token_hash").is_none(),
-            || bundle_res.problem(),
-        );
-        env.is(
-            "the bundle leaves out app passwords, tokens and keys",
-            [
-                "password",
-                "refresh_token",
-                "build_secrets",
-                "custom_git_ssh_key_id",
-                "manual_webhook_secret_github",
-                "registry_id",
-            ]
-            .iter()
-            .all(|field| exported_app.get(*field).is_none()),
+            "the bundle carries no name, image or variable in clear",
+            bundle["payload"]["sealed"]["ciphertext"].is_string()
+                && ["promo-node", "promoted-app", "PROMOTED_FLAG", "STACK_FLAG", "traefik/whoami"]
+                    .iter()
+                    .all(|clear| !bundle_res.body.contains(clear)),
             || bundle_res.problem(),
         );
 
         let mut tampered = bundle.clone();
-        tampered["payload"]["server"]["name"] = json!("tampered");
-        let refused_bundle =
-            panel.api.post("federation/promote/import", json!({ "bundle": tampered })).await?;
+        tampered["payload"]["sealed"]["ciphertext"] = json!("tampered");
+        let refused_bundle = panel
+            .api
+            .post(
+                "federation/promote/import",
+                json!({ "bundle": tampered, "password": PROMOTION_PASSWORD }),
+            )
+            .await?;
         env.eq("panel B refuses a tampered promotion bundle", &refused_bundle.code(), &422);
         let servers_before = panel.api.get("servers").await?;
         env.is(
@@ -526,8 +465,16 @@ pub fn run(env: &mut Env) -> BoxFuture<'_, Result<(), Failure>> {
                 && !servers_before.body.contains("tampered"),
             || servers_before.problem(),
         );
-        let imported =
+        let unopened =
             panel.api.post("federation/promote/import", json!({ "bundle": bundle })).await?;
+        env.eq("panel B refuses the bundle without its password", &unopened.code(), &422);
+        let imported = panel
+            .api
+            .post(
+                "federation/promote/import",
+                json!({ "bundle": bundle, "password": PROMOTION_PASSWORD }),
+            )
+            .await?;
         env.eq("panel B imports the promotion bundle", &imported.code(), &200);
         let imported_body = body_of(&imported.body);
         let imported_server_id = env.need_id(

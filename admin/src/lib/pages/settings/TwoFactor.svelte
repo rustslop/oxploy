@@ -59,7 +59,7 @@
 	const user = useQuery(() => usersApi.me());
 
 	const enrollMut = useMutation(
-		(body: { password: string }) => authApi.enroll2FA(body),
+		(body: { password?: string }) => authApi.enroll2FA(body),
 		{
 			onSuccess: (data) => {
 				enrollSecret = data.secret;
@@ -83,7 +83,7 @@
 	);
 
 	const disableMut = useMutation(
-		(body: { password: string }) => authApi.disable2FA(body),
+		(body: { password?: string; code?: string }) => authApi.disable2FA(body),
 		{
 			onSuccess: () => {
 				user.refetch();
@@ -94,7 +94,7 @@
 	);
 
 	const regenerateMut = useMutation(
-		(body: { password: string }) => authApi.generateBackupCodes(body),
+		(body: { password?: string; code?: string }) => authApi.generateBackupCodes(body),
 		{
 			onSuccess: (data) => {
 				initialRecoveryCodes = data.recovery_codes;
@@ -115,8 +115,11 @@
 	}
 
 	function submitEnrollPassword() {
-		if (!enrollPassword) return;
-		enrollMut.mutate({ password: enrollPassword });
+		enrollMut.mutate({ password: enrollPassword || undefined });
+	}
+
+	function proof(entry: string) {
+		return /^\d{6}$/.test(entry) ? { password: entry, code: entry } : { password: entry };
 	}
 
 	function submitVerificationCode() {
@@ -127,12 +130,12 @@
 
 	function handleDisable() {
 		if (!disablePassword) return;
-		disableMut.mutate({ password: disablePassword });
+		disableMut.mutate(proof(disablePassword));
 	}
 
 	function handleRegenerate() {
 		if (!regeneratePassword) return;
-		regenerateMut.mutate({ password: regeneratePassword });
+		regenerateMut.mutate(proof(regeneratePassword));
 	}
 
 	async function copyToClipboard(text: string) {
@@ -297,7 +300,7 @@
 							<CardHeader>
 								<CardTitle class="text-base">Verify your password</CardTitle>
 								<CardDescription>
-									Enter your current password to start setting up two-factor authentication.
+									Enter your current password to start setting up two-factor authentication. Leave it empty if you sign in only through a provider.
 								</CardDescription>
 							</CardHeader>
 						</Card>
@@ -315,7 +318,7 @@
 								<p class="text-xs text-red-500">{enrollMut.error ?? "Failed to verify password"}</p>
 							{/if}
 							<div class="flex items-center gap-2">
-								<Button onclick={submitEnrollPassword} disabled={!enrollPassword || enrollMut.isPending}>
+								<Button onclick={submitEnrollPassword} disabled={enrollMut.isPending}>
 									{enrollMut.isPending ? "Verifying..." : "Continue"}
 								</Button>
 								<Button variant="outline" onclick={() => { enrollStep = "idle"; enrollPassword = ""; enrollMut.reset?.(); }}>
@@ -462,7 +465,7 @@
 					id="disable-pw"
 					type="password"
 					bind:value={disablePassword}
-					placeholder="Password"
+					placeholder="Password, or a current code if you have none"
 				/>
 			</div>
 			{#if disableMut.isError}
@@ -500,7 +503,7 @@
 					id="regen-pw"
 					type="password"
 					bind:value={regeneratePassword}
-					placeholder="Password"
+					placeholder="Password, or a current code if you have none"
 				/>
 			</div>
 			{#if regenerateMut.isError}

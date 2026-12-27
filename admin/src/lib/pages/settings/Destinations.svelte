@@ -6,7 +6,7 @@
 	import { Card } from "$lib/components/ui/card";
 	import ResourceForm, { type Field } from "$lib/components/shared/ResourceForm.svelte";
 	import ResourceTable, { type Column } from "$lib/components/shared/ResourceTable.svelte";
-	import { destinationsApi, organizationsApi, type Destination } from "$lib/api/client";
+	import { destinationsApi, type Destination } from "$lib/api/client";
 	type Values = { name: string; endpoint: string; bucket: string; region: string; access_key: string; secret_access_key: string };
 	const empty: Values = { name: "", endpoint: "", bucket: "", region: "", access_key: "", secret_access_key: "" };
 	const fields: Field<Values>[] = [
@@ -23,8 +23,7 @@
 	let showCreate = $state(false);
 	let values = $state<Values>({ ...empty });
 	const destinations = useQuery(() => destinationsApi.list());
-	const organizations = useQuery(() => organizationsApi.list());
-	const organizationId = $derived(organizations.data?.[0]?.id ?? "default");
+	const organizationId = "default";
 	const createMut = useMutation(() => destinationsApi.create({ ...values, organization_id: organizationId }), {
 		onSuccess: () => { destinations.refetch(); values = { ...empty }; showCreate = false; },
 	});

@@ -4,6 +4,7 @@
 
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
+use crate::log_window::{LogRange, labelled_container, read_window};
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
 use axum::{
@@ -636,6 +637,14 @@ pub struct NginxQuickstartResponse {
 pub struct ApplicationLogsResponse {
     pub logs: String,
     pub container_id: Option<String>,
+    /// Whether the range holds older lines than the ones returned.
+    pub truncated: bool,
+    /// The time of the oldest line read, as RFC 3339.
+    #[serde(rename = "first_timestamp")]
+    pub first_timestamp: Option<String>,
+    /// The time of the newest line read, as RFC 3339.
+    #[serde(rename = "last_timestamp")]
+    pub last_timestamp: Option<String>,
 }
 
 /// Scoping query for the applications list (J-17, run 6).
@@ -2057,6 +2066,12 @@ pub async fn create_application(
     Json(body): Json<CreateApplicationRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.server_id.as_deref()).await?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.build_server_id.as_deref()).await?;
+    crate::tenancy::require_registry(&auth, &state.db, body.registry_id.as_deref()).await?;
+    crate::tenancy::require_registry(&auth, &state.db, body.build_registry_id.as_deref()).await?;
+    crate::tenancy::require_registry(&auth, &state.db, body.rollback_registry_id.as_deref())
+        .await?;
     super::require_attach_to_server(&auth, body.server_id.as_deref(), None)?;
     body.validate()?;
     // J-22 (run 6): the name doubles as `app_name` and later becomes a
@@ -2249,6 +2264,8 @@ pub async fn create_application(
             })?
     };
 
+    crate::tenancy::require_target_environment(&auth, &state.db, &environment_id, Action::Create)
+        .await?;
     let app = oxploy_infra::db::services::core::create_application(
         &state.db,
         body.name.clone(),
@@ -2316,6 +2333,7 @@ pub async fn create_application(
     }
     if let Some(build_id) = body.build_id {
         let normalized = crate::routers::proxy_sync::non_empty(build_id);
+        crate::routers::build::require_usable(&auth, &state.db, normalized.as_deref()).await?;
         validate_build_id(&state.db, normalized.as_deref()).await?;
         active.build_id = Set(normalized);
     }
@@ -2776,6 +2794,7 @@ fn parse_source_type(source_type: &str) -> Result<SourceType, ApiError> {
         "gitlab" => Ok(SourceType::Gitlab),
         "bitbucket" => Ok(SourceType::Bitbucket),
         "gitea" => Ok(SourceType::Gitea),
+        "azure" => Ok(SourceType::Azure),
         "docker" => Ok(SourceType::Docker),
         "git" => Ok(SourceType::Git),
         "dockerfile" => Ok(SourceType::Dockerfile),
@@ -2784,7 +2803,7 @@ fn parse_source_type(source_type: &str) -> Result<SourceType, ApiError> {
                 fields: std::iter::once((
                 "source_type".to_owned(),
                 vec![format!(
-                    "unknown source type '{other}' (expected one of git, github, gitlab, bitbucket, gitea, docker, dockerfile, drop)"
+                    "unknown source type '{other}' (expected one of git, github, gitlab, bitbucket, gitea, azure, docker, dockerfile, drop)"
                 )],
             )).into_iter()
             .collect(),
@@ -2902,6 +2921,17 @@ impl SourceColumns {
                     columns.repository = C::BitbucketRepository;
                 }
             }
+            SourceType::Azure => {
+                if held(&app.azure_branch) {
+                    columns.branch = C::AzureBranch;
+                }
+                if held(&app.azure_project) {
+                    columns.owner = C::AzureProject;
+                }
+                if held(&app.azure_repository) {
+                    columns.repository = C::AzureRepository;
+                }
+            }
             SourceType::Git => {
                 if app.custom_git_branch.as_deref().is_some_and(|custom| !custom.is_empty()) {
                     columns.branch = C::CustomGitBranch;
@@ -2948,6 +2978,16 @@ pub async fn update_application(
     Json(body): Json<UpdateApplicationRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.server_id.as_deref()).await?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.build_server_id.as_deref()).await?;
+    crate::tenancy::require_registry(&auth, &state.db, body.registry_id.as_deref()).await?;
+    crate::tenancy::require_registry(&auth, &state.db, body.build_registry_id.as_deref()).await?;
+    crate::tenancy::require_registry(
+        &auth,
+        &state.db,
+        body.rollback_registry_id.as_ref().and_then(Option::as_deref),
+    )
+    .await?;
     body.validate()?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
@@ -3167,6 +3207,7 @@ pub async fn update_application(
         None => existing.source_type,
     };
     let source_columns = SourceColumns::of(&existing, source);
+    let existing_paths = existing.clone();
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     if let Some(name) = body.name {
         active.name = Set(name);
@@ -3222,6 +3263,7 @@ pub async fn update_application(
     }
     if let Some(build_id) = body.build_id {
         let normalized = build_id.and_then(crate::routers::proxy_sync::non_empty);
+        crate::routers::build::require_usable(&auth, &state.db, normalized.as_deref()).await?;
         validate_build_id(&state.db, normalized.as_deref()).await?;
         active.build_id = Set(normalized);
     }
@@ -3352,6 +3394,20 @@ pub async fn update_application(
         active.cancel_superseded = Set(parse_cancel_superseded(&mode)?);
     }
     // Builder options (P17.S16): null clears, as save-build-type writes them.
+    if body.dockerfile.is_some()
+        || body.docker_context_path.is_some()
+        || body.publish_directory.is_some()
+    {
+        super::repo_paths::check_build_paths(
+            super::repo_paths::build_path_of(&existing_paths),
+            body.docker_context_path
+                .as_ref()
+                .unwrap_or(&existing_paths.docker_context_path)
+                .as_deref(),
+            body.dockerfile.as_ref().unwrap_or(&existing_paths.dockerfile).as_deref(),
+            body.publish_directory.as_ref().unwrap_or(&existing_paths.publish_directory).as_deref(),
+        )?;
+    }
     if let Some(v) = body.heroku_version {
         active.heroku_version = Set(v);
     }
@@ -3734,6 +3790,43 @@ async fn reload_on(
     }
 }
 
+pub(crate) async fn cancel_deploys(
+    state: &AppState,
+    filter: oxploy_jobs::queue::JobFilter<'_>,
+) -> Result<bool, ApiError> {
+    let jobs: Vec<_> = oxploy_jobs::queue::list_jobs(&state.db, filter)
+        .await
+        .map_err(ApiError::from)?
+        .into_iter()
+        .filter(|job| oxploy_jobs::queue::IN_QUEUE.contains(&job.status))
+        .collect();
+    let cancelled =
+        oxploy_jobs::queue::cancel_jobs(&state.db, jobs).await.map_err(ApiError::from)?;
+    Ok(!cancelled.stopping.is_empty())
+}
+
+async fn remove_mount_files(state: &AppState, app_name: &str, targets: &[DeployTarget]) {
+    for target in targets {
+        match state.resolve_server(target.server_id.as_deref()).await {
+            Ok(ctx) => {
+                if let Err(error) = oxploy_jobs::preview_data::remove_data_dir(
+                    &ctx,
+                    &state.config.data_dir,
+                    &format!("applications/{app_name}"),
+                )
+                .await
+                {
+                    tracing::warn!(error = %error, "failed to remove the mounted files of an application");
+                }
+                ctx.close().await;
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "a server cannot be reached to remove mounted files");
+            }
+        }
+    }
+}
+
 /// [`Lifecycle::TearDown`] on the server `ctx` reaches. Nothing to remove is
 /// no failure; anything else is, and is returned rather than only logged, so
 /// that the answer can say which server still holds the application.
@@ -3763,15 +3856,7 @@ async fn teardown_on(
             }
         }
         oxploy_domain::RuntimeTarget::Standalone => {
-            let ids =
-                list_standalone_app_containers(ctx.docker(), app_name).await.map_err(|e| {
-                    ApiError::Internal(format!("failed to list standalone containers: {e}"))
-                })?;
-            for cid in ids {
-                if let Err(e) = ctx.docker().remove_container(&cid, true).await {
-                    tracing::warn!(container = %cid, error = %e, "failed to remove standalone container");
-                }
-            }
+            crate::app_teardown::remove_standalone(ctx.docker(), app_name).await?;
         }
     }
     Ok(())
@@ -4004,6 +4089,7 @@ pub async fn delete_application(
         let results = lifecycle_on_targets(&state, &app, &scoped.targets, action).await;
         outcomes_or_failure(&state.db, action, results).await?;
         remove_proxy_configs(&state, &app.app_name, std::slice::from_ref(&target)).await;
+        remove_mount_files(&state, &app.app_name, std::slice::from_ref(&target)).await;
         let Some(server_id) = target.server_id.clone() else {
             return Err(ApiError::Internal(
                 "the local server cannot be an additional server".to_owned(),
@@ -4018,6 +4104,32 @@ pub async fn delete_application(
         }));
     }
 
+    let stopping = cancel_deploys(
+        &state,
+        oxploy_jobs::queue::JobFilter {
+            application_id: Some(app.application_id.as_str()),
+            kinds: &[oxploy_infra::db::entities::enums::JobKind::Deploy],
+            ..Default::default()
+        },
+    )
+    .await?;
+    for preview in oxploy_infra::db::services::infra::find_preview_deployments_by_application(
+        &state.db,
+        &app.application_id,
+    )
+    .await?
+    {
+        if let Err(error) =
+            super::preview_deployment::tear_down_preview(&state, &app, &preview).await
+        {
+            tracing::warn!(
+                preview_id = %preview.preview_deployment_id,
+                error = %error,
+                "a preview of a deleted application may have left something on its server"
+            );
+        }
+    }
+
     // Tear down the workload on every server (best-effort: 404/503 mean there
     // is nothing to remove; other failures do not block the delete — a stale
     // DB row is worse than a retry-able service removal — but the answer says
@@ -4030,6 +4142,19 @@ pub async fn delete_application(
     remove_proxy_configs(&state, &app.app_name, &scoped.targets).await;
 
     oxploy_infra::db::services::core::delete_application(&state.db, &id).await?;
+
+    if stopping {
+        let swept = lifecycle_on_targets(&state, &app, &scoped.targets, action).await;
+        for (_, result) in swept {
+            if let Err(error) = result {
+                tracing::warn!(
+                    error = %detail_of(&error),
+                    "a deploy that was still running may have left a service behind"
+                );
+            }
+        }
+    }
+    remove_mount_files(&state, &app.app_name, &scoped.targets).await;
 
     // The archive uploaded for the application (SRC-006) has no owner now.
     // Removing it is best-effort: a file left behind costs disk, not a stale row.
@@ -5086,6 +5211,16 @@ pub async fn save_environment(
     super::env_vars::import_lines(&state, super::env_vars::Resource::Application, &id, &text)
         .await?;
 
+    super::repo_paths::check_build_paths(
+        super::repo_paths::build_path_of(&existing),
+        body.docker_context_path
+            .as_deref()
+            .or(existing.docker_context_path.as_deref())
+            .filter(|_| body.docker_context_path.is_some() || body.dockerfile.is_some()),
+        body.dockerfile.as_deref(),
+        body.publish_directory.as_deref(),
+    )?;
+
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     if let Some(v) = body.build_args {
         active.build_args = Set(Some(v));
@@ -5200,6 +5335,16 @@ pub async fn save_build_type(
         },
     )?;
 
+    super::repo_paths::check_build_paths(
+        super::repo_paths::build_path_of(&existing),
+        body.docker_context_path
+            .as_deref()
+            .or(existing.docker_context_path.as_deref())
+            .filter(|_| body.docker_context_path.is_some() || body.dockerfile.is_some()),
+        body.dockerfile.as_deref(),
+        body.publish_directory.as_deref(),
+    )?;
+
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     active.build_type = Set(parsed_build_type);
     if let Some(v) = body.dockerfile {
@@ -5267,6 +5412,13 @@ pub async fn save_github_provider(
     Json(body): Json<SaveGithubProviderRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Github,
+        body.github_id.as_deref(),
+    )
+    .await?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -5276,6 +5428,7 @@ pub async fn save_github_provider(
     active.repository = Set(body.repository);
     active.branch = Set(body.branch);
     active.owner = Set(body.owner);
+    super::repo_paths::check_build_path("build_path", body.build_path.as_deref())?;
     active.build_path = Set(body.build_path);
     active.github_id = Set(body.github_id);
     if let Some(v) = body.watch_paths {
@@ -5338,6 +5491,13 @@ pub async fn save_gitlab_provider(
     Json(body): Json<SaveGitlabProviderRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Gitlab,
+        body.gitlab_id.as_deref(),
+    )
+    .await?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -5347,6 +5507,7 @@ pub async fn save_gitlab_provider(
     active.gitlab_repository = Set(body.gitlab_repository);
     active.gitlab_owner = Set(body.gitlab_owner);
     active.gitlab_branch = Set(body.gitlab_branch);
+    super::repo_paths::check_build_path("gitlab_build_path", body.gitlab_build_path.as_deref())?;
     active.gitlab_build_path = Set(body.gitlab_build_path);
     active.gitlab_id = Set(body.gitlab_id);
     active.gitlab_project_id = Set(body.gitlab_project_id);
@@ -5407,6 +5568,13 @@ pub async fn save_bitbucket_provider(
     Json(body): Json<SaveBitbucketProviderRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Bitbucket,
+        body.bitbucket_id.as_deref(),
+    )
+    .await?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -5417,8 +5585,89 @@ pub async fn save_bitbucket_provider(
     active.bitbucket_repository_slug = Set(body.bitbucket_repository_slug);
     active.bitbucket_owner = Set(body.bitbucket_owner);
     active.bitbucket_branch = Set(body.bitbucket_branch);
+    super::repo_paths::check_build_path(
+        "bitbucket_build_path",
+        body.bitbucket_build_path.as_deref(),
+    )?;
     active.bitbucket_build_path = Set(body.bitbucket_build_path);
     active.bitbucket_id = Set(body.bitbucket_id);
+    if let Some(v) = body.watch_paths {
+        active.watch_paths = Set(Some(v));
+    }
+    if let Some(v) = body.enable_submodules {
+        active.enable_submodules = Set(v);
+    }
+    apply_git_options(
+        &mut active,
+        body.git_lfs_enabled,
+        body.git_shallow_clone_enabled,
+        body.git_commit_sha.as_deref(),
+    )?;
+    active.application_status = Set(ApplicationStatus::Idle);
+
+    let updated = oxploy_infra::db::services::core::update_application(&state.db, active).await?;
+    Ok(Json(ApplicationResponse::read(&state.db, updated).await?))
+}
+
+/// Request body for saving an Azure DevOps source.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[derive(utoipa::ToSchema)]
+pub struct SaveAzureProviderRequest {
+    /// The project.
+    pub azure_project: Option<String>,
+    /// The repository of the project.
+    pub azure_repository: Option<String>,
+    pub azure_branch: Option<String>,
+    pub azure_build_path: Option<String>,
+    /// The Azure DevOps account, as `GET /azure/{id}/account` names it.
+    pub azure_devops_id: Option<String>,
+    pub watch_paths: Option<serde_json::Value>,
+    pub enable_submodules: Option<bool>,
+    /// Git clone options. An empty `git_commit_sha` clears the pin.
+    pub git_lfs_enabled: Option<bool>,
+    pub git_shallow_clone_enabled: Option<bool>,
+    pub git_commit_sha: Option<String>,
+}
+
+/// Save an Azure DevOps source for an application.
+#[instrument(skip_all)]
+#[utoipa::path(
+    post,
+    path = "/applications/{id}/save-azure-provider",
+    operation_id = "application_save_azure_provider",
+    tag = "application",
+    params(("id" = String, Path)),
+    request_body = SaveAzureProviderRequest,
+    responses((status = OK, body = ApplicationResponse)),
+    security(("sessionCookie" = []), ("bearerAuth" = [])),
+)]
+pub async fn save_azure_provider(
+    auth: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<SaveAzureProviderRequest>,
+) -> Result<Json<ApplicationResponse>, ApiError> {
+    auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Azure,
+        body.azure_devops_id.as_deref(),
+    )
+    .await?;
+    let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
+
+    let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
+    active.source_type = Set(SourceType::Azure);
+    active.azure_project = Set(body.azure_project);
+    active.azure_repository = Set(body.azure_repository);
+    active.azure_branch = Set(body.azure_branch);
+    super::repo_paths::check_build_path("azure_build_path", body.azure_build_path.as_deref())?;
+    active.azure_build_path = Set(body.azure_build_path);
+    active.azure_devops_id = Set(body.azure_devops_id);
     if let Some(v) = body.watch_paths {
         active.watch_paths = Set(Some(v));
     }
@@ -5474,6 +5723,13 @@ pub async fn save_gitea_provider(
     Json(body): Json<SaveGiteaProviderRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    super::git_provider::require_account_use(
+        &state.db,
+        &auth,
+        oxploy_infra::db::entities::enums::GitProviderType::Gitea,
+        body.gitea_id.as_deref(),
+    )
+    .await?;
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -5483,6 +5739,7 @@ pub async fn save_gitea_provider(
     active.gitea_repository = Set(body.gitea_repository);
     active.gitea_owner = Set(body.gitea_owner);
     active.gitea_branch = Set(body.gitea_branch);
+    super::repo_paths::check_build_path("gitea_build_path", body.gitea_build_path.as_deref())?;
     active.gitea_build_path = Set(body.gitea_build_path);
     active.gitea_id = Set(body.gitea_id);
     if let Some(v) = body.watch_paths {
@@ -5596,6 +5853,12 @@ pub async fn save_git_provider(
     Json(body): Json<SaveGitProviderRequest>,
 ) -> Result<Json<ApplicationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
+    if let Some(key_id) = body.custom_git_ssh_key_id.as_deref().filter(|id| !id.is_empty())
+        && let Some(key) =
+            oxploy_infra::db::services::infra::find_ssh_key_by_id(&state.db, key_id).await?
+    {
+        crate::tenancy::require_org(&auth, Some(&key.organization_id), "ssh key")?;
+    }
     let existing = oxploy_infra::db::services::core::find_application_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
@@ -5604,6 +5867,10 @@ pub async fn save_git_provider(
     active.source_type = Set(SourceType::Git);
     active.custom_git_url = Set(body.custom_git_url);
     active.custom_git_branch = Set(body.custom_git_branch);
+    super::repo_paths::check_build_path(
+        "custom_git_build_path",
+        body.custom_git_build_path.as_deref(),
+    )?;
     active.custom_git_build_path = Set(body.custom_git_build_path);
     active.custom_git_ssh_key_id = Set(body.custom_git_ssh_key_id);
     if let Some(v) = body.watch_paths {
@@ -5724,6 +5991,11 @@ pub async fn disconnect_git_provider(
     active.bitbucket_branch = Set(None);
     active.bitbucket_build_path = Set(None);
     active.bitbucket_id = Set(None);
+    active.azure_project = Set(None);
+    active.azure_repository = Set(None);
+    active.azure_branch = Set(None);
+    active.azure_build_path = Set(None);
+    active.azure_devops_id = Set(None);
     active.gitea_repository = Set(None);
     active.gitea_owner = Set(None);
     active.gitea_branch = Set(None);
@@ -6327,6 +6599,14 @@ pub async fn deploy_nginx_quickstart(
 ) -> Result<Json<NginxQuickstartResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
+    crate::tenancy::require_named_server(&auth, &state.db, body.server_id.as_deref()).await?;
+    crate::tenancy::require_target_environment(
+        &auth,
+        &state.db,
+        &body.environment_id,
+        Action::Create,
+    )
+    .await?;
 
     // Unique-ish app name suffix (upstream uses nanoid(6)).
     let suffix: String =
@@ -6429,30 +6709,37 @@ pub async fn search(
     let page = params.page.max(0) as u64;
     let per_page = params.per_page.clamp(1, 100) as u64;
 
-    if query.is_empty() {
-        let result = oxploy_infra::db::services::infra::paginate::<
-            oxploy_infra::db::entities::application::Entity,
-        >(&state.db, page, per_page)
-        .await?;
-        let items = with_application_servers(&state.db, result.data).await?;
-        let pagination =
-            PaginationParams { page: (page + 1) as usize, per_page: per_page as usize };
-        return Ok(Json(PaginatedResponse::new(items, &pagination, result.total as usize)));
-    }
-
-    let (items, total) = oxploy_infra::db::services::core::search_applications(
-        &state.db,
-        query,
-        params.project_id.as_deref(),
-        params.environment_id.as_deref(),
-        page,
-        per_page,
-    )
-    .await?;
-
-    let responses = with_application_servers(&state.db, items).await?;
+    let allowed_envs = auth.allowed_environment_ids(&state.db).await?;
+    let found = if query.is_empty() {
+        oxploy_infra::db::entities::application::Entity::find().all(&state.db).await?
+    } else {
+        oxploy_infra::db::services::core::search_applications(
+            &state.db,
+            query,
+            params.project_id.as_deref(),
+            params.environment_id.as_deref(),
+            0,
+            u64::from(u32::MAX),
+        )
+        .await?
+        .0
+    };
+    let visible: Vec<_> = found
+        .into_iter()
+        .filter(|a| {
+            allowed_envs.as_ref().is_none_or(|set| set.contains(&a.environment_id))
+                && auth.can_access_service(&a.application_id)
+        })
+        .collect();
+    let total = visible.len();
     let pagination = PaginationParams { page: (page + 1) as usize, per_page: per_page as usize };
-    Ok(Json(PaginatedResponse::new(responses, &pagination, total as usize)))
+    let shown = visible
+        .into_iter()
+        .skip(pagination.per_page * (pagination.page - 1))
+        .take(pagination.per_page)
+        .collect();
+    let items = with_application_servers(&state.db, shown).await?;
+    Ok(Json(PaginatedResponse::new(items, &pagination, total)))
 }
 
 /// Query parameters for reading application logs.
@@ -6461,7 +6748,10 @@ pub async fn search(
 pub struct ReadLogsParams {
     #[serde(default = "default_tail")]
     pub tail: u64,
+    /// Only lines at or after this time: RFC 3339, Unix time or a duration ago such as `2h`.
     pub since: Option<String>,
+    /// Only lines at or before this time, in the same forms as `since`.
+    pub until: Option<String>,
     pub search: Option<String>,
 }
 
@@ -6471,7 +6761,8 @@ fn default_tail() -> u64 {
 
 /// Read container logs for an application.
 ///
-/// Supports `tail` (number of lines), `since` (UNIX timestamp), and `search` (substring filter).
+/// Supports `tail` (number of lines, the newest of the range), `since` and `until`, and
+/// `search` (substring filter).
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -6494,64 +6785,58 @@ pub async fn read_logs(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
+    let range = LogRange::parse(params.tail, params.since.as_deref(), params.until.as_deref())?;
+
     let ctx = state
         .resolve_server(app.server_id.as_deref())
         .await
         .map_err(|e| ApiError::Internal(format!("failed to list containers: {e}")))?;
 
-    let containers = match ctx.docker().list_containers().await {
-        Ok(containers) => containers,
+    let found = labelled_container(ctx.docker(), |labels| {
+        labels.get("com.oxploy.app-name").is_some_and(|name| name == &app.app_name)
+    })
+    .await;
+    let container_id = match found {
+        Ok(Some(container_id)) => container_id,
+        Ok(None) => {
+            ctx.close().await;
+            return Ok(Json(ApplicationLogsResponse {
+                logs: String::new(),
+                container_id: None,
+                truncated: false,
+                first_timestamp: None,
+                last_timestamp: None,
+            }));
+        }
         Err(e) => {
             ctx.close().await;
             return Err(ApiError::Internal(format!("failed to list containers: {e}")));
         }
     };
 
-    let matching: Vec<_> = containers
-        .into_iter()
-        .filter(|c| c.names.as_ref().unwrap_or(&vec![]).iter().any(|n| n.contains(&app.app_name)))
-        .collect();
-
-    if matching.is_empty() {
-        ctx.close().await;
-        return Ok(Json(ApplicationLogsResponse { logs: String::new(), container_id: None }));
-    }
-
-    let container_id = matching[0].id.clone().unwrap_or_default();
-
-    // Parse `since` as UNIX timestamp (accepts integer seconds or RFC3339)
-    let since = params.since.as_deref().and_then(|s| {
-        s.parse::<i64>()
-            .ok()
-            .or_else(|| chrono::DateTime::parse_from_rfc3339(s).map(|dt| dt.timestamp()).ok())
-    });
-
-    let mut logs: Vec<String> = {
-        use futures::StreamExt;
-        ctx.docker()
-            .container_logs_once(&container_id, params.tail, since)
-            .filter_map(|item| async move {
-                match item {
-                    Ok(log_output) => Some(log_output.to_string()),
-                    Err(_) => None,
-                }
-            })
-            .take(1000)
-            .collect()
-            .await
-    };
+    let stream = ctx.docker().container_logs_window(
+        &container_id,
+        range.docker_tail(),
+        range.since_secs(),
+        range.until_secs(),
+    );
+    let (mut window, _) = read_window(stream, range).await;
     ctx.close().await;
 
-    // Apply search filter if provided
     if let Some(ref search) = params.search
         && !search.is_empty()
     {
         let search_lower = search.to_lowercase();
-        logs.retain(|line| line.to_lowercase().contains(&search_lower));
+        window.lines.retain(|line| line.to_lowercase().contains(&search_lower));
     }
 
-    let log_text = logs.join("");
-    Ok(Json(ApplicationLogsResponse { logs: log_text, container_id: Some(container_id) }))
+    Ok(Json(ApplicationLogsResponse {
+        logs: window.lines.join(""),
+        container_id: Some(container_id),
+        truncated: window.truncated,
+        first_timestamp: window.first_timestamp,
+        last_timestamp: window.last_timestamp,
+    }))
 }
 
 /// Request body for adding a server an application deploys to.
@@ -6623,6 +6908,7 @@ pub async fn add_server(
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
     let requested = body.server_id.trim();
+    crate::tenancy::require_named_server(&auth, &state.db, Some(requested)).await?;
     if oxploy_infra::server::is_local_server_id(Some(requested)) {
         return Err(super::field_validation_error(
             "server_id",
@@ -6705,6 +6991,13 @@ pub async fn move_application(
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("application {id} not found")))?;
 
+    crate::tenancy::require_target_environment(
+        &auth,
+        &state.db,
+        &body.target_environment_id,
+        Action::Create,
+    )
+    .await?;
     let mut active: oxploy_infra::db::entities::application::ActiveModel = existing.into();
     active.environment_id = Set(body.target_environment_id);
 

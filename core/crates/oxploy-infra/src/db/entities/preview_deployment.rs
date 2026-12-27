@@ -13,6 +13,7 @@ pub struct Model {
     #[sea_orm(primary_key, auto_increment = false, column_name = "previewDeploymentId")]
     pub preview_deployment_id: String,
     pub branch: String,
+    pub docker_tag: Option<String>,
     pub pull_request_id: String,
     pub pull_request_number: String,
     pub pull_request_url: String,

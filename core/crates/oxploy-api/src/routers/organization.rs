@@ -83,6 +83,9 @@ pub async fn create_organization(
 ) -> Result<Json<OrganizationResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Organization)?;
     body.validate()?;
+    if body.owner_id != auth.user_id() {
+        auth.require_platform_admin()?;
+    }
     let org =
         oxploy_infra::db::services::core::create_organization(&state.db, body.name, body.owner_id)
             .await?;
@@ -143,6 +146,7 @@ pub async fn update_organization(
     Json(body): Json<UpdateOrganizationRequest>,
 ) -> Result<Json<OrganizationResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Organization)?;
+    require_org_owner_or_admin(&auth, &state, &id).await?;
     body.validate()?;
     let org =
         oxploy_infra::db::services::core::update_organization(&state.db, &id, body.name, body.slug)
@@ -252,6 +256,9 @@ pub async fn list_members(
         .filter(member::Column::OrganizationId.eq(&id))
         .all(&state.db)
         .await?;
+    if !auth.is_platform_admin() && members.iter().all(|m| m.user_id != auth.user_id()) {
+        return Err(ApiError::NotFound(format!("organization {id} not found")));
+    }
     let mut out = Vec::with_capacity(members.len());
     for m in members {
         let email = member_email(&state.db, &m.user_id).await;
@@ -387,7 +394,7 @@ pub async fn invite_member(
         oxploy_auth::VerificationKind::Invitation,
         &token.raw,
     );
-    if let Err(e) = send_invitation_email(&state, &body.email, &invite_url).await {
+    if let Err(e) = send_invitation_email(&state, &id, &body.email, &invite_url).await {
         tracing::warn!(error = %e, "failed to send invitation email");
     }
 
@@ -913,15 +920,27 @@ async fn require_org_owner_or_admin_read(
     state: &AppState,
     org_id: &str,
 ) -> Result<(), ApiError> {
-    if auth.is_admin() {
+    if auth.is_platform_admin()
+        || (auth.is_admin() && auth.organization_id().as_deref() == Some(org_id))
+    {
         return Ok(());
     }
-    use oxploy_infra::db::entities::organization;
+    use oxploy_infra::db::entities::{member, organization};
     let org = organization::Entity::find_by_id(org_id.to_owned())
         .one(&state.db)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("organization {org_id} not found")))?;
     if org.owner_id == auth.user_id() {
+        return Ok(());
+    }
+    let administers = member::Entity::find()
+        .filter(member::Column::OrganizationId.eq(org_id))
+        .filter(member::Column::UserId.eq(auth.user_id()))
+        .filter(member::Column::Role.is_in(["owner", "admin"]))
+        .one(&state.db)
+        .await?
+        .is_some();
+    if administers {
         return Ok(());
     }
     Err(ApiError::Forbidden("organization owner or admin access required".into()))
@@ -2016,14 +2035,14 @@ async fn purge_org_infra_and_channels(
     ids: &OrgCleanupIds,
 ) -> Result<(), ApiError> {
     use oxploy_infra::db::entities::{
-        ai, bitbucket, certificate, cloud_init_script, cloud_provider_token, custom_notification,
-        custom_role, destination, discord, dns_provider, docker_cleanup_execution,
-        email_notification, forward_auth_settings, git_provider, gitea, github, gitlab, gotify,
-        job, lark, mattermost, network, notification, notification_route_channel, ntfy,
-        organization_role, pushover, registry, resend, scim_provider, server, server_certificate,
-        server_health, server_import, server_registry, server_traffic, server_transfer, slack,
-        ssh_key, sso_provider, tag, teams, telegram, telemetry_provider, traffic_rollup,
-        vault_provider,
+        ai, azure_devops, bitbucket, certificate, cloud_init_script, cloud_provider_token,
+        custom_notification, custom_role, destination, discord, dns_provider,
+        docker_cleanup_execution, email_notification, forward_auth_settings, git_provider, gitea,
+        github, gitlab, gotify, job, lark, mattermost, network, notification,
+        notification_route_channel, ntfy, organization_role, pushover, registry, resend,
+        scim_provider, server, server_certificate, server_health, server_import, server_registry,
+        server_traffic, server_transfer, slack, ssh_key, sso_provider, tag, teams, telegram,
+        telemetry_provider, traffic_rollup, vault_provider,
     };
 
     // Server children and servers (must precede `cloud_provider_token` due to
@@ -2193,6 +2212,10 @@ async fn purge_org_infra_and_channels(
             .await?;
         gitlab::Entity::delete_many()
             .filter(gitlab::Column::GitProviderId.is_in(gp.clone()))
+            .exec(txn)
+            .await?;
+        azure_devops::Entity::delete_many()
+            .filter(azure_devops::Column::GitProviderId.is_in(gp.clone()))
             .exec(txn)
             .await?;
         bitbucket::Entity::delete_many()
@@ -2522,48 +2545,26 @@ pub async fn activate_organization(
     })))
 }
 
-/// Send an invitation email using the first configured SMTP channel.
-async fn send_invitation_email(state: &AppState, to: &str, invite_url: &str) -> Result<(), String> {
-    use oxploy_infra::db::entities::email_notification;
-    let Some(config) = email_notification::Entity::find()
-        .one(&state.db)
-        .await
-        .map_err(|e| format!("db lookup: {e}"))?
-    else {
-        tracing::info!("no email notification channel configured — skipping invitation email");
-        return Ok(());
-    };
-
-    let email_sender = oxploy_notifications::channels::EmailSender::new(
-        oxploy_notifications::channels::EmailConfig {
-            smtp_server: config.smtp_server,
-            smtp_port: u16::try_from(config.smtp_port)
-                .map_err(|_| "smtp port out of range 0-65535".to_string())?,
-            username: config.username,
-            // Sealed at rest (P15.S03); a row stored before reads as it is.
-            password: crate::crypto::decrypt_value(
-                state.encryption_key.as_deref(),
-                &config.password,
-            )
-            .map_err(|e| format!("email password: {e}"))?,
-            from_address: config.from_address,
-            to_addresses: vec![to.to_owned()],
+async fn send_invitation_email(
+    state: &AppState,
+    organization_id: &str,
+    to: &str,
+    invite_url: &str,
+) -> Result<(), String> {
+    crate::account_mail::send(
+        state,
+        crate::account_mail::AccountMail {
+            to,
+            title: "You are invited to an Oxploy organization",
+            body: format!(
+                "Accept your invitation by clicking the link below:\n\n{invite_url}\n\nIf you were not expecting this, ignore this email."
+            ),
+            severity: oxploy_notifications::types::Severity::Info,
+            url: Some(invite_url),
+            organization_id: Some(organization_id),
         },
     )
-    .map_err(|e| format!("email sender: {e}"))?;
-
-    let message = oxploy_notifications::types::NotificationMessage {
-        title: "You are invited to an Oxploy organization".into(),
-        body: format!(
-            "Accept your invitation by clicking the link below:\n\n{invite_url}\n\nIf you were not expecting this, ignore this email."
-        ),
-        severity: oxploy_notifications::types::Severity::Info,
-        url: Some(invite_url.to_owned()),
-        fields: std::collections::BTreeMap::new(),
-    };
-
-    use oxploy_notifications::channels::NotificationSender;
-    email_sender.send(&message).await.map_err(|e| format!("send: {e}"))
+    .await
 }
 
 #[cfg(test)]

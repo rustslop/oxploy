@@ -61,6 +61,10 @@ static STATE_KEY: LazyLock<hmac::Key> = LazyLock::new(|| {
 /// Returns `base64url(payload).base64url(hmac)`.
 #[must_use]
 pub fn sign_state(payload: &SsoStatePayload) -> String {
+    seal(payload)
+}
+
+fn seal(payload: &impl Serialize) -> String {
     let body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(payload).unwrap_or_default());
     let tag = hmac::sign(&STATE_KEY, body.as_bytes());
     format!("{body}.{}", URL_SAFE_NO_PAD.encode(tag.as_ref()))
@@ -72,13 +76,7 @@ pub fn sign_state(payload: &SsoStatePayload) -> String {
 ///
 /// - [`AuthError::InvalidToken`] if the signature, encoding, or expiry fails.
 pub fn verify_state(token: &str, provider: &str) -> Result<SsoStatePayload, AuthError> {
-    let (body, sig) = token.split_once('.').ok_or(AuthError::InvalidToken)?;
-    let sig_bytes = URL_SAFE_NO_PAD.decode(sig).map_err(|_| AuthError::InvalidToken)?;
-    hmac::verify(&STATE_KEY, body.as_bytes(), &sig_bytes).map_err(|_| AuthError::InvalidToken)?;
-
-    let payload_bytes = URL_SAFE_NO_PAD.decode(body).map_err(|_| AuthError::InvalidToken)?;
-    let payload: SsoStatePayload =
-        serde_json::from_slice(&payload_bytes).map_err(|_| AuthError::InvalidToken)?;
+    let payload: SsoStatePayload = open(token)?;
 
     if OffsetDateTime::now_utc().unix_timestamp() > payload.exp {
         return Err(AuthError::InvalidToken);
@@ -89,6 +87,63 @@ pub fn verify_state(token: &str, provider: &str) -> Result<SsoStatePayload, Auth
         return Err(AuthError::InvalidToken);
     }
     Ok(payload)
+}
+
+/// Lifetime of a sign-in that waits for its second factor.
+pub const PENDING_SIGN_IN_SECS: i64 = 300;
+
+/// A sign-in whose first factor is proved and whose second is not yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSignIn {
+    /// Who proved the first factor.
+    pub pending_user_id: String,
+    /// How: `password`, `oauth` or `sso`.
+    pub method: String,
+    /// The organization the session is to start in.
+    pub organization_id: Option<String>,
+    /// Unix-seconds expiry.
+    pub exp: i64,
+}
+
+impl PendingSignIn {
+    /// A pending sign-in valid for [`PENDING_SIGN_IN_SECS`] seconds.
+    #[must_use]
+    pub fn new(user_id: String, method: &str, organization_id: Option<String>) -> Self {
+        Self {
+            pending_user_id: user_id,
+            method: method.to_owned(),
+            organization_id,
+            exp: OffsetDateTime::now_utc().unix_timestamp() + PENDING_SIGN_IN_SECS,
+        }
+    }
+}
+
+/// Encode and sign a pending sign-in.
+#[must_use]
+pub fn sign_pending(pending: &PendingSignIn) -> String {
+    seal(pending)
+}
+
+/// Verify a pending sign-in's signature and expiry.
+///
+/// # Errors
+///
+/// - [`AuthError::InvalidToken`] if the signature, encoding, or expiry fails.
+pub fn verify_pending(token: &str) -> Result<PendingSignIn, AuthError> {
+    let pending: PendingSignIn = open(token)?;
+    if OffsetDateTime::now_utc().unix_timestamp() > pending.exp {
+        return Err(AuthError::InvalidToken);
+    }
+    Ok(pending)
+}
+
+fn open<T: serde::de::DeserializeOwned>(token: &str) -> Result<T, AuthError> {
+    let (body, sig) = token.split_once('.').ok_or(AuthError::InvalidToken)?;
+    let sig_bytes = URL_SAFE_NO_PAD.decode(sig).map_err(|_| AuthError::InvalidToken)?;
+    hmac::verify(&STATE_KEY, body.as_bytes(), &sig_bytes).map_err(|_| AuthError::InvalidToken)?;
+
+    let payload_bytes = URL_SAFE_NO_PAD.decode(body).map_err(|_| AuthError::InvalidToken)?;
+    serde_json::from_slice(&payload_bytes).map_err(|_| AuthError::InvalidToken)
 }
 
 #[cfg(test)]

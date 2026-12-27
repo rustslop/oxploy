@@ -24,10 +24,10 @@ use oxploy_infra::db::entities::{account, passkey, passkey_challenge, user};
 use oxploy_infra::db::services::auth as auth_service;
 
 use crate::error::ApiError;
-use crate::extractors::AuthUser;
-use crate::routers::auth::{
-    LoginResponse, create_session_and_cookie, ensure_not_banned, reject_non_sso_sign_in,
-};
+use crate::extractors::{AuthUser, ClientIp};
+use crate::routers::admin::{create_full_session, record_auth_audit, user_agent};
+use crate::routers::auth::{LoginResponse, ensure_not_banned, reject_non_sso_sign_in};
+use crate::routers::second_factor::{must_enroll, session_cookie};
 use crate::routers::settings::is_passkey_enabled;
 use crate::state::AppState;
 
@@ -395,6 +395,7 @@ pub async fn login_start(
 )]
 pub async fn login_finish(
     State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
     headers: HeaderMap,
     Json(body): Json<LoginFinishRequest>,
 ) -> Result<(HeaderMap, Json<LoginResponse>), ApiError> {
@@ -440,7 +441,17 @@ pub async fn login_finish(
 
     ensure_not_banned(&user_model)?;
 
-    crate::routers::admin::record_auth_audit(
+    let (token, _expires_at) = create_full_session(
+        &state.db,
+        &user_model.id,
+        ClientIp(ip).text(),
+        user_agent(&headers),
+        None,
+        None,
+    )
+    .await?;
+
+    record_auth_audit(
         &state.db,
         None,
         Some(&user_model.id),
@@ -454,8 +465,16 @@ pub async fn login_finish(
     )
     .await;
 
-    create_session_and_cookie(&state, &headers, user_model.id, user_model.force_password_reset)
-        .await
+    let mut out = HeaderMap::new();
+    out.insert(axum::http::header::SET_COOKIE, session_cookie(&token)?);
+    Ok((
+        out,
+        Json(LoginResponse {
+            mfa_required: false,
+            force_password_reset: user_model.force_password_reset,
+            mfa_enrollment_required: must_enroll(&state.db, &user_model).await?,
+        }),
+    ))
 }
 
 /// List the passkeys registered to the authenticated user.

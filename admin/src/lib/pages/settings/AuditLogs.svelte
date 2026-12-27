@@ -12,18 +12,15 @@
 		DropdownMenuContent,
 		DropdownMenuItem,
 	} from "$lib/components/ui/dropdown-menu";
+	import type { Schema } from "$lib/api/generated";
 
 	// ── Types ────────────────────────────────────────────────────────────
 
-	interface AuditLog {
-		id: string;
-		user_id: string;
-		user_email: string;
-		action: string;
-		resource_type: string;
-		resource_id: string | null;
-		details: Record<string, unknown> | null;
-		created_at: string;
+	type AuditLog = Schema<"AuditLogResponse">;
+	interface Change {
+		field: string;
+		old: unknown;
+		new: unknown;
 	}
 
 	// ── State ────────────────────────────────────────────────────────────
@@ -32,7 +29,10 @@
 	let loading = $state(true);
 	let error = $state<string | null>(null);
 
-	let search = $state("");
+	let actor = $state("");
+	let address = $state("");
+	let outcomeFilter = $state("all");
+	let expanded = $state<string | null>(null);
 	let actionFilter = $state("all");
 	let resourceTypeFilter = $state("all");
 	let dateFrom = $state("");
@@ -50,20 +50,22 @@
 		{ value: "create", label: "Create" },
 		{ value: "update", label: "Update" },
 		{ value: "delete", label: "Delete" },
-		{ value: "deploy", label: "Deploy" },
-		{ value: "login", label: "Login" },
-		{ value: "logout", label: "Logout" },
+		{ value: "auth.login", label: "Sign-in" },
+		{ value: "auth.logout", label: "Sign-out" },
 	];
 
 	const resourceTypeOptions: { value: string; label: string }[] = [
 		{ value: "all", label: "All Resources" },
-		{ value: "application", label: "Application" },
-		{ value: "compose", label: "Compose" },
-		{ value: "server", label: "Server" },
-		{ value: "user", label: "User" },
-		{ value: "database", label: "Database" },
-		{ value: "notification", label: "Notification" },
-		{ value: "ssh_key", label: "SSH Key" },
+		...["Application", "Compose", "Project", "Server", "User", "Organization", "Notification", "SshKey", "ApiKeys", "Settings"].map(
+			(value) => ({ value, label: value }),
+		),
+	];
+
+	const outcomeOptions: { value: string; label: string }[] = [
+		{ value: "all", label: "All Outcomes" },
+		{ value: "success", label: "Success" },
+		{ value: "denied", label: "Denied" },
+		{ value: "failed", label: "Failed" },
 	];
 
 	// ── Fetch ────────────────────────────────────────────────────────────
@@ -73,11 +75,13 @@
 		error = null;
 		try {
 			const params = new URLSearchParams();
-			if (search) params.set("search", search);
+			if (actor) params.set("user_id", actor);
+			if (address) params.set("ip_address", address);
+			if (outcomeFilter !== "all") params.set("outcome", outcomeFilter);
 			if (actionFilter !== "all") params.set("action", actionFilter);
 			if (resourceTypeFilter !== "all") params.set("resource_type", resourceTypeFilter);
-			if (dateFrom) params.set("date_from", dateFrom);
-			if (dateTo) params.set("date_to", dateTo);
+			if (dateFrom) params.set("from_date", new Date(`${dateFrom}T00:00:00`).toISOString());
+			if (dateTo) params.set("to_date", new Date(`${dateTo}T23:59:59`).toISOString());
 			params.set("page", String(page));
 			params.set("per_page", String(perPage));
 
@@ -105,7 +109,7 @@
 	// Re-fetch when filters change
 	$effect(() => {
 		// Read all reactive dependencies to track them
-		search;
+		outcomeFilter;
 		actionFilter;
 		resourceTypeFilter;
 		dateFrom;
@@ -156,6 +160,26 @@
 		fetchLogs();
 	}
 
+	function who(log: AuditLog): string {
+		const through = log.auth_method === "api_key" || log.auth_method === "service_user" ? `key ${log.api_key_name ?? log.api_key_id}` : log.auth_method;
+		return [through, log.impersonator_id && `by ${log.impersonator_id}`, log.ip_address].filter(Boolean).join(" · ");
+	}
+
+	function changesOf(log: AuditLog): Change[] {
+		return (log.changes as Change[] | null | undefined) ?? [];
+	}
+
+	function outcomeClass(outcome: string | null | undefined): string {
+		if (outcome === "denied") return "text-red-600 dark:text-red-400";
+		if (outcome === "failed") return "text-amber-600 dark:text-amber-400";
+		return "text-muted-foreground";
+	}
+
+	function setOutcomeFilter(value: string) {
+		outcomeFilter = value;
+		page = 1;
+	}
+
 	function prevPage() {
 		if (page > 1) page -= 1;
 	}
@@ -178,14 +202,39 @@
 					<div class="flex items-center gap-2 flex-1 min-w-[200px] max-w-sm">
 						<Input
 							class="w-full"
-							placeholder="Search by user or action..."
-							bind:value={search}
+							placeholder="Actor email, user or key ID"
+							bind:value={actor}
 							onkeydown={(e) => e.key === "Enter" && handleSearch()}
 						/>
 						<Button variant="outline" size="sm" onclick={handleSearch}>
 							<Search class="size-4" />
 						</Button>
 					</div>
+
+					<Input
+						class="w-44"
+						placeholder="IP address"
+						bind:value={address}
+						onkeydown={(e) => e.key === "Enter" && handleSearch()}
+					/>
+
+					<DropdownMenu>
+						<DropdownMenuTrigger>
+							<Button variant="outline" size="sm" class="gap-2">
+								{outcomeOptions.find((o) => o.value === outcomeFilter)?.label ?? "All Outcomes"}
+							</Button>
+						</DropdownMenuTrigger>
+						<DropdownMenuContent align="end">
+							{#each outcomeOptions as option}
+								<DropdownMenuItem
+									onclick={() => setOutcomeFilter(option.value)}
+									class={outcomeFilter === option.value ? "bg-accent" : ""}
+								>
+									{option.label}
+								</DropdownMenuItem>
+							{/each}
+						</DropdownMenuContent>
+					</DropdownMenu>
 
 					<DropdownMenu>
 						<DropdownMenuTrigger>
@@ -234,13 +283,15 @@
 						<Label class="text-xs text-muted-foreground">To</Label>
 						<Input type="date" class="w-40" bind:value={dateTo} />
 					</div>
-					{#if search || actionFilter !== "all" || resourceTypeFilter !== "all" || dateFrom || dateTo}
+					{#if actor || address || outcomeFilter !== "all" || actionFilter !== "all" || resourceTypeFilter !== "all" || dateFrom || dateTo}
 						<Button
 							variant="ghost"
 							size="sm"
 							class="mt-4"
 							onclick={() => {
-								search = "";
+								actor = "";
+								address = "";
+								outcomeFilter = "all";
 								actionFilter = "all";
 								resourceTypeFilter = "all";
 								dateFrom = "";
@@ -271,7 +322,7 @@
 				<div class="flex flex-col items-center justify-center gap-4 py-20 text-center">
 					<ClipboardList class="size-10 text-muted-foreground/40" />
 					<p class="text-sm text-muted-foreground">
-						{search || actionFilter !== "all" || resourceTypeFilter !== "all"
+						{actor || address || outcomeFilter !== "all" || actionFilter !== "all" || resourceTypeFilter !== "all"
 							? "No audit logs match the current filters."
 							: "No audit logs recorded yet."}
 					</p>
@@ -285,7 +336,8 @@
 								<th class="text-left px-5 py-3 font-medium text-muted-foreground">User</th>
 								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Action</th>
 								<th class="text-left px-5 py-3 font-medium text-muted-foreground hidden sm:table-cell">Resource Type</th>
-								<th class="text-left px-5 py-3 font-medium text-muted-foreground hidden md:table-cell">Resource ID</th>
+								<th class="text-left px-5 py-3 font-medium text-muted-foreground hidden md:table-cell">Resource</th>
+								<th class="text-left px-5 py-3 font-medium text-muted-foreground">Outcome</th>
 							</tr>
 						</thead>
 						<tbody class="divide-y">
@@ -296,6 +348,7 @@
 									</td>
 									<td class="px-5 py-3">
 										<span class="text-sm font-medium">{log.user_email}</span>
+										<span class="block text-xs text-muted-foreground">{who(log)}</span>
 									</td>
 									<td class="px-5 py-3">
 										<span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold {actionBadgeClass(log.action)}">
@@ -306,9 +359,27 @@
 										<span class="text-xs text-muted-foreground">{log.resource_type}</span>
 									</td>
 									<td class="px-5 py-3 text-muted-foreground font-mono text-xs hidden md:table-cell truncate max-w-[200px]" title={log.resource_id ?? ""}>
-										{log.resource_id ?? "-"}
+										{log.resource_name ?? log.resource_id ?? "-"}
+									</td>
+									<td class="px-5 py-3 text-xs {outcomeClass(log.outcome)}">
+										{log.outcome ?? "-"}{log.status_code && log.outcome !== "success" ? ` (${log.status_code})` : ""}
+										{#if changesOf(log).length > 0}
+											<button class="block underline" onclick={() => (expanded = expanded === log.id ? null : log.id)}>
+												{changesOf(log).length} change{changesOf(log).length === 1 ? "" : "s"}
+											</button>
+										{/if}
 									</td>
 								</tr>
+								{#if expanded === log.id}
+									<tr>
+										<td colspan="6" class="px-5 py-3 font-mono text-xs break-all">
+											{#each changesOf(log) as change}
+												<div>{change.field}: {JSON.stringify(change.old)} → {JSON.stringify(change.new)}</div>
+											{/each}
+											<div class="text-muted-foreground">{log.user_agent}</div>
+										</td>
+									</tr>
+								{/if}
 							{/each}
 						</tbody>
 					</table>

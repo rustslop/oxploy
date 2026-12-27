@@ -8,7 +8,7 @@
 	import OAuthProviders from "./OAuthProviders.svelte";
 	import ScimProviders from "./ScimProviders.svelte";
 	import SsoProviders from "./SsoProviders.svelte";
-	import { passkeysApi, ssoApi, stepUpApi } from "$lib/api/client";
+	import { mfaApi, passkeysApi, ssoApi, stepUpApi, type MfaRequirement } from "$lib/api/client";
 
 	// How people and services get in (UI-018): single sign-on, social sign-in, the SCIM tokens of
 	// identity providers, and two switches of the instance: the passkeys and the confirmation a
@@ -23,6 +23,8 @@
 	const passkeys = useQuery(() => passkeysApi.settings());
 	const origins = useQuery(() => ssoApi.getTrustedOrigins());
 
+	const mfa = useQuery(() => mfaApi.settings());
+	const setMfa = useMutation((requirement: MfaRequirement) => mfaApi.setRequirement(requirement), { onSuccess: () => mfa.refetch() });
 	const setStepUp = useMutation((enabled: boolean) => stepUpApi.setEnabled(enabled), { onSuccess: () => stepUp.refetch() });
 	const setPasskeys = useMutation((enabled: boolean) => passkeysApi.setEnabled(enabled), { onSuccess: () => passkeys.refetch() });
 
@@ -100,6 +102,30 @@
 
 				<TabsPrimitive.Content value="settings" class={tabContentClass}>
 	
+					{#if mfa.data}
+						<label class="flex flex-col gap-2 rounded-xl border p-4">
+							<span class="text-sm font-semibold">Require a second factor</span>
+							<span class="text-sm text-muted-foreground">
+								People it applies to who have none can only set one up until they do. Set up your own first.
+							</span>
+							<select
+								class="h-9 w-fit rounded-md border bg-background px-3 text-sm"
+								value={mfa.data.requirement}
+								disabled={setMfa.isPending}
+								onchange={(event) => setMfa.mutate(event.currentTarget.value as MfaRequirement)}
+							>
+								<option value="off">Off</option>
+								<option value="admins">Administrators</option>
+								<option value="everyone">Everybody</option>
+							</select>
+						</label>
+						{#if setMfa.error}
+							<p role="alert" class="text-sm text-destructive">{setMfa.error}</p>
+						{/if}
+					{:else if mfa.error}
+						<p role="alert" class="text-sm text-destructive">{mfa.error}</p>
+					{/if}
+
 					{#if stepUp.data}
 						{@render toggle(
 							"Confirm again before a destructive action",

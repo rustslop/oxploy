@@ -235,6 +235,7 @@ pub async fn fail2ban_status(
     Path(id): Path<String>,
 ) -> Result<Json<tools::Fail2banStatus>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let ctx = context_of(&state, &id).await?;
     let status = tools::fail2ban_status(&ctx).await;
     ctx.close().await;
@@ -261,6 +262,7 @@ pub async fn configure_fail2ban(
     Json(body): Json<ConfigureFail2banRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     body.validate()?;
     if body.bantime != -1 && !(60..=31_536_000).contains(&body.bantime) {
         return Err(refused("bantime", "must be -1, or between 60 and 31536000 seconds"));
@@ -300,6 +302,7 @@ pub async fn set_fail2ban_enabled(
     Json(body): Json<SetFail2banEnabledRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let ctx = context_of(&state, &id).await?;
     let changed = tools::set_fail2ban_enabled(&ctx, body.enabled).await;
     ctx.close().await;
@@ -326,6 +329,7 @@ pub async fn ban_ip(
     Json(body): Json<BanIpRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     if !is_ip(body.ip.trim()) {
         return Err(refused("ip", "must be an IPv4 or IPv6 address"));
     }
@@ -355,6 +359,7 @@ pub async fn unban_ip(
     Json(body): Json<UnbanIpRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     if !is_jail_name(body.jail.trim()) {
         return Err(refused("jail", "must be the name of a jail"));
     }
@@ -386,6 +391,7 @@ pub async fn exposed_ports(
     Path(id): Path<String>,
 ) -> Result<Json<tools::ExposedPorts>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let ctx = context_of(&state, &id).await?;
     let ports = tools::exposed_ports(&ctx).await;
     ctx.close().await;
@@ -410,6 +416,7 @@ pub async fn ssh_security(
     Path(id): Path<String>,
 ) -> Result<Json<tools::SshSecurity>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let ctx = context_of(&state, &id).await?;
     let read = tools::ssh_security(&state.db, &ctx).await;
     ctx.close().await;
@@ -438,6 +445,7 @@ pub async fn update_ssh_settings(
     Json(body): Json<UpdateSshSettingsRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     body.validate()?;
     let settings = SshSettings {
         password_authentication: body.password_authentication,
@@ -469,6 +477,7 @@ pub async fn remove_authorized_key(
     Path((id, fingerprint)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     if !is_fingerprint(fingerprint.trim()) {
         return Err(refused(
             "fingerprint",
@@ -503,6 +512,7 @@ pub async fn pending_updates(
     Path(id): Path<String>,
 ) -> Result<Json<patching::PendingUpdates>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let ctx = context_of(&state, &id).await?;
     let found = patching::check_updates(&ctx).await;
     let kept = match &found {
@@ -542,6 +552,7 @@ pub async fn update_package(
     Json(body): Json<UpdatePackageRequest>,
 ) -> Result<(StatusCode, Json<ServerJobResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let package = body.package.trim();
     if !is_package_name(package) {
         return Err(refused("package", "holds letters, digits and . _ + : - alone"));
@@ -579,6 +590,7 @@ pub async fn update_all_packages(
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<ServerJobResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let server_id = server_ref(&state, &id).await?;
     if job_in_flight(&state.db, server_id.as_deref()).await? {
         return Err(in_flight("update"));
@@ -618,6 +630,7 @@ pub async fn reboot_server(
     Json(body): Json<RebootServerRequest>,
 ) -> Result<(StatusCode, Json<ServerJobResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     if !body.confirm {
         return Err(refused(
             "confirm",
@@ -664,6 +677,7 @@ pub async fn read_job_logs(
     Path((id, job_id)): Path<(String, String)>,
 ) -> Result<Json<JobLogResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let server_id = server_ref(&state, &id).await?;
     let job = oxploy_jobs::queue::find_job(&state.db, &job_id)
         .await?
@@ -697,6 +711,7 @@ pub async fn automatic_security_updates(
     Path(id): Path<String>,
 ) -> Result<Json<patching::AutomaticSecurityUpdates>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let ctx = context_of(&state, &id).await?;
     let read = patching::automatic_security_updates(&ctx).await;
     ctx.close().await;
@@ -727,6 +742,7 @@ pub async fn configure_automatic_security_updates(
     Json(body): Json<ConfigureAutomaticUpdatesRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     if let Some(time) = body.time.as_deref()
         && !is_time_of_day(time)
     {
@@ -775,6 +791,7 @@ pub async fn disconnect_session(
     body: Option<Json<DisconnectSessionRequest>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let ban = body.and_then(|Json(body)| body.ban_ip);
     if let Some(ip) = ban.as_deref()
         && !is_ip(ip.trim())
@@ -806,6 +823,7 @@ pub async fn server_activity(
     Path(id): Path<String>,
 ) -> Result<Json<tools::ServerActivity>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let ctx = context_of(&state, &id).await?;
     let activity = tools::server_activity(&ctx).await;
     ctx.close().await;
@@ -855,6 +873,7 @@ pub async fn terminal_controls(
     Path(id): Path<String>,
 ) -> Result<Json<TerminalControls>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let server = find_server_by_id(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("server {id} not found")))?;
@@ -885,6 +904,7 @@ pub async fn update_terminal_controls(
     Json(body): Json<UpdateTerminalControlsRequest>,
 ) -> Result<Json<TerminalControls>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
+    crate::tenancy::require_host(&auth, &state.db, Some(&id)).await?;
     let allowed_ips = body.allowed_ips.map(|list| {
         list.into_iter()
             .map(|entry| entry.trim().to_owned())

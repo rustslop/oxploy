@@ -8,6 +8,9 @@ use crate::types::NotificationMessage;
 use lettre::message::header::ContentType;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+use std::time::Duration;
+
+const SEND_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Email sender configuration.
 #[derive(Debug, Clone)]
@@ -43,6 +46,7 @@ pub struct EmailSender {
     mailer: AsyncSmtpTransport<Tokio1Executor>,
     from_address: String,
     to_addresses: Vec<String>,
+    timeout: Duration,
 }
 
 impl std::fmt::Debug for EmailSender {
@@ -88,7 +92,12 @@ impl EmailSender {
             };
         let mailer = transport.port(config.smtp_port).credentials(credentials).build();
 
-        Ok(Self { mailer, from_address: config.from_address, to_addresses: config.to_addresses })
+        Ok(Self {
+            mailer,
+            from_address: config.from_address,
+            to_addresses: config.to_addresses,
+            timeout: SEND_TIMEOUT,
+        })
     }
 
     /// Build the HTML body of the email for message: its title and body,
@@ -163,9 +172,14 @@ impl NotificationSender for EmailSender {
             .body(html_body)
             .map_err(|e| NotificationError::send("email", format!("failed to build email: {e}")))?;
 
-        self.mailer
-            .send(email)
+        tokio::time::timeout(self.timeout, self.mailer.send(email))
             .await
+            .map_err(|_| {
+                NotificationError::send(
+                    "email",
+                    format!("the server did not finish within {} s", self.timeout.as_secs()),
+                )
+            })?
             .map_err(|e| NotificationError::send("email", format!("failed to send email: {e}")))?;
 
         Ok(())
@@ -174,7 +188,32 @@ impl NotificationSender for EmailSender {
 
 #[cfg(test)]
 mod tests {
-    use super::smtp_plain_allowed;
+    use super::{
+        AsyncSmtpTransport, Duration, EmailSender, NotificationMessage, NotificationSender,
+        Tokio1Executor, smtp_plain_allowed,
+    };
+
+    #[tokio::test]
+    async fn a_server_that_never_answers_does_not_hold_the_send() -> std::io::Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let sender = EmailSender {
+            mailer: AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("127.0.0.1")
+                .port(port)
+                .build(),
+            from_address: "panel@example.com".to_owned(),
+            to_addresses: vec!["ops@example.com".to_owned()],
+            timeout: Duration::from_millis(200),
+        };
+        let message = NotificationMessage::new("title".to_owned(), "body".to_owned());
+        let sent = tokio::time::timeout(Duration::from_secs(5), sender.send(&message)).await;
+        let Ok(Err(error)) = sent else {
+            return Err(std::io::Error::other("the send did not give up by itself"));
+        };
+        assert!(error.to_string().contains("did not finish"), "{error}");
+        drop(listener);
+        Ok(())
+    }
 
     #[test]
     fn plain_smtp_needs_the_env_opt_in() {

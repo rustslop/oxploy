@@ -303,6 +303,7 @@ async fn run_engine(
             replica_destination_id: None,
             service_name: None,
             compression_cpu_percentage: None,
+            include_encryption_key: None,
         })
         .await
         .map(|a| a.id),

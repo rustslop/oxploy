@@ -24,7 +24,7 @@ use oxploy_domain::permissions::{Action, ResourceType};
 use tracing::instrument;
 
 /// Response for a single audit log entry.
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+#[derive(Debug, Default, Serialize, utoipa::ToSchema)]
 pub struct AuditLogResponse {
     pub id: String,
     pub organization_id: Option<String>,
@@ -37,6 +37,20 @@ pub struct AuditLogResponse {
     pub resource_name: Option<String>,
     pub metadata: Option<String>,
     pub created_at: String,
+    /// `success`, `denied` or `failed`; `null` on entries older than outcomes.
+    pub outcome: Option<String>,
+    pub status_code: Option<i32>,
+    pub ip_address: Option<String>,
+    pub user_agent: Option<String>,
+    /// `session`, `api_key`, `service_user`, `impersonation`, or how a sign-in was tried.
+    pub auth_method: Option<String>,
+    pub api_key_id: Option<String>,
+    pub api_key_name: Option<String>,
+    /// The administrator acting as `user_id`.
+    pub impersonator_id: Option<String>,
+    /// `[{"field", "old", "new"}]`, with secrets replaced.
+    #[schema(value_type = Option<Vec<Object>>)]
+    pub changes: Option<serde_json::Value>,
 }
 
 impl From<oxploy_infra::db::entities::audit_log::Model> for AuditLogResponse {
@@ -53,6 +67,15 @@ impl From<oxploy_infra::db::entities::audit_log::Model> for AuditLogResponse {
             resource_name: m.resource_name,
             metadata: m.metadata,
             created_at: m.created_at.to_string(),
+            outcome: m.outcome,
+            status_code: m.status_code,
+            ip_address: m.ip_address,
+            user_agent: m.user_agent,
+            auth_method: m.auth_method,
+            api_key_id: m.api_key_id,
+            api_key_name: m.api_key_name,
+            impersonator_id: m.impersonator_id,
+            changes: m.changes,
         }
     }
 }
@@ -77,6 +100,78 @@ pub struct AuditLogQuery {
     pub from_date: Option<String>,
     /// Filter entries created on or before this ISO-8601 date.
     pub to_date: Option<String>,
+    /// Filter by outcome (`success`, `denied`, `failed`).
+    pub outcome: Option<String>,
+    /// Filter by resource ID.
+    pub resource_id: Option<String>,
+    /// Filter by client address.
+    pub ip_address: Option<String>,
+    /// Filter by how the caller signed in.
+    pub auth_method: Option<String>,
+}
+
+fn filtered(
+    auth: &AuthUser,
+    query: &AuditLogQuery,
+) -> sea_orm::Select<oxploy_infra::db::entities::audit_log::Entity> {
+    use oxploy_infra::db::entities::audit_log::Column;
+    let mut find = visible_logs(auth);
+    for (column, value) in [
+        (Column::Action, &query.action),
+        (Column::ResourceType, &query.resource_type),
+        (Column::Outcome, &query.outcome),
+        (Column::ResourceId, &query.resource_id),
+        (Column::IpAddress, &query.ip_address),
+        (Column::AuthMethod, &query.auth_method),
+    ] {
+        if let Some(value) = value.as_deref().filter(|value| !value.is_empty()) {
+            find = find.filter(column.eq(value));
+        }
+    }
+    if let Some(actor) = query.user_id.as_deref().filter(|value| !value.is_empty()) {
+        find = find.filter(
+            sea_orm::Condition::any()
+                .add(Column::UserId.eq(actor))
+                .add(Column::UserEmail.eq(actor))
+                .add(Column::ImpersonatorId.eq(actor))
+                .add(Column::ApiKeyId.eq(actor)),
+        );
+    }
+    if let Some(from) = &query.from_date
+        && let Ok(from) = chrono::DateTime::parse_from_rfc3339(from)
+    {
+        find = find.filter(Column::CreatedAt.gte(from.naive_utc()));
+    }
+    if let Some(to) = &query.to_date
+        && let Ok(to) = chrono::DateTime::parse_from_rfc3339(to)
+    {
+        find = find.filter(Column::CreatedAt.lte(to.naive_utc()));
+    }
+    find.order_by_desc(Column::CreatedAt)
+}
+
+fn shown(auth: &AuthUser, row: oxploy_infra::db::entities::audit_log::Model) -> AuditLogResponse {
+    let mut response = AuditLogResponse::from(row);
+    if !auth.is_admin() {
+        response.changes = None;
+        response.ip_address = None;
+        response.user_agent = None;
+    }
+    response
+}
+
+fn visible_logs(auth: &AuthUser) -> sea_orm::Select<oxploy_infra::db::entities::audit_log::Entity> {
+    use oxploy_infra::db::entities::audit_log;
+
+    let all = audit_log::Entity::find();
+    match auth.organization_id() {
+        Some(org) if !auth.is_platform_admin() => {
+            all.filter(audit_log::Column::OrganizationId.eq(org))
+        }
+        Some(_) => all,
+        None if auth.is_platform_admin() => all,
+        None => all.filter(audit_log::Column::Id.is_in(Vec::<String>::new())),
+    }
 }
 
 /// List audit logs with pagination and optional filters.
@@ -97,36 +192,10 @@ pub async fn list_audit_logs(
 ) -> Result<Json<PaginatedResponse<AuditLogResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::AuditLog)?;
 
-    let page = query.page.unwrap_or(1).max(1);
+    let page = query.page.unwrap_or(1).clamp(1, crate::pagination::MAX_PAGE);
     let per_page = query.per_page.unwrap_or(20).clamp(1, 200);
 
-    let mut find = oxploy_infra::db::entities::audit_log::Entity::find();
-
-    if let Some(ref user_id) = query.user_id {
-        find = find.filter(oxploy_infra::db::entities::audit_log::Column::UserId.eq(user_id));
-    }
-    if let Some(ref action) = query.action {
-        find = find.filter(oxploy_infra::db::entities::audit_log::Column::Action.eq(action));
-    }
-    if let Some(ref resource_type) = query.resource_type {
-        find = find
-            .filter(oxploy_infra::db::entities::audit_log::Column::ResourceType.eq(resource_type));
-    }
-    if let Some(ref from_date) = query.from_date
-        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(from_date)
-    {
-        find = find
-            .filter(oxploy_infra::db::entities::audit_log::Column::CreatedAt.gte(dt.naive_utc()));
-    }
-    if let Some(ref to_date) = query.to_date
-        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(to_date)
-    {
-        find = find
-            .filter(oxploy_infra::db::entities::audit_log::Column::CreatedAt.lte(dt.naive_utc()));
-    }
-
-    // Most recent first.
-    find = find.order_by_desc(oxploy_infra::db::entities::audit_log::Column::CreatedAt);
+    let find = filtered(&auth, &query);
 
     let total = find
         .clone()
@@ -142,7 +211,7 @@ pub async fn list_audit_logs(
         .await
         .map_err(|e| ApiError::Internal(format!("failed to list audit logs: {e}")))?;
 
-    let items: Vec<AuditLogResponse> = data.into_iter().map(AuditLogResponse::from).collect();
+    let items: Vec<AuditLogResponse> = data.into_iter().map(|row| shown(&auth, row)).collect();
     let total_pages = total.div_ceil(per_page as u64) as usize;
 
     Ok(Json(PaginatedResponse { data: items, page, per_page, total: total as usize, total_pages }))
@@ -166,13 +235,14 @@ pub async fn get_audit_log(
 ) -> Result<Json<AuditLogResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::AuditLog)?;
 
-    let log = oxploy_infra::db::entities::audit_log::Entity::find_by_id(&id)
+    let log = visible_logs(&auth)
+        .filter(oxploy_infra::db::entities::audit_log::Column::Id.eq(&id))
         .one(&state.db)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to get audit log: {e}")))?
         .ok_or_else(|| ApiError::NotFound(format!("audit log {id} not found")))?;
 
-    Ok(Json(AuditLogResponse::from(log)))
+    Ok(Json(shown(&auth, log)))
 }
 
 /// Export audit logs as a JSON array.
@@ -196,33 +266,7 @@ pub async fn export_audit_logs(
 ) -> Result<Json<Vec<AuditLogResponse>>, ApiError> {
     auth.require_admin()?;
 
-    let mut find = oxploy_infra::db::entities::audit_log::Entity::find();
-
-    if let Some(ref user_id) = query.user_id {
-        find = find.filter(oxploy_infra::db::entities::audit_log::Column::UserId.eq(user_id));
-    }
-    if let Some(ref action) = query.action {
-        find = find.filter(oxploy_infra::db::entities::audit_log::Column::Action.eq(action));
-    }
-    if let Some(ref resource_type) = query.resource_type {
-        find = find
-            .filter(oxploy_infra::db::entities::audit_log::Column::ResourceType.eq(resource_type));
-    }
-    if let Some(ref from_date) = query.from_date
-        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(from_date)
-    {
-        find = find
-            .filter(oxploy_infra::db::entities::audit_log::Column::CreatedAt.gte(dt.naive_utc()));
-    }
-    if let Some(ref to_date) = query.to_date
-        && let Ok(dt) = chrono::DateTime::parse_from_rfc3339(to_date)
-    {
-        find = find
-            .filter(oxploy_infra::db::entities::audit_log::Column::CreatedAt.lte(dt.naive_utc()));
-    }
-
-    // Most recent first.
-    find = find.order_by_desc(oxploy_infra::db::entities::audit_log::Column::CreatedAt);
+    let find = filtered(&auth, &query);
 
     let data = find
         .all(&state.db)
@@ -252,6 +296,7 @@ mod tests {
             resource_name: Some("my-app".into()),
             metadata: Some(r#"{"image":"nginx:latest"}"#.into()),
             created_at: "2025-06-15T10:00:00Z".into(),
+            ..AuditLogResponse::default()
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["id"], "audit-001");
@@ -281,6 +326,7 @@ mod tests {
             resource_name: None,
             metadata: None,
             created_at: "2025-01-01T00:00:00Z".into(),
+            ..AuditLogResponse::default()
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["organization_id"], serde_json::Value::Null);
@@ -305,6 +351,7 @@ mod tests {
                 resource_name: None,
                 metadata: None,
                 created_at: "2025-06-15T10:00:00Z".into(),
+                ..AuditLogResponse::default()
             };
             let json = serde_json::to_value(&resp).expect("serialize");
             assert_eq!(json["action"], *action);
@@ -325,6 +372,7 @@ mod tests {
             resource_name: Some("prod-server".into()),
             metadata: Some(String::new()),
             created_at: "2025-06-15T10:00:00Z".into(),
+            ..AuditLogResponse::default()
         };
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["metadata"], "");

@@ -22,6 +22,7 @@
 		applicationsApi,
 		gitProvidersApi,
 		gitSourceApi,
+		azureApi,
 		type GitProvider,
 		type GitRepository,
 		type GitBranch,
@@ -76,6 +77,7 @@
 		: activeTab === "gitlab" ? "gitlab"
 		: activeTab === "bitbucket" ? "bitbucket"
 		: activeTab === "gitea" ? "gitea"
+		: activeTab === "azure" ? "azure"
 		: ""
 	);
 
@@ -109,6 +111,7 @@
 		{ id: "gitlab", label: "GitLab", icon: "gitlab" },
 		{ id: "bitbucket", label: "Bitbucket", icon: "bitbucket" },
 		{ id: "gitea", label: "Gitea", icon: "gitea" },
+		{ id: "azure", label: "Azure DevOps", icon: "azure" },
 		{ id: "git", label: "Git", icon: "git" },
 		{ id: "docker", label: "Docker", icon: "docker" },
 		{ id: "upload", label: "Upload", icon: "upload" },
@@ -124,6 +127,8 @@
 				return `<svg viewBox="0 0 24 24" class="size-4"><path fill="#2684FF" d="M1.63.49a.63.63 0 00-.63.73l2.87 17.56a.86.86 0 00.84.71h13.73a.63.63 0 00.63-.53L21.79 1.22a.63.63 0 00-.63-.73H1.63z"/><path fill="url(#bitbucket-gradient)" d="M14.63 9.5H9.37l-.94 5.22h7.14L14.63 9.5z"/></svg>`;
 			case "gitea":
 				return `<svg viewBox="0 0 24 24" class="size-4"><circle cx="12" cy="12" r="10" fill="#609926"/></svg>`;
+			case "azure":
+				return `<svg viewBox="0 0 24 24" class="size-4"><rect x="3" y="3" width="18" height="18" rx="3" fill="#0078d4"/></svg>`;
 			default:
 				return "";
 		}
@@ -137,6 +142,7 @@
 			// Auto-select the first provider if only one exists
 			if (providers.length === 1 && !selectedProviderId) {
 				selectedProviderId = providers[0].id;
+				if (providerType === "azure") void loadRepositories();
 			}
 		} catch (e) {
 			console.error("Failed to load providers", e);
@@ -153,7 +159,16 @@
 		try {
 			// J-8: GET /{github,gitlab,gitea,bitbucket}/repositories — the old
 			// /git-providers/{id}/{type}/repositories route never existed.
-			repositories = await gitSourceApi.getRepositories(providerType);
+			repositories =
+				providerType === "azure"
+					? (await azureApi.repositories(selectedProviderId)).map((r) => ({
+							name: r.name,
+							full_name: r.full_name,
+							url: "",
+							private: null,
+							default_branch: r.default_branch,
+						}))
+					: await gitSourceApi.getRepositories(providerType);
 		} catch (e) {
 			console.error("Failed to load repositories", e);
 			repositories = [];
@@ -174,7 +189,10 @@
 		branchesLoading = true;
 		branches = [];
 		try {
-			branches = await gitSourceApi.getBranches(providerId, providerType, repoFullName);
+			branches =
+				providerType === "azure"
+					? await azureApi.branches(providerId, repoFullName)
+					: await gitSourceApi.getBranches(providerId, providerType, repoFullName);
 		} catch (e) {
 			console.error("Failed to load branches", e);
 			branches = [];
@@ -240,6 +258,17 @@
 					registry_url: registryUrl || null,
 					username: registryUser || null,
 					password: registryPass || null,
+				});
+			} else if (providerType === "azure" && selectedProviderId) {
+				const account = await azureApi.account(selectedProviderId);
+				const [project, ...rest] = selectedRepoFullName.split("/");
+				await azureApi.saveProvider(application.id, {
+					azure_devops_id: account.azure_devops_id,
+					azure_project: project,
+					azure_repository: rest.join("/"),
+					azure_branch: selectedBranch,
+					azure_build_path: buildPath || "/",
+					enable_submodules: enableSubmodules,
 				});
 			} else if (providerType && selectedProviderId) {
 				// J-9: save via save-git-provider with the custom_git_* fields

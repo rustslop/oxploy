@@ -1,7 +1,7 @@
 //! Reading the host and its containers.
 //!
-//! The host is read from its `/proc`, which a container sees as the host's
-//! own: the figures are the server's, not the agent's. The containers are
+//! A Docker container inside an LXC guest sees the physical host in its own `/proc`, so the
+//! files of the server are mounted under `/host` and read from there. The containers are
 //! read through the daemon's socket. Docker takes about a second to read a
 //! container, since it measures the CPU over an interval rather than over
 //! the life of the container, so containers are read a number at a time.
@@ -18,6 +18,8 @@ use oxploy_domain::agent::{ContainerReading, HostSample, Tick};
 use sysinfo::System;
 use tracing::{debug, warn};
 
+use crate::guest::Guest;
+
 /// How many containers are read at once.
 const CONCURRENCY: usize = 16;
 
@@ -32,6 +34,7 @@ const SHORT_ID_CHARS: usize = 12;
 pub struct Sampler {
     docker: Docker,
     sys: System,
+    guest: Guest,
 }
 
 impl Sampler {
@@ -42,7 +45,7 @@ impl Sampler {
     pub fn new(docker: Docker) -> Self {
         let mut sys = System::new();
         sys.refresh_cpu_usage();
-        Self { docker, sys }
+        Self { docker, sys, guest: Guest::mounted() }
     }
 
     /// Read the host and every container that runs.
@@ -60,7 +63,7 @@ impl Sampler {
         let disks = sysinfo::Disks::new_with_refreshed_list();
         let (disk_total_bytes, disk_used_bytes) = root_disk(&disks).unwrap_or((0, 0));
         let load = System::load_average();
-        HostSample {
+        let mut sample = HostSample {
             timestamp,
             cpu_percent: f64::from(self.sys.global_cpu_usage()),
             cpu_count: u32::try_from(self.sys.cpus().len()).unwrap_or(u32::MAX),
@@ -72,7 +75,9 @@ impl Sampler {
             load_1: load.one,
             load_5: load.five,
             load_15: load.fifteen,
-        }
+        };
+        self.guest.correct(&mut sample);
+        sample
     }
 
     async fn read_containers(&self, timestamp: i64) -> Vec<ContainerReading> {

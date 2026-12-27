@@ -179,6 +179,13 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && git lfs install --skip-repo || true
 
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends postgresql-common; \
+    /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y; \
+    apt-get install -y --no-install-recommends postgresql-client-16 postgresql-client-17 postgresql-client-18; \
+    rm -rf /var/lib/apt/lists/*
+
 # Docker CLI + compose and buildx plugins, each pinned by version and
 # sha256 for the target arch (P18.S02). This replaces `sh get.docker.sh`,
 # which downloaded and executed a remote script and installed the whole

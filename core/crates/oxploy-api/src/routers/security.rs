@@ -61,6 +61,25 @@ impl ListSecurityQuery {
 }
 
 /// List security entries, optionally scoped by application.
+async fn security_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<oxploy_infra::db::entities::security::Model, ApiError> {
+    let missing = || ApiError::NotFound(format!("security {id} not found"));
+    let row = oxploy_infra::db::services::infra::find_security_by_id(db, id)
+        .await?
+        .ok_or_else(missing)?;
+    super::ownership::application(auth, db, &row.application_id, action).await.map_err(
+        |error| match error {
+            ApiError::NotFound(_) => missing(),
+            other => other,
+        },
+    )?;
+    Ok(row)
+}
+
 #[instrument(skip_all)]
 #[utoipa::path(
     get,
@@ -78,12 +97,23 @@ pub async fn list_security(
 ) -> Result<Json<PaginatedResponse<SecurityResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
     let params = query.pagination();
+    if let Some(app_id) = query.application_id.as_deref() {
+        super::ownership::application(&auth, &state.db, app_id, Action::Read).await?;
+    }
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
     let rows =
         if let Some(app_id) = query.application_id {
             oxploy_infra::db::entities::security::Entity::find()
                 .filter(oxploy_infra::db::entities::security::Column::ApplicationId.eq(app_id))
                 .all(&state.db)
                 .await?
+        } else if !visible.unrestricted() {
+            oxploy_infra::db::entities::security::Entity::find()
+                .all(&state.db)
+                .await?
+                .into_iter()
+                .filter(|row| visible.service(&row.application_id))
+                .collect()
         } else {
             oxploy_infra::db::services::infra::paginate::<
                 oxploy_infra::db::entities::security::Entity,
@@ -127,6 +157,7 @@ pub async fn create_security(
 ) -> Result<Json<SecurityResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Application)?;
     body.validate()?;
+    super::ownership::application(&auth, &state.db, &body.application_id, Action::Create).await?;
     proxy_sync::require_application_supported(
         &state.db,
         &body.application_id,
@@ -185,9 +216,7 @@ pub async fn update_security(
 ) -> Result<Json<SecurityResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Application)?;
     body.validate()?;
-    let existing = oxploy_infra::db::services::infra::find_security_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("security {id} not found")))?;
+    let existing = security_for(&auth, &state.db, &id, Action::Update).await?;
 
     proxy_sync::require_application_supported(
         &state.db,
@@ -229,9 +258,7 @@ pub async fn get_security(
     Path(id): Path<String>,
 ) -> Result<Json<SecurityResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
-    let item = oxploy_infra::db::services::infra::find_security_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("security {id} not found")))?;
+    let item = security_for(&auth, &state.db, &id, Action::Read).await?;
     Ok(Json(SecurityResponse::from(item)))
 }
 
@@ -252,9 +279,7 @@ pub async fn delete_security(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Application)?;
-    let existing = oxploy_infra::db::services::infra::find_security_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("security {id} not found")))?;
+    let existing = security_for(&auth, &state.db, &id, Action::Delete).await?;
     let application_id = existing.application_id;
     oxploy_infra::db::services::infra::delete_security(&state.db, &id).await?;
     proxy_sync::sync_application_proxy(&state.db, &application_id, &state.config.data_dir).await;
@@ -293,9 +318,7 @@ pub async fn generate_security_config(
 ) -> Result<Json<GenerateConfigResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Application)?;
 
-    let entry = oxploy_infra::db::services::infra::find_security_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("security {id} not found")))?;
+    let entry = security_for(&auth, &state.db, &id, Action::Read).await?;
 
     // Fetch all security entries for the same application to build a complete middleware.
     let all_security = oxploy_infra::db::services::infra::find_securities_by_application(

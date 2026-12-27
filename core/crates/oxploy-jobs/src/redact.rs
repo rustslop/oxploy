@@ -14,9 +14,9 @@
 //!   or a key of the platform, such as the password of a registry or the
 //!   token of a git clone;
 //! - a **hidden** value, looked for from [`SHORTEST_VALUE`] bytes on: the
-//!   value of an environment variable. A short one such as `3000` or
-//!   `production` is on every line of a build log, and blanking it would
-//!   leave a log that says nothing.
+//!   value of an environment variable. A short one such as `3000`, and an
+//!   ordinary word of a configuration such as `production`, is on every line
+//!   of a build log, and blanking it would leave a log that says nothing.
 //!
 //! What is found is replaced by [`MASK`]. The redactor sees each log file as
 //! one stream, in the order it is written, and keeps back an end of a write
@@ -40,6 +40,28 @@ pub const MASK: &str = "***";
 /// for.
 pub const SHORTEST_VALUE: usize = 8;
 
+const ORDINARY_WORDS: &[&str] = &[
+    "127.0.0.1",
+    "application",
+    "automatic",
+    "database",
+    "deployment",
+    "development",
+    "dockerfile",
+    "frontend",
+    "information",
+    "localhost",
+    "mongodb://",
+    "nodejs_20",
+    "nodejs_22",
+    "postgres",
+    "postgresql",
+    "production",
+    "standalone",
+    "us-east-1",
+    "warnings",
+];
+
 task_local! {
     static REDACTOR: Arc<Redactor>;
 }
@@ -59,9 +81,12 @@ impl Secrets {
         keep(&mut self.locked, value);
     }
 
-    /// Add the value of an environment variable. An empty one is not kept.
+    /// Add the value of an environment variable. An empty one, and an ordinary
+    /// word of a configuration, is not kept.
     pub fn hide(&mut self, value: &str) {
-        keep(&mut self.values, value);
+        if !ORDINARY_WORDS.iter().any(|word| word.eq_ignore_ascii_case(value)) {
+            keep(&mut self.values, value);
+        }
     }
 
     /// Whether no value is looked for.
@@ -339,6 +364,22 @@ mod tests {
         let mut secrets = Secrets::default();
         secrets.hide(secret);
         Matcher::new(&secrets)
+    }
+
+    #[test]
+    fn ordinary_words_of_a_configuration_stay_readable() {
+        let mut secrets = Secrets::default();
+        for value in ["production", "Development", "postgresql", "localhost", "s3cr3t-value"] {
+            secrets.hide(value);
+        }
+        let line = "production Development postgresql localhost s3cr3t-value";
+        assert_eq!(
+            secrets.redact(line),
+            format!("production Development postgresql localhost {MASK}")
+        );
+
+        secrets.lock("production");
+        assert!(secrets.redact(line).starts_with(MASK));
     }
 
     #[test]

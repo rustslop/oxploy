@@ -42,6 +42,9 @@
 | NTF-030 | Weekly digest | T | ✅ | Weekly digest proven against a fake webhook sink on real Postgres: disabled settings send nothing and report skipped, enabled send delivers one Weekly Digest naming weekly_digest, stamps last_sent_at and records a resolved delivered alert_history row; settings, preview and forced send endpoints answered in the oxploy-api alerts tests; weekly_digest_message renders on all 12 channels | — |
 | NTF-031 | Route events to channels, with a coverage report | T | ✅ | Coverage report on real Postgres lists backup_failed unrouted with only app_deploy routed, then a created routing rule routes it (resolve_target_channels returns the channel despite its flag being off) and the report follows; GET /notifications/routing/coverage answered in the oxploy-api alerts tests including the empty-database unrouted list | — |
 | NTF-032 | Scheduled task results are sent | O | ✅ | core/crates/oxploy-jobs/tests/scheduled_task_notifications.rs on real Postgres with a fake webhook sink: a run exiting 0 delivers the scheduled_task_success_message words and one exiting 1 delivers exit code 1 plus the final output line, with both schedule_execution rows stored success and failed; cargo test -p oxploy-jobs scheduled_task_ 1 passed | — |
+| NTF-033 | Security event notifications for administrators | T | 🟡 | Implemented in `86d56da3c`, not yet verified on a clean install. Tests: `security_alerts_are_off_by_default_and_rate_limited`. Role changes through SCIM and admin roles from an accepted invitation raise no alert. | P13.S06 |
+| NTF-034 | Notification channels limited to chosen projects | D | 🟡 | Implemented in `1aa478700`, not yet verified on a clean install. Tests: `a_channel_limited_to_a_project_gets_no_events_of_another`. | P13.S06 |
+| NTF-035 | Replies from notification endpoints are size-limited | O | 🟡 | Implemented in `1aa478700`, not yet verified on a clean install. Unit tests in core/crates/oxploy-notifications. | P13.S06 |
 
 ## Steps
 
@@ -88,3 +91,12 @@
 - **Acceptance:** A scheduled command that exits 0 and one that exits 1 each reach a test channel with the message of their own result.
 - **Verify:** `cargo test -p oxploy-jobs scheduled_task_`
 - **Size:** S
+
+### P13.S06 — Security events, project channels and reply limits
+- **Features:** NTF-033, NTF-034, NTF-035
+- **Depends on:** P13.S01
+- **Do:** Add security events for new admins and admin keys, sign-in provider, MFA reset, security setting and channel changes, with a few that cannot be switched off. Let a channel be for all projects or a chosen list. Cap how much of a reply is read.
+- **Acceptance:** Each security event reaches a test sink, a limited channel gets only its projects, and a huge reply is cut off.
+- **Verify:** `cargo test -p oxploy-notifications`
+- **Size:** M
+- **Implemented:** 2026-12-25 (`86d56da3c`, `1aa478700`). Verification is deferred to the final pass (D-21).

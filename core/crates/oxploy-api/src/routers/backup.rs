@@ -132,6 +132,8 @@ pub async fn list_backups(
             .filter(oxploy_infra::db::entities::backup::Column::DestinationId.eq(destination_id))
             .all(&state.db)
             .await?
+    } else if !super::ownership::Visible::load(&auth, &state.db).await?.unrestricted() {
+        oxploy_infra::db::entities::backup::Entity::find().all(&state.db).await?
     } else {
         oxploy_infra::db::services::infra::paginate::<oxploy_infra::db::entities::backup::Entity>(
             &state.db,
@@ -141,6 +143,11 @@ pub async fn list_backups(
         .await?
         .data
     };
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| super::ownership::backup_owner(row).visible(&auth, &visible))
+        .collect();
     let total = rows.len();
     let items: Vec<BackupResponse> = rows.into_iter().map(BackupResponse::from).collect();
     Ok(Json(PaginatedResponse::from_slice(items, &params, total)))
@@ -251,6 +258,9 @@ pub struct CreateBackupRequest {
     /// destination, so the database can be restored to a moment (P08.S05).
     #[garde(skip)]
     pub wal_archiving: Option<bool>,
+    /// For a web-server backup: put the data key into the archive too.
+    #[garde(skip)]
+    pub include_encryption_key: Option<bool>,
     /// CPU percentage the dump compression may use, 1 to 100 (BAK-017).
     #[garde(skip)]
     pub compression_cpu_percentage: Option<i32>,
@@ -349,6 +359,16 @@ pub async fn create_backup(
     // second-pass FK write run in ONE transaction (CLAUDE.md hard rule 9) —
     // a mid-flow failure can no longer leave an orphan destination or a
     // backup row missing its FK columns.
+    require_backup_target(&auth, &state.db, service_type, body.service_id.trim()).await?;
+    for destination in [body.destination_id.as_deref(), body.replica_destination_id.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        super::ownership::destination(&auth, &state.db, destination).await?;
+    }
+
     let txn = state.db.begin().await?;
     let destination_id = if body.bucket.as_deref().is_some_and(|b| !b.is_empty()) {
         let access_key = body.access_key.clone().unwrap_or_default();
@@ -564,6 +584,9 @@ pub async fn create_backup(
         }
         None => None,
     };
+    if body.wal_archiving.unwrap_or(false) {
+        require_only_archive(&txn, &app_name, None).await?;
+    }
     let backup = sea_orm::ActiveModelTrait::insert(
         backup_entity::ActiveModel {
             backup_id: sea_orm::Set(ulid::Ulid::new().to_string()),
@@ -587,7 +610,7 @@ pub async fn create_backup(
             service_database_id: sea_orm::Set(None),
             user_id: sea_orm::Set(None),
             metadata: sea_orm::Set(metadata),
-            include_encryption_key: sea_orm::Set(true),
+            include_encryption_key: sea_orm::Set(body.include_encryption_key.unwrap_or(false)),
             wal_archiving: sea_orm::Set(body.wal_archiving.unwrap_or(false)),
             replica_destination_id: sea_orm::Set(replica_destination_id),
             compression_cpu_percentage: sea_orm::Set(body.compression_cpu_percentage),
@@ -623,6 +646,8 @@ pub struct UpdateBackupRequest {
     /// It is turned on by the next run of the backup, which restarts the
     /// database once for it.
     pub wal_archiving: Option<bool>,
+    /// For a web-server backup: put the data key into the archive too.
+    pub include_encryption_key: Option<bool>,
     /// Optional second S3 destination that receives a copy after the primary
     /// upload (P08.S04, BAK-013). Pass an empty string to remove the replica.
     pub replica_destination_id: Option<String>,
@@ -650,9 +675,7 @@ pub async fn update_backup(
     Json(body): Json<UpdateBackupRequest>,
 ) -> Result<Json<BackupResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Backup)?;
-    let existing = find_backup_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {id} not found")))?;
+    let existing = backup_for(&auth, &state.db, &id, Action::Update).await?;
 
     let effective_primary = body
         .destination_id
@@ -661,9 +684,7 @@ pub async fn update_backup(
         .unwrap_or(existing.destination_id.as_str())
         .to_owned();
     if let Some(dest_id) = body.destination_id.as_deref().filter(|d| !d.is_empty()) {
-        oxploy_infra::db::services::infra::find_destination_by_id(&state.db, dest_id)
-            .await?
-            .ok_or_else(|| ApiError::NotFound(format!("destination {dest_id} not found")))?;
+        super::ownership::destination(&auth, &state.db, dest_id).await?;
     }
     let updated_replica = if let Some(raw) = body.replica_destination_id.as_deref() {
         let trimmed = raw.trim();
@@ -675,11 +696,7 @@ pub async fn update_backup(
                     "replica_destination_id must differ from destination_id".to_owned(),
                 ));
             }
-            oxploy_infra::db::services::infra::find_destination_by_id(&state.db, trimmed)
-                .await?
-                .ok_or_else(|| {
-                    ApiError::NotFound(format!("replica destination {trimmed} not found"))
-                })?;
+            super::ownership::destination(&auth, &state.db, trimmed).await?;
             Some(Some(trimmed.to_owned()))
         }
     } else {
@@ -720,6 +737,9 @@ pub async fn update_backup(
             database_type_to_str(existing.database_type)
         )));
     }
+    if body.wal_archiving == Some(true) && !existing.wal_archiving {
+        require_only_archive(&state.db, &existing.app_name, Some(&existing.backup_id)).await?;
+    }
 
     // Judge databases-backups round 14 (LOW): same cron validation on update.
     if let Some(schedule) = body.schedule.as_deref().filter(|s| !s.trim().is_empty())
@@ -757,6 +777,9 @@ pub async fn update_backup(
     if let Some(database) = body.database {
         active.database = sea_orm::Set(database);
     }
+    if let Some(include) = body.include_encryption_key {
+        active.include_encryption_key = sea_orm::Set(include);
+    }
     if let Some(wal_archiving) = body.wal_archiving {
         active.wal_archiving = sea_orm::Set(wal_archiving);
     }
@@ -765,6 +788,30 @@ pub async fn update_backup(
 
     notify_scheduler_backup_upsert(&state, &updated).await;
     Ok(Json(BackupResponse::from(updated)))
+}
+
+async fn require_only_archive(
+    db: &impl sea_orm::ConnectionTrait,
+    app_name: &str,
+    except: Option<&str>,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::backup;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    let taken = backup::Entity::find()
+        .filter(backup::Column::AppName.eq(app_name))
+        .filter(backup::Column::WalArchiving.eq(true))
+        .all(db)
+        .await?
+        .into_iter()
+        .any(|row| Some(row.backup_id.as_str()) != except);
+    if taken {
+        return Err(ApiError::Conflict(
+            "another backup schedule of this database already archives its WAL: two archives would \
+             each miss what the other took, so turn wal_archiving off there first"
+                .to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Tell the scheduler a backup row changed (upsert or remove its cron).
@@ -800,9 +847,7 @@ pub async fn get_backup(
     Path(id): Path<String>,
 ) -> Result<Json<BackupResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Backup)?;
-    let backup = oxploy_infra::db::services::infra::find_backup_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {id} not found")))?;
+    let backup = backup_for(&auth, &state.db, &id, Action::Read).await?;
     Ok(Json(BackupResponse::from(backup)))
 }
 
@@ -823,6 +868,7 @@ pub async fn delete_backup(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Backup)?;
+    backup_for(&auth, &state.db, &id, Action::Delete).await?;
     let res = oxploy_infra::db::services::infra::delete_backup(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("backup {id} not found")));
@@ -893,10 +939,10 @@ async fn s3_key_to_restore(
     requested: Option<String>,
 ) -> Result<String, ApiError> {
     if let Some(key) = requested.filter(|key| !key.is_empty()) {
-        return Ok(key);
+        return confined_key(backup, key);
     }
     let s3 = backup_store(state, backup).await?;
-    newest_backup_file(&s3, backup).await
+    newest_backup_file(&state.db, &s3, backup).await
 }
 
 /// Put the restore of `backup` on the queue, with the deployment whose log
@@ -1027,9 +1073,7 @@ pub async fn restore_backup(
     Json(body): Json<RestoreBackupRequest>,
 ) -> Result<(axum::http::StatusCode, Json<RestoreResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = find_backup_by_id(&state.db, &backup_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let backup = backup_for(&auth, &state.db, &backup_id, Action::Execute).await?;
     let queued = queue_restore(&state, &auth, &backup, &body, false).await?;
     let message = queued.message();
 
@@ -1093,9 +1137,7 @@ pub async fn restore_compose_volume(
     }
 
     // 1. Load backup record
-    let backup = find_backup_by_id(&state.db, &backup_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let backup = backup_for(&auth, &state.db, &backup_id, Action::Execute).await?;
 
     let compose_id = backup.compose_id.as_deref().ok_or_else(|| {
         ApiError::BadRequest("backup is not linked to a compose service".to_owned())
@@ -1106,10 +1148,10 @@ pub async fn restore_compose_volume(
 
     // 3. Resolve the S3 key
     let s3_key = match body.s3_key {
-        Some(key) if !key.is_empty() => key,
+        Some(key) if !key.is_empty() => confined_key(&backup, key)?,
         _ => {
             let s3 = backup_store(&state, &backup).await?;
-            newest_backup_file(&s3, &backup).await?
+            newest_backup_file(&state.db, &s3, &backup).await?
         }
     };
 
@@ -1148,6 +1190,59 @@ pub async fn restore_compose_volume(
     ))
 }
 
+async fn backup_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<oxploy_infra::db::entities::backup::Model, ApiError> {
+    let label = format!("backup {id}");
+    let row = find_backup_by_id(db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("{label} not found")))?;
+    super::ownership::backup_owner(&row).require(auth, db, action, &label).await?;
+    Ok(row)
+}
+
+pub(crate) fn confined_key(
+    backup: &oxploy_infra::db::entities::backup::Model,
+    key: String,
+) -> Result<String, ApiError> {
+    let folder = oxploy_jobs::backup::app_folder(&backup.app_name, &backup.prefix);
+    if !key.starts_with(&folder) || key.ends_with('/') || key.split('/').any(|part| part == "..") {
+        return Err(ApiError::BadRequest(format!(
+            "s3_key must name a file of this backup, under {folder}"
+        )));
+    }
+    Ok(key)
+}
+
+async fn require_backup_target(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    service_type: &str,
+    service_id: &str,
+) -> Result<(), ApiError> {
+    if service_type == "web-server" || (service_type == "compose" && service_id.is_empty()) {
+        return if super::ownership::instance_wide(auth) {
+            Ok(())
+        } else {
+            Err(ApiError::Forbidden(
+                "only a platform administrator backs up the panel itself".to_owned(),
+            ))
+        };
+    }
+    if service_id.is_empty() {
+        return Ok(());
+    }
+    if service_type == "compose" {
+        return super::ownership::compose(auth, db, service_id, Action::Create).await.map(drop);
+    }
+    let engine = oxploy_infra::databases::Engine::parse(service_type)
+        .ok_or_else(|| ApiError::Internal("a known service_type named no engine".to_owned()))?;
+    super::ownership::database(auth, db, engine, service_id, Action::Create).await.map(drop)
+}
+
 /// The newest file of `backup` in `s3`, the client of its destination: what
 /// every route of a backup reads when the request names no file (P08.S10,
 /// BAK-029).
@@ -1156,10 +1251,11 @@ pub async fn restore_compose_volume(
 /// an engine backup alike, and every page of its listing is read. Answered
 /// with 404 when the folder holds no file, and 502 when it cannot be listed.
 async fn newest_backup_file(
+    db: &sea_orm::DatabaseConnection,
     s3: &oxploy_infra::s3::ObjectStore,
     backup: &oxploy_infra::db::entities::backup::Model,
 ) -> Result<String, ApiError> {
-    oxploy_jobs::backup::newest_backup_file(s3, backup).await.map_err(|error| match error {
+    oxploy_jobs::backup::newest_backup_file(db, s3, backup).await.map_err(|error| match error {
         error @ oxploy_jobs::JobError::NotFound { .. } => ApiError::NotFound(error.to_string()),
         error @ oxploy_jobs::JobError::S3(_) => ApiError::Upstream(error.to_string()),
         other => ApiError::Internal(other.to_string()),
@@ -1349,7 +1445,7 @@ pub async fn manual_backup_postgres(
     Path(backup_id): Path<String>,
 ) -> Result<Json<ManualBackupResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = load_backup_for_manual_run(&state, &backup_id).await?;
+    let backup = load_backup_for_manual_run(&auth, &state, &backup_id).await?;
 
     let pg_id = backup.postgres_id.as_deref().ok_or_else(|| {
         ApiError::BadRequest("backup is not linked to a postgres service".to_owned())
@@ -1393,7 +1489,7 @@ pub async fn manual_backup_mysql(
     Path(backup_id): Path<String>,
 ) -> Result<Json<ManualBackupResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = load_backup_for_manual_run(&state, &backup_id).await?;
+    let backup = load_backup_for_manual_run(&auth, &state, &backup_id).await?;
 
     let mysql_id = backup.mysql_id.as_deref().ok_or_else(|| {
         ApiError::BadRequest("backup is not linked to a mysql service".to_owned())
@@ -1437,7 +1533,7 @@ pub async fn manual_backup_mariadb(
     Path(backup_id): Path<String>,
 ) -> Result<Json<ManualBackupResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = load_backup_for_manual_run(&state, &backup_id).await?;
+    let backup = load_backup_for_manual_run(&auth, &state, &backup_id).await?;
 
     let mariadb_id = backup.mariadb_id.as_deref().ok_or_else(|| {
         ApiError::BadRequest("backup is not linked to a mariadb service".to_owned())
@@ -1481,7 +1577,7 @@ pub async fn manual_backup_mongo(
     Path(backup_id): Path<String>,
 ) -> Result<Json<ManualBackupResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = load_backup_for_manual_run(&state, &backup_id).await?;
+    let backup = load_backup_for_manual_run(&auth, &state, &backup_id).await?;
 
     let mongo_id = backup.mongo_id.as_deref().ok_or_else(|| {
         ApiError::BadRequest("backup is not linked to a mongo service".to_owned())
@@ -1526,7 +1622,7 @@ pub async fn manual_backup_libsql(
     Path(backup_id): Path<String>,
 ) -> Result<Json<ManualBackupResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = load_backup_for_manual_run(&state, &backup_id).await?;
+    let backup = load_backup_for_manual_run(&auth, &state, &backup_id).await?;
 
     let libsql_id = backup.libsql_id.as_deref().ok_or_else(|| {
         ApiError::BadRequest("backup is not linked to a libsql service".to_owned())
@@ -1645,7 +1741,7 @@ async fn manual_backup_shared(
     engine: Engine,
 ) -> Result<Json<ManualBackupResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = load_backup_for_manual_run(state, backup_id).await?;
+    let backup = load_backup_for_manual_run(auth, state, backup_id).await?;
 
     let id = backup.engine_database_id.as_deref().ok_or_else(|| {
         ApiError::BadRequest(format!("backup is not linked to a {} database", engine.label()))
@@ -1687,7 +1783,7 @@ pub async fn manual_backup_compose(
     Path(backup_id): Path<String>,
 ) -> Result<Json<ManualBackupResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = load_backup_for_manual_run(&state, &backup_id).await?;
+    let backup = load_backup_for_manual_run(&auth, &state, &backup_id).await?;
 
     let compose_id = backup.compose_id.as_deref().ok_or_else(|| {
         ApiError::BadRequest("backup is not linked to a compose service".to_owned())
@@ -1732,7 +1828,7 @@ pub async fn manual_backup_service_database(
     Path(backup_id): Path<String>,
 ) -> Result<Json<ManualBackupResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = load_backup_for_manual_run(&state, &backup_id).await?;
+    let backup = load_backup_for_manual_run(&auth, &state, &backup_id).await?;
     if backup.service_database_id.is_none() {
         return Err(ApiError::BadRequest(
             "backup is not linked to a database service of a compose".to_owned(),
@@ -1779,7 +1875,7 @@ pub async fn manual_backup_webserver(
     Path(backup_id): Path<String>,
 ) -> Result<Json<ManualBackupResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = load_backup_for_manual_run(&state, &backup_id).await?;
+    let backup = load_backup_for_manual_run(&auth, &state, &backup_id).await?;
 
     let service_name = backup.service_name.clone().unwrap_or_default();
     let database = backup.database.clone();
@@ -1841,16 +1937,20 @@ pub async fn restore_webserver(
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
 
     // 1. Load backup record
-    let backup = find_backup_by_id(&state.db, &backup_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let backup = backup_for(&auth, &state.db, &backup_id, Action::Execute).await?;
 
     // 3. Resolve the S3 key
+    if !super::ownership::instance_wide(&auth) {
+        return Err(ApiError::Forbidden(
+            "only a platform administrator restores the panel's own database".to_owned(),
+        ));
+    }
+
     let s3_key = match body.s3_key {
-        Some(key) if !key.is_empty() => key,
+        Some(key) if !key.is_empty() => confined_key(&backup, key)?,
         _ => {
             let s3 = backup_store(&state, &backup).await?;
-            newest_backup_file(&s3, &backup).await?
+            newest_backup_file(&state.db, &s3, &backup).await?
         }
     };
 
@@ -1966,9 +2066,7 @@ pub async fn list_backup_files(
 ) -> Result<Json<ListBackupFilesResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Backup)?;
 
-    let backup = find_backup_by_id(&state.db, &backup_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let backup = backup_for(&auth, &state.db, &backup_id, Action::Read).await?;
 
     // Build the list prefix from the backup config.
     let base_prefix = if backup.prefix.is_empty() {
@@ -2089,9 +2187,7 @@ pub async fn download_url(
         None => DOWNLOAD_LINK_DEFAULT_SECS,
     };
 
-    let backup = find_backup_by_id(&state.db, &backup_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let backup = backup_for(&auth, &state.db, &backup_id, Action::Read).await?;
     if backup.destination_id.is_empty() {
         return Err(ApiError::NotImplemented(
             "a local backup has no download link: its files are on this server's disk".to_owned(),
@@ -2116,18 +2212,14 @@ pub async fn download_url(
 
     // Everything the backup writes is under its application's folder, in its
     // prefix, where the job writes it.
-    let folder = oxploy_jobs::backup::app_folder(&backup.app_name, &backup.prefix);
-    // The newest file of a database backup is its newest dump, not a segment of
-    // the WAL archive that lies beside the dumps (P08.S05).
     let s3_key = match params.s3_key.filter(|key| !key.is_empty()) {
         Some(key) => key,
-        None => newest_backup_file(&oxploy_infra::s3::ObjectStore::S3(s3.clone()), &backup).await?,
+        None => {
+            newest_backup_file(&state.db, &oxploy_infra::s3::ObjectStore::S3(s3.clone()), &backup)
+                .await?
+        }
     };
-    if !s3_key.starts_with(&folder) || s3_key.ends_with('/') {
-        return Err(ApiError::BadRequest(format!(
-            "s3_key must name a file of this backup, under {folder}"
-        )));
-    }
+    let s3_key = confined_key(&backup, s3_key)?;
 
     let size_bytes = s3
         .object_size(&s3_key)
@@ -2208,9 +2300,7 @@ pub async fn restore_with_logs(
     Json(body): Json<RestoreBackupRequest>,
 ) -> Result<(axum::http::StatusCode, Json<RestoreWithLogsResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = find_backup_by_id(&state.db, &backup_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let backup = backup_for(&auth, &state.db, &backup_id, Action::Execute).await?;
     let queued = queue_restore(&state, &auth, &backup, &body, false).await?;
     let log_stream = format!("/ws/listen-deployment/{}", queued.deployment_id);
     let message = format!(
@@ -2262,9 +2352,7 @@ async fn restore_engine(
     body: EngineRestoreRequest,
 ) -> Result<(axum::http::StatusCode, Json<RestoreWithLogsResponse>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = find_backup_by_id(&state.db, &backup_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let backup = backup_for(&auth, &state.db, &backup_id, Action::Execute).await?;
     let id = backup.engine_database_id.as_deref().ok_or_else(|| {
         ApiError::BadRequest(format!("backup is not linked to a {} database", engine.label()))
     })?;
@@ -2455,22 +2543,25 @@ pub async fn restore_plan(
     use oxploy_jobs::restore_plan::{RestoreRequest, RestoreTarget};
 
     auth.require_permission(Action::Read, ResourceType::Backup)?;
-    let backup = find_backup_by_id(&state.db, &backup_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
+    let backup = backup_for(&auth, &state.db, &backup_id, Action::Read).await?;
     let (database_type, database_user, database_password, server_id) =
         resolve_database_credentials(&state.db, &backup, state.encryption_key.as_deref()).await?;
     let s3 = backup_store(&state, &backup).await?;
     // A moment written as an empty string is no moment, as the restore reads it.
     let restore_to = params.restore_to.filter(|moment| !moment.is_empty());
+    let params_key = params
+        .s3_key
+        .filter(|key| !key.is_empty())
+        .map(|key| confined_key(&backup, key))
+        .transpose()?;
     // A plan of a restore that names no file is the plan of the newest one,
     // which is the file the restore would read (P08.S10).
     let s3_key = if restore_to.is_some() {
-        params.s3_key
+        params_key
     } else {
-        match params.s3_key.filter(|key| !key.is_empty()) {
+        match params_key {
             Some(key) => Some(key),
-            None => Some(newest_backup_file(&s3, &backup).await?),
+            None => Some(newest_backup_file(&state.db, &s3, &backup).await?),
         }
     };
     let target = RestoreTarget {
@@ -2595,6 +2686,7 @@ pub async fn list_backup_executions(
 ) -> Result<Json<PaginatedResponse<BackupExecutionResponse>>, ApiError> {
     use sea_orm::PaginatorTrait;
     auth.require_permission(Action::Read, ResourceType::Backup)?;
+    backup_for(&auth, &state.db, &backup_id, Action::Read).await?;
     if find_backup_by_id(&state.db, &backup_id).await?.is_none() {
         return Err(ApiError::NotFound(format!("backup {backup_id} not found")));
     }
@@ -2605,7 +2697,8 @@ pub async fn list_backup_executions(
         .order_by_desc(oxploy_infra::db::entities::backup_execution::Column::JobId)
         .paginate(&state.db, params.limit());
     let total = runs.num_items().await?;
-    let rows = runs.fetch_page(params.page.saturating_sub(1) as u64).await?;
+    let page = params.page.clamp(1, crate::pagination::MAX_PAGE);
+    let rows = runs.fetch_page((page - 1) as u64).await?;
     let items = rows.into_iter().map(BackupExecutionResponse::from).collect();
     Ok(Json(PaginatedResponse::new(items, &params, usize::try_from(total).unwrap_or(usize::MAX))))
 }
@@ -2672,7 +2765,7 @@ pub(crate) async fn enqueue_template_backup(
     backup_id: &str,
 ) -> Result<String, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = load_backup_for_manual_run(state, backup_id).await?;
+    let backup = load_backup_for_manual_run(auth, state, backup_id).await?;
     let (database_type, service_name, database, server_id) =
         oxploy_jobs::backup::manual_route(&state.db, &backup).await.map_err(
             |error| match error {
@@ -2709,7 +2802,7 @@ pub(crate) async fn enqueue_template_restore(
     backup_id: &str,
 ) -> Result<String, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Backup)?;
-    let backup = load_backup_for_manual_run(state, backup_id).await?;
+    let backup = load_backup_for_manual_run(auth, state, backup_id).await?;
     let queued = queue_restore(
         state,
         auth,
@@ -2723,13 +2816,11 @@ pub(crate) async fn enqueue_template_restore(
 
 /// Load a backup record, returning 404 if not found.
 async fn load_backup_for_manual_run(
+    auth: &AuthUser,
     state: &AppState,
     backup_id: &str,
 ) -> Result<oxploy_infra::db::entities::backup::Model, ApiError> {
-    let backup = find_backup_by_id(&state.db, backup_id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("backup {backup_id} not found")))?;
-    Ok(backup)
+    backup_for(auth, &state.db, backup_id, Action::Execute).await
 }
 
 /// Put the backup job of a manual route on the queue, and return the job and
@@ -3071,6 +3162,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3094,6 +3186,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3117,6 +3210,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3142,6 +3236,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3165,6 +3260,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3188,6 +3284,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3211,6 +3308,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3234,6 +3332,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3257,6 +3356,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };
@@ -3281,6 +3381,7 @@ mod tests {
             service_name: None,
             metadata: None,
             wal_archiving: None,
+            include_encryption_key: None,
             replica_destination_id: None,
             compression_cpu_percentage: None,
         };

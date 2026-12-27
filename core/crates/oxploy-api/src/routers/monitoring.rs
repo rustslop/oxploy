@@ -5,6 +5,7 @@
 use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{Json, extract::State};
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_monitoring::access_log::AccessLogEntry;
@@ -46,9 +47,10 @@ pub struct ContainerStatsResponse {
 )]
 pub async fn host_stats(
     auth: AuthUser,
-    State(_state): State<AppState>, // state unused — metrics come from OS
+    State(state): State<AppState>,
 ) -> Result<Json<HostStatsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     let metrics = oxploy_monitoring::metrics::collect_host()
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -121,6 +123,7 @@ pub async fn get_alert_thresholds(
     State(state): State<AppState>,
 ) -> Result<Json<AlertThresholdsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
+    tenancy::require_operator(&auth, &state.db).await?;
 
     let thresholds = load_thresholds(&state.config.data_dir).await?;
 
@@ -147,6 +150,7 @@ pub async fn update_alert_thresholds(
     Json(body): Json<UpdateAlertThresholdsRequest>,
 ) -> Result<Json<AlertThresholdsResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Settings)?;
+    tenancy::require_operator(&auth, &state.db).await?;
 
     let current = load_thresholds(&state.config.data_dir).await?;
     let merged = merge_thresholds(current, body.thresholds);
@@ -181,6 +185,7 @@ pub async fn test_alert(
     State(state): State<AppState>,
 ) -> Result<Json<TestAlertResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Settings)?;
+    tenancy::require_operator(&auth, &state.db).await?;
 
     let thresholds = load_thresholds(&state.config.data_dir).await?;
     let metrics = oxploy_monitoring::metrics::collect_host()
@@ -292,6 +297,7 @@ pub async fn get_access_logs(
     axum::extract::Query(query): axum::extract::Query<AccessLogsQuery>,
 ) -> Result<Json<AccessLogsResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
+    tenancy::require_operator(&auth, &state.db).await?;
 
     let mut entries = access_log_entries(&state).await?;
 
@@ -352,6 +358,7 @@ pub async fn get_access_logs_summary(
     axum::extract::Query(query): axum::extract::Query<AccessLogsQuery>,
 ) -> Result<Json<AccessLogsSummaryResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
+    tenancy::require_operator(&auth, &state.db).await?;
 
     let mut entries = access_log_entries(&state).await?;
 

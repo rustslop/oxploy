@@ -872,6 +872,40 @@ fn run(
     }
 }
 
+async fn require_exportable(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    kind: ExportKind,
+    id: &str,
+) -> Result<(), ApiError> {
+    match kind {
+        ExportKind::Application => {
+            super::ownership::application(auth, db, id, Action::Read).await.map(drop)
+        }
+        ExportKind::Compose => {
+            super::ownership::compose(auth, db, id, Action::Read).await.map(drop)
+        }
+        ExportKind::Project => {
+            super::ownership::project(auth, db, id).await?;
+            let environments: std::collections::HashSet<String> =
+                oxploy_infra::db::services::core::find_environments_by_project(db, id)
+                    .await?
+                    .into_iter()
+                    .map(|row| row.environment_id)
+                    .collect();
+            for environment_id in &environments {
+                auth.require_environment_access(environment_id, Action::Read)?;
+            }
+            let services = super::resources::service_ids(db, Some(&environments)).await?;
+            if !services.iter().all(|service| auth.can_access_service(service)) {
+                return Err(ApiError::NotFound(format!("project {id} not found")));
+            }
+            Ok(())
+        }
+        ExportKind::Server => crate::tenancy::require_host(auth, db, Some(id)).await,
+    }
+}
+
 /// Stream the password-protected export of one service, project or server as the response.
 #[instrument(skip_all, fields(kind = kind.as_str(), id = %id))]
 #[utoipa::path(
@@ -892,6 +926,7 @@ pub async fn export_resource(
 ) -> Result<Response, ApiError> {
     auth.require_permission(Action::Read, kind.resource_type())?;
     auth.require_sensitive_access()?;
+    require_exportable(&auth, &state.db, kind, &id).await?;
     body.validate()?;
     let plan = load_plan(&state.db, state.encryption_key.as_deref(), kind, &id).await?;
     let docker = state.resolve_server(None).await?.docker().clone();

@@ -15,14 +15,16 @@
 		DialogHeader,
 		DialogTitle,
 	} from "$lib/components/ui/dialog";
-	import { gitProvidersApi, usersApi, type GitProvider } from "$lib/api/client";
+	import { gitProvidersApi, type GitProvider } from "$lib/api/client";
 	import GithubApp from "./GithubApp.svelte";
+	import AzureAccount from "./AzureAccount.svelte";
 
 	const providerLabels: Record<string, string> = {
 		github: "GitHub",
 		gitlab: "GitLab",
 		bitbucket: "Bitbucket",
 		gitea: "Gitea",
+		azure: "Azure DevOps",
 	};
 	const TYPES = Object.entries(providerLabels).map(([value, label]) => ({ value, label }));
 
@@ -43,10 +45,6 @@
 		return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString();
 	}
 
-	// A provider is created under the member who makes it: only they, or an admin, may give it a GitHub App.
-	const me = useQuery(() => usersApi.me());
-	const meId = $derived(me.data?.id ?? null);
-
 	type NewProvider = { name: string; provider_type: string };
 	const empty: NewProvider = { name: "", provider_type: "github" };
 	let draft = $state<NewProvider>({ ...empty });
@@ -61,7 +59,6 @@
 				name: draft.name.trim(),
 				provider_type: draft.provider_type,
 				organization_id: "default",
-				user_id: meId ?? "",
 			}),
 		{
 			onSuccess: () => {
@@ -147,7 +144,6 @@
 					title="Add Git Provider"
 					submitLabel="Add Provider"
 					pendingLabel="Adding…"
-					disabled={meId === null}
 					pending={createMut.isPending}
 					error={createMut.error}
 					fieldErrors={createMut.fields}
@@ -197,6 +193,8 @@
 			{#each providers.data ?? [] as provider (provider.id)}
 				{#if provider.provider_type === "github"}
 					<GithubApp {provider} />
+				{:else if provider.provider_type === "azure"}
+					<AzureAccount {provider} />
 				{/if}
 			{/each}
 		</div>

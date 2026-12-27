@@ -34,7 +34,7 @@ use crate::job::{
 use crate::queue::{JobHandler, JobOutput, Ran, Worker};
 use crate::{
     JobError, JobResult, backup, build_resource, cleanup, db_deploy, db_import, dependencies,
-    deploy, restore, secrets, transfer, wal_archive,
+    deploy, restore, secrets, supervision, transfer, wal_archive,
 };
 
 /// Default polling interval when the queue has no claimable jobs.
@@ -384,7 +384,7 @@ impl QueueDispatcher {
                     }
                     ImportSource::Upload { .. } => None,
                 };
-                Ok(output(db_import::run_database_import(db, s3.as_ref(), payload).await?)?)
+                Ok(output(db_import::run_database_import(db, s3.as_ref(), payload, cancel).await?)?)
             }
         }
     }
@@ -647,41 +647,45 @@ impl WorkerPool {
         let mut workers = Vec::with_capacity(count);
         for idx in 0..count {
             let worker_id = format!("worker-{pid}-{idx}");
-            let queue_worker = Worker::new(db.clone(), worker_id.clone());
+            let db = db.clone();
             let job_runner = Arc::clone(&dispatcher);
             let signal = signal.clone();
             workers.push(tokio::spawn(async move {
-                run_loop(queue_worker, worker_id, job_runner, signal).await
+                supervision::restarting("queue worker", || {
+                    run_loop(
+                        Worker::new(db.clone(), worker_id.clone()),
+                        worker_id.clone(),
+                        Arc::clone(&job_runner),
+                        signal.clone(),
+                    )
+                })
+                .await
             }));
         }
         let sweeper_db = db.clone();
         let data_dir = data_dir.to_owned();
-        let mut shipper_signal = signal.clone();
+        let sweeper_signal = signal.clone();
         let sweeper = tokio::spawn(async move {
-            let mut signal = signal;
-            loop {
-                tokio::select! {
-                    // A sleep dropped midway only delays the next look.
-                    () = tokio::time::sleep(crate::recovery::SWEEP_INTERVAL) => {
-                        if let Err(e) = crate::recovery::sweep(&sweeper_db, &data_dir).await {
-                            error!(error = %e, "the jobs of dead workers could not be looked for; they are looked for again");
-                        }
-                    }
-                    // Reading the channel, which holds no state that a drop could lose.
-                    _ = signal.changed() => break,
-                }
-            }
+            Box::pin(supervision::restarting("dead job sweeper", || {
+                sweep_loop(sweeper_db.clone(), data_dir.clone(), sweeper_signal.clone())
+            }))
+            .await;
         });
         let shipper_db = db.clone();
+        let shipper_signal = signal.clone();
         let shipper = tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    // A sleep dropped midway only delays the next pass, which starts at once.
-                    () = tokio::time::sleep(WAL_SHIP_INTERVAL) => wal_archive::ship_all(&shipper_db).await,
-                    // Reading the channel, which holds no state that a drop could lose.
-                    _ = shipper_signal.changed() => break,
-                }
-            }
+            Box::pin(supervision::restarting("WAL shipper", || {
+                ship_loop(shipper_db.clone(), shipper_signal.clone())
+            }))
+            .await;
+        });
+        let restart_db = db.clone();
+        let restart_signal = signal;
+        tokio::spawn(async move {
+            Box::pin(supervision::restarting("database restart policy", || {
+                crate::db_restart::reconcile_until_done(restart_db.clone(), restart_signal.clone())
+            }))
+            .await;
         });
         warn!(worker_count = count, "queue worker pool spawned");
         Self { workers, sweeper, shipper, stopping: Arc::new(stopping) }
@@ -729,6 +733,36 @@ impl WorkerPool {
             self.shipper.abort();
         }
         stopped
+    }
+}
+
+async fn sweep_loop(
+    db: DatabaseConnection,
+    data_dir: String,
+    mut signal: tokio::sync::watch::Receiver<bool>,
+) {
+    while !*signal.borrow() {
+        tokio::select! {
+            // A sleep dropped midway only delays the next look.
+            () = tokio::time::sleep(crate::recovery::SWEEP_INTERVAL) => {
+                if let Err(e) = crate::recovery::sweep(&db, &data_dir).await {
+                    error!(error = %e, "the jobs of dead workers could not be looked for; they are looked for again");
+                }
+            }
+            // Reading the channel, which holds no state that a drop could lose.
+            _ = signal.changed() => break,
+        }
+    }
+}
+
+async fn ship_loop(db: DatabaseConnection, mut signal: tokio::sync::watch::Receiver<bool>) {
+    while !*signal.borrow() {
+        tokio::select! {
+            // A sleep dropped midway only delays the next pass, which starts at once.
+            () = tokio::time::sleep(WAL_SHIP_INTERVAL) => wal_archive::ship_all(&db).await,
+            // Reading the channel, which holds no state that a drop could lose.
+            _ = signal.changed() => break,
+        }
     }
 }
 

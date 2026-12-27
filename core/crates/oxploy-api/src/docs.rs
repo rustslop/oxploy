@@ -126,6 +126,7 @@ use crate::state::AppState;
         (name = "gitlab", description = "The GitLab account of a git provider (GIT-022)."),
         (name = "bitbucket", description = "The Bitbucket account of a git provider (GIT-022)."),
         (name = "gitea", description = "The Gitea account of a git provider (GIT-022)."),
+        (name = "azure", description = "Azure DevOps repositories, account and service hook (GIT-077)."),
         (name = "destination", description = "S3 backup destination endpoints."),
         (name = "export", description = "Emergency export (BAK-024, P08.S06)."),
         (name = "rollbacks", description = "Rollback management endpoints."),
@@ -436,6 +437,10 @@ use crate::state::AppState;
         crate::routers::app_services::get_settings,
         crate::routers::app_services::update_settings,
         crate::routers::app_services::generate_dkim,
+        crate::routers::email_suppression::list_suppressions,
+        crate::routers::email_suppression::add_suppression,
+        crate::routers::email_suppression::remove_suppression,
+        crate::routers::email_suppression::ses_notification,
         crate::routers::app_services::send_email_management,
         crate::routers::app_services::sdk_send_email,
         crate::routers::app_services::list_messages,
@@ -674,6 +679,7 @@ use crate::state::AppState;
         crate::routers::application::save_github_provider,
         crate::routers::application::save_gitlab_provider,
         crate::routers::application::save_bitbucket_provider,
+        crate::routers::application::save_azure_provider,
         crate::routers::application::save_gitea_provider,
         crate::routers::application::save_docker_provider,
         crate::routers::application::save_git_provider,
@@ -710,6 +716,7 @@ use crate::state::AppState;
         crate::routers::image_update::run_now,
 
         crate::routers::preview_deployment::preview_deploy,
+        crate::routers::preview_deployment::create_preview,
         crate::routers::preview_deployment::destroy_preview_deploy,
         crate::routers::preview_deployment::redeploy_preview_deploy,
 
@@ -1232,6 +1239,11 @@ use crate::state::AppState;
         crate::routers::admin::force_password_reset,
         crate::routers::admin::impersonate_user,
         crate::routers::admin::stop_impersonation,
+        crate::routers::admin::sign_out_user,
+        crate::routers::admin::list_sso_identities,
+        crate::routers::admin::unlink_sso_identity,
+        crate::routers::second_factor::get_mfa_settings,
+        crate::routers::second_factor::set_mfa_settings,
 
         crate::routers::ai::list_ai,
         crate::routers::ai::create_ai,
@@ -1250,9 +1262,11 @@ use crate::state::AppState;
         crate::routers::ai_gateway::list_keys,
         crate::routers::ai_gateway::delete_key,
         crate::routers::ai_gateway::key_usage,
-        crate::routers::ai_gateway::v1_chat_completions,
-        crate::routers::ai_gateway::v1_embeddings,
-        crate::routers::ai_gateway::v1_responses,
+        crate::routers::ai_gateway_proxy::v1_chat_completions,
+        crate::routers::ai_gateway_proxy::v1_embeddings,
+        crate::routers::ai_gateway_proxy::v1_responses,
+        crate::routers::ai_gateway_proxy::v1_messages,
+        crate::routers::ai_gateway_proxy::v1_count_tokens,
         crate::routers::ai_assistant::chat,
         crate::routers::ai_assistant::list_actions,
         crate::routers::ai_assistant::approve_action,
@@ -1377,6 +1391,10 @@ use crate::state::AppState;
         crate::routers::gitea::read_file,
         crate::routers::gitea::get_access_token,
         crate::routers::gitea::refresh_token,
+        crate::routers::azure::list_projects,
+        crate::routers::azure::list_repositories,
+        crate::routers::azure::list_branches,
+        crate::routers::azure::read_file,
 
         crate::routers::destination::list_destinations,
         crate::routers::destination::create_destination,
@@ -1556,6 +1574,7 @@ use crate::state::AppState;
         crate::routers::volume_backups::update_volume_backup,
         crate::routers::volume_backups::delete_volume_backup,
         crate::routers::volume_backups::run_volume_backup_manually,
+        crate::routers::volume_backups::list_volume_backup_executions,
         crate::routers::volume_backups::restore_volume_backup_with_logs,
 
         crate::routers::custom_role::list_roles,
@@ -1627,6 +1646,7 @@ use crate::state::AppState;
         crate::routers::bitbucket::bitbucket_webhook,
 
         crate::routers::gitea::gitea_webhook,
+        crate::routers::azure::azure_webhook,
 
         crate::routers::manual_webhook::soft_serve_webhook,
 
@@ -1743,12 +1763,13 @@ const MOUNTED: [&str; 42] = [
 
 /// A handler that serves a second path. Each operation of the first path is copied to the
 /// second, under an id of its own, before the mounts.
-const ALIASES: [(&str, &str, &str); 24] = [
+const ALIASES: [(&str, &str, &str); 25] = [
     ("/auth/force-password-reset", "/users/change-password", "users"),
     ("/sso/providers", "/forward-auth/providers", "forward_auth"),
     ("/github/{id}/account", "/gitlab/{id}/account", "gitlab"),
     ("/github/{id}/account", "/bitbucket/{id}/account", "bitbucket"),
     ("/github/{id}/account", "/gitea/{id}/account", "gitea"),
+    ("/github/{id}/account", "/azure/{id}/account", "azure"),
     ("/postgres/{id}/deploy", "/postgres/{id}/deploy-with-logs", "deploy_with_logs"),
     ("/keydb/{id}/clone", "/dragonfly/{id}/clone", "dragonfly"),
     ("/keydb/{id}/clone", "/clickhouse/{id}/clone", "clickhouse"),

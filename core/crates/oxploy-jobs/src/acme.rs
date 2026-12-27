@@ -692,7 +692,7 @@ pub async fn check_certificate_expiry(
                             db,
                             &mut told,
                             &key,
-                            &server_name,
+                            CertificateSource::on(&server_key, &server_name),
                             &cert.main_domain,
                             expires_at,
                             days_left,
@@ -731,7 +731,7 @@ pub async fn check_certificate_expiry(
                                 &mut told,
                                 &mut report,
                                 &key,
-                                &server_name,
+                                CertificateSource::on(&server_key, &server_name),
                                 &domain_label,
                                 not_after,
                                 now,
@@ -788,7 +788,11 @@ pub async fn check_certificate_expiry(
                     &mut told,
                     &mut report,
                     &key,
-                    server_name,
+                    CertificateSource {
+                        server_name,
+                        server_id: None,
+                        organization_id: Some(&row.organization_id),
+                    },
                     domain_label,
                     meta.not_after,
                     now,
@@ -822,7 +826,7 @@ pub async fn check_certificate_expiry(
                     &mut told,
                     &mut report,
                     &key,
-                    server_name,
+                    CertificateSource::on(&row.server_id, server_name),
                     &domain_label,
                     not_after,
                     now,
@@ -861,13 +865,26 @@ pub async fn check_certificate_expiry(
     report
 }
 
+#[derive(Clone, Copy)]
+struct CertificateSource<'a> {
+    server_name: &'a str,
+    server_id: Option<&'a str>,
+    organization_id: Option<&'a str>,
+}
+
+impl<'a> CertificateSource<'a> {
+    fn on(server_id: &'a str, server_name: &'a str) -> Self {
+        Self { server_name, server_id: Some(server_id), organization_id: None }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn evaluate_expiry(
     db: &DatabaseConnection,
     told: &mut HashMap<String, String>,
     report: &mut CertificateExpiryReport,
     key: &str,
-    server_name: &str,
+    source: CertificateSource<'_>,
     domain_label: &str,
     not_after: OffsetDateTime,
     now: OffsetDateTime,
@@ -876,9 +893,7 @@ async fn evaluate_expiry(
         report.expiring += 1;
         let expires_at = format_utc_rfc3339(not_after);
         let days_left = u32::try_from(days_until_expiry(not_after, now).max(0)).unwrap_or(u32::MAX);
-        if maybe_alert_expiry(db, told, key, server_name, domain_label, &expires_at, days_left)
-            .await
-        {
+        if maybe_alert_expiry(db, told, key, source, domain_label, &expires_at, days_left).await {
             report.alerted += 1;
         }
     } else {
@@ -890,7 +905,7 @@ async fn maybe_alert_expiry(
     db: &DatabaseConnection,
     told: &mut HashMap<String, String>,
     key: &str,
-    server_name: &str,
+    source: CertificateSource<'_>,
     domain_label: &str,
     expires_at: &str,
     days_left: u32,
@@ -898,12 +913,11 @@ async fn maybe_alert_expiry(
     if told.get(key).is_some_and(|prev| prev == expires_at) {
         return false;
     }
-    crate::notify_event(
-        db,
-        NotificationEvent::CertificateExpiring,
-        certificate_expiring_message(server_name, domain_label, expires_at, days_left),
-    )
-    .await;
+    let mut message =
+        certificate_expiring_message(source.server_name, domain_label, expires_at, days_left);
+    message.server_id = source.server_id.map(ToOwned::to_owned);
+    message.owner_organization_id = source.organization_id.map(ToOwned::to_owned);
+    crate::notify_event(db, NotificationEvent::CertificateExpiring, message).await;
     told.insert(key.to_owned(), expires_at.to_owned());
     true
 }

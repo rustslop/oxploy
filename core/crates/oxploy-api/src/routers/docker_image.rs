@@ -9,6 +9,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::routers::docker::ServerQuery;
 use crate::state::AppState;
+use crate::tenancy;
 use axum::{
     Json,
     extract::{Query, State},
@@ -60,6 +61,7 @@ pub async fn list_images(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<Vec<DockerImageResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
     let result = ctx.docker().list_images().await;
     ctx.close().await;
@@ -95,6 +97,7 @@ pub async fn get_image_config(
     Query(params): Query<ImageConfigParams>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, params.server_id.as_deref()).await?;
     params.validate()?;
     let ctx = ServerContext::resolve(&state.db, params.server_id.as_deref()).await?;
     let result = ctx.docker().inspect_image(&params.image_ref).await;
@@ -141,6 +144,12 @@ pub async fn remove_image(
     Json(body): Json<RemoveImageRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Docker)?;
+    tenancy::require_host(
+        &auth,
+        &state.db,
+        body.server_id.as_deref().or(server.server_id.as_deref()),
+    )
+    .await?;
     body.validate()?;
 
     // Prefer repository:tag, fall back to the image ID — upstream
@@ -180,6 +189,7 @@ pub async fn get_build_cache(
     Query(server): Query<ServerQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     let ctx = ServerContext::resolve(&state.db, server.server_id.as_deref()).await?;
     let result = ctx.list_build_cache().await;
     ctx.close().await;
@@ -247,6 +257,7 @@ pub async fn get_image_history(
     Query(params): Query<ImageHistoryParams>,
 ) -> Result<Json<Vec<ImageHistoryItem>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, params.server_id.as_deref()).await?;
     params.validate()?;
     let ctx = state.resolve_server(params.server_id.as_deref()).await?;
     let result = ctx.docker().image_history(&params.image_ref).await;
@@ -309,6 +320,7 @@ pub async fn prune_buildx(
     Json(body): Json<PruneBuildxRequest>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Docker)?;
+    tenancy::require_host(&auth, &state.db, server.server_id.as_deref()).await?;
     body.validate()?;
     if !body.confirm {
         return Err(super::field_validation_error(

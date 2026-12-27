@@ -77,6 +77,8 @@ pub struct Model {
     /// When the 7-day expiry warning notification was sent (IAM-013, P14.S04).
     #[sea_orm(column_name = "expiration_warning_sent_at")]
     pub expiration_warning_sent_at: Option<DateTime>,
+    pub limit_projects: Option<Json>,
+    pub limit_services: Option<Json>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

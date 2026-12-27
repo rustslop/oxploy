@@ -14,6 +14,8 @@ This page is the index. It shows where things stand and what to do next. Details
 
 The full story, including what was and was not tested, is in [evidence](status/evidence.md).
 
+What the upstream batch of December 2026 added, what is proven and what is left is in [upstream batch](status/upstream-2026-12.md).
+
 The next batch — the managed-Postgres E2E blocker, the advisory backlog and the verification order — is in [next batch](status/next-batch.md).
 
 ## Scoreboard
@@ -25,14 +27,14 @@ The next batch — the managed-Postgres E2E blocker, the advisory backlog and th
 
 | Scope | Features | ✅ Done | 🟡 Partial | ❌ To do | Done |
 |---|---:|---:|---:|---:|---:|
-| **All reference features** | 604 | 594 | 3 | 7 | 98% |
-| Dokploy | 314 | 310 | 1 | 3 | 99% |
-| Coolify | 344 | 337 | 1 | 6 | 98% |
-| Komodo | 84 | 84 | 0 | 0 | 100% |
-| Pier | 108 | 106 | 0 | 2 | 98% |
-| Temps | 129 | 127 | 2 | 0 | 98% |
+| **All reference features** | 659 | 587 | 38 | 34 | 89% |
+| Dokploy | 334 | 309 | 15 | 10 | 93% |
+| Coolify | 356 | 334 | 10 | 12 | 94% |
+| Komodo | 84 | 82 | 2 | 0 | 98% |
+| Pier | 116 | 107 | 5 | 4 | 92% |
+| Temps | 151 | 123 | 15 | 13 | 81% |
 | Ployer | 38 | 38 | 0 | 0 | 100% |
-| Oxploy engineering (O) | 317 | 315 | 0 | 2 | 99% |
+| Oxploy engineering (O) | 380 | 315 | 56 | 9 | 83% |
 
 A feature counts for a project if its `Src` names that project, or if a unit from that project maps to it in [reference coverage](status/upstream-coverage.md). A feature can count for several projects.
 
@@ -41,36 +43,36 @@ A feature counts for a project if its `Src` names that project, or if a unit fro
 | Plan | Title | Steps | Features | ✅ | 🟡 | ❌ | Done | Est. days left | Depends on |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
 | P00 | [Repo reset and honest baseline](plans/00-repo-reset.md) | 27 | 43 | 42 | 0 | 1 | 98% | 1 | — |
-| P01 | [Test harness](plans/01-test-harness.md) | 22 | 29 | 29 | 0 | 0 | 100% | 0 | P00 |
-| P02 | [Durable job engine](plans/02-job-engine.md) | 22 | 33 | 33 | 0 | 0 | 100% | 0 | P00, P01 |
+| P01 | [Test harness](plans/01-test-harness.md) | 23 | 30 | 29 | 0 | 1 | 97% | 3 | P00 |
+| P02 | [Durable job engine](plans/02-job-engine.md) | 24 | 36 | 33 | 2 | 1 | 92% | 6 | P00, P01 |
 | P03 | [Multi-server execution](plans/03-multi-server.md) | 9 | 20 | 20 | 0 | 0 | 100% | 0 | P00, P01, P02 |
 | P04 | [Runtime targets and container settings](plans/04-runtime.md) | 10 | 39 | 38 | 1 | 0 | 97% | 8 | P00, P01, P02, P03 |
-| P05 | [Applications and builds](plans/05-applications.md) | 33 | 91 | 91 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P04, P10 |
-| P06 | [Compose and one-click services](plans/06-compose-services.md) | 29 | 56 | 56 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P04, P08 |
-| P07 | [Databases](plans/07-databases.md) | 22 | 49 | 49 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P04, P09 |
-| P08 | [Backups and restore](plans/08-backups.md) | 12 | 30 | 30 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P07, P13 |
-| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 32 | 71 | 71 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P04, P11, P13 |
-| P10 | [Git providers and webhooks](plans/10-git-providers.md) | 60 | 76 | 76 | 0 | 0 | 100% | 0 | P00, P01 |
-| P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 18 | 60 | 60 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P13 |
-| P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 26 | 42 | 42 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P13 |
-| P13 | [Notifications](plans/13-notifications.md) | 5 | 32 | 32 | 0 | 0 | 100% | 0 | P00, P01, P02 |
-| P14 | [Identity and access](plans/14-identity-access.md) | 12 | 40 | 40 | 0 | 0 | 100% | 0 | P00, P01, P13 |
-| P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 9 | 24 | 24 | 0 | 0 | 100% | 0 | P00, P01, P02, P03 |
-| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 16 | 35 | 35 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P08, P14 |
-| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 34 | 52 | 52 | 0 | 0 | 100% | 0 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
+| P05 | [Applications and builds](plans/05-applications.md) | 36 | 101 | 91 | 10 | 0 | 90% | 14 | P00, P01, P02, P03, P04, P10 |
+| P06 | [Compose and one-click services](plans/06-compose-services.md) | 31 | 60 | 56 | 4 | 0 | 93% | 4 | P00, P01, P02, P03, P04, P08 |
+| P07 | [Databases](plans/07-databases.md) | 26 | 58 | 49 | 8 | 1 | 84% | 12 | P00, P01, P02, P03, P04, P09 |
+| P08 | [Backups and restore](plans/08-backups.md) | 16 | 36 | 29 | 6 | 1 | 81% | 15 | P00, P01, P02, P03, P07, P13 |
+| P09 | [Proxy, domains, TLS and DNS](plans/09-proxy-domains.md) | 33 | 72 | 71 | 1 | 0 | 99% | 1 | P00, P01, P02, P03, P04, P11, P13 |
+| P10 | [Git providers and webhooks](plans/10-git-providers.md) | 63 | 80 | 76 | 3 | 1 | 95% | 12 | P00, P01 |
+| P11 | [Servers, cloud providers and Docker tools](plans/11-servers.md) | 20 | 64 | 60 | 4 | 0 | 94% | 6 | P00, P01, P02, P03, P13 |
+| P12 | [Monitoring, logs and telemetry](plans/12-observability.md) | 29 | 49 | 42 | 7 | 0 | 86% | 5 | P00, P01, P02, P03, P13 |
+| P13 | [Notifications](plans/13-notifications.md) | 6 | 35 | 32 | 3 | 0 | 91% | 3 | P00, P01, P02 |
+| P14 | [Identity and access](plans/14-identity-access.md) | 19 | 52 | 36 | 15 | 1 | 69% | 48 | P00, P01, P13 |
+| P15 | [Environment variables and secrets](plans/15-config-secrets.md) | 10 | 29 | 24 | 5 | 0 | 83% | 3 | P00, P01, P02, P03 |
+| P16 | [Platform: API docs, install, updates, AI](plans/16-platform.md) | 17 | 40 | 35 | 5 | 0 | 88% | 3 | P00, P01, P02, P03, P08, P14 |
+| P17 | [Frontend, kept dead simple](plans/17-frontend.md) | 35 | 56 | 52 | 4 | 0 | 93% | 3 | P00, P01, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16 |
 | P18 | [Release 1.0](plans/18-release.md) | 10 | 10 | 10 | 0 | 0 | 100% | 0 | P00, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14, P15, P16, P17 |
-| P19 | [Optional, decision-gated work](plans/19-optional.md) | 5 | 8 | 0 | 0 | 8 | 0% | 28 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
+| P19 | [Optional, decision-gated work](plans/19-optional.md) | 6 | 35 | 0 | 0 | 35 | 0% | 43 | P00, P01, P02, P03, P04, P05, P10, P11, P12, P17, P18 |
 | P20 | [Automation and config as code](plans/20-automation.md) | 6 | 11 | 11 | 0 | 0 | 100% | 0 | P18 |
-| P21 | [Agents, mesh and federation](plans/21-mesh-federation.md) | 7 | 13 | 13 | 0 | 0 | 100% | 0 | P18 |
+| P21 | [Agents, mesh and federation](plans/21-mesh-federation.md) | 8 | 14 | 13 | 1 | 0 | 93% | 1 | P18 |
 | P22 | [Developer tools](plans/22-developer-tools.md) | 6 | 12 | 12 | 0 | 0 | 100% | 0 | P18 |
-| P23 | [Application observability](plans/23-app-observability.md) | 7 | 16 | 16 | 0 | 0 | 100% | 0 | P18 |
-| P24 | [Application services](plans/24-app-services.md) | 3 | 6 | 6 | 0 | 0 | 100% | 0 | P18, P23 |
-| P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 4 | 9 | 8 | 1 | 0 | 89% | 8 | P18 |
-| P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 5 | 9 | 8 | 1 | 0 | 89% | 15 | P18, P23 |
+| P23 | [Application observability](plans/23-app-observability.md) | 8 | 19 | 16 | 3 | 0 | 84% | 3 | P18 |
+| P24 | [Application services](plans/24-app-services.md) | 4 | 9 | 6 | 3 | 0 | 67% | 3 | P18, P23 |
+| P25 | [Edge rules and traffic protection](plans/25-edge-security.md) | 5 | 10 | 8 | 2 | 0 | 80% | 9 | P18 |
+| P26 | [AI gateway, agents and sandboxes](plans/26-ai-sandboxes.md) | 9 | 13 | 6 | 6 | 1 | 46% | 55 | P18, P23 |
 
-Reference units mapped: **2017 of 2017** (708 Dokploy procedures; 311 Coolify route groups, actions, jobs and models; 341 Komodo API requests; 296 Pier routes and modules; 302 Temps crates and route groups; 59 Ployer routes and services). 67 are marked N/A with a written reason.
+Reference units mapped: **2074 of 2074** (744 Dokploy procedures; 313 Coolify route groups, actions, jobs and models; 341 Komodo API requests; 304 Pier routes and modules; 313 Temps crates and route groups; 59 Ployer routes and services). 70 are marked N/A with a written reason.
 
-**Rough effort to 1.0: 9 engineer-days. After 1.0 (P19 to P26): 51 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
+**Rough effort to 1.0: 147 engineer-days. After 1.0 (P19 to P26): 114 engineer-days** (S=1, M=3, L=8, XL=15). Treat these as scale, not a schedule.
 
 <!-- scoreboard:end -->
 
@@ -214,6 +216,7 @@ When you finish a step: update its feature rows, then run `python3 scripts/check
 | Doc | Purpose |
 |---|---|
 | [evidence](status/evidence.md) | What was tested, what was found, and the limits of this audit |
+| [upstream batch](status/upstream-2026-12.md) | The upstream features built in December 2026: test state, open work and decisions |
 | [reference coverage](status/upstream-coverage.md) | Every unit from all six reference projects, mapped to a feature |
 | [decisions](decisions.md) | Locked decisions with reasons, and open questions |
 | [architecture](architecture.md) | Crates, data model, deploy flow, security boundaries |

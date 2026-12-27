@@ -33,8 +33,10 @@
 //! not restarted.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use futures::StreamExt as _;
 
 use bollard::models::ContainerSummary;
 use bollard::query_parameters::ListContainersOptionsBuilder;
@@ -195,12 +197,30 @@ fn reason_of(reason: &str) -> String {
     first[..end].to_owned()
 }
 
-/// Ends the pass when it ends, however it ends.
-struct ReleaseOnDrop<'a>(&'a AtomicBool);
+/// How many applications are checked at once.
+pub const CHECK_CONCURRENCY: usize = 16;
 
-impl Drop for ReleaseOnDrop<'_> {
+/// How much earlier than its interval an application is taken, so that a tick that fires a
+/// moment early does not put the check off by a whole tick.
+const DUE_SLACK: time::Duration = time::Duration::seconds(2);
+
+/// Gives an application back when its check ends, however it ends.
+struct Claim<'a> {
+    checking: &'a Mutex<HashSet<String>>,
+    application_id: String,
+}
+
+impl<'a> Claim<'a> {
+    fn take(checking: &'a Mutex<HashSet<String>>, application_id: &str) -> Option<Self> {
+        let mut held = checking.lock().unwrap_or_else(PoisonError::into_inner);
+        held.insert(application_id.to_owned())
+            .then(|| Self { checking, application_id: application_id.to_owned() })
+    }
+}
+
+impl Drop for Claim<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.checking.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.application_id);
     }
 }
 
@@ -510,6 +530,7 @@ async fn record(
     counted: Counted,
     duration: Duration,
     exit_code: Option<i32>,
+    due_at: OffsetDateTime,
 ) -> JobResult<()> {
     let now = OffsetDateTime::now_utc();
     let tx = db.begin().await?;
@@ -541,7 +562,7 @@ async fn record(
     row.limit_reached = Set(policy.limit_reached);
     row.last_restarted_at = Set(policy.last_restarted_at);
     row.last_status = Set(Some(found.status().to_owned()));
-    row.last_checked_at = Set(Some(now));
+    row.last_checked_at = Set(Some(due_at));
     row.updated_at = Set(now);
     row.update(&tx).await?;
     tx.commit().await?;
@@ -549,6 +570,7 @@ async fn record(
     prune(db, &monitored.app.application_id).await?;
 
     if let Some(alert) = counted.alert {
+        let alert = alert.service(&monitored.app.application_id);
         notify_event(db, oxploy_notifications::NotificationEvent::AppUnhealthy, alert).await;
     }
     Ok(())
@@ -595,6 +617,7 @@ async fn check(
     db: &DatabaseConnection,
     monitored: &Monitored,
     started: Instant,
+    due_at: OffsetDateTime,
 ) -> Option<&'static str> {
     let script = match probe_script(db, &monitored.app).await {
         Ok(Some(script)) => script,
@@ -604,7 +627,7 @@ async fn check(
                     .to_owned(),
             };
             let counted = count(monitored, &found);
-            let _ = record(db, monitored, &found, counted, started.elapsed(), None).await;
+            let _ = record(db, monitored, &found, counted, started.elapsed(), None, due_at).await;
             return Some(found.status());
         }
         Err(e) => {
@@ -627,7 +650,7 @@ async fn check(
         Err(e) => {
             let found = Found::Unknown { reason: format!("the server could not be reached: {e}") };
             let counted = count(monitored, &found);
-            let _ = record(db, monitored, &found, counted, started.elapsed(), None).await;
+            let _ = record(db, monitored, &found, counted, started.elapsed(), None, due_at).await;
             return Some(found.status());
         }
     };
@@ -650,7 +673,8 @@ async fn check(
         Found::Healthy => Some(0),
         _ => None,
     };
-    if let Err(e) = record(db, monitored, &found, counted, started.elapsed(), exit_code).await {
+    let spent = started.elapsed();
+    if let Err(e) = record(db, monitored, &found, counted, spent, exit_code, due_at).await {
         warn!(application = %monitored.app.app_name, error = %e, "health monitor: the check could not be kept");
     }
     Some(found.status())
@@ -659,8 +683,9 @@ async fn check(
 /// The health monitor. One is made when the daemon starts.
 #[derive(Debug, Default)]
 pub struct AppHealthMonitor {
-    /// Set while a pass runs, so that passes never pile up on a slow server.
-    running: AtomicBool,
+    /// The applications being checked, so that a pass that starts while another waits for a
+    /// slow server leaves those alone and checks the rest.
+    checking: Mutex<HashSet<String>>,
 }
 
 impl AppHealthMonitor {
@@ -670,14 +695,8 @@ impl AppHealthMonitor {
         Self::default()
     }
 
-    /// Check every application that is due.
+    /// Check every application that is due, at most [`CHECK_CONCURRENCY`] at a time.
     pub async fn run_pass(&self, db: &DatabaseConnection) {
-        if self.running.swap(true, Ordering::SeqCst) {
-            warn!("health monitor: the pass before has not finished, skipping");
-            return;
-        }
-        let _guard = ReleaseOnDrop(&self.running);
-
         let monitored = match load_monitored(db).await {
             Ok(monitored) => monitored,
             Err(e) => {
@@ -690,51 +709,75 @@ impl AppHealthMonitor {
         }
         let deploying = deploying_applications(db).await;
         let now = OffsetDateTime::now_utc();
-        let (mut checked, mut failed) = (0usize, 0usize);
-        for one in &monitored {
-            let policy = &one.policy;
-            let due = policy.last_checked_at.is_none_or(|at| {
-                now - at >= time::Duration::seconds(i64::from(policy.interval_secs.max(1)))
-            });
-            if !due || deploying.contains(&one.app.application_id) {
-                continue;
-            }
-            if !matches!(
-                one.app.application_status,
-                ApplicationStatus::Running | ApplicationStatus::Degraded
-            ) {
-                forget_failures(db, &one.app.application_id).await;
-                continue;
-            }
-            // The probe gets its own budget; this bounds the rest, a server
-            // that does not answer above all.
-            let budget =
-                timeout_of(one.app.health_check_timeout) + PROBE_SLACK + Duration::from_secs(60);
-            let pass = check(db, one, Instant::now());
-            let result = tokio::time::timeout(budget, pass).await;
-            checked += 1;
-            match result {
-                Ok(Some(status)) => failed += usize::from(status == "unhealthy"),
-                Ok(None) => checked -= 1,
-                Err(_) => {
-                    failed += 1;
-                    let found = Found::Unknown {
-                        reason: format!(
-                            "the server did not answer within {} seconds",
-                            budget.as_secs()
-                        ),
-                    };
-                    let counted = count(one, &found);
-                    if let Err(e) = record(db, one, &found, counted, budget, None).await {
-                        warn!(application = %one.app.app_name, error = %e, "health monitor: the check could not be kept");
-                    }
-                }
-            }
+        let mut due: Vec<&Monitored> = monitored
+            .iter()
+            .filter(|one| {
+                let policy = &one.policy;
+                policy.last_checked_at.is_none_or(|at| {
+                    now - at + DUE_SLACK
+                        >= time::Duration::seconds(i64::from(policy.interval_secs.max(1)))
+                }) && !deploying.contains(&one.app.application_id)
+            })
+            .collect();
+        due.sort_by_key(|one| one.policy.last_checked_at);
+        let mut checks = Vec::with_capacity(due.len());
+        for one in due {
+            checks.push(self.run_one(db, one, now));
         }
+        let results: Vec<Option<bool>> =
+            futures::stream::iter(checks).buffer_unordered(CHECK_CONCURRENCY).collect().await;
+        let checked = results.iter().flatten().count();
+        let failed = results.iter().flatten().filter(|&&failed| failed).count();
         if failed > 0 {
             info!(checked, failed, "the applications were checked");
         } else {
             debug!(checked, "the applications were checked");
+        }
+    }
+
+    /// Check one application that was due at `now`, unless another pass has it or has done
+    /// it since. Says whether it failed, or `None` where nothing was checked.
+    async fn run_one(
+        &self,
+        db: &DatabaseConnection,
+        one: &Monitored,
+        now: OffsetDateTime,
+    ) -> Option<bool> {
+        let _claim = Claim::take(&self.checking, &one.app.application_id)?;
+        let current = application_health_monitor::Entity::find()
+            .filter(
+                application_health_monitor::Column::ApplicationId
+                    .eq(one.app.application_id.clone()),
+            )
+            .one(db)
+            .await;
+        if !matches!(current, Ok(Some(policy)) if policy.last_checked_at == one.policy.last_checked_at)
+        {
+            return None;
+        }
+        if !matches!(
+            one.app.application_status,
+            ApplicationStatus::Running | ApplicationStatus::Degraded
+        ) {
+            forget_failures(db, &one.app.application_id).await;
+            return None;
+        }
+        // The probe gets its own budget; this bounds the rest, a server that does not
+        // answer above all.
+        let budget =
+            timeout_of(one.app.health_check_timeout) + PROBE_SLACK + Duration::from_secs(60);
+        let pass = Box::pin(check(db, one, Instant::now(), now));
+        if let Ok(status) = tokio::time::timeout(budget, pass).await {
+            status.map(|status| status == "unhealthy")
+        } else {
+            let found = Found::Unknown {
+                reason: format!("the server did not answer within {} seconds", budget.as_secs()),
+            };
+            let counted = count(one, &found);
+            if let Err(e) = record(db, one, &found, counted, budget, None, now).await {
+                warn!(application = %one.app.app_name, error = %e, "health monitor: the check could not be kept");
+            }
+            Some(true)
         }
     }
 }

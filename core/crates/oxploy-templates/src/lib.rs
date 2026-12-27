@@ -7,6 +7,7 @@ pub mod compose;
 pub mod dockerfile;
 pub mod helpers;
 pub mod magic;
+pub mod magic_domains;
 pub mod nginx;
 pub mod processors;
 pub mod registry;

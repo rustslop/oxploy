@@ -192,6 +192,19 @@ resolve_data_key_update() {
 # matter which base compose file is deployed (round-25 finding: a base file
 # without the ${OXPLOY_DATA_KEY} line silently ran unencrypted).
 
+# The certificate bundle of this host, which holds a private CA it was given:
+# the panel trusts it for its outbound HTTPS.
+host_ca_bundle() {
+    local file
+    for file in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+        if [ -f "$file" ]; then
+            printf '%s\n' "$file"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Generate the runtime key-injection override (merged via -f; interpolation
 # reads --env-file). Never written into the user's tree. (Template ends in
 # XXXXXX — BSD mktemp, e.g. macOS, rejects suffixes after it.)
@@ -205,6 +218,11 @@ services:
     environment:
       OXPLOY_DATA_KEY: ${OXPLOY_DATA_KEY:-}
 EOF
+    local bundle
+    if bundle=$(host_ca_bundle); then
+        printf '    volumes:\n      - %s:/etc/ssl/certs/ca-certificates.crt:ro\n' "$bundle" \
+            >> "$COMPOSE_KEY_OVERRIDE"
+    fi
     trap 'rm -f "${COMPOSE_KEY_OVERRIDE:-}"' EXIT
 }
 
@@ -391,6 +409,10 @@ recreate_oxploy_container() {
     if [ -n "${OXPLOY_DATA_KEY:-}" ]; then
         run_env_args+=("--env" "OXPLOY_DATA_KEY=$OXPLOY_DATA_KEY")
     fi
+    local bundle
+    if bundle=$(host_ca_bundle); then
+        run_env_args+=("--volume" "$bundle:/etc/ssl/certs/ca-certificates.crt:ro")
+    fi
 
     info "Starting Oxploy (${OXPLOY_IMAGE})..."
     docker run -d \
@@ -414,6 +436,22 @@ resolve_update_image() {
     fi
 }
 
+# why: a directory this user cannot search looks empty to `[ -f ]`, and an
+# empty-looking data dir gets fresh credentials written over the old ones.
+require_readable_data_dir() {
+    if [ -e "$DATA_DIR" ] && { [ ! -r "$DATA_DIR" ] || [ ! -x "$DATA_DIR" ]; }; then
+        error "$DATA_DIR is readable only by its owner: run this script as that user or with sudo."
+    fi
+}
+
+private_dir() {
+    [ -d "$1" ] || sudo mkdir -p "$1"
+    if [ ! -O "$1" ] && [ "$(id -u)" != "0" ]; then
+        sudo chown "$(id -u):$(id -g)" "$1"
+    fi
+    chmod 700 "$1"
+}
+
 # ── Install: Docker Compose mode ────────────────────────────────────────
 #
 # Credentials mirror the standalone path: the canonical at-rest key lives in
@@ -430,9 +468,7 @@ install_compose() {
 
     # Config root first — the canonical key file and the keyed marker are
     # persisted here (shared with the standalone path, one key per host).
-    if [ ! -d "$DATA_DIR" ]; then
-        sudo mkdir -p "$DATA_DIR"
-    fi
+    private_dir "$DATA_DIR"
 
     # Reuse persisted credentials on reinstall (never regenerate a data key):
     # $ENV_FILE carries the keyed marker, $COMPOSE_ENV_FILE the compose creds.
@@ -519,8 +555,9 @@ install_standalone() {
 
     # Create directories first — the key/env files below are persisted here.
     info "Creating data directories..."
-    sudo mkdir -p "$DATA_DIR/traefik/dynamic"
-    sudo mkdir -p "$VOLUME_DIR"
+    private_dir "$DATA_DIR"
+    mkdir -p "$DATA_DIR/traefik/dynamic"
+    private_dir "$VOLUME_DIR"
 
     # Credentials: reuse persisted ones (reinstall) or generate fresh.
     if [ -f "$ENV_FILE" ]; then
@@ -587,6 +624,7 @@ install_standalone() {
 
 update_compose() {
     cd "$SCRIPT_DIR"
+    private_dir "$DATA_DIR"
     # Marker first (it survives the loss of $COMPOSE_ENV_FILE), then compose
     # credentials.
     if [ -f "$ENV_FILE" ]; then
@@ -621,6 +659,7 @@ update_compose() {
 }
 
 update_standalone() {
+    private_dir "$DATA_DIR"
     load_env_file "$ENV_FILE"
     [ -n "${DATABASE_URL:-}" ] || error "$ENV_FILE has no DATABASE_URL — reinstall to regenerate credentials."
     [ -n "${OXPLOY_SECRET:-}" ] || error "$ENV_FILE has no OXPLOY_SECRET — reinstall to regenerate credentials."
@@ -637,6 +676,8 @@ update_standalone() {
 }
 
 # ── Run ──────────────────────────────────────────────────────────────────
+
+require_readable_data_dir
 
 if [ "$ACTION" = "update" ]; then
     # Defer #31: honor the persisted install MODE over directory-shape

@@ -151,8 +151,18 @@ fn target_of(container_id: Option<&str>, server_id: Option<&str>) -> Result<Targ
     }
 }
 
-/// The server a request names before anything is opened: none where it
-/// names none.
+async fn on_its_server(state: &AppState, target: Target) -> Target {
+    match target {
+        Target::Container { container_id, server_id } => {
+            let server_id =
+                crate::container_access::server_of(state, &container_id, server_id.as_deref())
+                    .await;
+            Target::Container { container_id, server_id }
+        }
+        server @ Target::Server { .. } => server,
+    }
+}
+
 fn named_server(target: &Target) -> Option<&str> {
     match target {
         Target::Server { server_id } => Some(server_id),
@@ -245,9 +255,22 @@ pub async fn list_terminals(
                 .to_owned(),
         ));
     }
-    let views = state
-        .terminals
-        .list()
+    let mut in_scope = Vec::new();
+    for session in state.terminals.list() {
+        let reachable = crate::ws::require_target_capability(
+            &state,
+            &auth,
+            session.target(),
+            Capability::Terminal,
+        )
+        .await;
+        match reachable {
+            Ok(()) => in_scope.push(session),
+            Err(ApiError::NotFound(_) | ApiError::Forbidden(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let views = in_scope
         .into_iter()
         .filter(|session| match session.target() {
             Target::Server { .. } => may_servers,
@@ -289,7 +312,8 @@ pub async fn create_terminal(
 ) -> Result<(StatusCode, Json<TerminalView>), ApiError> {
     let target = target_of(body.container_id.as_deref(), body.server_id.as_deref())?;
     target.require_terminal(&auth)?;
-    crate::ws::require_target_capability(&state.db, &auth, &target, Capability::Terminal).await?;
+    let target = on_its_server(&state, target).await;
+    crate::ws::require_target_capability(&state, &auth, &target, Capability::Terminal).await?;
     if body.name.is_empty() || body.name.chars().count() > MAX_NAME_CHARS {
         return Err(field_validation_error(
             "name",
@@ -350,7 +374,7 @@ pub async fn create_terminal(
 
     let (cols, rows) = (body.cols.unwrap_or(80), body.rows.unwrap_or(24));
     let (process, server_id) =
-        open_process(&state.db, &target, mode, body.command.as_deref(), cols, rows)
+        open_process(&state, &target, mode, body.command.as_deref(), cols, rows)
             .await
             .map_err(ApiError::from)?;
     if server_id.as_deref() != named {
@@ -397,7 +421,7 @@ pub async fn get_terminal(
         .get(&id)
         .ok_or_else(|| ApiError::NotFound(format!("terminal session {id} is gone")))?;
     session.target().require_terminal(&auth)?;
-    crate::ws::require_target_capability(&state.db, &auth, session.target(), Capability::Terminal)
+    crate::ws::require_target_capability(&state, &auth, session.target(), Capability::Terminal)
         .await?;
     Ok(Json(session.view()))
 }
@@ -428,7 +452,7 @@ pub async fn delete_terminal(
         .get(&id)
         .ok_or_else(|| ApiError::NotFound(format!("terminal session {id} is gone")))?;
     session.target().require_terminal(&auth)?;
-    crate::ws::require_target_capability(&state.db, &auth, session.target(), Capability::Terminal)
+    crate::ws::require_target_capability(&state, &auth, session.target(), Capability::Terminal)
         .await?;
     if !body.confirm {
         return Err(field_validation_error(
@@ -583,7 +607,8 @@ pub async fn execute(
 ) -> Result<Json<ExecuteResponse>, ApiError> {
     let target = target_of(body.container_id.as_deref(), body.server_id.as_deref())?;
     target.require_terminal(&auth)?;
-    crate::ws::require_target_capability(&state.db, &auth, &target, Capability::Terminal).await?;
+    let target = on_its_server(&state, target).await;
+    crate::ws::require_target_capability(&state, &auth, &target, Capability::Terminal).await?;
     if body.command.trim().is_empty() {
         return Err(field_validation_error("command", "command is empty".to_owned()));
     }
@@ -607,7 +632,7 @@ pub async fn execute(
             state.resolve_server(Some(server_id)).await.map_err(ApiError::from)?
         }
         Target::Container { container_id, server_id } => {
-            crate::ws::resolve_container_server(&state.db, container_id, server_id.as_deref())
+            crate::ws::resolve_container_server(&state, container_id, server_id.as_deref())
                 .await
                 .map_err(ApiError::from)?
         }

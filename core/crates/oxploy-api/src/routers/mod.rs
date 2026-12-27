@@ -7,11 +7,13 @@ pub mod acme;
 pub mod admin;
 pub mod adopt;
 pub mod agent;
+pub(crate) mod agent_run;
 pub mod agent_transport;
 pub mod ai;
 pub mod ai_agents;
 pub mod ai_assistant;
 pub mod ai_gateway;
+pub mod ai_gateway_proxy;
 pub mod api_key;
 pub mod app_health;
 pub mod app_services;
@@ -19,6 +21,7 @@ pub mod application;
 pub mod audit_log;
 pub mod auth;
 pub mod automation;
+pub mod azure;
 pub mod backup;
 #[cfg(feature = "billing")]
 pub mod billing;
@@ -50,6 +53,7 @@ pub mod docker;
 pub mod docker_image;
 pub mod domain;
 pub mod edge;
+pub mod email_suppression;
 pub mod env_vars;
 pub mod environment;
 pub mod export;
@@ -82,6 +86,7 @@ pub mod observability;
 pub mod observability_ingest;
 pub mod organization;
 pub mod overview;
+pub(crate) mod ownership;
 pub mod panel_domain;
 pub mod passkey;
 pub mod patch;
@@ -100,6 +105,7 @@ pub mod proxy_ops;
 pub mod proxy_sync;
 pub mod redirects;
 pub mod registry;
+pub(crate) mod repo_paths;
 pub mod repository_detect;
 pub mod repository_file;
 pub mod resources;
@@ -116,6 +122,7 @@ pub mod server_security;
 pub mod server_transfer;
 pub mod service_user;
 pub mod settings;
+mod sns;
 pub mod ssh_key;
 pub mod step_up;
 pub mod swarm;
@@ -137,6 +144,7 @@ pub mod license;
 pub mod manual_webhook;
 pub mod mcp;
 pub mod scim;
+pub mod second_factor;
 pub mod sso;
 pub mod whitelabel;
 
@@ -255,12 +263,24 @@ fn database_import_routes(state: &AppState) -> Router<AppState> {
 
 /// Build the `/api/v1` router with all resource groups.
 pub fn build_api_v1(state: &AppState) -> Router<AppState> {
-    build_api_v1_inner(state, true)
+    guarded(state, build_api_v1_inner(state, true))
+}
+
+pub(crate) fn guarded(state: &AppState, router: Router<AppState>) -> Router<AppState> {
+    router
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::middleware::key_limit::key_limit_guard,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::middleware::tenancy::tenancy_guard,
+        ))
 }
 
 /// Build the `/api/v1` router without rate limiting (for unit tests).
 pub fn build_api_v1_no_rate_limit(state: &AppState) -> Router<AppState> {
-    build_api_v1_inner(state, false)
+    guarded(state, build_api_v1_inner(state, false))
 }
 
 /// Health/liveness probes with a lenient per-IP rate limit (J-37).
@@ -281,7 +301,7 @@ fn build_health_routes(rate_limit: bool) -> Router<AppState> {
         tower_governor::governor::GovernorConfigBuilder::default()
             .per_second(30)
             .burst_size(60)
-            .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+            .key_extractor(crate::extractors::ClientIpKey)
             .finish()
             .expect("health rate-limit config"),
     );
@@ -308,6 +328,7 @@ fn app_services_public_routes(_state: &AppState) -> Router<AppState> {
                 .delete(app_services::sdk_blob_delete),
         )
         .route("/app-services/v1/{project_id}/flags", get(app_services::sdk_flags_snapshot))
+        .route("/app-services/v1/ses/notifications", post(email_suppression::ses_notification))
         .route("/app-services/v1/track/open/{token}", get(app_services::track_open))
         .route("/app-services/v1/track/click/{token}", get(app_services::track_click))
 }
@@ -406,7 +427,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             tower_governor::governor::GovernorConfigBuilder::default()
                 .per_second(2)
                 .burst_size(5)
-                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .key_extractor(crate::extractors::ClientIpKey)
                 .finish()
                 .expect("auth rate-limit config"),
         );
@@ -529,6 +550,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             get(sso::get_provider).patch(sso::update_provider).delete(sso::delete_provider),
         )
         .route("/sso/enforce", get(sso::get_enforce_sso).put(sso::set_enforce_sso))
+        .route(
+            "/settings/mfa",
+            get(second_factor::get_mfa_settings).put(second_factor::set_mfa_settings),
+        )
         .route("/sso/trusted-origins", get(sso::get_trusted_origins).put(sso::set_trusted_origins))
         // Projects
         .route("/projects", get(project::list_projects).post(project::create_project))
@@ -776,6 +801,11 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/projects/{id}/observability/revenue", get(observability::revenue_report))
         .route("/projects/{id}/observability/requests", get(observability::request_report))
         // Application services (P24): email, KV, blob, flags and SDK.
+        .route(
+            "/email-suppressions",
+            get(email_suppression::list_suppressions).post(email_suppression::add_suppression),
+        )
+        .route("/email-suppressions/{id}", delete(email_suppression::remove_suppression))
         .route(
             "/projects/{id}/services",
             get(app_services::get_settings).put(app_services::update_settings),
@@ -1038,6 +1068,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
             post(application::save_bitbucket_provider),
         )
         .route("/applications/{id}/save-gitea-provider", post(application::save_gitea_provider))
+        .route("/applications/{id}/save-azure-provider", post(application::save_azure_provider))
         .route("/applications/{id}/save-docker-provider", post(application::save_docker_provider))
         .route("/applications/{id}/save-git-provider", post(application::save_git_provider))
         .route(
@@ -1083,6 +1114,7 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/applications/adopt", post(adopt::adopt_container))
         .route("/applications/image-update/run", post(image_update::run_now))
         .route("/applications/{id}/preview-deploy", post(preview_deployment::preview_deploy))
+        .route("/applications/{id}/previews", post(preview_deployment::create_preview))
         .route(
             "/applications/{id}/preview-deploy/{preview_id}",
             delete(preview_deployment::destroy_preview_deploy),
@@ -1743,6 +1775,9 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         .route("/admin/users/{id}/ban", post(admin::ban_user))
         .route("/admin/users/{id}/unban", post(admin::unban_user))
         .route("/admin/users/{id}/force-password-reset", post(admin::force_password_reset))
+        .route("/admin/users/{id}/sign-out", post(admin::sign_out_user))
+        .route("/admin/users/{id}/sso-identities", get(admin::list_sso_identities))
+        .route("/admin/users/{id}/sso-identities/{identity_id}", delete(admin::unlink_sso_identity))
         .route("/admin/users/{id}/impersonate", post(admin::impersonate_user))
         .route("/admin/impersonation/stop", post(admin::stop_impersonation))
         // AI gateway (P26 AIX-001)
@@ -1760,9 +1795,19 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/projects/{id}/ai-gateway/keys/{key_id}", delete(ai_gateway::delete_key))
         .route("/projects/{id}/ai-gateway/keys/{key_id}/usage", get(ai_gateway::key_usage))
-        .route("/ai-gateway/v1/chat/completions", post(ai_gateway::v1_chat_completions))
-        .route("/ai-gateway/v1/embeddings", post(ai_gateway::v1_embeddings))
-        .route("/ai-gateway/v1/responses", post(ai_gateway::v1_responses))
+        .route("/ai-gateway/v1/chat/completions", post(ai_gateway_proxy::v1_chat_completions))
+        .route("/ai-gateway/v1/embeddings", post(ai_gateway_proxy::v1_embeddings))
+        .route("/ai-gateway/v1/responses", post(ai_gateway_proxy::v1_responses))
+        .route(
+            "/ai-gateway/v1/messages",
+            post(ai_gateway_proxy::v1_messages)
+                .layer(DefaultBodyLimit::max(ai_gateway_proxy::MAX_MESSAGES_BODY)),
+        )
+        .route(
+            "/ai-gateway/v1/messages/count_tokens",
+            post(ai_gateway_proxy::v1_count_tokens)
+                .layer(DefaultBodyLimit::max(ai_gateway_proxy::MAX_MESSAGES_BODY)),
+        )
         // AI assistant / agents (P26 AIX-002/003/007/008/009)
         .route("/projects/{id}/ai-assistant/chat", post(ai_assistant::chat))
         .route("/projects/{id}/ai-assistant/actions", get(ai_assistant::list_actions))
@@ -1961,6 +2006,17 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/bitbucket/access-token", post(bitbucket::get_access_token))
         .route("/bitbucket/refresh-token", post(bitbucket::refresh_token))
+        .route("/azure/{id}/projects", get(azure::list_projects))
+        .route("/azure/{id}/repositories", get(azure::list_repositories))
+        .route("/azure/{id}/branches", get(azure::list_branches))
+        .route("/azure/{id}/file", get(azure::read_file))
+        .route(
+            "/azure/{id}/account",
+            get(git_provider_account::read)
+                .post(git_provider_account::create)
+                .patch(git_provider_account::update)
+                .delete(git_provider_account::delete),
+        )
         // Gitea
         .route("/gitea/repositories", get(gitea::list_repositories))
         .route("/gitea/{id}/branches", get(gitea::list_branches))
@@ -2152,6 +2208,10 @@ fn build_api_v1_inner(state: &AppState, rate_limit: bool) -> Router<AppState> {
         )
         .route("/volume-backups/{id}/run", post(volume_backups::run_volume_backup_manually))
         .route(
+            "/volume-backups/{id}/executions",
+            get(volume_backups::list_volume_backup_executions),
+        )
+        .route(
             "/volume-backups/{id}/restore-with-logs",
             post(volume_backups::restore_volume_backup_with_logs),
         )
@@ -2269,7 +2329,7 @@ fn build_agent_ingest_routes(state: &AppState, rate_limit: bool) -> Router<AppSt
         tower_governor::governor::GovernorConfigBuilder::default()
             .per_second(4)
             .burst_size(60)
-            .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+            .key_extractor(crate::extractors::ClientIpKey)
             .finish()
             .expect("agent-ingest rate-limit config"),
     );
@@ -2293,7 +2353,7 @@ fn build_whitelabel_public_routes(rate_limit: bool) -> Router<AppState> {
         tower_governor::governor::GovernorConfigBuilder::default()
             .per_second(30)
             .burst_size(60)
-            .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+            .key_extractor(crate::extractors::ClientIpKey)
             .finish()
             .expect("whitelabel-public rate-limit config"),
     );
@@ -2311,6 +2371,7 @@ fn build_public_webhook_routes(state: &AppState, rate_limit: bool) -> Router<App
         .route("/gitlab/webhook", post(gitlab::gitlab_webhook))
         .route("/bitbucket/webhook", post(bitbucket::bitbucket_webhook))
         .route("/gitea/webhook", post(gitea::gitea_webhook))
+        .route("/azure/webhook", post(azure::azure_webhook))
         .route("/soft-serve/webhook", post(manual_webhook::soft_serve_webhook))
         .route("/automation-webhooks/{id}/trigger", post(automation::trigger_webhook))
         .layer(DefaultBodyLimit::max(1024 * 1024));
@@ -2321,7 +2382,7 @@ fn build_public_webhook_routes(state: &AppState, rate_limit: bool) -> Router<App
             tower_governor::governor::GovernorConfigBuilder::default()
                 .per_second(2)
                 .burst_size(5)
-                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .key_extractor(crate::extractors::ClientIpKey)
                 .finish()
                 .expect("public-webhook rate-limit config"),
         );
@@ -2347,7 +2408,7 @@ fn build_notification_receiver_routes(state: &AppState, rate_limit: bool) -> Rou
             tower_governor::governor::GovernorConfigBuilder::default()
                 .per_second(1)
                 .burst_size(5)
-                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .key_extractor(crate::extractors::ClientIpKey)
                 .finish()
                 .expect("notification-receiver rate-limit config"),
         );
@@ -2373,7 +2434,7 @@ fn build_deploy_token_routes(state: &AppState, rate_limit: bool) -> Router<AppSt
             tower_governor::governor::GovernorConfigBuilder::default()
                 .per_second(2)
                 .burst_size(5)
-                .key_extractor(tower_governor::key_extractor::SmartIpKeyExtractor)
+                .key_extractor(crate::extractors::ClientIpKey)
                 .finish()
                 .expect("deploy-token rate-limit config"),
         );
@@ -2516,55 +2577,59 @@ pub(crate) fn sql_quote(s: &str) -> String {
     s.replace('\'', "''")
 }
 
+/// Remove a container, where one is there to remove.
+///
+/// # Errors
+///
+/// [`ApiError::Upstream`] when the daemon has the container and did not remove it.
+pub(crate) async fn remove_container_if_present(
+    docker: &oxploy_infra::docker::DockerClient,
+    name: &str,
+) -> Result<(), crate::error::ApiError> {
+    match docker.remove_container(name, true).await {
+        Ok(())
+        | Err(oxploy_infra::error::InfraError::Docker(
+            bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
+        )) => Ok(()),
+        Err(error) => {
+            tracing::warn!(container = %name, %error, "the container could not be removed");
+            Err(crate::error::ApiError::Upstream(format!(
+                "the container {name} could not be removed: {error}"
+            )))
+        }
+    }
+}
+
 /// Tear down a database-engine container by `app_name` on its owning server
 /// during DELETE (J-4 fix, run 6; P03.S03): resolves [`ServerContext`] for
 /// `server_id` and never falls back to local on remote resolution failure.
-/// Best-effort — a 404 means the engine was never deployed; other failures warn
-/// but do not block the row delete (mirrors the application delete teardown).
 ///
 /// The directory under `data_dir` that the deploy wrote the database's config file and init
 /// scripts to goes with the container (P07.S04), and the TLS listener of an engine that has one
 /// with it (P07.S22).
+///
+/// # Errors
+///
+/// [`ApiError::Upstream`] when the server cannot be reached or a container stays. The caller
+/// keeps the row then, so the delete can be asked for again.
 pub(crate) async fn remove_engine_container(
-    db: &sea_orm::DatabaseConnection,
+    state: &AppState,
     engine: oxploy_infra::databases::Engine,
     server_id: Option<&str>,
     app_name: &str,
     data_dir: &str,
-) {
-    let ctx = match oxploy_infra::server::ServerContext::resolve(db, server_id).await {
-        Ok(ctx) => ctx,
-        Err(e) => {
-            tracing::warn!(
-                container = %app_name,
-                server_id = ?server_id,
-                error = %e,
-                "failed to resolve server context to remove engine container during delete (continuing)"
-            );
-            return;
-        }
-    };
+) -> Result<(), crate::error::ApiError> {
+    let ctx = state.resolve_server(server_id).await.map_err(|e| {
+        crate::error::ApiError::Upstream(format!(
+            "the server of the container {app_name} cannot be reached: {e}"
+        ))
+    })?;
     let mut gone = vec![app_name.to_owned()];
     if engine.tls_listener().is_some() {
         gone.push(oxploy_infra::databases::tls_listener_name(app_name));
     }
     for container in gone {
-        if let Err(e) = ctx.docker().remove_container(&container, true).await {
-            match e {
-                oxploy_infra::error::InfraError::Docker(
-                    bollard::errors::Error::DockerResponseServerError { status_code: 404, .. },
-                ) => {
-                    tracing::info!(container = %container, "container absent, nothing to remove");
-                }
-                other => {
-                    tracing::warn!(
-                        container = %container,
-                        error = %other,
-                        "failed to remove engine container during delete (continuing)"
-                    );
-                }
-            }
-        }
+        remove_container_if_present(ctx.docker(), &container).await?;
     }
     let files_dir = std::path::Path::new(data_dir).join("databases").join(app_name);
     if let Err(e) = ctx.remove_dir_all_if_exists(&files_dir).await {
@@ -2574,6 +2639,7 @@ pub(crate) async fn remove_engine_container(
             "failed to remove the files of a database during delete (continuing)"
         );
     }
+    Ok(())
 }
 
 /// J-22 fix (run 6): validate an app/compose name via
@@ -2582,9 +2648,12 @@ pub(crate) async fn remove_engine_container(
 /// `-p --evil` style flag injection). Violations are a 400.
 pub(crate) fn validate_name_arg(name: &str) -> Result<(), crate::error::ApiError> {
     oxploy_domain::validate_app_name(name).map_err(|e| {
-        crate::error::ApiError::BadRequest(format!(
-            "{e} (allowed: lowercase letters, digits, '-', '.', starting with a letter or digit)"
-        ))
+        crate::error::ApiError::BadRequest(match e {
+            oxploy_domain::DomainError::ReservedAppName(_) => e.to_string(),
+            _ => format!(
+                "{e} (allowed: lowercase letters, digits, '-', '.', starting with a letter or digit)"
+            ),
+        })
     })
 }
 

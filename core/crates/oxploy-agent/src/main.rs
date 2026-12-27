@@ -17,11 +17,13 @@
 #![deny(unsafe_code)]
 
 mod config;
+mod guest;
 mod push;
 mod sampler;
 mod spool;
 mod transport;
 
+use std::io::Write as _;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -56,7 +58,18 @@ enum AgentError {
     Push(String),
 }
 
+const HELP: &str = "oxploy-agent reads a server and pushes its metrics to the Oxploy panel.
+
+Usage: oxploy-agent [--version | --help]
+
+It takes its settings from the environment: OXPLOY_AGENT_PANEL_URL,
+OXPLOY_AGENT_SERVER_ID and OXPLOY_AGENT_TOKEN. The panel sets them when it
+installs the agent.";
+
 fn main() -> ExitCode {
+    if let Some(argument) = std::env::args_os().nth(1) {
+        return answer(&argument.to_string_lossy());
+    }
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let _ =
         tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).try_init();
@@ -82,6 +95,25 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn answer(argument: &str) -> ExitCode {
+    let (said, code) = match argument {
+        "--version" | "-V" => {
+            (concat!("oxploy-agent ", env!("CARGO_PKG_VERSION")).to_owned(), ExitCode::SUCCESS)
+        }
+        "--help" | "-h" => (HELP.to_owned(), ExitCode::SUCCESS),
+        other => (format!("unknown argument {other:?}\n\n{HELP}"), ExitCode::from(2)),
+    };
+    let written = if code == ExitCode::SUCCESS {
+        writeln!(std::io::stdout(), "{said}")
+    } else {
+        writeln!(std::io::stderr(), "{said}")
+    };
+    if written.is_err() {
+        return ExitCode::FAILURE;
+    }
+    code
 }
 
 /// Self-enroll using a single-use onboarding key (MSH-002/MSH-007).

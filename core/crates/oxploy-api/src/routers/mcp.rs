@@ -1324,6 +1324,7 @@ pub async fn get_mcp_settings(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, ApiError> {
     auth.require_admin_read()?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     let enabled = is_mcp_write_enabled(&state.db).await?;
     Ok(Json(json!({ "is_mcp_write_enabled": enabled })))
 }
@@ -1344,7 +1345,7 @@ pub async fn set_mcp_settings(
     State(state): State<AppState>,
     Json(body): Json<McpWriteToggleRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    auth.require_admin()?;
+    crate::tenancy::require_instance_admin(&auth, &state.db).await?;
     body.validate()?;
 
     let existing =

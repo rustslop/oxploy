@@ -87,6 +87,7 @@ pub struct AppState {
     /// Where SES API calls go instead of AWS SES (`OXPLOY_SES_API_BASE`), for a
     /// local fake SES endpoint in tests.
     ses_api_base: Option<String>,
+    sns_api_base: Option<String>,
     /// Domain Connect settings resolved at startup from
     /// `OXPLOY_DOMAIN_CONNECT_*`, or set for a test: `None` when not
     /// configured, `Err` with the reason when set up wrong.
@@ -171,6 +172,7 @@ impl AppState {
                 .ok()
                 .map(|base| base.trim().trim_end_matches('/').to_owned())
                 .filter(|base| !base.is_empty()),
+            sns_api_base: None,
             domain_connect: crate::routers::managed_dns::DomainConnectSettings::from_env(),
         }
     }
@@ -246,6 +248,18 @@ impl AppState {
     #[must_use]
     pub fn ses_api_base(&self) -> Option<String> {
         self.ses_api_base.clone()
+    }
+
+    /// Fetch SNS certificates and subscription links from a fake, in tests. The
+    /// addresses in a message are still checked as written.
+    pub fn set_sns_api_base(&mut self, base: impl Into<String>) {
+        self.sns_api_base = Some(base.into().trim_end_matches('/').to_owned());
+    }
+
+    /// Where SNS requests go instead of the address in the message.
+    #[must_use]
+    pub fn sns_api_base(&self) -> Option<&str> {
+        self.sns_api_base.as_deref()
     }
 
     /// Set the Domain Connect settings, for a test with a throwaway key

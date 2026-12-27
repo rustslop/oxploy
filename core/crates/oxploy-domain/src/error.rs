@@ -104,6 +104,10 @@ pub enum DomainError {
     #[error("invalid application name: {0}")]
     InvalidAppName(String),
 
+    /// The name belongs to a container of the panel itself.
+    #[error("the name '{0}' is taken by Oxploy itself: choose another")]
+    ReservedAppName(String),
+
     /// An invalid domain was provided.
     #[error("invalid domain: {0}")]
     InvalidDomain(String),

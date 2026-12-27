@@ -252,6 +252,64 @@ async fn name_taken(state: &AppState, name: &str) -> Result<bool, ApiError> {
     Ok(taken > 0)
 }
 
+async fn require_references(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    kind: BuilderType,
+    server_id: Option<&str>,
+    aws: Option<&AwsBuilder>,
+) -> Result<(), ApiError> {
+    if kind == BuilderType::Server {
+        return crate::tenancy::require_host(auth, db, server_id).await;
+    }
+    let key = match aws {
+        Some(aws) => {
+            oxploy_infra::db::entities::ssh_key::Entity::find_by_id(aws.ssh_key_id.trim())
+                .one(db)
+                .await?
+        }
+        None => None,
+    };
+    match key {
+        Some(key) => crate::tenancy::require_org(auth, Some(&key.organization_id), "ssh key"),
+        None => crate::tenancy::require_operator(auth, db).await,
+    }
+}
+
+pub(crate) async fn require_builder(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    row: &builder::Model,
+) -> Result<(), ApiError> {
+    let stored = BuilderResponse::from(row.clone());
+    let server = match stored.server_id.as_deref() {
+        Some(id) => find_server_by_id(db, id).await?,
+        None => None,
+    };
+    let key = match stored.aws.as_ref() {
+        Some(aws) => {
+            oxploy_infra::db::entities::ssh_key::Entity::find_by_id(aws.ssh_key_id.trim())
+                .one(db)
+                .await?
+        }
+        None => None,
+    };
+    let outcome = if let Some(server) = server {
+        crate::tenancy::require_server(auth, db, &server.server_id).await
+    } else if let Some(key) = key {
+        crate::tenancy::require_org(auth, Some(&key.organization_id), "ssh key")
+    } else {
+        crate::tenancy::require_operator(auth, db).await
+    };
+    outcome.map_err(|_| not_found(&row.builder_id))
+}
+
+async fn find_for(auth: &AuthUser, state: &AppState, id: &str) -> Result<builder::Model, ApiError> {
+    let row = find(state, id).await?;
+    require_builder(auth, &state.db, &row).await?;
+    Ok(row)
+}
+
 /// Refuse a change to a builder while a cloud instance of it exists: one
 /// that changed its region or its keys could no longer end the instance.
 async fn no_live_instance(state: &AppState, id: &str) -> Result<(), ApiError> {
@@ -279,7 +337,13 @@ pub async fn list_builders(
 ) -> Result<Json<Vec<BuilderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
     let rows = find_builders(&state.db).await?;
-    Ok(Json(rows.into_iter().map(BuilderResponse::from).collect()))
+    let mut visible = Vec::new();
+    for row in rows {
+        if require_builder(&auth, &state.db, &row).await.is_ok() {
+            visible.push(BuilderResponse::from(row));
+        }
+    }
+    Ok(Json(visible))
 }
 
 /// `POST /builders`: make a builder.
@@ -311,6 +375,7 @@ pub async fn create_builder(
         has_credentials: false,
     })?;
     referenced_exist(&state, body.builder_type, server_id, body.aws.as_ref()).await?;
+    require_references(&auth, &state.db, body.builder_type, server_id, body.aws.as_ref()).await?;
     if name_taken(&state, &name).await? {
         return Err(ApiError::Conflict(format!("a builder named {name} exists already")));
     }
@@ -375,7 +440,7 @@ pub async fn get_builder(
     Path(id): Path<String>,
 ) -> Result<Json<BuilderResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Server)?;
-    Ok(BuilderResponse::from(find(&state, &id).await?).into())
+    Ok(BuilderResponse::from(find_for(&auth, &state, &id).await?).into())
 }
 
 /// `PATCH /builders/{id}`: change a builder.
@@ -401,7 +466,7 @@ pub async fn update_builder(
     Json(body): Json<UpdateBuilderRequest>,
 ) -> Result<Json<BuilderResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Server)?;
-    let row = find(&state, &id).await?;
+    let row = find_for(&auth, &state, &id).await?;
     no_live_instance(&state, &row.builder_id).await?;
 
     let kind = api_type(row.builder_type);
@@ -430,6 +495,9 @@ pub async fn update_builder(
         has_credentials,
     })?;
     referenced_exist(&state, kind, Some(server_id.as_str()), aws.as_ref()).await?;
+    if settings_given {
+        require_references(&auth, &state.db, kind, Some(server_id.as_str()), aws.as_ref()).await?;
+    }
 
     let mut active: builder::ActiveModel = row.into();
     if let Some(description) = body.description {
@@ -472,7 +540,7 @@ pub async fn delete_builder(
     Path(id): Path<String>,
 ) -> Result<Json<BuilderDeleteResponse>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Server)?;
-    let row = find(&state, &id).await?;
+    let row = find_for(&auth, &state, &id).await?;
     no_live_instance(&state, &row.builder_id).await?;
     let named_by = oxploy_infra::db::entities::build::Entity::find()
         .filter(oxploy_infra::db::entities::build::Column::BuilderId.eq(row.builder_id.as_str()))

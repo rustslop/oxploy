@@ -117,7 +117,7 @@ impl super::NotificationSender for TeamsSender {
 
         let status = resp.status().as_u16();
         if !resp.status().is_success() {
-            let body = resp.text().await.unwrap_or_default();
+            let body = crate::channels::read_reply(resp).await;
             return Err(NotificationError::http("teams", status, body));
         }
         Ok(())

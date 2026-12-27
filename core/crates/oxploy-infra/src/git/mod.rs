@@ -1,6 +1,7 @@
 //! Git module.
 
 mod cli;
+pub mod contain;
 pub mod operations;
 pub mod patch;
 

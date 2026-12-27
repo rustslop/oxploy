@@ -1135,6 +1135,38 @@ async fn test_list_servers_empty() {
 }
 
 #[tokio::test]
+async fn test_list_servers_later_pages_hold_their_rows() {
+    if skip_without_database().await {
+        return;
+    }
+    let state = make_state().await;
+    let org_id = create_org_via_api(state.clone()).await;
+    for index in 0..3 {
+        let (status, body) = post(
+            state.clone(),
+            "/servers",
+            &format!(r#"{{"name":"paged-{index}","ip_address":"10.0.0.{index}","username":"root","organization_id":"{org_id}"}}"#),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "body: {body}");
+    }
+
+    let mut names = Vec::new();
+    for page in 1..=2 {
+        let (status, body) = get(state.clone(), &format!("/servers?page={page}&per_page=2")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let page: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(page["total"], 3, "{page}");
+        assert_eq!(page["total_pages"], 2, "{page}");
+        for server in page["data"].as_array().unwrap() {
+            names.push(server["name"].as_str().unwrap().to_owned());
+        }
+    }
+    names.sort();
+    assert_eq!(names, ["paged-0", "paged-1", "paged-2"]);
+}
+
+#[tokio::test]
 async fn test_create_and_get_server() {
     if skip_without_database().await {
         return;

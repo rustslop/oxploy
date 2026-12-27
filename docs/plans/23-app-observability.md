@@ -32,6 +32,9 @@
 | APM-015 | Alarms: firing, resolving, silencing, built-in rules | T | ✅ | `ref/temps/crates/temps-alarms/src/lib.rs`; firing/resolved/silenced alarms for uptime, cron and error rules through P13 (`observability_alarm`); proved by `just e2e uptime_status_page` and `just e2e sentry_ingest` PASS (CI 49737117459) | — |
 | APM-016 | API analytics and a request log | T | ✅ | `ref/temps/crates/temps-proxy`. OBS-011 is access logs only; Implemented: proxy request lines ingested per project with route folding (`:id`), per-route counts/errors/latency stats plus a request log, and OBS-019 Traefik collector path/hourly rollups merged into the request report (`collector_stats_by_route`, collector-only routes folded into `stats_by_route` without double-counting). CI: `just e2e log_search` PASS (49879665149, 0a69e479) asserts folded route stats + collector rollup field; `agent_logs_are_redacted_searchable_and_request_stats_group_routes` PASS in CI 49875053296 asserts collector rollup merge. | — |
 | APM-017 | Revenue tracking | T | ✅ | `ref/temps/docs/features/revenue-tracking/page.mdx`. Temps labels this Experimental; signature-verified Stripe/Paddle/generic webhooks (401 bad signature), dedup by provider event, no card data, per-currency totals; `cargo test -p oxploy-api revenue_` green in CI 49729190986 (`revenue_webhook_signature_dedup_and_totals`) | — |
+| APM-018 | Uptime failure threshold and cron alarm severity | T | 🟡 | Implemented in `130705b31`, not yet verified on a clean install. Tests: `an_outage_opens_only_after_the_threshold_of_failures`, `a_cron_monitor_raises_the_severity_it_was_given`. The form was not used in a browser. | P23.S08 |
+| APM-019 | Outbound URL checks cover every address form and redirect | O | 🟡 | Implemented in `130705b31`, not yet verified on a clean install. Tests: `metadata_addresses_are_refused_however_they_are_written`, `a_screenshot_of_a_refused_address_is_not_taken`. | P23.S08 |
+| APM-020 | Monitors run on time and do not delay each other | O | 🟡 | Implemented in `130705b31`, not yet verified on a clean install. Tests: `slow_targets_are_checked_side_by_side_and_stamped_when_they_were_due`. Application health checks have no slow-target test. | P23.S08 |
 
 ## Steps
 
@@ -94,3 +97,12 @@
 - **Acceptance:** A signed webhook adds revenue. A bad signature gets `401`. A replayed event is not counted twice.
 - **Verify:** `cargo test -p oxploy-api revenue_`
 - **Size:** M
+
+### P23.S08 — Monitor timing, thresholds and outbound guard
+- **Features:** APM-018, APM-019, APM-020
+- **Depends on:** P23.S06
+- **Do:** Use one guard that parses the URL and checks every resolved address and redirect, shared with notifications and the AI routes. Run checks concurrently and stamp the pass time. Add a failure threshold and a cron severity.
+- **Acceptance:** A monitor keeps its interval beside a slow one, alarms only after the threshold, and refused addresses stay refused.
+- **Verify:** `cargo test -p oxploy-domain outbound` and `cargo test -p oxploy-jobs observability`
+- **Size:** M
+- **Implemented:** 2026-12-25 (`130705b31`). Verification is deferred to the final pass (D-21).

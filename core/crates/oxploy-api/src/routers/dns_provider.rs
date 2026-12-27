@@ -241,6 +241,8 @@ pub async fn create_dns_provider(
     Json(body): Json<CreateDnsProviderRequest>,
 ) -> Result<Json<DnsProviderResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Settings)?;
+    let organization_id =
+        crate::tenancy::target_org(&auth, &state.db, Some(&body.organization_id)).await?;
     if body.name.trim().is_empty() {
         return Err(ApiError::BadRequest("name is required".into()));
     }
@@ -253,7 +255,7 @@ pub async fn create_dns_provider(
         name: Set(body.name.trim().to_owned()),
         provider_type: Set(provider_type),
         config: Set(encrypted),
-        organization_id: Set(body.organization_id),
+        organization_id: Set(organization_id),
         created_at: Set(chrono::Utc::now().to_rfc3339()),
         zones_synced_at: Set(None),
     };
@@ -283,11 +285,12 @@ pub async fn list_dns_providers(
     Query(query): Query<ListDnsProvidersQuery>,
 ) -> Result<Json<Vec<DnsProviderResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Settings)?;
-    let items = if let Some(org) = &query.organization_id {
-        entity::Entity::find().filter(entity::Column::OrganizationId.eq(org)).all(&state.db).await?
-    } else {
-        entity::Entity::find().all(&state.db).await?
-    };
+    let organization_id =
+        crate::tenancy::target_org(&auth, &state.db, query.organization_id.as_deref()).await?;
+    let items = entity::Entity::find()
+        .filter(entity::Column::OrganizationId.eq(organization_id))
+        .all(&state.db)
+        .await?;
     Ok(Json(items.into_iter().map(DnsProviderResponse::from).collect()))
 }
 

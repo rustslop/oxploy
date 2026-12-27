@@ -101,6 +101,8 @@ async fn insert_api_key(db: &sea_orm::DatabaseConnection, id: &str, raw: &str, s
         metadata: Set(None),
         scopes: Set(Some(scopes)),
         legacy_root_warning: Set(false),
+        limit_projects: Set(None),
+        limit_services: Set(None),
         expiration_warning_sent_at: Set(None),
     }
     .insert(db)

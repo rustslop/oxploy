@@ -194,7 +194,8 @@ pub async fn run(
                         &server.name,
                         &reason,
                         billed,
-                    ),
+                    )
+                    .server(&server.server_id),
                 )
                 .await;
             }

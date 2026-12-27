@@ -55,10 +55,13 @@ pub struct Task {
     /// How many times a worker has claimed it.
     pub attempt: i32,
     /// When it was put on the queue.
+    #[serde(with = "time::serde::rfc3339")]
     pub queued_at: OffsetDateTime,
     /// When a worker last claimed it.
+    #[serde(with = "time::serde::rfc3339::option")]
     pub started_at: Option<OffsetDateTime>,
     /// When it ended.
+    #[serde(with = "time::serde::rfc3339::option")]
     pub finished_at: Option<OffsetDateTime>,
     /// How long workers have run it: what is recorded, and for a task a
     /// worker holds now, the time since that worker claimed it.
@@ -233,4 +236,41 @@ pub async fn cancel(
             ),
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use oxploy_infra::db::entities::enums::{JobKind, JobStatus};
+    use serde_json::json;
+    use time::{Duration, OffsetDateTime};
+
+    use super::{Task, TaskActor};
+
+    #[test]
+    fn a_task_writes_its_times_as_iso_text() -> serde_json::Result<()> {
+        let queued_at = OffsetDateTime::UNIX_EPOCH;
+        let task = Task {
+            id: "job-1".to_owned(),
+            kind: JobKind::Deploy,
+            status: JobStatus::Running,
+            target: None,
+            server_id: None,
+            actor: TaskActor { kind: None, id: None },
+            deployment_id: None,
+            attempt: 1,
+            queued_at,
+            started_at: Some(queued_at + Duration::seconds(5)),
+            finished_at: None,
+            duration_ms: 0,
+            error: None,
+            result: None,
+        };
+
+        let written = serde_json::to_value(&task)?;
+
+        assert_eq!(written["queued_at"], json!("1970-01-01T00:00:00Z"));
+        assert_eq!(written["started_at"], json!("1970-01-01T00:00:05Z"));
+        assert_eq!(written["finished_at"], json!(null));
+        Ok(())
+    }
 }

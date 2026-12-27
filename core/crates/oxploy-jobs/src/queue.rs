@@ -29,13 +29,15 @@
 //! does not print the payload.
 
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::FutureExt as _;
 use oxploy_domain::service_dependency::ServiceRef;
 use oxploy_infra::db::entities::enums::{DeploymentStatus, JobActor, JobKind, JobStatus};
 use oxploy_infra::db::entities::job;
-use oxploy_infra::db::entities::{backup_execution, deployment};
+use oxploy_infra::db::entities::{backup_execution, deployment, volume_backup_execution};
 use oxploy_infra::db::services::core::generate_id;
 use sea_orm::sea_query::extension::postgres::PgExpr;
 use sea_orm::sea_query::{Expr, LockBehavior, LockType, SimpleExpr};
@@ -1045,6 +1047,30 @@ async fn sync_backup_execution<C: ConnectionTrait>(
             .col_expr(backup_execution::Column::Error, Expr::value(error.map(str::to_owned)));
     }
     update.exec(db).await?;
+    sync_volume_backup_execution(db, row, to, error).await
+}
+
+async fn sync_volume_backup_execution<C: ConnectionTrait>(
+    db: &C,
+    row: &job::Model,
+    to: JobStatus,
+    error: Option<&str>,
+) -> Result<(), QueueError> {
+    use volume_backup_execution::{Column, Entity};
+
+    let mut update = Entity::update_many()
+        .col_expr(Column::Status, to.as_enum())
+        .col_expr(Column::DurationMs, Expr::value(row.duration_ms))
+        .filter(Column::JobId.eq(row.id.as_str()));
+    if to == JobStatus::Running {
+        update = update.col_expr(Column::StartedAt, Expr::current_timestamp().into());
+    }
+    if is_final(to) {
+        update = update
+            .col_expr(Column::FinishedAt, Expr::current_timestamp().into())
+            .col_expr(Column::Error, Expr::value(error.map(str::to_owned)));
+    }
+    update.exec(db).await?;
     Ok(())
 }
 
@@ -1146,7 +1172,8 @@ pub async fn heartbeat(
 /// there is nothing left to keep alive.
 #[derive(Debug)]
 pub struct Heartbeat {
-    task: Option<tokio::task::JoinHandle<()>>,
+    task: tokio::task::JoinHandle<()>,
+    stop: tokio::sync::oneshot::Sender<()>,
 }
 
 impl Heartbeat {
@@ -1162,10 +1189,17 @@ impl Heartbeat {
         let interval = if interval.is_zero() { HEARTBEAT_INTERVAL } else { interval };
         let job_id = job_id.to_owned();
         let worker_id = worker_id.to_owned();
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             let mut tick = tokio::time::interval(interval);
             loop {
-                tick.tick().await;
+                tokio::select! {
+                    biased;
+                    // Both arms are safe to drop; the write below is outside the select and
+                    // always finishes.
+                    _ = &mut stopped => break,
+                    _ = tick.tick() => {}
+                }
                 match heartbeat(&db, &job_id, &worker_id).await {
                     Ok(true) => {}
                     Ok(false) => {
@@ -1185,32 +1219,19 @@ impl Heartbeat {
                 }
             }
         });
-        Self { task: Some(task) }
+        Self { task, stop }
     }
 }
 
 impl Heartbeat {
-    /// Abort the task and wait until it has stopped.
+    /// Stop the refreshes and wait until the last write has ended.
     ///
-    /// Dropping aborts it too, but a write already in flight can land after
-    /// the drop returns; a caller that reads the row next (a test that proves
-    /// the refreshes stop) must wait for that write.
-    pub async fn stop(mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-            let _ = task.await;
-        }
-    }
-}
-
-impl Drop for Heartbeat {
-    fn drop(&mut self) {
-        // Cancelling between ticks or in the middle of a write is safe. The
-        // write only touches `heartbeat_at`, and its own condition makes it
-        // change nothing once the job is no longer held by this worker.
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+    /// Dropping stops them too, but a write already in flight can land after
+    /// the drop returns. The task is asked to stop, not aborted: an aborted
+    /// write still runs in the database, at a time nothing can wait for.
+    pub async fn stop(self) {
+        let _ = self.stop.send(());
+        let _ = self.task.await;
     }
 }
 
@@ -1455,8 +1476,18 @@ impl Worker {
             Arc::clone(&cancel),
             self.cancel_poll_interval,
         );
+        let run = AssertUnwindSafe(handler.run_with_cancel(&self.db, &claimed, &cancel))
+            .catch_unwind()
+            .map(|ran| {
+                ran.unwrap_or_else(|payload| {
+                    Err(JobError::Other(format!(
+                        "the job crashed: {}",
+                        crate::supervision::panic_text(payload.as_ref())
+                    )))
+                })
+            });
         let outcome = tokio::select! {
-            result = handler.run_with_cancel(&self.db, &claimed, &cancel) => Ok(result),
+            result = run => Ok(result),
             // Dropping the handler's future is what stops the job: the
             // processes it started through the scope die with the guards that
             // future drops, and the cleanup below removes its temp
@@ -1546,6 +1577,7 @@ async fn finish(
     result: JobResult<JobOutput>,
 ) -> Result<job::Model, QueueError> {
     let gave_up = matches!(result, Err(JobError::Cancelled));
+    let skipped = matches!(result, Err(JobError::Skipped(_)));
     let (ended, error, output) = match result {
         Ok(output) => (JobStatus::Done, None, Some(output)),
         Err(e) => (JobStatus::Failed, Some(e.to_string()), None),
@@ -1557,33 +1589,58 @@ async fn finish(
         if matches!(current.status, JobStatus::Interrupted | JobStatus::Queued) {
             return Ok(current);
         }
-        let to = if gave_up && current.status == JobStatus::CancelRequested {
+        if skipped && current.status == JobStatus::Running {
+            match transition(
+                db,
+                job_id,
+                current.status,
+                JobStatus::CancelRequested,
+                Holder::Worker(worker_id),
+                error.as_deref(),
+            )
+            .await
+            {
+                Ok(_) | Err(QueueError::Conflict { .. }) if retries_left > 0 => {
+                    retries_left -= 1;
+                    continue;
+                }
+                outcome => return outcome,
+            }
+        }
+        let to = if (gave_up || skipped) && current.status == JobStatus::CancelRequested {
             JobStatus::Cancelled
         } else {
             ended
         };
-        match transition(
-            db,
-            job_id,
-            current.status,
-            to,
-            Holder::Worker(worker_id),
-            error.as_deref(),
-        )
-        .await
-        {
-            Ok(row) => {
-                if let Some(output) =
-                    output.filter(|output| row.status == JobStatus::Done && !output.is_null())
-                {
-                    record_result(db, &row, output).await?;
-                }
-                return Ok(row);
-            }
+        let holder = Holder::Worker(worker_id);
+        let kept = output.as_ref().filter(|output| to == JobStatus::Done && !output.is_null());
+        let moved = match kept {
+            Some(output) => end_with_result(db, job_id, current.status, holder, output).await,
+            None => transition(db, job_id, current.status, to, holder, error.as_deref()).await,
+        };
+        match moved {
             Err(QueueError::Conflict { .. }) if retries_left > 0 => retries_left -= 1,
             outcome => return outcome,
         }
     }
+}
+
+async fn end_with_result(
+    db: &DatabaseConnection,
+    job_id: &str,
+    from: JobStatus,
+    holder: Holder<'_>,
+    output: &JobOutput,
+) -> Result<job::Model, QueueError> {
+    let tx = db.begin().await?;
+    let row = transition(&tx, job_id, from, JobStatus::Done, holder, None).await?;
+    if let Err(e) = record_result(&tx, &row, output).await {
+        tx.rollback().await?;
+        transition(db, job_id, from, JobStatus::Done, holder, None).await?;
+        return Err(e);
+    }
+    tx.commit().await?;
+    Ok(row)
 }
 
 /// Keep what the handler produced on a job that ended `done`. The move that
@@ -1592,10 +1649,10 @@ async fn finish(
 ///
 /// A backup keeps on its `backup_execution` row the size and the key of the
 /// file it uploaded, which its result names (P08.S01).
-async fn record_result(
-    db: &DatabaseConnection,
+async fn record_result<C: ConnectionTrait>(
+    db: &C,
     row: &job::Model,
-    output: JobOutput,
+    output: &JobOutput,
 ) -> Result<(), QueueError> {
     job::Entity::update_many()
         .col_expr(job::Column::Result, Expr::value(output.clone()))
@@ -1617,6 +1674,15 @@ async fn record_result(
             .and_then(serde_json::Value::as_str)
             .filter(|msg| !msg.is_empty())
             .map(str::to_owned);
+        volume_backup_execution::Entity::update_many()
+            .col_expr(
+                volume_backup_execution::Column::FileKey,
+                Expr::value(file.filter(|key| !key.is_empty()).map(str::to_owned)),
+            )
+            .col_expr(volume_backup_execution::Column::SizeBytes, Expr::value(size))
+            .filter(volume_backup_execution::Column::JobId.eq(row.id.as_str()))
+            .exec(db)
+            .await?;
         backup_execution::Entity::update_many()
             .col_expr(
                 backup_execution::Column::FileKey,
@@ -2740,6 +2806,130 @@ mod tests {
         let last = stored(&db, &job.id).await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(stored(&db, &job.id).await, last, "a dropped heartbeat kept refreshing");
+    }
+
+    #[tokio::test]
+    async fn queue_heartbeat_stop_waits_for_the_write_in_flight() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = test_db().await;
+        let job = enqueue_one(&db).await;
+        claim(&db, WORKER_A).await.unwrap().expect("due");
+        let holder = db.begin().await.unwrap();
+        holder
+            .execute(Statement::from_sql_and_values(
+                DatabaseBackend::Postgres,
+                r#"SELECT 1 FROM "job" WHERE "id" = $1 FOR UPDATE"#,
+                [job.id.clone().into()],
+            ))
+            .await
+            .unwrap();
+
+        let beat = Heartbeat::start(db.clone(), &job.id, WORKER_A, Duration::from_millis(10));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut stopping = Box::pin(beat.stop());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut stopping).await.is_err(),
+            "the heartbeat reported it had stopped while its write was still running"
+        );
+        holder.commit().await.unwrap();
+        stopping.await;
+
+        let last = stored(&db, &job.id).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(stored(&db, &job.id).await, last, "the heartbeat wrote after it stopped");
+    }
+
+    #[derive(Debug)]
+    struct Answers(Value);
+
+    impl JobHandler for Answers {
+        async fn run(&self, _db: &DatabaseConnection, _job: &job::Model) -> JobResult<JobOutput> {
+            tokio::task::yield_now().await;
+            Ok(self.0.clone())
+        }
+    }
+
+    #[tokio::test]
+    async fn queue_a_job_is_never_seen_done_without_its_result() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = test_db().await;
+        db.execute_unprepared(
+            r#"CREATE FUNCTION slow_result() RETURNS trigger LANGUAGE plpgsql AS $$
+               BEGIN
+                 IF NEW."result" IS NOT NULL THEN PERFORM pg_sleep(1); END IF;
+                 RETURN NEW;
+               END $$;
+               CREATE TRIGGER slow_result BEFORE UPDATE ON "job"
+               FOR EACH ROW EXECUTE FUNCTION slow_result();"#,
+        )
+        .await
+        .unwrap();
+        let job = enqueue_one(&db).await;
+        let worker = Worker::new(db.clone(), WORKER_A);
+        let answers = Answers(json!({"image": "app:1"}));
+
+        let (ran, seen) = tokio::join!(worker.run_next(&answers), async {
+            loop {
+                let row = stored(&db, &job.id).await;
+                if row.status == JobStatus::Done {
+                    break row;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+
+        ran.unwrap().expect("due");
+        assert_eq!(seen.result, Some(json!({"image": "app:1"})));
+    }
+
+    #[tokio::test]
+    async fn queue_a_result_that_cannot_be_stored_still_ends_the_job() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = test_db().await;
+        let job = enqueue_one(&db).await;
+        let worker = Worker::new(db.clone(), WORKER_A);
+
+        let _ = worker.run_next(&Answers(json!({"text": "\u{0}"}))).await;
+
+        assert_eq!(stored(&db, &job.id).await.status, JobStatus::Done);
+    }
+
+    #[derive(Debug)]
+    struct Panics;
+
+    impl JobHandler for Panics {
+        async fn run(&self, _db: &DatabaseConnection, job: &job::Model) -> JobResult<JobOutput> {
+            tokio::task::yield_now().await;
+            assert_eq!(job.id, "", "the handler broke");
+            Ok(JobOutput::Null)
+        }
+    }
+
+    #[tokio::test]
+    async fn queue_worker_fails_a_job_whose_handler_panics_and_keeps_running() {
+        if skip_without_database().await {
+            return;
+        }
+        let db = test_db().await;
+        let first = enqueue_one(&db).await;
+        let worker = Worker::new(db.clone(), WORKER_A);
+
+        let ended = worker.run_next(&Panics).await.unwrap().expect("due");
+
+        assert_eq!(ended.id, first.id);
+        assert_eq!(ended.status, JobStatus::Failed);
+        let reason = ended.error.unwrap_or_default();
+        assert!(reason.contains("the job crashed: "), "{reason}");
+        assert!(reason.contains("the handler broke"), "{reason}");
+        let second = enqueue_one(&db).await;
+        let next = worker.run_next(&Fails).await.unwrap().expect("due");
+        assert_eq!(next.id, second.id);
     }
 
     // ── the worker ────────────────────────────────────────────────────────

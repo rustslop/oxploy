@@ -30,6 +30,15 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | login | --timeout-secs | - | 600 | - | Seconds to wait for the approval before giving up. Defaults to 600 |
 | login | --json | - | false | - | Print the key and where it is saved as one JSON object |
 | login | --help | - | - | - | Print help (see more with '--help') |
+| create-api-key | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme) |
+| create-api-key | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests |
+| create-api-key | --name | - | - | required |  |
+| create-api-key | --scope | - | - | - | `read`, `read:sensitive`, `write`, `deploy` or `root`; repeatable. `read` when none |
+| create-api-key | --project | - | - | - | Limit the key to this project, by its id; repeatable |
+| create-api-key | --service | - | - | - | Limit the key to this service, by its id; repeatable |
+| create-api-key | --expires-in-days | - | - | - |  |
+| create-api-key | --json | - | false | - |  |
+| create-api-key | --help | - | - | - | Print help (see more with '--help') |
 | list | --server | OXPLOY_SERVER | - | - | The panel, such as https://panel.example.com (https:// when it names no scheme) |
 | list | --api-key | OXPLOY_API_KEY | - | - | The API key that signs the requests |
 | list | --type | - | - | - | Only this kind: `application`, `compose`, or the slug of a database engine |
@@ -88,6 +97,8 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | reset2-fa | --help | - | - | - | Print help |
 | clear-api-ip-allowlist | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | clear-api-ip-allowlist | --help | - | - | - | Print help |
+| disable-enforced-sso | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
+| disable-enforced-sso | --help | - | - | - | Print help |
 | wait-for-db | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | wait-for-db | --timeout-secs | - | 60 | - | Timeout in seconds |
 | wait-for-db | --interval-secs | - | 2 | - | Poll interval in seconds |
@@ -109,6 +120,15 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | update | --data-dir | - |  | - | The panel's data dir, when this container shares it with the panel |
 | update | --automatic | - | false | - | The panel started this on its own |
 | update | --help | - | - | - | Print help |
+| restore | --confirm | - | false | - | Required: the restore replaces the panel's database and files |
+| restore | --data-dir | OXPLOY_DATA_DIR | /etc/oxploy | - | The data directory of the panel |
+| restore | --database-url | DATABASE_URL | - | required | Database URL |
+| restore | --data-key | OXPLOY_DATA_KEY | - | - | The data key of the panel that made the backup. Prefer the env: argv is visible in `ps` output |
+| restore | --s3-endpoint | - | - | - | Endpoint of the S3-compatible store, for an `s3://` source. AWS when omitted |
+| restore | --s3-region | - | us-east-1 | - | Region of the bucket |
+| restore | --s3-access-key | AWS_ACCESS_KEY_ID | - | - | Access key of the bucket |
+| restore | --s3-secret-key | AWS_SECRET_ACCESS_KEY | - | - | Secret key of the bucket |
+| restore | --help | - | - | - | Print help |
 | doctor | --data-dir | - | /etc/oxploy | - | Data directory for Oxploy state |
 | doctor | --database-url | DATABASE_URL | postgres://oxploy:oxploy@localhost:5432/oxploy | - | Database URL |
 | doctor | --help | - | - | - | Print help |
@@ -120,6 +140,8 @@ Every CLI flag, environment variable and default in one place. The flag tables a
 | Variable | Default | Description |
 |---|---|---|
 | OXPLOY_DATA_KEY | unset (at-rest encryption disabled for new secrets; AI provider keys and the credentials of a GitHub App made through the manifest flow are refused until a key is set) | Hex AES-256-GCM key for secrets at rest; rotate it with `oxploy migrate-secret` (state.rs, backup.rs, sso.rs) |
+| OXPLOY_PG_BIN_DIR | unset (the database's container, else PATH) | Directory of `pg_dump` and `pg_restore` for the backup and `oxploy restore` \
+                              of the panel's database |
 | OXPLOY_API_URL | unset (panel admin URL with a loopback host rewritten to host.docker.internal) | Base URL scripted actions call the panel at from their container (automation.rs); set it when the panel listens on a non-loopback address the container can reach directly |
 | OXPLOY_SANDBOXES_ENABLED | unset (disabled) | Set to true on a dedicated node to allow creating Docker and Firecracker sandboxes (sandboxes router, P26) |
 | OXPLOY_FIRECRACKER_BIN | unset (Firecracker unavailable) | Path to the Firecracker binary for Firecracker sandboxes; /dev/kvm is required too (sandboxes router, P26) |

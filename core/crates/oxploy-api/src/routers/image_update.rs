@@ -101,6 +101,7 @@ pub async fn run_now(
     State(state): State<AppState>,
 ) -> Result<Json<ImageUpdateReport>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Application)?;
+    crate::tenancy::require_operator(&auth, &state.db).await?;
     Ok(Json(run_check(&state).await?))
 }
 
@@ -220,7 +221,8 @@ async fn check_application(state: &AppState, app: &application::Model) -> Applic
             &check.image,
             &remote_digest,
             mode.redeploys(),
-        ),
+        )
+        .service(&app.application_id),
     )
     .await;
     check.action = "notified";

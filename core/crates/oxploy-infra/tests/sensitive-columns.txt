@@ -43,6 +43,7 @@ app_service_settings.ses_secret_key_encrypted	encrypted	sealed with the data key
 app_service_settings.smtp_password_encrypted	encrypted	sealed with the data key before it is stored: encrypt_secret in routers/app_services.rs
 application.build_secrets	encrypted	sealed whole with the data key before it is stored: sealed_build_secrets at routers/application.rs:1867 (written at :2152, :3035, :4818); opened with decrypt_stored before parsing at oxploy-jobs/src/build.rs:375
 application.env	encrypted	every value sealed as KEY=enc:... before it is stored: sealed_export_text at oxploy-infra/src/db/services/env_var.rs:285 (routers/env_vars.rs:403; seal_env_text at routers/application.rs:3007); opened by env_var::variables (oxploy-infra/src/db/services/env_var.rs:190) and reveal_env at routers/application.rs:4768
+application.manualWebhookSecretAzure	encrypted	sealed with the data key before it is stored: routers/manual_webhook.rs (set_manual_webhook_secret)
 application.manualWebhookSecretBitbucket	encrypted	sealed with the data key before it is stored: routers/manual_webhook.rs:714 (assigned at :606)
 application.manualWebhookSecretGitea	encrypted	sealed with the data key before it is stored: routers/manual_webhook.rs:714 (assigned at :605)
 application.manualWebhookSecretGithub	encrypted	sealed with the data key before it is stored: routers/manual_webhook.rs:714 (assigned at :603)
@@ -53,6 +54,8 @@ application.preview_env	encrypted	every value sealed as KEY=enc:... before it is
 application.refresh_token	hashed	a hash of the token is stored: routers/application.rs:5352 and :5377
 automation_webhook.secret_encrypted	encrypted	sealed with the data key before it is stored: routers/automation.rs create_webhook (crypto::encrypt_value); opened with crypto::decrypt_value to verify a delivery signature in trigger_webhook
 backup_execution.file_key	public	the name (s3_key) of the object a run uploaded, not a credential: oxploy-jobs/src/queue.rs:1593
+azure_devops.token	encrypted	sealed with the data key before it is stored: routers/git_provider_account.rs (write_azure)
+azure_devops.webhook_secret	encrypted	sealed with the data key before it is stored: routers/git_provider_account.rs (write_azure)
 bitbucket.api_token	encrypted	sealed with the data key before it is stored: routers/git_provider_account.rs:540 (seal at :337)
 bitbucket.app_password	encrypted	sealed with the data key before it is stored: routers/git_provider_account.rs:544 (seal at :337)
 builder.credentials	encrypted	what is stored is sealed: routers/builder.rs:401
@@ -149,3 +152,8 @@ ai_gateway_usage.prompt_tokens	public	a counted token number, not text
 ai_gateway_usage.completion_tokens	public	a counted token number, not text
 ai_gateway_usage.total_tokens	public	a counted token number, not text
 sandbox_preview.token_hash	hashed	a SHA-256 hash of the random preview token is stored in oxploy-infra/src/db/services/ai_gateway.rs:596
+volume_backup_execution.file_key	public	the name of the object a run uploaded, not a credential: oxploy-jobs/src/queue.rs
+ai_gateway_usage.cache_creation_tokens	public	a counted token number, not text
+ai_gateway_usage.cache_read_tokens	public	a counted token number, not text
+audit_log.api_key_id	reference	the id of an api key row
+audit_log.api_key_name	public	the name its owner gave the key, not the key

@@ -101,7 +101,7 @@ impl NotificationSender for NtfySender {
 
         if !response.status().is_success() {
             let status = response.status().as_u16();
-            let resp_body = response.text().await.unwrap_or_default();
+            let resp_body = crate::channels::read_reply(response).await;
             return Err(NotificationError::http("ntfy", status, resp_body));
         }
 

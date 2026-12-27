@@ -238,7 +238,7 @@ impl TelegramSender {
             .map_err(|e| NotificationError::send("telegram", e.to_string()))?;
 
         let status = response.status().as_u16();
-        let body = response.text().await.unwrap_or_default();
+        let body = crate::channels::read_reply(response).await;
         if !(200..300).contains(&status) {
             return Err(NotificationError::http("telegram", status, body));
         }

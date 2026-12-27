@@ -3653,6 +3653,8 @@ async fn p11d_transfer_body() {
             metadata: Set(None),
             scopes: Set(None),
             legacy_root_warning: Set(false),
+            limit_projects: Set(None),
+            limit_services: Set(None),
             expiration_warning_sent_at: Set(None),
         }
         .insert(&target.db)

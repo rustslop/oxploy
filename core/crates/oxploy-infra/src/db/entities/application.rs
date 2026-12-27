@@ -79,6 +79,10 @@ pub struct Model {
     pub bitbucket_owner: Option<String>,
     pub bitbucket_branch: Option<String>,
     pub bitbucket_build_path: Option<String>,
+    pub azure_project: Option<String>,
+    pub azure_repository: Option<String>,
+    pub azure_branch: Option<String>,
+    pub azure_build_path: Option<String>,
     pub username: Option<String>,
     pub password: Option<String>,
     pub docker_image: Option<String>,
@@ -131,6 +135,8 @@ pub struct Model {
     pub gitea_id: Option<String>,
     #[sea_orm(column_name = "bitbucketId")]
     pub bitbucket_id: Option<String>,
+    #[sea_orm(column_name = "azureDevopsId")]
+    pub azure_devops_id: Option<String>,
     #[sea_orm(column_name = "serverId")]
     pub server_id: Option<String>,
     /// Target managed Docker network for this application (RUN-024).
@@ -230,6 +236,9 @@ pub struct Model {
     /// The secret Bitbucket signs a push webhook with (GIT-014).
     #[sea_orm(column_name = "manualWebhookSecretBitbucket")]
     pub manual_webhook_secret_bitbucket: Option<String>,
+    /// The password a service hook of Azure DevOps sends.
+    #[sea_orm(column_name = "manualWebhookSecretAzure")]
+    pub manual_webhook_secret_azure: Option<String>,
     /// The secret a Soft Serve server signs a push webhook with (GIT-021).
     #[sea_orm(column_name = "manualWebhookSecretSoftServe")]
     pub manual_webhook_secret_soft_serve: Option<String>,

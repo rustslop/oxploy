@@ -25,7 +25,7 @@ use oxploy_infra::db::entities::{
     automation_webhook, resource_sync,
 };
 use oxploy_infra::db::services::core::generate_id;
-use sea_orm::{ActiveModelTrait, EntityTrait, PaginatorTrait, QueryOrder, Set};
+use sea_orm::{ActiveModelTrait, EntityTrait, QueryOrder, Set};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use tracing::instrument;
@@ -34,6 +34,7 @@ use crate::error::ApiError;
 use crate::extractors::AuthUser;
 use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::state::AppState;
+use crate::tenancy;
 
 fn ts(value: OffsetDateTime) -> String {
     value.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
@@ -63,11 +64,12 @@ fn api_url(state: &AppState) -> String {
     }
 }
 
-async fn org_of(auth: &AuthUser, state: &AppState, explicit: Option<&str>) -> String {
-    match explicit.filter(|s| !s.is_empty()) {
-        Some(id) => id.to_owned(),
-        None => auth.resolve_organization_id(&state.db).await,
-    }
+async fn org_of(
+    auth: &AuthUser,
+    state: &AppState,
+    explicit: Option<&str>,
+) -> Result<String, ApiError> {
+    tenancy::target_org(auth, &state.db, explicit).await
 }
 
 // ---------------------------------------------------------------------------
@@ -144,17 +146,21 @@ pub async fn list_procedures(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ProcedureResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
-    let paginator = automation_procedure::Entity::find()
+    let mut rows = Vec::new();
+    for row in automation_procedure::Entity::find()
         .order_by_desc(automation_procedure::Column::CreatedAt)
-        .paginate(&state.db, params.limit());
-    let total = paginator.num_items().await?;
-    #[allow(unused_variables)]
-    let page = params.page.max(1);
-    let rows = paginator.fetch_page(u64::try_from(page - 1).unwrap_or(0)).await?;
-    Ok(Json(PaginatedResponse::new(
+        .all(&state.db)
+        .await?
+    {
+        if tenancy::sees_org(&auth, row.organization_id.as_deref()) {
+            rows.push(row);
+        }
+    }
+    let total = rows.len();
+    Ok(Json(PaginatedResponse::from_slice(
         rows.into_iter().map(ProcedureResponse::from).collect(),
         &params,
-        total as usize,
+        total,
     )))
 }
 
@@ -171,9 +177,10 @@ pub async fn create_procedure(
     Json(body): Json<CreateProcedureRequest>,
 ) -> Result<Json<ProcedureResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
     let stages = parse_stages(&body.stages)?;
-    let org = org_of(&auth, &state, body.organization_id.as_deref()).await;
+    let org = org_of(&auth, &state, body.organization_id.as_deref()).await?;
     let now = OffsetDateTime::now_utc();
     let model = automation_procedure::Entity::insert(automation_procedure::ActiveModel {
         id: Set(generate_id()),
@@ -224,6 +231,7 @@ pub async fn update_procedure(
     Json(body): Json<UpdateProcedureRequest>,
 ) -> Result<Json<ProcedureResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
     let model = automation_procedure::Entity::find_by_id(id.clone())
         .one(&state.db)
@@ -264,6 +272,7 @@ pub async fn delete_procedure(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     automation_procedure::Entity::delete_by_id(id.clone())
         .exec(&state.db)
         .await
@@ -408,15 +417,21 @@ pub async fn list_actions(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ActionResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
-    let paginator = automation_action::Entity::find()
+    let mut rows = Vec::new();
+    for row in automation_action::Entity::find()
         .order_by_desc(automation_action::Column::CreatedAt)
-        .paginate(&state.db, params.limit());
-    let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(u64::try_from(params.page.max(1) - 1).unwrap_or(0)).await?;
-    Ok(Json(PaginatedResponse::new(
+        .all(&state.db)
+        .await?
+    {
+        if tenancy::sees_org(&auth, row.organization_id.as_deref()) {
+            rows.push(row);
+        }
+    }
+    let total = rows.len();
+    Ok(Json(PaginatedResponse::from_slice(
         rows.into_iter().map(ActionResponse::from).collect(),
         &params,
-        total as usize,
+        total,
     )))
 }
 
@@ -433,10 +448,11 @@ pub async fn create_action(
     Json(body): Json<CreateActionRequest>,
 ) -> Result<Json<ActionResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
     let runtime = check_runtime(body.runtime.as_deref())?;
     let network = check_network(body.network.as_deref())?;
-    let org = org_of(&auth, &state, None).await;
+    let org = org_of(&auth, &state, None).await?;
     let now = OffsetDateTime::now_utc();
     let model = automation_action::Entity::insert(automation_action::ActiveModel {
         id: Set(generate_id()),
@@ -494,6 +510,7 @@ pub async fn update_action(
     Json(body): Json<UpdateActionRequest>,
 ) -> Result<Json<ActionResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
     if let Some(runtime) = body.runtime.as_deref() {
         check_runtime(Some(runtime))?;
@@ -553,6 +570,7 @@ pub async fn delete_action(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     automation_action::Entity::delete_by_id(id).exec(&state.db).await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -622,6 +640,7 @@ pub async fn run_procedure(
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<RunAccepted>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     if automation_procedure::Entity::find_by_id(id.clone()).one(&state.db).await?.is_none() {
         return Err(ApiError::NotFound(format!("procedure {id} not found")));
     }
@@ -650,6 +669,7 @@ pub async fn run_action(
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<RunAccepted>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     if automation_action::Entity::find_by_id(id.clone()).one(&state.db).await?.is_none() {
         return Err(ApiError::NotFound(format!("action {id} not found")));
     }
@@ -678,15 +698,22 @@ pub async fn list_runs(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<RunResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
-    let paginator = automation_run::Entity::find()
+    let mut rows = Vec::new();
+    for row in automation_run::Entity::find()
         .order_by_desc(automation_run::Column::CreatedAt)
-        .paginate(&state.db, params.limit());
-    let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(u64::try_from(params.page.max(1) - 1).unwrap_or(0)).await?;
-    Ok(Json(PaginatedResponse::new(
+        .all(&state.db)
+        .await?
+    {
+        let org = crate::middleware::tenancy::automation_org(&state.db, &row).await?;
+        if tenancy::sees_org(&auth, org.as_deref()) {
+            rows.push(row);
+        }
+    }
+    let total = rows.len();
+    Ok(Json(PaginatedResponse::from_slice(
         rows.into_iter().map(RunResponse::from).collect(),
         &params,
-        total as usize,
+        total,
     )))
 }
 
@@ -723,6 +750,7 @@ pub async fn cancel_run(
     Path(id): Path<String>,
 ) -> Result<Json<RunResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     let cancelled = oxploy_jobs::automation::cancel_run(&state.db, &id)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -775,6 +803,7 @@ pub async fn batch_preview(
     Json(body): Json<BatchRequest>,
 ) -> Result<Json<BatchPreviewResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
     let matches = oxploy_jobs::automation::preview_batch(&state.db, &body.kind, &body.pattern)
         .await
@@ -800,6 +829,7 @@ pub async fn batch_run(
     Json(body): Json<BatchRequest>,
 ) -> Result<(StatusCode, Json<RunAccepted>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
     // Preview first: a pattern that matches nothing runs nothing.
     let matches = oxploy_jobs::automation::preview_batch(&state.db, &body.kind, &body.pattern)
@@ -942,15 +972,21 @@ pub async fn list_automation_schedules(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<AutomationScheduleResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
-    let paginator = automation_schedule::Entity::find()
+    let mut rows = Vec::new();
+    for row in automation_schedule::Entity::find()
         .order_by_desc(automation_schedule::Column::CreatedAt)
-        .paginate(&state.db, params.limit());
-    let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(u64::try_from(params.page.max(1) - 1).unwrap_or(0)).await?;
-    Ok(Json(PaginatedResponse::new(
+        .all(&state.db)
+        .await?
+    {
+        if tenancy::sees_org(&auth, row.organization_id.as_deref()) {
+            rows.push(row);
+        }
+    }
+    let total = rows.len();
+    Ok(Json(PaginatedResponse::from_slice(
         rows.into_iter().map(AutomationScheduleResponse::from_model).collect(),
         &params,
-        total as usize,
+        total,
     )))
 }
 
@@ -967,6 +1003,7 @@ pub async fn create_automation_schedule(
     Json(body): Json<CreateAutomationScheduleRequest>,
 ) -> Result<Json<AutomationScheduleResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
     let parsed = oxploy_jobs::automation_schedule::parse_schedule(&body.expression)
         .map_err(|e| validation("expression", e))?;
@@ -974,7 +1011,7 @@ pub async fn create_automation_schedule(
         oxploy_jobs::timezone::parse_timezone(tz).map_err(|e| validation("timezone", e))?;
     }
     check_schedule_target(&state, &body.target_type, &body.target_id).await?;
-    let org = org_of(&auth, &state, None).await;
+    let org = org_of(&auth, &state, None).await?;
     let now = OffsetDateTime::now_utc();
     let model = automation_schedule::Entity::insert(automation_schedule::ActiveModel {
         id: Set(generate_id()),
@@ -1010,6 +1047,7 @@ pub async fn update_automation_schedule(
     Json(body): Json<UpdateAutomationScheduleRequest>,
 ) -> Result<Json<AutomationScheduleResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
     let model = automation_schedule::Entity::find_by_id(id.clone())
         .one(&state.db)
@@ -1051,6 +1089,7 @@ pub async fn delete_automation_schedule(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     automation_schedule::Entity::delete_by_id(id).exec(&state.db).await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1147,15 +1186,21 @@ pub async fn list_repos(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<RepoResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
-    let paginator = automation_repo::Entity::find()
+    let mut rows = Vec::new();
+    for row in automation_repo::Entity::find()
         .order_by_desc(automation_repo::Column::CreatedAt)
-        .paginate(&state.db, params.limit());
-    let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(u64::try_from(params.page.max(1) - 1).unwrap_or(0)).await?;
-    Ok(Json(PaginatedResponse::new(
+        .all(&state.db)
+        .await?
+    {
+        if tenancy::sees_org(&auth, row.organization_id.as_deref()) {
+            rows.push(row);
+        }
+    }
+    let total = rows.len();
+    Ok(Json(PaginatedResponse::from_slice(
         rows.into_iter().map(RepoResponse::from).collect(),
         &params,
-        total as usize,
+        total,
     )))
 }
 
@@ -1172,8 +1217,9 @@ pub async fn create_repo(
     Json(body): Json<CreateRepoRequest>,
 ) -> Result<Json<RepoResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
-    let org = org_of(&auth, &state, None).await;
+    let org = org_of(&auth, &state, None).await?;
     let now = OffsetDateTime::now_utc();
     let model = automation_repo::Entity::insert(automation_repo::ActiveModel {
         id: Set(generate_id()),
@@ -1208,6 +1254,7 @@ pub async fn update_repo(
     Json(body): Json<UpdateRepoRequest>,
 ) -> Result<Json<RepoResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
     let model = automation_repo::Entity::find_by_id(id.clone())
         .one(&state.db)
@@ -1252,6 +1299,7 @@ pub async fn delete_repo(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     automation_repo::Entity::delete_by_id(id).exec(&state.db).await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1269,6 +1317,7 @@ pub async fn run_repo(
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<RunAccepted>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     if automation_repo::Entity::find_by_id(id.clone()).one(&state.db).await?.is_none() {
         return Err(ApiError::NotFound(format!("repo {id} not found")));
     }
@@ -1414,15 +1463,21 @@ pub async fn list_syncs(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<SyncResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
-    let paginator = resource_sync::Entity::find()
+    let mut rows = Vec::new();
+    for row in resource_sync::Entity::find()
         .order_by_desc(resource_sync::Column::CreatedAt)
-        .paginate(&state.db, params.limit());
-    let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(u64::try_from(params.page.max(1) - 1).unwrap_or(0)).await?;
-    Ok(Json(PaginatedResponse::new(
+        .all(&state.db)
+        .await?
+    {
+        if tenancy::sees_org(&auth, row.organization_id.as_deref()) {
+            rows.push(row);
+        }
+    }
+    let total = rows.len();
+    Ok(Json(PaginatedResponse::from_slice(
         rows.into_iter().map(SyncResponse::from).collect(),
         &params,
-        total as usize,
+        total,
     )))
 }
 
@@ -1439,9 +1494,10 @@ pub async fn create_sync(
     Json(body): Json<CreateSyncRequest>,
 ) -> Result<Json<SyncResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
     check_sync_source(&body.source_type, &body.git_url, &body.toml_text)?;
-    let org = org_of(&auth, &state, None).await;
+    let org = org_of(&auth, &state, None).await?;
     let now = OffsetDateTime::now_utc();
     let model = resource_sync::Entity::insert(resource_sync::ActiveModel {
         id: Set(generate_id()),
@@ -1479,6 +1535,7 @@ pub async fn update_sync(
     Json(body): Json<UpdateSyncRequest>,
 ) -> Result<Json<SyncResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
     let model = resource_sync::Entity::find_by_id(id.clone())
         .one(&state.db)
@@ -1535,6 +1592,7 @@ pub async fn delete_sync(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     resource_sync::Entity::delete_by_id(id).exec(&state.db).await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1559,6 +1617,7 @@ pub async fn preview_sync(
     Path(id): Path<String>,
 ) -> Result<Json<SyncPreviewResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     let sync = resource_sync::Entity::find_by_id(id.clone())
         .one(&state.db)
         .await?
@@ -1605,6 +1664,7 @@ pub async fn apply_sync(
     Path(id): Path<String>,
 ) -> Result<Json<SyncApplyResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     let sync = resource_sync::Entity::find_by_id(id.clone())
         .one(&state.db)
         .await?
@@ -1639,6 +1699,7 @@ pub async fn commit_back_sync(
     Path(id): Path<String>,
 ) -> Result<Json<SyncCommitBackResponse>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     let sync = resource_sync::Entity::find_by_id(id.clone())
         .one(&state.db)
         .await?
@@ -1663,6 +1724,7 @@ pub async fn run_sync(
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<RunAccepted>), ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     if resource_sync::Entity::find_by_id(id.clone()).one(&state.db).await?.is_none() {
         return Err(ApiError::NotFound(format!("sync {id} not found")));
     }
@@ -1764,15 +1826,21 @@ pub async fn list_webhooks(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<WebhookResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
-    let paginator = automation_webhook::Entity::find()
+    let mut rows = Vec::new();
+    for row in automation_webhook::Entity::find()
         .order_by_desc(automation_webhook::Column::CreatedAt)
-        .paginate(&state.db, params.limit());
-    let total = paginator.num_items().await?;
-    let rows = paginator.fetch_page(u64::try_from(params.page.max(1) - 1).unwrap_or(0)).await?;
-    Ok(Json(PaginatedResponse::new(
+        .all(&state.db)
+        .await?
+    {
+        if tenancy::sees_org(&auth, row.organization_id.as_deref()) {
+            rows.push(row);
+        }
+    }
+    let total = rows.len();
+    Ok(Json(PaginatedResponse::from_slice(
         rows.into_iter().map(WebhookResponse::from).collect(),
         &params,
-        total as usize,
+        total,
     )))
 }
 
@@ -1789,6 +1857,7 @@ pub async fn create_webhook(
     Json(body): Json<CreateWebhookRequest>,
 ) -> Result<Json<WebhookResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
     match body.target_type.as_str() {
         "procedure" | "action" | "repo" | "application" | "compose" => {}
@@ -1809,7 +1878,7 @@ pub async fn create_webhook(
     };
     let encrypted = crate::crypto::encrypt_value(state.encryption_key.as_deref(), &secret)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let org = org_of(&auth, &state, None).await;
+    let org = org_of(&auth, &state, None).await?;
     let now = OffsetDateTime::now_utc();
     let model = automation_webhook::Entity::insert(automation_webhook::ActiveModel {
         id: Set(generate_id()),
@@ -1843,6 +1912,7 @@ pub async fn delete_webhook(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     automation_webhook::Entity::delete_by_id(id).exec(&state.db).await.map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -2051,6 +2121,7 @@ pub async fn export_config(
     Json(body): Json<ExportRequest>,
 ) -> Result<Json<ExportResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     let requested = body.resources.as_ref().filter(|r| !r.is_empty());
     let entries = if !body.all.unwrap_or(false)
         && let Some(resources) = requested
@@ -2115,10 +2186,11 @@ pub async fn import_config(
     Json(body): Json<ImportRequest>,
 ) -> Result<Json<ImportResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
     let doc = oxploy_jobs::automation_config::parse_document(&body.toml)
         .map_err(|e| validation("toml", e.to_string()))?;
-    let org = org_of(&auth, &state, body.organization_id.as_deref()).await;
+    let org = org_of(&auth, &state, body.organization_id.as_deref()).await?;
     let opts = oxploy_jobs::automation_config::ApplyOptions {
         organization_id: Some(org),
         owner_user_id: auth.user_id(),
@@ -2163,8 +2235,9 @@ pub async fn copy_config(
     Json(body): Json<CopyRequest>,
 ) -> Result<Json<CopyResponse>, ApiError> {
     auth.require_permission(Action::Create, ResourceType::Automation)?;
+    tenancy::require_operator(&auth, &state.db).await?;
     body.validate()?;
-    let org = org_of(&auth, &state, body.organization_id.as_deref()).await;
+    let org = org_of(&auth, &state, body.organization_id.as_deref()).await?;
     let opts = oxploy_jobs::automation_config::ApplyOptions {
         organization_id: Some(org),
         owner_user_id: auth.user_id(),

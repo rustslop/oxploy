@@ -206,6 +206,8 @@ impl JobLog {
         let mut line = text.to_owned();
         line.push('\n');
         let _ = file.write_all(line.as_bytes()).await;
+        // why: a tokio file ends a write on another thread, and only a flush waits for it.
+        let _ = file.flush().await;
     }
 
     /// Append what a command wrote to the log, each stream as it came.
@@ -591,5 +593,6 @@ async fn notify(
             oxploy_notifications::fanout::server_patch_check_failed_message(name, reason)
         }
     };
+    let message = message.server(&server.server_id);
     notify_event(db, NotificationEvent::ServerUpdatesPending, message).await;
 }

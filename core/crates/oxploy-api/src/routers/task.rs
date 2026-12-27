@@ -9,13 +9,16 @@
 //! route of its kind does, so the job it puts on the queue, and the actor the
 //! history records, are the same.
 
+use crate::routers::ownership;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use oxploy_domain::permissions::{Action, ResourceType};
 use oxploy_infra::db::entities::enums::{JobKind, JobStatus};
 use oxploy_infra::db::entities::task_template;
+use oxploy_infra::db::entities::{backup, deployment, job};
 use oxploy_infra::db::services::core::generate_id;
 use sea_orm::{ActiveModelTrait, EntityTrait, ModelTrait, QueryOrder, Set};
+use sea_orm::{ColumnTrait, QueryFilter};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use tracing::instrument;
@@ -80,6 +83,22 @@ pub async fn list_tasks(
     let per_page = query.per_page.unwrap_or(50).clamp(1, 200);
     let statuses: Vec<JobStatus> = status.into_iter().collect();
     let kinds: Vec<JobKind> = kind.into_iter().collect();
+    if !crate::tenancy::is_operator(&auth, &state.db).await? {
+        return visible_tasks(
+            &auth,
+            &state,
+            oxploy_jobs::tasks::TaskFilter {
+                server_id: query.server_id.as_deref(),
+                target: query.target.as_deref(),
+                actor_id: query.actor_id.as_deref(),
+                kinds: &kinds,
+                statuses: &statuses,
+            },
+            page,
+            per_page,
+        )
+        .await;
+    }
     let tasks = oxploy_jobs::tasks::list(
         &state.db,
         oxploy_jobs::tasks::TaskFilter {
@@ -118,6 +137,7 @@ pub async fn get_task(
     Path(id): Path<String>,
 ) -> Result<Json<oxploy_jobs::tasks::Task>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
+    require_task(&auth, &state.db, &id, Action::Read).await?;
     let task = oxploy_jobs::tasks::find(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("task {id} not found")))?;
@@ -146,6 +166,7 @@ pub async fn cancel_task(
     Path(id): Path<String>,
 ) -> Result<Json<oxploy_jobs::tasks::CancelOutcome>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Deployment)?;
+    require_task(&auth, &state.db, &id, Action::Execute).await?;
     let outcome = oxploy_jobs::tasks::cancel(&state.db, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound(format!("task {id} not found")))?;
@@ -232,6 +253,144 @@ async fn find_template(state: &AppState, id: &str) -> Result<task_template::Mode
         .ok_or_else(|| ApiError::NotFound(format!("task template {id} not found")))
 }
 
+async fn require_target(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    kind: JobKind,
+    target_id: &str,
+    action: Action,
+) -> Result<(), ApiError> {
+    let label = format!("target {target_id}");
+    let owner = match kind {
+        JobKind::Backup | JobKind::Restore => backup::Entity::find_by_id(target_id.to_owned())
+            .one(db)
+            .await?
+            .map(|row| ownership::backup_owner(&row)),
+        _ => Some(ownership::Owner::Service(target_id.to_owned())),
+    };
+    match owner {
+        Some(owner) => owner.require(auth, db, action, &label).await,
+        None => Err(ApiError::NotFound(format!("{label} not found"))),
+    }
+}
+
+async fn require_template(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    template: &task_template::Model,
+    action: Action,
+) -> Result<(), ApiError> {
+    if crate::tenancy::is_operator(auth, db).await? {
+        return Ok(());
+    }
+    require_target(auth, db, template.kind, &template.target_id, action).await.map_err(|error| {
+        match error {
+            ApiError::NotFound(_) => {
+                ApiError::NotFound(format!("task template {} not found", template.id))
+            }
+            other => other,
+        }
+    })
+}
+
+async fn job_owner(
+    db: &sea_orm::DatabaseConnection,
+    row: &job::Model,
+) -> Result<ownership::Owner, ApiError> {
+    let text = |key: &str| {
+        row.payload.get(key).and_then(serde_json::Value::as_str).filter(|id| !id.is_empty())
+    };
+    if let Some(id) = text("deployment_id")
+        && let Some(deployment) = deployment::Entity::find_by_id(id.to_owned()).one(db).await?
+    {
+        let rows = std::slice::from_ref(&deployment);
+        return Ok(ownership::DeploymentOwners::load(db, rows).await?.owner(&deployment));
+    }
+    if let Some(id) =
+        text("application_id").or_else(|| text("compose_id")).or_else(|| text("database_id"))
+    {
+        return Ok(ownership::Owner::Service(id.to_owned()));
+    }
+    if let Some(id) = text("backup_id")
+        && let Some(backup) = backup::Entity::find_by_id(id.to_owned()).one(db).await?
+    {
+        return Ok(ownership::backup_owner(&backup));
+    }
+    Ok(row.server_id.clone().map_or(ownership::Owner::Platform, ownership::Owner::Server))
+}
+
+fn owner_visible(auth: &AuthUser, visible: &ownership::Visible, owner: &ownership::Owner) -> bool {
+    match owner {
+        ownership::Owner::Server(_) => {
+            crate::tenancy::is_unrestricted(auth) && owner.visible(auth, visible)
+        }
+        _ => owner.visible(auth, visible),
+    }
+}
+
+async fn require_task(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<(), ApiError> {
+    if crate::tenancy::is_operator(auth, db).await? {
+        return Ok(());
+    }
+    let absent = || ApiError::NotFound(format!("task {id} not found"));
+    let row = job::Entity::find_by_id(id.to_owned()).one(db).await?.ok_or_else(absent)?;
+    let owner = job_owner(db, &row).await?;
+    let visible = ownership::Visible::load(auth, db).await?;
+    if !owner_visible(auth, &visible, &owner) {
+        return Err(absent());
+    }
+    if action != Action::Read {
+        owner.require(auth, db, action, &format!("task {id}")).await?;
+    }
+    Ok(())
+}
+
+async fn visible_tasks(
+    auth: &AuthUser,
+    state: &AppState,
+    filter: oxploy_jobs::tasks::TaskFilter<'_>,
+    page: u64,
+    per_page: u64,
+) -> Result<Json<PaginatedResponse<oxploy_jobs::tasks::Task>>, ApiError> {
+    let mut query =
+        job::Entity::find().order_by_desc(job::Column::CreatedAt).order_by_desc(job::Column::Id);
+    if let Some(server_id) = filter.server_id {
+        query = query.filter(job::Column::ServerId.eq(server_id));
+    }
+    if let Some(target) = filter.target {
+        query = query.filter(job::Column::Target.contains(target));
+    }
+    if let Some(actor_id) = filter.actor_id {
+        query = query.filter(job::Column::ActorId.eq(actor_id));
+    }
+    if !filter.kinds.is_empty() {
+        query = query.filter(job::Column::Kind.is_in(filter.kinds.iter().copied()));
+    }
+    if !filter.statuses.is_empty() {
+        query = query.filter(job::Column::Status.is_in(filter.statuses.iter().copied()));
+    }
+    let visible = ownership::Visible::load(auth, &state.db).await?;
+    let mut matching = Vec::new();
+    for row in query.all(&state.db).await? {
+        if owner_visible(auth, &visible, &job_owner(&state.db, &row).await?) {
+            matching.push(oxploy_jobs::tasks::Task::of(&row));
+        }
+    }
+    let params = PaginationParams {
+        page: usize::try_from(page).unwrap_or(1),
+        per_page: usize::try_from(per_page).unwrap_or(50),
+    };
+    let total = matching.len();
+    let skip = usize::try_from(page.saturating_sub(1) * per_page).unwrap_or(usize::MAX);
+    let data = matching.into_iter().skip(skip).take(params.per_page).collect();
+    Ok(Json(PaginatedResponse::new(data, &params, total)))
+}
+
 /// `GET /task-templates`: the saved tasks.
 #[instrument(skip_all)]
 #[utoipa::path(
@@ -251,7 +410,13 @@ pub async fn list_templates(
         .order_by_asc(task_template::Column::Name)
         .all(&state.db)
         .await?;
-    Ok(Json(templates.into_iter().map(TaskTemplateResponse::from).collect()))
+    let mut visible = Vec::new();
+    for template in templates {
+        if require_template(&auth, &state.db, &template, Action::Read).await.is_ok() {
+            visible.push(TaskTemplateResponse::from(template));
+        }
+    }
+    Ok(Json(visible))
 }
 
 /// `POST /task-templates`: save a task.
@@ -277,6 +442,7 @@ pub async fn create_template(
         return Err(ApiError::BadRequest("name and target_id must not be empty".to_owned()));
     }
     let kind = template_kind(&body.kind)?;
+    require_target(&auth, &state.db, kind, target_id, Action::Execute).await?;
     let now = OffsetDateTime::now_utc();
     let saved = task_template::ActiveModel {
         id: Set(generate_id()),
@@ -310,7 +476,9 @@ pub async fn get_template(
     Path(id): Path<String>,
 ) -> Result<Json<TaskTemplateResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Deployment)?;
-    Ok(Json(find_template(&state, &id).await?.into()))
+    let template = find_template(&state, &id).await?;
+    require_template(&auth, &state.db, &template, Action::Read).await?;
+    Ok(Json(template.into()))
 }
 
 /// `DELETE /task-templates/{id}`: forget a saved task. The tasks it started
@@ -332,6 +500,7 @@ pub async fn delete_template(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Deployment)?;
     let template = find_template(&state, &id).await?;
+    require_template(&auth, &state.db, &template, Action::Delete).await?;
     template.delete(&state.db).await?;
     Ok(Json(serde_json::json!({"ok": true})))
 }
@@ -371,6 +540,7 @@ pub async fn run_template(
     Path(id): Path<String>,
 ) -> Result<(axum::http::StatusCode, Json<serde_json::Value>), ApiError> {
     let template = find_template(&state, &id).await?;
+    require_template(&auth, &state.db, &template, Action::Execute).await?;
     let actor = crate::routers::actor_of(&auth);
     let target_id = template.target_id.clone();
     let job_id = match template.kind {

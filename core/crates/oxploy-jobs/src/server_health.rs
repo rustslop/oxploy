@@ -1053,7 +1053,8 @@ async fn run_checks_for_target(
                         notify_event(
                             db,
                             NotificationEvent::ServerUnreachable,
-                            server_recovered_message(&target.display_name, down_for.as_deref()),
+                            server_recovered_message(&target.display_name, down_for.as_deref())
+                                .server(&target.canonical_id),
                         )
                         .await;
                         reachability_alert_sent = Some("recovered");
@@ -1192,7 +1193,8 @@ async fn check_swarm_health(db: &DatabaseConnection, ctx: &ServerContext, target
             notify_firing(
                 db,
                 &key,
-                swarm_unhealthy_message(&target.display_name, &detail, Some(1), None),
+                swarm_unhealthy_message(&target.display_name, &detail, Some(1), None)
+                    .server(&target.canonical_id),
                 ThrottlePolicy::default(),
             )
             .await;
@@ -1273,12 +1275,18 @@ async fn check_swarm_health(db: &DatabaseConnection, ctx: &ServerContext, target
                 &detail,
                 Some(unhealthy_nodes),
                 Some(unhealthy_services),
-            ),
+            )
+            .server(&target.canonical_id),
             ThrottlePolicy::default(),
         )
         .await;
     } else {
-        notify_recovery(db, &key, swarm_recovered_message(&target.display_name)).await;
+        notify_recovery(
+            db,
+            &key,
+            swarm_recovered_message(&target.display_name).server(&target.canonical_id),
+        )
+        .await;
     }
 }
 
@@ -1470,7 +1478,8 @@ async fn evaluate_disk_reading(
                 used_percent,
                 alert_threshold,
                 cleanup_job_id.is_some(),
-            ),
+            )
+            .server(&target.canonical_id),
         )
         .await;
     }

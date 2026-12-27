@@ -24,7 +24,9 @@ use oxploy_infra::db::services::{auth as auth_service, groups as groups_service}
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
+use crate::audit;
 use crate::error::ApiError;
+use crate::key_limit::{self, KeyLimit};
 use crate::state::AppState;
 
 /// Authenticated user extracted from session cookie or API key.
@@ -35,9 +37,33 @@ use crate::state::AppState;
 pub struct AuthUser {
     /// Full authorization context with permissions.
     ctx: AuthContext,
+    limit: Option<std::sync::Arc<KeyLimit>>,
 }
 
 impl AuthUser {
+    #[cfg(test)]
+    pub(crate) fn test_token(scope: &str) -> Self {
+        Self {
+            limit: None,
+            ctx: AuthContext {
+                user_id: oxploy_domain::id::UserId::new(),
+                organization_id: None,
+                member_role: MemberRole::Owner,
+                permissions: oxploy_domain::permissions::PermissionSet::new(),
+                is_api_key: true,
+                resource_access: None,
+                token_scopes: TokenScopes::parse_json(&serde_json::json!([scope])).ok(),
+                owner_permissions: None,
+                capabilities: oxploy_domain::groups::CapabilitySet::new(),
+                is_platform_admin: false,
+            },
+        }
+    }
+
+    pub(crate) fn key_limit(&self) -> Option<&KeyLimit> {
+        self.limit.as_deref()
+    }
+
     /// The authenticated user's ID.
     pub fn user_id(&self) -> String {
         self.ctx.user_id.to_string()
@@ -98,6 +124,19 @@ impl AuthUser {
             ));
         }
         Ok(())
+    }
+
+    /// Require the instance administrator (and `root` scope for an API token):
+    /// owning an organization is not enough.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApiError::Forbidden`] otherwise.
+    pub fn require_platform_admin(&self) -> Result<(), ApiError> {
+        if !self.is_platform_admin() {
+            return Err(ApiError::Forbidden("instance administrator access required".to_owned()));
+        }
+        self.require_admin()
     }
 
     /// Require that the user has admin-level access for read-only admin routes
@@ -284,12 +323,11 @@ impl AuthUser {
         resource_org_id: &str,
         resource_label: &str,
     ) -> Result<(), ApiError> {
-        if let Some(ref caller_org) = self.ctx.organization_id
-            && caller_org.to_string() != resource_org_id
-        {
-            return Err(ApiError::NotFound(format!("{resource_label} not found")));
-        }
-        Ok(())
+        let same = match &self.ctx.organization_id {
+            Some(caller_org) => caller_org.to_string() == resource_org_id,
+            None => self.is_platform_admin(),
+        };
+        if same { Ok(()) } else { Err(ApiError::NotFound(format!("{resource_label} not found"))) }
     }
 
     /// Whether the caller's resource scope allows access to `project_id`.
@@ -773,10 +811,19 @@ async fn resolve_auth_context_from_db(
         }
     }
 
+    let is_platform_admin = user_role == "admin";
+    if membership.is_none() && !is_platform_admin {
+        resource_access = Some(ResourceAccess {
+            accessed_servers: Some(Vec::new()),
+            accessed_git_providers: Some(Vec::new()),
+            ..ResourceAccess::default()
+        });
+    }
+
     let organization_id = membership
         .as_ref()
         .map(|m| m.organization_id.as_str())
-        .or(active_org_id)
+        .or_else(|| active_org_id.filter(|_| is_platform_admin))
         .and_then(|id| OrganizationId::parse(id).ok());
 
     AuthContext {
@@ -792,7 +839,7 @@ async fn resolve_auth_context_from_db(
         // The platform role, before any organization membership is folded
         // into `member_role` above: only `user.role == "admin"` is a
         // platform admin; an organization owner is not one instance-wide.
-        is_platform_admin: user_role == "admin",
+        is_platform_admin,
     }
 }
 
@@ -837,6 +884,54 @@ fn is_force_password_reset_exempt(parts: &Parts) -> bool {
     matches!(path, "/users/change-password" | "/auth/force-password-reset" | "/auth/logout")
 }
 
+const SECOND_FACTOR_REQUIRED: &str = "a second factor is required on this instance: enrol one \
+     at /dashboard/settings/2fa (POST /auth/2fa/enroll) before doing anything else";
+
+fn is_enrollment_exempt(parts: &Parts) -> bool {
+    let path = parts.uri.path().strip_prefix("/api/v1").unwrap_or_else(|| parts.uri.path());
+    match parts.method {
+        Method::GET => path == "/users/me",
+        Method::POST => matches!(
+            path,
+            "/auth/2fa/enroll"
+                | "/auth/2fa/verify"
+                | "/auth/logout"
+                | "/users/change-password"
+                | "/auth/force-password-reset"
+        ),
+        _ => false,
+    }
+}
+
+pub(crate) async fn own_session_user_id(
+    db: &sea_orm::DatabaseConnection,
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<String>, ApiError> {
+    let Some(token) =
+        headers.get(COOKIE).and_then(|v| v.to_str().ok()).and_then(extract_session_token)
+    else {
+        return Ok(None);
+    };
+    let Some(session) = auth_service::find_session_by_token(db, &hash_session_token(token)).await?
+    else {
+        return Ok(None);
+    };
+    if session.impersonated_by.is_some()
+        || !session_checks_pass(session.is_revoked, session.expires_at, session.last_active_at)
+    {
+        return Ok(None);
+    }
+    let Some(user) = auth_service::find_user_by_id(db, &session.user_id).await? else {
+        return Ok(None);
+    };
+    let banned = user.banned == Some(true)
+        && user.ban_expires.is_none_or(|exp| exp > chrono::Utc::now().naive_utc());
+    if banned || crate::routers::second_factor::must_enroll(db, &user).await? {
+        return Ok(None);
+    }
+    Ok(Some(user.id))
+}
+
 /// Request metadata needed to enforce API token IP allow-lists and
 /// scope-level HTTP method guards.
 struct ApiKeyRequestContext {
@@ -870,29 +965,27 @@ fn is_trusted_proxy_peer(ip: IpAddr) -> bool {
     }
 }
 
-/// Extract the client IP address for API IP allow-list enforcement (IAM-029).
-///
-/// Direct public TCP connections use `ConnectInfo` directly so clients cannot
-/// spoof `X-Forwarded-For`. When the peer is a local/private reverse proxy (or
-/// absent in in-process tests), `X-Forwarded-For` / `X-Real-Ip` are read
-/// before falling back to the peer IP.
 pub(crate) fn extract_client_ip(parts: &Parts) -> Option<IpAddr> {
-    let peer = parts
-        .extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(a)| a.ip().to_canonical());
+    client_ip_from(peer_of(&parts.extensions), &parts.headers)
+}
 
+pub(crate) fn peer_of(extensions: &axum::http::Extensions) -> Option<IpAddr> {
+    extensions.get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(a)| a.ip().to_canonical())
+}
+
+pub(crate) fn client_ip_from(
+    peer: Option<IpAddr>,
+    headers: &axum::http::HeaderMap,
+) -> Option<IpAddr> {
     if peer.is_none_or(is_trusted_proxy_peer) {
-        let forwarded = parts
-            .headers
+        let forwarded = headers
             .get("x-forwarded-for")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.split(',').next())
             .map(str::trim)
             .and_then(|s| s.parse::<IpAddr>().ok())
             .or_else(|| {
-                parts
-                    .headers
+                headers
                     .get("x-real-ip")
                     .and_then(|v| v.to_str().ok())
                     .map(str::trim)
@@ -905,6 +998,42 @@ pub(crate) fn extract_client_ip(parts: &Parts) -> Option<IpAddr> {
     }
 
     peer
+}
+
+/// The client address of the request, as [`extract_client_ip`] reads it.
+#[derive(Debug, Clone, Copy)]
+pub struct ClientIp(pub Option<IpAddr>);
+
+impl ClientIp {
+    pub(crate) fn text(self) -> Option<String> {
+        self.0.map(|ip| ip.to_string())
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
+    type Rejection = std::convert::Infallible;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl std::future::Future<Output = Result<Self, Self::Rejection>> + Send {
+        std::future::ready(Ok(Self(extract_client_ip(parts))))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ClientIpKey;
+
+impl tower_governor::key_extractor::KeyExtractor for ClientIpKey {
+    type Key = IpAddr;
+
+    fn extract<T>(
+        &self,
+        req: &axum::http::Request<T>,
+    ) -> Result<Self::Key, tower_governor::GovernorError> {
+        client_ip_from(peer_of(req.extensions()), req.headers())
+            .ok_or(tower_governor::GovernorError::UnableToExtractKey)
+    }
 }
 
 /// Enforce the instance-wide API IP allow-list for API token requests (IAM-029).
@@ -1089,6 +1218,15 @@ async fn authenticate_api_key_inner(
         return Ok(None);
     }
 
+    let mut actor = audit::Actor {
+        user_id: api_key_model.reference_id.clone(),
+        auth_method: "api_key",
+        api_key_id: Some(api_key_model.id.clone()),
+        api_key_name: api_key_model.name.clone(),
+        ..audit::Actor::default()
+    };
+    audit::actor(actor.clone());
+
     // Enforce instance-wide API IP allow-list for API tokens (IAM-029).
     if let Some(ref req) = request_ctx {
         enforce_api_ip_allowlist(db, req.client_ip).await?;
@@ -1105,7 +1243,7 @@ async fn authenticate_api_key_inner(
     }
 
     // Look up the user and enforce live account status.
-    let user_id = api_key_model.reference_id;
+    let user_id = api_key_model.reference_id.clone();
     let user = auth_service::find_user_by_id(db, &user_id).await?.ok_or(ApiError::Unauthorized)?;
 
     if user.banned == Some(true)
@@ -1122,15 +1260,28 @@ async fn authenticate_api_key_inner(
         ));
     }
 
+    if crate::routers::second_factor::must_enroll(db, &user).await?
+        && !groups_service::is_service_user(db, &user_id).await?
+    {
+        return Err(ApiError::Forbidden(SECOND_FACTOR_REQUIRED.into()));
+    }
+
+    let mut ctx = resolve_auth_context_from_db(db, &user_id, &user.role, None, true).await;
+    actor.role = Some(user.role.clone());
+    actor.organization_id = ctx.organization_id.as_ref().map(ToString::to_string);
+    if groups_service::is_service_user(db, &user_id).await.unwrap_or(false) {
+        actor.auth_method = "service_user";
+    }
+    audit::actor(actor);
+
     if let Some(ref req) = request_ctx {
         enforce_token_method_guard(&req.method, &req.path, &scopes)?;
     }
 
-    let ctx = resolve_auth_context_from_db(db, &user_id, &user.role, None, true)
-        .await
-        .with_token_scopes(scopes);
+    let limit = key_limit::apply(db, &api_key_model, &mut ctx).await?;
+    let ctx = ctx.with_token_scopes(scopes);
 
-    Ok(Some(AuthUser { ctx }))
+    Ok(Some(AuthUser { ctx, limit: limit.map(std::sync::Arc::new) }))
 }
 
 /// Try to extract a session token from cookies and look it up in the DB.
@@ -1170,6 +1321,15 @@ async fn try_session_cookie(
     let user =
         auth_service::find_user_by_id(db, &session.user_id).await?.ok_or(ApiError::Unauthorized)?;
 
+    audit::actor(audit::Actor {
+        user_id: session.user_id.clone(),
+        auth_method: if session.impersonated_by.is_some() { "impersonation" } else { "session" },
+        impersonator_id: session.impersonated_by.clone(),
+        role: Some(user.role.clone()),
+        organization_id: session.active_organization_id.clone(),
+        ..audit::Actor::default()
+    });
+
     // Re-check the ban flag on every request (defer #20): the session may be
     // hours old while an admin banned the user meanwhile. Expiry-aware — a
     // lapsed ban does not block (same rule as auth.rs `ensure_not_banned`).
@@ -1190,6 +1350,13 @@ async fn try_session_cookie(
     // A destructive request of a session proves again when the instance asks
     // for it (IAM-035). An API key is not a session and cannot, so it is
     // held to its scopes alone.
+    if session.impersonated_by.is_none()
+        && !is_enrollment_exempt(parts)
+        && crate::routers::second_factor::must_enroll(db, &user).await?
+    {
+        return Err(ApiError::Forbidden(SECOND_FACTOR_REQUIRED.into()));
+    }
+
     enforce_step_up(db, parts, &session.user_id).await?;
 
     let ctx = resolve_auth_context_from_db(
@@ -1200,8 +1367,9 @@ async fn try_session_cookie(
         false,
     )
     .await;
+    audit::refine_actor(&user.role, ctx.organization_id.as_ref().map(ToString::to_string), false);
 
-    Ok(Some(AuthUser { ctx }))
+    Ok(Some(AuthUser { ctx, limit: None }))
 }
 
 /// Hold a request made with a session to the step-up confirmation.

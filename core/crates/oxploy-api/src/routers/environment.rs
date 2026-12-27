@@ -51,6 +51,40 @@ pub struct CreateEnvironmentRequest {
     pub project_id: Option<String>,
 }
 
+async fn lock_project_names(
+    db: &sea_orm::DatabaseConnection,
+    project_id: &str,
+    name: &str,
+    except: Option<&str>,
+) -> Result<sea_orm::DatabaseTransaction, ApiError> {
+    use sea_orm::{ConnectionTrait as _, TransactionTrait as _};
+    let tx = db.begin().await?;
+    tx.execute(sea_orm::Statement::from_sql_and_values(
+        sea_orm::DatabaseBackend::Postgres,
+        "SELECT pg_advisory_xact_lock(hashtext($1))",
+        [format!("environment-names:{project_id}").into()],
+    ))
+    .await?;
+    let taken = oxploy_infra::db::services::core::find_environments_by_project(db, project_id)
+        .await?
+        .into_iter()
+        .any(|env| {
+            except != Some(env.environment_id.as_str())
+                && env.name.to_lowercase() == name.to_lowercase()
+        });
+    if taken {
+        return Err(ApiError::Conflict(format!(
+            "the project already has an environment named {name}"
+        )));
+    }
+    Ok(tx)
+}
+
+fn checked_name(name: &str) -> Result<String, ApiError> {
+    oxploy_domain::environment_name::normalize(name)
+        .map_err(|reason| super::field_validation_error("name", reason.to_owned()))
+}
+
 #[instrument(skip_all)]
 #[utoipa::path(
     post,
@@ -77,9 +111,12 @@ pub async fn create_environment(
             "body project_id conflicts with the path projectId".into(),
         ));
     }
+    super::ownership::project(&auth, &state.db, &project_id).await?;
+    let name = checked_name(&body.name)?;
+    let lock = lock_project_names(&state.db, &project_id, &name, None).await?;
     let env =
-        oxploy_infra::db::services::core::create_environment(&state.db, body.name, project_id)
-            .await?;
+        oxploy_infra::db::services::core::create_environment(&state.db, name, project_id).await?;
+    lock.commit().await?;
     Ok(Json(EnvironmentResponse::from(env)))
 }
 
@@ -163,18 +200,17 @@ pub async fn duplicate_environment(
     auth.require_permission(Action::Create, ResourceType::Environment)?;
     body.validate()?;
 
-    // Verify the source environment exists.
-    let source = oxploy_infra::db::services::core::find_environment_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("environment {id} not found")))?;
-
+    let source = super::ownership::environment(&auth, &state.db, &id, Action::Create).await?;
+    let name = checked_name(&body.name)?;
+    let lock = lock_project_names(&state.db, &source.project_id, &name, None).await?;
     let new_env = oxploy_infra::db::services::core::duplicate_environment(
         &state.db,
         &source.environment_id,
-        body.name,
+        name,
         body.description,
     )
     .await?;
+    lock.commit().await?;
 
     Ok(Json(EnvironmentResponse::from(new_env)))
 }
@@ -210,26 +246,35 @@ pub async fn update_environment(
 ) -> Result<Json<EnvironmentResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Environment)?;
     body.validate()?;
-    let existing = oxploy_infra::db::services::core::find_environment_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("environment {id} not found")))?;
-    if let Some(project) =
-        oxploy_infra::db::services::core::find_project_by_id(&state.db, &existing.project_id)
-            .await?
-    {
-        auth.require_org_match(&project.organization_id, &format!("environment {id}"))?;
-    }
-    auth.require_environment_access(&existing.environment_id, Action::Update)?;
+    let existing = super::ownership::environment(&auth, &state.db, &id, Action::Update).await?;
 
     use sea_orm::ActiveModelTrait as _;
+    let renamed = match body.name.as_deref() {
+        Some(name) => {
+            let name = checked_name(name)?;
+            let lock = lock_project_names(
+                &state.db,
+                &existing.project_id,
+                &name,
+                Some(&existing.environment_id),
+            )
+            .await?;
+            Some((name, lock))
+        }
+        None => None,
+    };
     let mut active: oxploy_infra::db::entities::environment::ActiveModel = existing.into();
-    if let Some(name) = body.name {
+    let lock = renamed.map(|(name, lock)| {
         active.name = sea_orm::Set(name);
-    }
+        lock
+    });
     if let Some(description) = body.description {
         active.description = sea_orm::Set(crate::routers::proxy_sync::non_empty(description));
     }
     let updated = active.update(&state.db).await?;
+    if let Some(lock) = lock {
+        lock.commit().await?;
+    }
     Ok(Json(EnvironmentResponse::from(updated)))
 }
 
@@ -251,16 +296,7 @@ pub async fn delete_environment(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Environment)?;
-    let existing = oxploy_infra::db::services::core::find_environment_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("environment {id} not found")))?;
-    if let Some(project) =
-        oxploy_infra::db::services::core::find_project_by_id(&state.db, &existing.project_id)
-            .await?
-    {
-        auth.require_org_match(&project.organization_id, &format!("environment {id}"))?;
-    }
-    auth.require_environment_access(&existing.environment_id, Action::Delete)?;
+    let existing = super::ownership::environment(&auth, &state.db, &id, Action::Delete).await?;
 
     let apps = oxploy_infra::db::services::core::find_applications_by_environment(
         &state.db,
@@ -324,8 +360,15 @@ pub async fn search_environments(
         select = select
             .filter(oxploy_infra::db::entities::environment::Column::ProjectId.eq(project_id));
     }
+    let allowed = auth.allowed_environment_ids(&state.db).await?;
     let items = select.all(&state.db).await?;
-    Ok(Json(items.into_iter().map(EnvironmentResponse::from).collect()))
+    Ok(Json(
+        items
+            .into_iter()
+            .filter(|env| allowed.as_ref().is_none_or(|ids| ids.contains(&env.environment_id)))
+            .map(EnvironmentResponse::from)
+            .collect(),
+    ))
 }
 
 #[cfg(test)]

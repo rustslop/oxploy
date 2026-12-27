@@ -90,11 +90,24 @@ pub async fn list_schedules(
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<PaginatedResponse<ScheduleResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Schedule)?;
+    let tz = oxploy_jobs::timezone::resolve_instance_timezone(&state.db).await;
+    let visible = super::ownership::Visible::load(&auth, &state.db).await?;
+    if !visible.unrestricted() {
+        use sea_orm::EntityTrait as _;
+        let mine: Vec<ScheduleResponse> = oxploy_infra::db::entities::schedule::Entity::find()
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .filter(|row| super::ownership::schedule_owner(row).visible(&auth, &visible))
+            .map(|m| ScheduleResponse::from_model_in_timezone(m, tz))
+            .collect();
+        let total = mine.len();
+        return Ok(Json(PaginatedResponse::from_slice(mine, &params, total)));
+    }
     let result = oxploy_infra::db::services::infra::paginate::<
         oxploy_infra::db::entities::schedule::Entity,
     >(&state.db, params.page as u64, params.limit())
     .await?;
-    let tz = oxploy_jobs::timezone::resolve_instance_timezone(&state.db).await;
     let items: Vec<ScheduleResponse> =
         result.data.into_iter().map(|m| ScheduleResponse::from_model_in_timezone(m, tz)).collect();
     Ok(Json(PaginatedResponse::new(items, &params, result.total as usize)))
@@ -161,9 +174,51 @@ fn map_schedule_type(
 }
 
 /// Create a new schedule.
-// J-40 (run 6): the #[instrument] used to sit on the private
+// J-40 (run 6): the #[instrument(skip_all)] used to sit on the private
 // `map_schedule_type` helper above, leaving this public async handler
 // (CLAUDE.md rule 8) untraced.
+async fn schedule_for(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    id: &str,
+    action: Action,
+) -> Result<oxploy_infra::db::entities::schedule::Model, ApiError> {
+    let label = format!("schedule {id}");
+    let row = oxploy_infra::db::services::core::find_schedule_by_id(db, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound(format!("{label} not found")))?;
+    super::ownership::schedule_owner(&row).require(auth, db, action, &label).await?;
+    Ok(row)
+}
+
+async fn require_target(
+    auth: &AuthUser,
+    db: &sea_orm::DatabaseConnection,
+    schedule_type: oxploy_infra::db::entities::enums::ScheduleType,
+    service_id: &str,
+) -> Result<(), ApiError> {
+    use oxploy_infra::db::entities::enums::ScheduleType;
+    let wide = super::ownership::instance_wide(auth);
+    match schedule_type {
+        ScheduleType::LocalServer if !wide => Err(ApiError::Forbidden(
+            "only a platform administrator schedules commands on the panel's own host".to_owned(),
+        )),
+        _ if service_id.is_empty() && !wide => {
+            Err(ApiError::BadRequest("serviceId is required".to_owned()))
+        }
+        _ if service_id.is_empty() => Ok(()),
+        ScheduleType::Application => {
+            super::ownership::application(auth, db, service_id, Action::Create).await.map(drop)
+        }
+        ScheduleType::Compose => {
+            super::ownership::compose(auth, db, service_id, Action::Create).await.map(drop)
+        }
+        ScheduleType::Server | ScheduleType::LocalServer => {
+            super::ownership::server(auth, db, service_id).await.map(drop)
+        }
+    }
+}
+
 #[instrument(skip_all)]
 #[utoipa::path(
     post,
@@ -189,6 +244,7 @@ pub async fn create_schedule(
     };
     let schedule_type = map_schedule_type(&body.schedule_type)?;
     validate_schedule_cron(&body.cron_expression)?;
+    require_target(&auth, &state.db, schedule_type, &body.service_id).await?;
 
     // Validate the target exists when a service id is provided; the service
     // layer routes the id into the application/compose/server column.
@@ -257,9 +313,7 @@ pub async fn get_schedule(
     Path(id): Path<String>,
 ) -> Result<Json<ScheduleResponse>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Schedule)?;
-    let schedule = oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("schedule {id} not found")))?;
+    let schedule = schedule_for(&auth, &state.db, &id, Action::Read).await?;
     let tz = oxploy_jobs::timezone::resolve_instance_timezone(&state.db).await;
     Ok(Json(ScheduleResponse::from_model_in_timezone(schedule, tz)))
 }
@@ -299,9 +353,7 @@ pub async fn update_schedule(
 ) -> Result<Json<ScheduleResponse>, ApiError> {
     auth.require_permission(Action::Update, ResourceType::Schedule)?;
     body.validate()?;
-    let existing = oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("schedule {id} not found")))?;
+    let existing = schedule_for(&auth, &state.db, &id, Action::Update).await?;
 
     let mut active: oxploy_infra::db::entities::schedule::ActiveModel = existing.into();
     if let Some(name) = body.name {
@@ -344,6 +396,7 @@ pub async fn delete_schedule(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Delete, ResourceType::Schedule)?;
+    schedule_for(&auth, &state.db, &id, Action::Delete).await?;
     let res = oxploy_infra::db::services::core::delete_schedule(&state.db, &id).await?;
     if res.rows_affected == 0 {
         return Err(ApiError::NotFound(format!("schedule {id} not found")));
@@ -406,9 +459,7 @@ pub async fn list_executions(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<ScheduleExecutionResponse>>, ApiError> {
     auth.require_permission(Action::Read, ResourceType::Schedule)?;
-    if oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id).await?.is_none() {
-        return Err(ApiError::NotFound(format!("schedule {id} not found")));
-    }
+    schedule_for(&auth, &state.db, &id, Action::Read).await?;
     let runs = oxploy_jobs::schedule_history::list(&state.db, &id)
         .await
         .map_err(|e| ApiError::Internal(format!("failed to read the runs of the schedule: {e}")))?;
@@ -467,9 +518,7 @@ pub async fn run_schedule_manually(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     auth.require_permission(Action::Execute, ResourceType::Schedule)?;
-    let schedule = oxploy_infra::db::services::core::find_schedule_by_id(&state.db, &id)
-        .await?
-        .ok_or_else(|| ApiError::NotFound(format!("schedule {id} not found")))?;
+    let schedule = schedule_for(&auth, &state.db, &id, Action::Execute).await?;
 
     use oxploy_infra::db::entities::enums::ScheduleType;
     match schedule.schedule_type {

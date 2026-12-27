@@ -59,6 +59,15 @@
 | DBS-049 | TLS for Dragonfly, ClickHouse, LibSQL and RustFS | C | ✅ | Implemented in the commit of P07.S21 on 2026-12-07: `Engine::tls` (`core/crates/oxploy-infra/src/databases/types.rs`) answers for the four, so `enable_ssl` is taken for them, and `write_files` (`core/crates/oxploy-jobs/src/db_tls.rs`) makes the key over to the user each image runs its server as (999 for Dragonfly, 101 for ClickHouse, 666 for `sqld`, 10001 for RustFS), writes the pair again as `rustfs_cert.pem` and `rustfs_key.pem` for RustFS and a file `oxploy-tls.xml` in `config.d` for ClickHouse, which then speaks TLS on 9440 and 8443 while 9000 and 8123 stay as they were, so the published port of a ClickHouse database becomes 9440. Dragonfly gets `--tls` with the two files and no CA, as a CA makes it ask every client for a certificate, and with TLS on its port 6379 speaks TLS alone, as the port 9000 of RustFS speaks HTTPS alone through `--tls-path`, so the probes of the two speak TLS too (`Engine::health_check`) and the other two keep theirs. `sqld` takes `--grpc-tls` for its inter-node gRPC alone, asking every client for a certificate, and a replica `--primary-grpc-tls`; its HTTP API on 8080 has no TLS, and the connection string of a LibSQL database names no mode (DBS-050). Verified 2026-12-15: `just e2e db_tls` PASS, 73 checks on CI run 49652505914. | — |
 | DBS-050 | TLS for the HTTP API of a LibSQL database | C | ✅ | Implemented in the commit of P07.S22 on 2026-12-07: a listener of Oxploy's own stands where `sqld` takes no certificate for its HTTP API (`TlsListener` in `core/crates/oxploy-infra/src/databases/types.rs`, `start_listener` in `core/crates/oxploy-jobs/src/db_tls.rs`): a container `{app_name}-tls` of `caddy:2-alpine` on the database's network, with the certificate files of P07.S03 mounted read-only and a `Caddyfile` written beside them, which speaks TLS on 8443 and hands each request to `{app_name}:8080` over plaintext. A deploy of a LibSQL database with TLS on starts the listener once the container is up and fails where the listener has stopped by the time the database is healthy, the published port is the listener's (`EngineTls::port`) and the certificate answers to its name as well; port 8080 and its probe are as before, `stop`, `start`, `reload` and `delete` take the listener with the container, a deploy with TLS off removes it, the renewal pass starts it again, and `GET /libsql/{id}/connection` answers `https://` on the listener's name inside and on the server's address outside, with `sslmode` and `sslrootcert` as the SQL engines have, its `internal_url` naming the port that speaks TLS only where TLS is on, as it did not for the Redis family and ClickHouse with it off. Verified 2026-12-15: `just e2e db_tls` PASS, 73 checks on CI run 49652505914. | — |
 | DBS-048 | A database's extra environment does not change how its image lets a client in at its first start | O | ✅ | Implemented in the commit of P07.S20 on 2026-12-05: `POST /{engine}/{id}/save-environment` (`checked_extra_env` in `core/crates/oxploy-api/src/routers/database.rs`) refuses with 422 a line that names a variable the entrypoint of the engine's image reads to make the database and its users on a first start, or to let a client in, which `Engine::env` does not give (`first_start_env_names` in `core/crates/oxploy-infra/src/databases/types.rs`). That is `POSTGRES_HOST_AUTH_METHOD`, `POSTGRES_INITDB_ARGS`, `POSTGRES_INITDB_WALDIR`, four `_FILE` forms, `PGPASSWORD`, `PGPORT` and `PGUSER` for PostgreSQL, PostGIS and TimescaleDB, with `POSTGRESQL_PASSWORD` for the last; the `_FILE` and `_HASH` forms, `MYSQL_RANDOM_ROOT_PASSWORD`, `MYSQL_ONETIME_PASSWORD`, `MYSQL_ROOT_HOST`, `MARIADB_PASSWORD_HASH` and the other settings of their making for MySQL and MariaDB; `MONGO_INITDB_DATABASE`, two `_FILE` forms and `TMPDIR`, the place of its temporary server's pid file, for MongoDB; six of ClickHouse, among them `CLICKHOUSE_SKIP_USER_SETUP` and `CLICKHOUSE_PASSWORD_FILE`; `VALKEY_EXTRA_FLAGS` and `KEYDB_PASSWORD`, which come after the command line that gives the server its password; and `SQLITE_PAGE_SIZE`, `SQLITE_JOURNAL_MODE` and `SQLITE_AUTO_VACUUM`; Redis, libSQL, Dragonfly and RustFS get none, as their entrypoints read nothing of the kind. The names were read in the repositories of the images at `master` or `main` on 2026-12-05, where the entrypoint of the `16` variant of PostgreSQL and of the `8.4` and `7.0` variants of MySQL and MongoDB are the ones of `master`, and, for KeyDB, SQLite and libSQL, in the layers of the tags themselves; the other tags and what the server reads on every start (`PGDATA`, the `TS_TUNE_*` of TimescaleDB, the addresses `sqld` listens on) were not read, and nothing ran. An extra environment saved before this check stays in its row and a deploy applies it as it was. Verified 2026-12-15: database-backed API tests on real PostgreSQL in CI run 49556571830 (test job, OXPLOY_TEST_REQUIRE_DATABASE=1). | — |
+| DBS-051 | Database deploy logs | D | 🟡 | Implemented in `130705b31`, not yet verified on a clean install. Tests: `a_database_names_the_deployment_whose_log_to_follow`. The log view was not opened in a browser. | P07.S25 |
+| DBS-052 | Least privilege for database containers | T | 🟡 | Implemented in `130705b31`, not yet verified on a clean install. Tests: `only_the_default_image_of_an_engine_loses_capabilities`. | P07.S24 |
+| DBS-053 | Databases and the data browser check the organization and resource scope | O | 🟡 | Implemented in `78cd7c773`, not yet verified on a clean install. Tests: `another_tenants_ids_are_not_found_on_any_route`, `another_tenants_rows_are_in_no_list`, `a_member_scoped_to_no_project_sees_and_reaches_nothing`. | P07.S23 |
+| DBS-054 | Managed databases restart after a host reboot | O | 🟡 | Implemented in `130705b31`, not yet verified on a clean install. Tests: `a_stopped_or_deploying_database_keeps_its_policy`. No reboot was tried. | P07.S24 |
+| DBS-055 | PostgreSQL 18 images keep their data in the volume | O | 🟡 | Implemented in `130705b31`, not yet verified on a clean install. Unit tests in the pg_data module and a manual run on the Docker test bed; a panel update of an existing PostgreSQL 18 database was not run. | P07.S24 |
+| DBS-056 | Removing an external port takes effect | O | 🟡 | Implemented in `130705b31`, not yet verified on a clean install. Tests: `clearing_the_external_port_redeploys`. | P07.S24 |
+| DBS-057 | Password change and rebuild finish when the client disconnects | O | 🟡 | Implemented in `130705b31`, not yet verified on a clean install. Tests: `work_goes_on_after_the_request_is_dropped`. The test covers the helper, not a dropped connection. | P07.S24 |
+| DBS-058 | Deleting a database reports a container it could not remove | O | 🟡 | Implemented in `130705b31`, not yet verified on a clean install. Tests: `a_container_that_cannot_be_removed_is_reported_and_the_row_kept`. | P07.S24 |
+| DBS-059 | Clone of a busy database | O | ❌ | The copy reads the volume of a running engine: in `db_new_engines_everywhere` the clone of a live ClickHouse failed when temporary files went away during the copy (`core/crates/oxploy-infra/src/server/volume_copy.rs`). It fails without harm to the source | P07.S26 |
 
 ## Steps
 
@@ -241,4 +250,39 @@
 - **Do:** `sqld` binds its HTTP API with a bare `TcpListener` and has no flag for a certificate on it, so port 8080 cannot be given the certificate the CA of the server issues (DBS-050). Decide between a TLS listener of Oxploy's own in front of that port, reading the files P07.S03 writes, and leaving the port as it is until `sqld` takes a certificate for its HTTP API; until then the connection string of a LibSQL database names no mode, and a client of port 8080 is not on TLS. Done, 2026-12-15: Verified 2026-12-15: `just e2e db_tls` PASS, 73 checks on CI run 49652505914.
 - **Acceptance:** A client with TLS on connects to the HTTP API of a LibSQL database with TLS on, and its probe stays healthy.
 - **Verify:** `just e2e db_tls`
+- **Size:** M
+
+### P07.S23 — Database authorization
+- **Features:** DBS-053
+- **Depends on:** —
+- **Do:** Put one organization and resource-scope check in the shared database loader and use it for every engine route, the data browser and lists and search. Answer 404 across organizations.
+- **Acceptance:** A matrix test shows that no database route or list reaches another organization or an ungranted project.
+- **Verify:** `cargo test -p oxploy-api database`
+- **Size:** M
+- **Implemented:** 2026-12-25 (`78cd7c773`). Verification is deferred to the final pass (D-21).
+
+### P07.S24 — Database container correctness
+- **Features:** DBS-052, DBS-054, DBS-055, DBS-056, DBS-057, DBS-058
+- **Depends on:** —
+- **Do:** Set `unless-stopped`, no-new-privileges, a process limit and, for default images, a minimal capability set. Mount the data path the image version expects. Queue a redeploy when a port is cleared. Move password change and rebuild out of the request. Return removal errors on delete.
+- **Acceptance:** Each case has a test; a created database has the restart policy and limits in its container spec.
+- **Verify:** `cargo test -p oxploy-jobs db_deploy` and `cargo test -p oxploy-api database`
+- **Size:** M
+- **Implemented:** 2026-12-25 (`130705b31`). Verification is deferred to the final pass (D-21).
+
+### P07.S25 — Database deploy log
+- **Features:** DBS-051
+- **Depends on:** —
+- **Do:** Write image pull, start, health and errors to the deployment log and show it live in the database page.
+- **Acceptance:** A failed database deploy shows its reason in the log.
+- **Verify:** `cargo test -p oxploy-jobs db_deploy` and `cd admin && bun run check`
+- **Size:** M
+- **Implemented:** 2026-12-25 (`130705b31`). Verification is deferred to the final pass (D-21).
+
+### P07.S26 — Clone of a busy database
+- **Features:** DBS-059
+- **Depends on:** —
+- **Do:** Offer to stop the source for the time of the copy, off by default, and start it again however the copy ends. Say in the form that a clone of a running database can fail.
+- **Acceptance:** With the choice on, a ClickHouse under writes is cloned and its source runs again afterwards.
+- **Verify:** `just e2e db_new_engines_everywhere`
 - **Size:** M
